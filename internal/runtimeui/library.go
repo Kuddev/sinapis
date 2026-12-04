@@ -24,6 +24,11 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 	}
 	options, cacheDir, proxy, _ := b.config()
 	if b.ControllerFor != nil {
+		var err error
+		cacheDir, err = store.DataRoot(options.DataDir)
+		if err != nil {
+			return uiapi.Snapshot{}, err
+		}
 		records, err := b.controller(options).List(ctx)
 		if err != nil {
 			return uiapi.Snapshot{}, err

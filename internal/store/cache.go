@@ -138,7 +138,7 @@ func (c *Cache) Path(hash string) (string, error) {
 		return "", errors.New("无效的 SHA-256")
 	}
 	hash = strings.ToLower(hash)
-	return filepath.Join(c.Root, "sha256", hash[:2], hash[2:]), nil
+	return filepath.Join(c.Root, "sha256", hash[:2], hash), nil
 }
 
 type partial struct {
@@ -170,6 +170,9 @@ func (c *Cache) Fetch(ctx context.Context, a Artifact, update func(Progress)) (R
 		return result, err
 	}
 	defer lock.Close()
+	if err := disk.migrateLegacy(filepath.Dir(path)); err != nil {
+		return result, err
+	}
 	notify := func(stage string, n, total, resumed int64) {
 		if update != nil {
 			update(Progress{ID: a.ID, Stage: stage, Bytes: n, Total: total, ResumedFrom: resumed})

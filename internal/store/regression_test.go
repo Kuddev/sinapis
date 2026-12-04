@@ -242,7 +242,7 @@ func TestCacheManagementRejectsSymlinkTree(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	victim := filepath.Join(dir, a.SHA256[2:])
+	victim := filepath.Join(dir, a.SHA256)
 	if err := os.WriteFile(victim, data, 0600); err != nil {
 		t.Fatal(err)
 	}

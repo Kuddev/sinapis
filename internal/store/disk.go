@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Kuddev/sinapis/internal/filelock"
 	"io"
 	"os"
 	"path/filepath"
@@ -55,7 +56,51 @@ func openCacheShard(path, hash string, create bool) (*cacheFiles, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &cacheFiles{Root: shard, name: hash[2:]}, nil
+	return &cacheFiles{Root: shard, name: hash}, nil
+}
+
+// Legacy objects omitted the first two hash characters from their filename.
+// The canonical object lock is held by the caller; also lock the old writer
+// before renaming any completed or partial object in place.
+func (d *cacheFiles) migrateLegacy(directory string) error {
+	old := d.name[2:]
+	found := false
+	for _, suffix := range []string{"", ".part", ".json"} {
+		if _, err := d.Lstat(old + suffix); err == nil {
+			found = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if !found {
+		return nil
+	}
+	lock, err := filelock.Acquire(filepath.Join(directory, old+".lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	for _, suffix := range []string{".json", ".part", ""} {
+		info, err := d.Lstat(old + suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("legacy cache object is not a regular file")
+		}
+		if _, err = d.Lstat(d.name + suffix); err == nil {
+			return errors.New("both legacy and canonical cache objects exist")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err = d.Rename(old+suffix, d.name+suffix); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *cacheFiles) regular(suffix string) error {

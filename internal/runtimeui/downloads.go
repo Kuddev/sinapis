@@ -197,7 +197,7 @@ func (b *Backend) cleanCache(ctx context.Context, hash string) (uiapi.Event, err
 		}
 		seen[entry.SHA256] = true
 		if err := cache.Remove(entry.SHA256); err != nil {
-			if errors.Is(err, filelock.ErrBusy) {
+			if errors.Is(err, filelock.ErrBusy) || errors.Is(err, store.ErrReferenced) {
 				skipped++
 				continue
 			}

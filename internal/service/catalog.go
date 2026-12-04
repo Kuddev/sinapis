@@ -24,7 +24,10 @@ func (s *Service) catalog(ctx context.Context, r uiapi.Request) (uiapi.Event, er
 			if err != nil {
 				return uiapi.Event{}, err
 			}
-			dir = settings.DataDir + "/downloads"
+			dir, err = store.DataRoot(settings.DataDir)
+			if err != nil {
+				return uiapi.Event{}, err
+			}
 		}
 		cache, err := store.New(dir, "")
 		if err != nil {

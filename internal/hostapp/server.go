@@ -53,7 +53,7 @@ func Serve(ctx context.Context, root string) error {
 	}
 	defer writer.Close()
 	backend := service.New(root)
-	runtime := runtimeui.New(control.Options{DataDir: root}, filepath.Join(root, "downloads"), "")
+	runtime := runtimeui.New(control.Options{DataDir: root}, filepath.Join(root, "store"), "")
 	var managersMu sync.Mutex
 	managers := make(map[string]*daemon.Manager)
 	runtime.ControllerFor = func(options control.Options) runtimeui.Controller {

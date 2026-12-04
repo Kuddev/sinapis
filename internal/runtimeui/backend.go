@@ -64,7 +64,7 @@ func (b *Backend) Configure(settings uiapi.Settings) {
 	b.Options.WSLDistro, b.Options.WSLHelper = settings.WSLDistro, settings.WSLHelper
 	b.Proxy, b.Mirror = settings.Proxy, settings.Mirror
 	if settings.DataDir != "" {
-		b.CacheDir = filepath.Join(settings.DataDir, "downloads")
+		b.CacheDir = filepath.Join(settings.DataDir, "store")
 	}
 	// A changed library or WSL target needs an explicit refresh before its state is known.
 	if before != b.Options {
