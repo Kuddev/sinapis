@@ -1,0 +1,53 @@
+name: Native iOS restore helpers
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - engine/restore/**
+      - .github/workflows/ios-restore.yml
+  pull_request:
+    paths:
+      - engine/restore/**
+      - .github/workflows/ios-restore.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-restore:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: false
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-python
+      - name: Stage pinned source and build native helpers
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          source_dir=$(cygpath -m "$RUNNER_TEMP/sinapis-restore-sources")
+          build_dir=$(cygpath -m "$RUNNER_TEMP/sinapis-restore-build")
+          python engine/restore/stage_sources.py "$source_dir"
+          cmake -S engine/restore -B "$build_dir" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DSINAPIS_RESTORE_SOURCES="$source_dir"
+          cmake --build "$build_dir" --parallel 2
+          python engine/restore/test_probe.py "$build_dir"
+      - name: Save helper binaries and corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-native-restore-windows-amd64
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/sinapis-restore-build/sinapis-restore.exe
+            ${{ runner.temp }}/sinapis-restore-build/sinapis-irecovery-probe.exe
+            ${{ runner.temp }}/sinapis-restore-build/libirecovery.c
+            ${{ runner.temp }}/sinapis-restore-sources/
+            engine/restore/

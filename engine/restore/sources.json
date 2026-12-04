@@ -1,0 +1,57 @@
+{
+  "vphone_cli_commit": "36bb0e562c0468aca98451c118eef86b2b7084ea",
+  "glue_commit": "864943c7ad090ca1d90f49d1cd1321a84e9db617",
+  "libirecovery_source_sha256": "f84bb59f027f891cd6a29af302cddb1893799f45791982cd2554363c077694e7",
+  "files": [
+    {
+      "path": "libirecovery/libirecovery.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRecoveryCore/libirecovery.c",
+      "sha256": "f84bb59f027f891cd6a29af302cddb1893799f45791982cd2554363c077694e7"
+    },
+    {
+      "path": "libirecovery/libirecovery.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRecoveryCore/Include/libirecovery.h",
+      "sha256": "9162b0b9e5cf1ecb5e8619082fc5b43af1f418804fce96c1686e197effc02684"
+    },
+    {
+      "path": "libirecovery/COPYING",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRecoveryCore/COPYING",
+      "sha256": "a1a33180d02960ab1c5de36cf20b1a2f0fe9888d83826ad263da5db52f1b183b"
+    },
+    {
+      "path": "glue/include/libimobiledevice-glue/collection.h",
+      "url": "https://raw.githubusercontent.com/libimobiledevice/libimobiledevice-glue/864943c7ad090ca1d90f49d1cd1321a84e9db617/include/libimobiledevice-glue/collection.h",
+      "sha256": "76c2c380b39be97dcdf4763b1a742c3d6962e38e1bd7a797d6ba53a20bb5e6ec"
+    },
+    {
+      "path": "glue/include/libimobiledevice-glue/thread.h",
+      "url": "https://raw.githubusercontent.com/libimobiledevice/libimobiledevice-glue/864943c7ad090ca1d90f49d1cd1321a84e9db617/include/libimobiledevice-glue/thread.h",
+      "sha256": "3b3ff99854c015c48079deb00118b20cff601a0d3ced612141e0934791fd53b7"
+    },
+    {
+      "path": "glue/include/libimobiledevice-glue/glue.h",
+      "url": "https://raw.githubusercontent.com/libimobiledevice/libimobiledevice-glue/864943c7ad090ca1d90f49d1cd1321a84e9db617/include/libimobiledevice-glue/glue.h",
+      "sha256": "4b9d9e63bb439395de0fa2f1127cd2c204235a020b312cd85e578ce8b4ae24b8"
+    },
+    {
+      "path": "glue/src/collection.c",
+      "url": "https://raw.githubusercontent.com/libimobiledevice/libimobiledevice-glue/864943c7ad090ca1d90f49d1cd1321a84e9db617/src/collection.c",
+      "sha256": "294e8067ebd8f87666876776992ec12711905b7cfbbaded2e0cc90d43baf7856"
+    },
+    {
+      "path": "glue/src/thread.c",
+      "url": "https://raw.githubusercontent.com/libimobiledevice/libimobiledevice-glue/864943c7ad090ca1d90f49d1cd1321a84e9db617/src/thread.c",
+      "sha256": "df537b91f64ef9d62ef207db4a705763b025621ce0d7c5dc5803592ca4aa75cd"
+    },
+    {
+      "path": "glue/src/common.h",
+      "url": "https://raw.githubusercontent.com/libimobiledevice/libimobiledevice-glue/864943c7ad090ca1d90f49d1cd1321a84e9db617/src/common.h",
+      "sha256": "73a3a614c44b076315a65a0936540d2f39947793bdcff0cc191659e87897c89a"
+    },
+    {
+      "path": "glue/COPYING",
+      "url": "https://raw.githubusercontent.com/libimobiledevice/libimobiledevice-glue/864943c7ad090ca1d90f49d1cd1321a84e9db617/COPYING",
+      "sha256": "e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c"
+    }
+  ]
+}
