@@ -42,8 +42,10 @@ func (side DrawerSide) component() components.DrawerSide {
 // drawer: thrown, or dragged past half its size, it closes; let go short of that, it
 // slides back.
 type DrawerSpec struct {
-	Side         DrawerSide
-	Size         float32
+	Side DrawerSide
+	Size float32
+	// TopInset reserves window chrome above the panel and its scrim.
+	TopInset     float32
 	Description  string
 	NoClose      bool
 	NonModal     bool
@@ -196,6 +198,9 @@ type drawerDecl struct {
 }
 
 func (spec *drawerSpec) component(canvas *gfx.Canvas, theme Theme, bounds Rect, layer uint16) components.Drawer {
+	inset := min(max(spec.TopInset, 0), max(bounds.Height, 0))
+	bounds.Y += inset
+	bounds.Height -= inset
 	drawer := components.BeginDrawer(canvas, theme, bounds, components.DrawerOptions{
 		Layer: layer, Scope: spec.scope, DismissID: spec.dismiss, CloseID: spec.close,
 		Side: spec.Side.component(), ContentExtent: spec.Size, InitialFocusID: spec.InitialFocus,
