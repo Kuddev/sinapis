@@ -2,58 +2,25 @@ diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
 index e357db8..f3b86f6 100644
 --- a/hw/display/apple-gfx.c
 +++ b/hw/display/apple-gfx.c
-@@ -30,6 +30,7 @@
- #include "system/runstate-action.h"
- #include "ui/console.h"
- #include "ui/input.h"
+@@ -32,0 +33 @@
 +#include "ui/sinapis-display.h"
- #include "apple-gfx.h"
- #include "apple-gfx-density.h"
- #include "trace.h"
-@@ -85,7 +86,9 @@ static int apple_gfx_do_render(void *opaque)
-         rvg_frame_commit(frame);
-         rvg_frame_wait(frame);
-         rvg_frame_release(frame);
+@@ -88 +89,3 @@ static int apple_gfx_do_render(void *opaque)
 -        job->pixels = g_malloc(stride * job->height);
 +        if (!job->pixels) {
 +            job->pixels = g_malloc(stride * job->height);
 +        }
-         status = rvg_frame_target_read_pixels(job->target, job->pixels, stride,
-                                               stride * job->height);
-         if (status != RVG_OK) {
-@@ -115,7 +118,7 @@ static int apple_gfx_do_render(void *opaque)
-  * change listener asked for it lately, and the display has no window of its
-  * own. Otherwise it is drawn only when gfx_update asks for it.
-  */
+@@ -118 +121 @@ static int apple_gfx_do_render(void *opaque)
 -static bool apple_gfx_watched(AppleGFXDisplay *d)
 +static bool apple_gfx_console_watched(AppleGFXDisplay *d)
- {
-     return !d->state->window &&
-            qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < d->watched_until_ms;
-@@ -126,7 +129,7 @@ static bool apple_gfx_watched(AppleGFXDisplay *d)
-  * is under way, the guest has presented no frame since the last one began,
-  * or the display has no mode or no target. Whether a render is under way.
-  */
+@@ -129 +132 @@ static bool apple_gfx_watched(AppleGFXDisplay *d)
 -static bool apple_gfx_render_new_frame(AppleGFXDisplay *d)
 +static bool apple_gfx_render_new_frame(AppleGFXDisplay *d, bool force)
- {
-     AppleGFXRenderJob *job;
- 
-@@ -137,6 +140,10 @@ static bool apple_gfx_render_new_frame(AppleGFXDisplay *d)
-     if (!d->frame_dirty || d->surface == NULL || d->target == NULL) {
-         return false;
-     }
+@@ -139,0 +143,4 @@ static bool apple_gfx_render_new_frame(AppleGFXDisplay *d)
 +    if (!force && !apple_gfx_console_watched(d) &&
 +        !sinapis_display_due(d->sinapis_display)) {
 +        return false;
 +    }
-     d->frame_dirty = false;
-     d->rendering = true;
- 
-@@ -145,6 +152,15 @@ static bool apple_gfx_render_new_frame(AppleGFXDisplay *d)
-     job->target = rvg_frame_target_retain(d->target);
-     job->width = surface_width(d->surface);
-     job->height = surface_height(d->surface);
+@@ -147,0 +155,9 @@ static bool apple_gfx_render_new_frame(AppleGFXDisplay *d)
 +    size_t bytes = (size_t)job->width * job->height * 4;
 +    if (d->readback_bytes == bytes) {
 +        job->pixels = d->readback;
@@ -63,24 +30,13 @@ index e357db8..f3b86f6 100644
 +        g_clear_pointer(&d->readback, g_free);
 +        d->readback_bytes = 0;
 +    }
- 
-     thread_pool_submit_immediate(d->state->pool, apple_gfx_do_render, job,
-                                  NULL);
-@@ -161,19 +177,26 @@ static void apple_gfx_render_frame_completed_bh(void *opaque)
-     d->rendering = false;
- 
-     /* Only update display if mode hasn't changed since we started rendering. */
+@@ -164 +180 @@ static void apple_gfx_render_frame_completed_bh(void *opaque)
 -    if (job->encoded &&
 +    if (job->encoded && surface &&
-         job->width == surface_width(surface) &&
-         job->height == surface_height(surface)) {
-         size_t stride = (size_t)job->width * 4;
-         uint8_t *dst = surface_data(surface);
-         uint32_t y;
- 
+@@ -170,0 +187,2 @@ static void apple_gfx_render_frame_completed_bh(void *opaque)
 +        sinapis_display_publish(d->sinapis_display, job->pixels, stride,
 +                                job->width, job->height);
-         /* The pixels have the surface's size and pixman's x8r8g8b8 layout. */
+@@ -172,3 +190,6 @@ static void apple_gfx_render_frame_completed_bh(void *opaque)
 -        for (y = 0; y < job->height; y++) {
 -            memcpy(dst + (size_t)y * surface_stride(surface),
 -                   job->pixels + y * stride, stride);
@@ -90,60 +46,33 @@ index e357db8..f3b86f6 100644
 +                       job->pixels + y * stride, stride);
 +            }
 +            dpy_gfx_update_full(d->con);
-         }
+@@ -176 +197,3 @@ static void apple_gfx_render_frame_completed_bh(void *opaque)
 -        dpy_gfx_update_full(d->con);
 +        d->readback = job->pixels;
 +        d->readback_bytes = stride * job->height;
 +        job->pixels = NULL;
-     }
-     rvg_frame_target_release(job->target);
-     g_free(job->pixels);
-@@ -184,9 +207,10 @@ static void apple_gfx_render_frame_completed_bh(void *opaque)
-      * that waits for it, a screendump's, never waits for another.
-      */
-     graphic_hw_update_done(d->con);
+@@ -187 +210,2 @@ static void apple_gfx_render_frame_completed_bh(void *opaque)
 -    if (apple_gfx_watched(d)) {
 +    if (apple_gfx_console_watched(d) ||
 +        sinapis_display_watched(d->sinapis_display)) {
-         /* A frame the guest presented while this one rendered. */
+@@ -189 +213 @@ static void apple_gfx_render_frame_completed_bh(void *opaque)
 -        apple_gfx_render_new_frame(d);
 +        apple_gfx_render_new_frame(d, false);
-     }
- }
- 
-@@ -203,8 +227,9 @@ static void new_frame_handler_bh(void *opaque)
-     AppleGFXDisplay *d = opaque;
- 
-     d->frame_dirty = true;
+@@ -206,2 +230,3 @@ static void new_frame_handler_bh(void *opaque)
 -    if (apple_gfx_watched(d)) {
 -        apple_gfx_render_new_frame(d);
 +    if (apple_gfx_console_watched(d) ||
 +        sinapis_display_watched(d->sinapis_display)) {
 +        apple_gfx_render_new_frame(d, false);
-     }
- }
- 
-@@ -219,6 +244,10 @@ static void apple_gfx_fb_update_display(void *opaque)
-     AppleGFXDisplay *d = opaque;
- 
-     assert(bql_locked());
+@@ -221,0 +247,4 @@ static void apple_gfx_fb_update_display(void *opaque)
 +    if (!apple_gfx_console_watched(d)) {
 +        /* Native-only readback does not copy into QEMU's console surface. */
 +        d->frame_dirty = true;
 +    }
-     d->watched_until_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
-                           APPLE_GFX_WATCH_MS;
-     /*
-@@ -226,11 +255,19 @@ static void apple_gfx_fb_update_display(void *opaque)
-      * signals completion with graphic_hw_update_done(). Without a render
-      * under way the surface already has the newest frame.
-      */
+@@ -229 +258 @@ static void apple_gfx_fb_update_display(void *opaque)
 -    if (!apple_gfx_render_new_frame(d)) {
 +    if (!apple_gfx_render_new_frame(d, true)) {
-         graphic_hw_update_done(d->con);
-     }
- }
- 
+@@ -233,0 +263,8 @@ static void apple_gfx_fb_update_display(void *opaque)
 +static void apple_gfx_sink_request(void *opaque)
 +{
 +    AppleGFXDisplay *d = opaque;
@@ -152,84 +81,38 @@ index e357db8..f3b86f6 100644
 +    apple_gfx_render_new_frame(d, false);
 +}
 +
- static const GraphicHwOps apple_gfx_fb_ops = {
-     .gfx_update = apple_gfx_fb_update_display,
-     .gfx_update_async = true,
-@@ -273,6 +310,7 @@ static void set_mode(AppleGFXDisplay *d, uint32_t width, uint32_t height)
-     }
- 
-     dpy_gfx_replace_surface(d->con, d->surface);
+@@ -275,0 +313 @@ static void set_mode(AppleGFXDisplay *d, uint32_t width, uint32_t height)
 +    sinapis_display_mode(d->sinapis_display, width, height);
- }
- 
- static void update_cursor(AppleGFXDisplay *d)
-@@ -578,6 +616,9 @@ static const MemoryRegionOps apple_gfx_ops = {
- 
- void apple_gfx_common_init(Object *obj, AppleGFXState *s, const char *obj_name)
- {
+@@ -580,0 +619,3 @@ void apple_gfx_common_init(Object *obj, AppleGFXState *s, const char *obj_name)
 +    for (uint32_t i = 0; i < RVG_MAX_DISPLAY_PORTS; i++) {
 +        s->displays[i].sinapis_display = -1;
 +    }
-     trace_apple_gfx_common_init(obj_name, RVG_DEVICE_MMIO_SIZE);
-     memory_region_init_io(&s->iomem_gfx, obj, &apple_gfx_ops, s, obj_name,
-                           RVG_DEVICE_MMIO_SIZE);
-@@ -975,7 +1016,7 @@ static bool apple_gfx_parse_resolution(const char *str, uint16_t *width,
- bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
-                               RvgDeviceConfig *config, Error **errp)
- {
+@@ -978 +1019 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
 -    static const char display_name[] = "Reims vGPU";
 +    static const char display_name[] = "Sinapis Display";
-     g_autoptr(GArray) memory_ranges = NULL;
-     g_autoptr(GArray) memory_files = NULL;
-     g_autofree RvgDisplayMode *modes = NULL;
-@@ -1119,6 +1160,8 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
-         s->displays[i].con = graphic_console_init(dev, i,
-                                                          &apple_gfx_fb_ops,
-                                                          &s->displays[i]);
+@@ -1121,0 +1163,2 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
 +        s->displays[i].sinapis_display =
 +            sinapis_display_register(&s->displays[i], apple_gfx_sink_request);
-     }
- 
-     /* App Nap would slow the VM while no window of QEMU's is seen. */
-@@ -1144,6 +1187,11 @@ fail:
- 
- void apple_gfx_common_finalize(AppleGFXState *s)
- {
+@@ -1146,0 +1190,5 @@ void apple_gfx_common_finalize(AppleGFXState *s)
 +    for (uint32_t i = 0; i < RVG_MAX_DISPLAY_PORTS; i++) {
 +        sinapis_display_unregister(s->displays[i].sinapis_display);
 +        s->displays[i].sinapis_display = -1;
 +        g_clear_pointer(&s->displays[i].readback, g_free);
 +    }
-     if (s->holds_activity) {
-         s->holds_activity = false;
-         apple_gfx_activity_end();
 diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
 index c7d4d60..caa7082 100644
 --- a/hw/display/apple-gfx.h
 +++ b/hw/display/apple-gfx.h
-@@ -33,11 +33,14 @@ typedef struct AppleGFXDisplay {
-     AppleGFXState *state;
-     RvgDisplay *pgdisp;
-     QemuConsole *con;
+@@ -35,0 +36 @@ typedef struct AppleGFXDisplay {
 +    int sinapis_display; /* native frame sink, -1 when unregistered */
- 
-     /* Mutable state (BQL protected) */
-     QEMUCursor *cursor;
-     DisplaySurface *surface;
-     RvgFrameTarget *target; /* The surface's size, BGRA8; NULL if refused */
+@@ -40,0 +42,2 @@ typedef struct AppleGFXDisplay {
 +    uint8_t *readback; /* reusable worker buffer, idle under BQL */
 +    size_t readback_bytes;
-     bool rendering; /* A render into the surface is under way */
-     /*
-      * The guest presented a frame, or the surface changed, since the last
 diff --git a/qapi/ui.json b/qapi/ui.json
 index 1b2f4a4..53f166a 100644
 --- a/qapi/ui.json
 +++ b/qapi/ui.json
-@@ -1720,3 +1720,85 @@
- { 'command': 'client_migrate_info',
-   'data': { 'protocol': 'str', 'hostname': 'str', '*port': 'int',
-             '*tls-port': 'int', '*cert-subject': 'str' } }
+@@ -1722,0 +1723,82 @@
 +
 +
 +##
@@ -316,11 +199,5 @@ diff --git a/ui/meson.build b/ui/meson.build
 index 6371422..d9ce07c 100644
 --- a/ui/meson.build
 +++ b/ui/meson.build
-@@ -14,6 +14,7 @@ system_ss.add(files(
-   'qemu-pixman.c',
-   'ui-hmp-cmds.c',
-   'ui-qmp-cmds.c',
+@@ -16,0 +17 @@ system_ss.add(files(
 +  'sinapis-display.c',
-   'util.c',
- ))
- system_ss.add(when: pixman, if_true: files('console-vc.c'), if_false: files('console-vc-stubs.c'))
