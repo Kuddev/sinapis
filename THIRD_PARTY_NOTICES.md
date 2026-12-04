@@ -10,6 +10,8 @@ without modifications so the private Mujica repository is not required during CI
 | --- | --- |
 | Mujica UI, based on Viva | `vendor/github.com/Kuddev/mujica-ui/LICENSE` and `NOTICE`; complete upstream third-party text in `third_party/mujica/THIRD_PARTY_NOTICES.md` |
 | purego | `vendor/github.com/ebitengine/purego/LICENSE` |
+| go-winio | `vendor/github.com/Microsoft/go-winio/LICENSE` |
+| go-toml/v2 | `vendor/github.com/pelletier/go-toml/v2/LICENSE` |
 | Go x/sys | `vendor/golang.org/x/sys/LICENSE` and `PATENTS` |
 | howett.net/plist | `vendor/howett.net/plist/LICENSE` |
 | Lucide subset | `assets/icons/LICENSE`; original SVGs and provenance in `assets/icons/` |

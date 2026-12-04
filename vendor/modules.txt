@@ -37,15 +37,29 @@ github.com/Kuddev/mujica-ui/leaks
 github.com/Kuddev/mujica-ui/markdown
 github.com/Kuddev/mujica-ui/text
 github.com/Kuddev/mujica-ui/ui
+# github.com/Microsoft/go-winio v0.6.4
+## explicit; go 1.26.0
+github.com/Microsoft/go-winio
+github.com/Microsoft/go-winio/internal/fs
+github.com/Microsoft/go-winio/internal/socket
+github.com/Microsoft/go-winio/internal/stringbuffer
+github.com/Microsoft/go-winio/pkg/guid
 # github.com/ebitengine/purego v0.11.1
 ## explicit; go 1.25.0
 github.com/ebitengine/purego
 github.com/ebitengine/purego/internal/cgo
 github.com/ebitengine/purego/internal/fakecgo
 github.com/ebitengine/purego/internal/strings
+# github.com/pelletier/go-toml/v2 v2.4.3
+## explicit; go 1.21.0
+github.com/pelletier/go-toml/v2
+github.com/pelletier/go-toml/v2/internal/parserbridge
+github.com/pelletier/go-toml/v2/internal/tracker
+github.com/pelletier/go-toml/v2/unstable
 # golang.org/x/sys v0.50.0
 ## explicit; go 1.26.0
 golang.org/x/sys/unix
+golang.org/x/sys/windows
 # howett.net/plist v1.0.1
 ## explicit; go 1.12
 howett.net/plist

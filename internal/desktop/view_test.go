@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/Kuddev/mujica-ui/app"
 	"github.com/Kuddev/mujica-ui/headless"
 	"github.com/Kuddev/sinapis/internal/design"
+	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/testfixture"
 	"howett.net/plist"
 )
@@ -66,7 +68,7 @@ func finish(t *testing.T, m *Model, d *app.Driver) {
 
 func TestNavigationThemesAndIdle(t *testing.T) {
 	m, d := open(t)
-	if !shows(d, "连接你的 iOS 设备") {
+	if !shows(d, "VM 资料库") || !shows(d, "连接你的 iOS 设备") {
 		t.Fatal("missing initial page")
 	}
 	click(t, d, "应用")
@@ -115,7 +117,7 @@ func TestPickerAndBackgroundInspection(t *testing.T) {
 }
 
 func TestMinimumWindowHasReachableActions(t *testing.T) {
-	for _, page := range []string{"devices", "apps", "environment", "settings"} {
+	for _, page := range []string{"devices", "apps", "environment", "settings", "runtimes"} {
 		t.Run(page, func(t *testing.T) {
 			m := New()
 			m.page = page
@@ -146,23 +148,33 @@ func TestRenderPreviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, appearance := range []design.Appearance{design.Light, design.Dark} {
-		for _, page := range []string{"devices", "apps", "environment", "settings"} {
-			m := New()
-			m.page = page
-			m.appearance = appearance
-			m.applyTheme()
-			session, err := headless.Open(m.Config(), nil, headless.Options{Scale: 1, Strict: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			name := page + "-light.png"
-			if appearance == design.Dark {
-				name = page + "-dark.png"
-			}
-			err = session.Screenshot(filepath.Join(dir, name))
-			session.Close()
-			if err != nil {
-				t.Fatal(err)
+		for _, page := range []string{"devices", "apps", "environment", "settings", "runtimes"} {
+			for _, size := range [][2]int{{1280, 800}, {960, 700}} {
+				m := New()
+				m.page = page
+				m.appearance = appearance
+				m.applyTheme()
+				if page == "environment" {
+					report := host.Inspect()
+					m.report = &report
+				}
+				config := m.Config()
+				config.Width = size[0]
+				config.Height = size[1]
+				session, err := headless.Open(config, nil, headless.Options{Scale: 1, Strict: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := page + "-light.png"
+				if appearance == design.Dark {
+					name = page + "-dark.png"
+				}
+				name = fmt.Sprintf("%dx%d-%s", size[0], size[1], name)
+				err = session.Screenshot(filepath.Join(dir, name))
+				session.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}

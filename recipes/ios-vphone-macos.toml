@@ -1,0 +1,14 @@
+id = "ios-vphone-macos"
+name = "iOS · vphone-cli 2.19.0"
+kind = "ios"
+host = "darwin"
+arch = "arm64"
+note = "下载并校验上游核心 bundle；需要 Apple Silicon、研究模式及后续固件置备。不包含 Apple 系统镜像。"
+
+[[artifacts]]
+id = "vphone-core"
+name = "VPhone-2.19.0.zip"
+version = "2.19.0"
+urls = ["https://github.com/Lakr233/vphone-cli/releases/download/2.19.0/VPhone-2.19.0.zip"]
+sha256 = "0a4a7c467e3907e08cb7bb476389598e9e30386568c1ebca4ba4b3fd9070fedb"
+size = 46854986

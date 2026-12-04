@@ -14,41 +14,54 @@ import (
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/ipa"
+	"github.com/Kuddev/sinapis/internal/store"
+	"github.com/Kuddev/sinapis/internal/vm"
 	"github.com/Kuddev/sinapis/internal/workflow"
+	"github.com/Kuddev/sinapis/recipes"
 )
 
 type event struct {
-	final      bool
-	stage      string
-	progress   float32
-	info       *ipa.Info
-	report     *host.Report
-	connection string
-	detail     string
-	err        error
+	final       bool
+	stage       string
+	progress    float32
+	info        *ipa.Info
+	report      *host.Report
+	connection  string
+	detail      string
+	err         error
+	machines    []vm.Record
+	machinesSet bool
+	download    *store.Progress
 }
 
 // Model fields below are owned by the window thread. Workers may only access
 // ctx, events and invalidator, whose identities do not change after New.
 type Model struct {
-	page              string
-	appearance        design.Appearance
-	reduced           bool
-	theme             gfx.Theme
-	endpoint, ipaPath string
-	launchAfter       bool
-	busy              bool
-	status, detail    string
-	failed            bool
-	progress          float32
-	info              *ipa.Info
-	report            *host.Report
-	lastConnection    string
-	ctx               context.Context
-	close             context.CancelFunc
-	cancelTask        context.CancelFunc
-	events            chan event
-	invalidator       app.Invalidator
+	page                                           string
+	appearance                                     design.Appearance
+	reduced                                        bool
+	theme                                          gfx.Theme
+	endpoint, ipaPath                              string
+	launchAfter                                    bool
+	busy                                           bool
+	status, detail                                 string
+	failed                                         bool
+	progress                                       float32
+	info                                           *ipa.Info
+	report                                         *host.Report
+	lastConnection                                 string
+	ctx                                            context.Context
+	close                                          context.CancelFunc
+	cancelTask                                     context.CancelFunc
+	events                                         chan event
+	invalidator                                    app.Invalidator
+	machines                                       []vm.Record
+	vmName, vmDirectory, runtimeDirectory          string
+	vmCID                                          string
+	showRegistration                               bool
+	cacheDir, proxy, dataDir, wslDistro, wslHelper string
+	runtimeRecipes                                 []recipes.Recipe
+	download                                       *store.Progress
 }
 
 func New() *Model {
@@ -56,6 +69,9 @@ func New() *Model {
 	m := &Model{page: "devices", appearance: design.Light, endpoint: guest.DefaultEndpoint(),
 		launchAfter: true, status: "就绪", progress: -1, ctx: ctx, close: cancel, events: make(chan event, 16)}
 	m.applyTheme()
+	m.vmName = "iPhone"
+	m.vmCID = "3"
+	m.runtimeRecipes, _ = recipes.List()
 	return m
 }
 
@@ -96,6 +112,7 @@ func (m *Model) start(stage string, work func(context.Context) event) {
 	m.status = stage
 	m.detail = ""
 	m.progress = -1
+	m.download = nil
 	go func() {
 		defer cancel()
 		e := work(ctx)
@@ -111,6 +128,9 @@ func (m *Model) drain() {
 			if !e.final {
 				m.status = e.stage
 				m.progress = e.progress
+				if e.download != nil {
+					m.download = e.download
+				}
 				continue
 			}
 			m.busy = false
@@ -119,6 +139,9 @@ func (m *Model) drain() {
 			m.status = e.stage
 			m.detail = e.detail
 			m.failed = e.err != nil
+			if e.machinesSet {
+				m.machines = e.machines
+			}
 			if e.err != nil {
 				m.status = "操作未完成"
 				m.detail = e.err.Error()

@@ -1,0 +1,170 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/vm"
+)
+
+type Client struct {
+	Root string
+	http *http.Client
+}
+
+func NewClient(root string) (*Client, error) {
+	if root == "" {
+		var err error
+		root, err = vm.DefaultRoot()
+		if err != nil {
+			return nil, err
+		}
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	transport := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx, root) }, MaxResponseHeaderBytes: 64 << 10, IdleConnTimeout: 30 * time.Second}
+	return &Client{Root: root, http: &http.Client{Transport: transport, Timeout: 75 * time.Second}}, nil
+}
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+func (c *Client) request(ctx context.Context, method, path string, body, target any) error {
+	var data []byte
+	if body != nil {
+		var err error
+		data, err = json.Marshal(body)
+		if err != nil {
+			return err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://sinapis"+path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	return decodeResponse(resp, target)
+}
+func (c *Client) Health(ctx context.Context) error {
+	var reply struct{ Status, Service string }
+	if err := c.request(ctx, "GET", "/v1/health", nil, &reply); err != nil {
+		return err
+	}
+	if reply.Status != "ok" || reply.Service != "sinapis" {
+		return errors.New("IPC 端点不是 Sinapis daemon")
+	}
+	return nil
+}
+func (c *Client) List(ctx context.Context) ([]vm.Record, error) {
+	var r []vm.Record
+	err := c.request(ctx, "GET", "/v1/vms", nil, &r)
+	return r, err
+}
+func (c *Client) Create(ctx context.Context, spec vm.Spec) (vm.Spec, error) {
+	var r vm.Spec
+	err := c.request(ctx, "POST", "/v1/vms", spec, &r)
+	return r, err
+}
+func (c *Client) Start(ctx context.Context, id string) (vm.Record, error) {
+	var r vm.Record
+	if _, err := (vm.Library{}).Directory(id); err != nil {
+		return r, err
+	}
+	err := c.request(ctx, "POST", "/v1/vms/"+id+"/start", nil, &r)
+	return r, err
+}
+func (c *Client) Stop(ctx context.Context, id string) (vm.Record, error) {
+	var r vm.Record
+	if _, err := (vm.Library{}).Directory(id); err != nil {
+		return r, err
+	}
+	err := c.request(ctx, "POST", "/v1/vms/"+id+"/stop", nil, &r)
+	return r, err
+}
+func (c *Client) Log(ctx context.Context, id string) (string, error) {
+	if _, err := (vm.Library{}).Directory(id); err != nil {
+		return "", err
+	}
+	var r struct {
+		Log string `json:"log"`
+	}
+	err := c.request(ctx, "GET", "/v1/vms/"+id+"/log", nil, &r)
+	return r.Log, err
+}
+
+// Ensure starts an independent daemon only when the configured IPC is absent.
+func (c *Client) Ensure(ctx context.Context) error {
+	probe, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	err := c.Health(probe)
+	cancel()
+	if err == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(c.Root, 0700); err != nil {
+		return err
+	}
+	startup, err := filelock.Acquire(filepath.Join(c.Root, "startup.lock"))
+	if err != nil {
+		return fmt.Errorf("daemon 正在启动，请重试：%w", err)
+	}
+	defer startup.Close()
+	probe, cancel = context.WithTimeout(ctx, 300*time.Millisecond)
+	err = c.Health(probe)
+	cancel()
+	if err == nil {
+		return nil
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	log, err := os.OpenFile(filepath.Join(c.Root, "daemon.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	cmd := exec.Command(executable, "daemon", "--data-dir", c.Root)
+	cmd.Stdout, cmd.Stderr = log, log
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return errors.New("daemon 未在 5 秒内就绪，请查看 daemon.log")
+		case <-ticker.C:
+			probe, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			err := c.Health(probe)
+			cancel()
+			if err == nil {
+				return nil
+			}
+		}
+	}
+}

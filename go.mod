@@ -8,4 +8,8 @@ require (
 	howett.net/plist v1.0.1
 )
 
-require github.com/ebitengine/purego v0.11.1 // indirect
+require (
+	github.com/Microsoft/go-winio v0.6.4
+	github.com/ebitengine/purego v0.11.1 // indirect
+	github.com/pelletier/go-toml/v2 v2.4.3
+)

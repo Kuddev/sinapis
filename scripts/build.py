@@ -36,17 +36,15 @@ def main():
     output = ROOT / "build" / target
     output.mkdir(parents=True, exist_ok=True)
     ext = ".exe" if osname == "windows" else ""
-    gui = output / ("Sinapis.exe" if osname == "windows" else "sinapis")
-    ctl = output / ("sinapisctl" + ext)
+    gui = output / ("sinapis" + ext)
     flags = "-s -w" + (" -H=windowsgui" if osname == "windows" else "")
     run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=" + flags,
          "-o", str(gui), "./cmd/sinapis"], env)
-    run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w",
-         "-o", str(ctl), "./cmd/sinapisctl"], env)
-    files = [(ctl, ctl.name)]
+    files = []
     extra = []
     if osname == "darwin":
         files.append((gui, "Sinapis.app/Contents/MacOS/Sinapis"))
+        files.append((gui, "sinapis"))
         extra.append(("Sinapis.app/Contents/Info.plist", plistlib.dumps({
             "CFBundleIdentifier": "dev.sinapis.launcher", "CFBundleName": "Sinapis",
             "CFBundleDisplayName": "Sinapis · 芥子", "CFBundleExecutable": "Sinapis",
@@ -56,18 +54,19 @@ def main():
     else:
         files.append((gui, gui.name))
     if osname == "windows":
-        helper = output / "wsl" / "sinapisctl"
+        helper = output / "wsl" / "sinapis"
         helper.parent.mkdir(exist_ok=True)
         wsl_env = dict(env, GOOS="linux", CGO_ENABLED="0")
         run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w",
              "-o", str(helper), "./cmd/sinapisctl"], wsl_env)
-        files.append((helper, "wsl/sinapisctl"))
-    for name in ("README.md", "THIRD_PARTY_NOTICES.md", "docs/validation.md"):
+        files.append((helper, "wsl/sinapis"))
+    for name in ("README.md", "README.en.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/validation.md"):
         source = ROOT / name
         if source.is_file():
             files.append((source, name))
     for module in ("github.com/Kuddev/mujica-ui", "github.com/ebitengine/purego",
-                   "golang.org/x/sys", "howett.net/plist"):
+                   "golang.org/x/sys", "howett.net/plist", "github.com/Microsoft/go-winio",
+                   "github.com/pelletier/go-toml/v2"):
         for name in ("LICENSE", "NOTICE", "PATENTS"):
             source = ROOT / "vendor" / module / name
             if source.is_file():

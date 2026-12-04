@@ -18,12 +18,18 @@ import (
 const Help = `Sinapis / 芥子 v0.1 开发预览
 
 用法：
-  sinapisctl doctor
-  sinapisctl ipa inspect FILE.ipa
-  sinapisctl ios health [--endpoint vsock://3:1339] [--timeout 15s]
-  sinapisctl ios install [--endpoint ...] [--launch] [--timeout 10m] FILE.ipa
-  sinapisctl ios launch [--endpoint ...] [--timeout 30s] BUNDLE_ID
-  sinapisctl ios bridge [--endpoint vsock://3:1339] [--listen 127.0.0.1:1339]
+  sinapis doctor
+  sinapis daemon [--data-dir DIR]
+  sinapis vm create --directory BUNDLE --runtime RUNTIME --name NAME [--cid 3]
+  sinapis vm list|start|stop|log [--data-dir DIR] [VM_ID]
+  sinapis recipe list
+  sinapis runtime fetch [--cache DIR] [--proxy URL] RECIPE
+  sinapis cache list|remove [--cache DIR] [SHA256]
+  sinapis ipa inspect FILE.ipa
+  sinapis ios health [--endpoint vsock://3:1339] [--timeout 15s]
+  sinapis ios install [--endpoint ...] [--launch] [--timeout 10m] FILE.ipa
+  sinapis ios launch [--endpoint ...] [--timeout 30s] BUNDLE_ID
+  sinapis ios bridge [--endpoint vsock://3:1339] [--listen 127.0.0.1:1339]
 
 先启动已有的完整 iOS VM。标志放在 FILE / BUNDLE_ID 之前。
 Linux 默认使用 vsock；其他平台需要显式配置本地代理转发。
@@ -40,6 +46,18 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		_, err := io.WriteString(out, Help)
 		return err
 	}
+	if args[0] == "runtime" || args[0] == "recipe" {
+		return runRuntime(ctx, args, out, errOut)
+	}
+	if args[0] == "daemon" {
+		return runDaemon(ctx, args[1:], errOut)
+	}
+	if args[0] == "vm" {
+		return runVM(ctx, args[1:], out, errOut)
+	}
+	if args[0] == "cache" {
+		return runCache(args[1:], out, errOut)
+	}
 	if len(args) == 1 && args[0] == "doctor" {
 		return encode(out, host.Inspect())
 	}
@@ -51,7 +69,7 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return encode(out, info)
 	}
 	if len(args) < 2 || args[0] != "ios" {
-		return errors.New("未知命令；运行 sinapisctl help 查看用法")
+		return errors.New("未知命令；运行 sinapis help 查看用法")
 	}
 	command := args[1]
 	if command == "bridge" {

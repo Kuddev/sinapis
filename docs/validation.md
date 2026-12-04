@@ -1,37 +1,46 @@
 # 验证记录
 
-日期：2026-12-04。开发主机：Linux arm64，无原生桌面和可用的完整 iOS VM。
+日期：2026-12-04。开发主机为 Linux arm64，没有完整 iOS VM。
 
-## 已执行
+## 当前阶段已执行
 
-- `go test ./...`：通过。覆盖归档检查、XML / binary plist、超大元数据、重复主应用、
-  模拟器包、真实 HTTP 请求的上传与 RPC 顺序、失败时不启动、部分成功和取消。
-- `go vet ./...`：通过。
-- Mujica 无窗口交互：四页导航、浅深主题、Classic、减少动态效果、文件选择、
-  后台结果回流、900 × 640 窗口下操作可达：通过。
-- 实际离屏渲染：四个页面的 light / dark 共八张 PNG，已生成。
-  浅色设备页与深色应用页已人工检查，内容和控件可见。
-- Linux arm64 GUI / CLI 编译：通过。
-- Windows amd64 GUI / CLI 交叉编译：通过；Windows GUI 尚未在 Windows 桌面实测。
-- WSL / Linux 回环桥接：模拟上游测试通过；上传内容、编码路径与 RPC 响应保持一致，
-  非回环绑定与浏览器 Origin 被拒绝。
-- Windows amd64 便携包（含 Linux amd64 WSL helper）：约 10.8 MB；
-  Linux arm64 便携包：约 6.8 MB。脚本会校验完整 ZIP 不超过 40,000,000 字节。
+- `go test -mod=vendor ./...` 与 `go vet -mod=vendor ./...`：通过。
+- IPA：XML / binary plist、无效包、重复主应用、超大元数据、模拟器包；
+  模拟 vphoned 的上传、RPC 顺序、失败不得启动、部分成功与取消：通过。
+- 下载缓存：中断后 Range 续传、服务器忽略 Range 后重下、错误 Content-Range 不追加、
+  哈希错误不提交、镜像回退、取消保留部分文件、已有缓存复核与活动条目禁止清理：通过。
+- 真实上游包：vphone-cli 2.19.0，46,854,986 字节，SHA-256
+  `0a4a7c467e3907e08cb7bb476389598e9e30386568c1ebca4ba4b3fd9070fedb`。
+  下载通过；主动中断后第二次从 31,895,861 字节续传并完成校验。
+- 本地 IPC：实际 Unix socket daemon、健康检查、空资料库、重复 daemon 拒绝、关闭：通过。
+- 生命周期：使用真实的合成外部进程实现 QMP，覆盖登记、启动、重复启动拒绝、正常断电请求、
+  退出后释放锁、日志读取，以及 supervisor 端关闭锁描述符时子进程继续占有锁：通过。
+  这证明进程管理路径，不等同于真实 QEMU / iOS 验证。
+- UI：五页导航、四种主题、减少动态效果、文件选择、后台结果与最小窗口操作可达：通过。
+- 截图：五个页面 × light/dark × 1280×800 / 960×700，共 20 张实际离屏 PNG。
+  已查看浅色设备页、深色运行时页，主要内容和操作可见，超出窗口的区域可滚动。
+- Linux arm64 与 Windows amd64 构建、程序级 CLI / IPC smoke 由当前打包检查记录。
+- Linux arm64 统一程序打包和 CLI / IPC smoke：通过；完整 ZIP 4,461,268 字节。
+- Windows amd64 交叉构建：通过；含 WSL helper 的完整 ZIP 8,507,423 字节。
+  Windows 原生 IPC / CLI 检查以对应 CI runner 的结果为准。
 
-## 平台边界
+## CI 与原生平台
 
-macOS CLI 可以从当前主机交叉编译。macOS GUI 的 CGO=0 交叉编译不成立：
-Mujica 的 Darwin 原生窗口与文件监视后端需要 CGO / Apple SDK。
-构建脚本与 CI 因此在 macOS 原生 runner 上启用 CGO；未将失败的交叉编译记为通过。
+上一提交 `8628415` 的 Windows / macOS / Ubuntu 原生测试与打包全部通过。
+当前新增的命名管道、WSL 控制、Doctor 与统一入口需以本阶段 CI 结果为准。
+macOS GUI 在原生 runner 上启用 CGO 与 Apple SDK，不将 Linux 的 CGO=0
+交叉编译作为可用的 Mac GUI。
 
-最终桥接改动已通过本机测试与 vet；三平台原生构建由 Actions 单独记录结果。
+## 未完成与未实测
 
-## 尚未验证
+- 新 VM 自动固件下载、DAG 置备、首次启动与可恢复安装；现有 `vm create` 仅登记已有 bundle。
+- macOS Reims / VZ 的 VM 创建与启动（已有固定下载配方不代表此能力已实现）。
+- 真实 QEMU / vphone VM、iOS 主屏、真实 IPA 安装与启动。
+- Windows 原生 UI → WSL CLI / localhost 转发 → 实际 AF_VSOCK → iOS 整条路径。
+- macOS vphone-cli 的 VM 启动与代理端点接入。
+- Windows/macOS 原生冷启动、空闲内存、静止 GPU 帧数、遮挡与动画 CPU 测量。
+- 完整 UI 新建向导、任务时间线、首次启动引导、诊断包导出、应用内语言切换。
+- 保存 guest 内存状态、自动首启快照、画面嵌入、MCP、CPU 转译。
 
-- 真正的 VM 创建、iOS 启动、真实 IPA 安装和启动。
-- Windows 原生 UI → WSL localhost 转发 → 实际 AF_VSOCK → iOS 的整条路径。
-- macOS 原生窗口及 vphone-cli 转发接入。
-- 宿主原生窗口的冷启动、空闲内存与静止 GPU 帧数。
-
-无窗口驱动停止申请动效帧，只证明这条测试路径没有继续动画，
-不能直接充当 Windows / macOS 原生 GPU 的零帧测量。
+VM 独占锁只约束 Sinapis 启动的实例，不能阻止其他程序绕过它直接操作磁盘。
+无窗口驱动停止动画只证明该测试路径不继续申请帧，不充当原生 GPU 零帧测量。

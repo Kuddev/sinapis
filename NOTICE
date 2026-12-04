@@ -1,0 +1,26 @@
+Sinapis / 芥子
+Copyright 2026 Kuddev and contributors
+
+Sinapis is licensed under Apache-2.0. It calls external virtualization engines
+through their command-line tools and local IPC; those engines are not included
+in the Sinapis launcher source or portable packages.
+
+External projects referenced by the runtime adapters and recipes:
+
+- Nwflower/reims-go — Apache-2.0
+  https://github.com/Nwflower/reims-go
+- reims-go/reims-vgpu (formerly yxc0915/reims-vgpu) and steelbrain/reims-vgpu
+  GPL-2.0-or-later / LGPL-3.0-or-later; consult each upstream component license
+  https://github.com/reims-go/reims-vgpu
+  https://github.com/steelbrain/reims-vgpu
+- Lakr233/vphone-cli — MIT
+  https://github.com/Lakr233/vphone-cli
+- YahiaAngelo/vphone-linux — MIT glue; submodules have their own licenses
+  https://github.com/YahiaAngelo/vphone-linux
+- QEMU and qemu-vphone — GPL-2.0; individual components may use other licenses
+  https://www.qemu.org/
+  https://github.com/YahiaAngelo/qemu-vphone
+
+Sinapis does not redistribute Apple operating systems, firmware or ROMs.
+Third-party source dependencies and icon licenses are listed in
+THIRD_PARTY_NOTICES.md and retained in vendor/ and assets/icons/.
