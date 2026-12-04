@@ -1,0 +1,123 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/Kuddev/sinapis/internal/engine"
+	"github.com/Kuddev/sinapis/internal/guest"
+	"github.com/Kuddev/sinapis/internal/nativevsock"
+	"github.com/Kuddev/sinapis/internal/vm"
+)
+
+// nativeChannels lives with the engine process, independent of any UI window.
+type nativeChannels struct {
+	mu       sync.Mutex
+	listener net.Listener
+	http     *http.Server
+	client   *guest.Client
+	mux      *nativevsock.Mux
+	ready    chan struct{}
+	closed   chan struct{}
+	once     sync.Once
+	wg       sync.WaitGroup
+}
+
+func prepareNative(spec *vm.Spec, qmp string) (*exec.Cmd, *nativeChannels, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	bridge, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		l.Close()
+		return nil, nil, err
+	}
+	s := &nativeChannels{listener: l, ready: make(chan struct{}), closed: make(chan struct{})}
+	cmd, err := engine.NativeCommand(*spec, engine.NativeOptions{QMP: qmp, GuestTransport: l.Addr().String(), SharedMemory: filepath.Join(spec.Directory, "guest-ram")})
+	if err != nil {
+		l.Close()
+		bridge.Close()
+		return nil, nil, err
+	}
+	spec.Endpoint = "http://" + bridge.Addr().String()
+	s.client = guest.NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.closed:
+			return nil, net.ErrClosed
+		case <-s.ready:
+		}
+		s.mu.Lock()
+		mux := s.mux
+		s.mu.Unlock()
+		if mux == nil {
+			return nil, errors.New("引擎客体通道尚未就绪")
+		}
+		return mux.DialContext(ctx, 1339)
+	})
+	s.http = &http.Server{Handler: s.client.BridgeHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, WriteTimeout: 10 * time.Minute, MaxHeaderBytes: 64 << 10}
+	s.wg.Add(2)
+	go func() { defer s.wg.Done(); _ = s.http.Serve(bridge) }()
+	go func() {
+		defer s.wg.Done()
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		l.Close()
+		mux, err := nativevsock.New(conn, spec.CID)
+		if err != nil {
+			conn.Close()
+			return
+		}
+		s.mu.Lock()
+		select {
+		case <-s.closed:
+			s.mu.Unlock()
+			mux.Close()
+			return
+		default:
+		}
+		s.mux = mux
+		close(s.ready)
+		s.mu.Unlock()
+	}()
+	return cmd, s, nil
+}
+
+func (s *nativeChannels) Close() {
+	if s == nil {
+		return
+	}
+	s.once.Do(func() {
+		close(s.closed)
+		s.listener.Close()
+		s.http.Close()
+		s.client.Close()
+		s.mu.Lock()
+		mux := s.mux
+		s.mu.Unlock()
+		if mux != nil {
+			mux.Close()
+		}
+		s.wg.Wait()
+	})
+}
+
+func nativeMonitorAddress() (string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	address := "tcp://" + l.Addr().String()
+	err = l.Close()
+	return address, err
+}

@@ -27,6 +27,14 @@ type Client struct {
 	sequence  atomic.Uint64
 }
 
+// NewWithDialer uses a daemon-owned local transport, such as a native userspace
+// vsock stream. Callers must bind it to one VM before exposing the bridge.
+func NewWithDialer(dial func(context.Context, string, string) (net.Conn, error)) *Client {
+	t := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10, MaxConnsPerHost: 1, ForceAttemptHTTP2: false, DialContext: dial}
+	h := &http.Client{Transport: t, Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &Client{http: h, transport: t, base: "http://localhost"}
+}
+
 func DefaultEndpoint() string {
 	if runtime.GOOS == "linux" {
 		return "vsock://3:1339"

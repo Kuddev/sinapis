@@ -33,6 +33,9 @@ func Validate(spec vm.Spec) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
+	if spec.Engine == "sinapis-ios" {
+		return validateNative(spec)
+	}
 	if spec.Engine == "vphone-cli" {
 		if runtime.GOOS != "darwin" {
 			return errors.New("vphone-cli VM 需要 macOS 宿主；Linux / WSL 请使用 vphone-linux")
@@ -54,6 +57,9 @@ func Command(spec vm.Spec, qmp string) (*exec.Cmd, error) {
 	if err := Validate(spec); err != nil {
 		return nil, err
 	}
+	if spec.Engine == "sinapis-ios" {
+		return NativeCommand(spec, NativeOptions{QMP: qmp})
+	}
 	if spec.Engine == "vphone-cli" {
 		// The upstream library is the parent directory of the VM's bundle.
 		return exec.Command(spec.Runtime, "vm", "launch", "-l", filepath.Dir(spec.Directory), filepath.Base(spec.Directory)), nil
@@ -69,7 +75,11 @@ func Shutdown(ctx context.Context, spec vm.Spec) error {
 	if spec.Engine == "vphone-cli" {
 		return exec.CommandContext(ctx, spec.Runtime, "vm", "stop", "-l", filepath.Dir(spec.Directory), filepath.Base(spec.Directory)).Run()
 	}
-	client, err := guest.New(fmt.Sprintf("vsock://%d:1339", spec.CID))
+	endpoint := spec.Endpoint
+	if endpoint == "" {
+		endpoint = fmt.Sprintf("vsock://%d:1339", spec.CID)
+	}
+	client, err := guest.New(endpoint)
 	if err != nil {
 		return err
 	}

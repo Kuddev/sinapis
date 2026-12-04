@@ -17,9 +17,11 @@ import (
 )
 
 type process struct {
-	record  vm.Record
-	command *exec.Cmd
-	done    chan struct{}
+	record   vm.Record
+	command  *exec.Cmd
+	done     chan struct{}
+	qmp      string
+	channels *nativeChannels
 }
 type Manager struct {
 	mu      sync.Mutex
@@ -85,6 +87,13 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 		return vm.Record{}, err
 	}
 	qmp := filepath.Join(dir, "qmp.sock")
+	if spec.Engine == "sinapis-ios" {
+		qmp, err = nativeMonitorAddress()
+		if err != nil {
+			lock.Close()
+			return vm.Record{}, err
+		}
+	}
 	if spec.Engine == "vphone-linux" && len(qmp) > 100 {
 		lock.Close()
 		return vm.Record{}, errors.New("数据目录过长，QMP Unix socket 路径需少于 100 字节")
@@ -99,13 +108,20 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 			return vm.Record{}, err
 		}
 	}
-	cmd, err := engine.Command(spec, qmp)
+	var cmd *exec.Cmd
+	var channels *nativeChannels
+	if spec.Engine == "sinapis-ios" {
+		cmd, channels, err = prepareNative(&spec, qmp)
+	} else {
+		cmd, err = engine.Command(spec, qmp)
+	}
 	if err != nil {
 		lock.Close()
 		return vm.Record{}, err
 	}
 	log, err := os.OpenFile(filepath.Join(dir, "engine.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
+		channels.Close()
 		lock.Close()
 		return vm.Record{}, err
 	}
@@ -113,14 +129,26 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 	cmd.Stdout, cmd.Stderr = log, log
 	inheritOwnership(cmd, lock)
 	if err := cmd.Start(); err != nil {
+		channels.Close()
 		log.Close()
 		lock.Close()
 		return vm.Record{}, err
 	}
-	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: "引擎进程已创建；客体就绪须另行检查"}, command: cmd, done: make(chan struct{})}
+	releaseOwner, err := bindProcessOwner(cmd)
+	if err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		channels.Close()
+		log.Close()
+		lock.Close()
+		return vm.Record{}, err
+	}
+	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: "引擎进程已创建；客体就绪须另行检查"}, command: cmd, done: make(chan struct{}), qmp: qmp, channels: channels}
 	m.active[id] = p
 	go func() {
 		err := cmd.Wait()
+		channels.Close()
+		releaseOwner()
 		log.Close()
 		lock.Close()
 		m.mu.Lock()
@@ -133,6 +161,39 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 		}
 		close(p.done)
 	}()
+	return p.record, nil
+}
+
+func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Record, error) {
+	m.mu.Lock()
+	p, ok := m.active[id]
+	if !ok || p.qmp == "" || (p.record.State != "starting" && p.record.State != "running" && p.record.State != "paused") {
+		m.mu.Unlock()
+		return vm.Record{}, errors.New("没有可暂停或继续的活动设备")
+	}
+	if p.record.Engine == "vphone-cli" {
+		m.mu.Unlock()
+		return vm.Record{}, errors.New("此引擎尚未提供暂停接口")
+	}
+	qmp := p.qmp
+	m.mu.Unlock()
+	var state engine.MonitorState
+	var err error
+	if paused {
+		state, err = engine.Pause(ctx, qmp)
+	} else {
+		state, err = engine.Resume(ctx, qmp)
+	}
+	if err != nil {
+		return vm.Record{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active[id] != p || p.record.State == "stopped" || p.record.State == "failed" {
+		return p.record, errors.New("设备进程在操作期间退出")
+	}
+	p.record.State = state.Status
+	p.record.Detail = "引擎已确认运行状态：" + state.Status
 	return p.record, nil
 }
 

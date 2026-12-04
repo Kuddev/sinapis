@@ -1,0 +1,166 @@
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/Kuddev/sinapis/internal/vm"
+)
+
+const DefaultDisplayHz = 120
+
+type NativeOptions struct {
+	QMP, GuestTransport, USBTransport string
+	SharedMemory                      string
+	Headless                          bool
+}
+
+func NativeExecutable(directory string) string {
+	name := "qemu-system-aarch64"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(directory, name)
+}
+
+func validateNative(spec vm.Spec) error {
+	for _, name := range []string{NativeExecutable(spec.Runtime), filepath.Join(spec.Directory, "OpenAVB.bin"), filepath.Join(spec.Directory, "OpenSEP.bin"), filepath.Join(spec.Directory, "Disk.img"), filepath.Join(spec.Directory, "nvram.bin"), filepath.Join(spec.Directory, "ecid")} {
+		if err := regular(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func localChardev(id, address string, server bool) (string, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", err
+	}
+	ip := net.ParseIP(host)
+	n, err := strconv.ParseUint(port, 10, 16)
+	if ip == nil || !ip.IsLoopback() || err != nil || n == 0 {
+		return "", errors.New("引擎通信只允许明确的本机回环地址")
+	}
+	mode := "off"
+	if server {
+		mode = "on"
+	}
+	return fmt.Sprintf("socket,id=%s,host=%s,port=%d,server=%s,wait=off", id, ip.String(), n, mode), nil
+}
+
+// NativeCommand uses argv directly and never launches a shell or WSL. Graphic
+// startup requires a runtime declaring the Apple guest display implementation.
+func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
+	if err := spec.Validate(); err != nil {
+		return nil, err
+	}
+	if err := validateNative(spec); err != nil {
+		return nil, err
+	}
+	identity, err := os.ReadFile(filepath.Join(spec.Directory, "ecid"))
+	if err != nil {
+		return nil, err
+	}
+	ecid, err := strconv.ParseUint(strings.TrimSpace(string(identity)), 0, 64)
+	if err != nil || ecid == 0 {
+		return nil, errors.New("设备ECID无效")
+	}
+	cpus, memory := spec.CPUs, spec.MemoryGiB
+	if cpus == 0 {
+		cpus = 4
+	}
+	if memory == 0 {
+		memory = 6
+	}
+	hz := spec.DisplayHz
+	if hz == 0 {
+		hz = DefaultDisplayHz
+	}
+	rom := filepath.Join(spec.Directory, "OpenSEP.bin")
+	machine := fmt.Sprintf("vresearch101,ecid=0x%x,sep-rom=%s", ecid, rom)
+	args := []string{"-accel", "tcg,thread=multi,tb-size=2048", "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none"}
+	if !options.Headless {
+		var manifest struct {
+			Capabilities struct {
+				Graphics bool `json:"graphics"`
+			} `json:"capabilities"`
+		}
+		content, err := os.ReadFile(filepath.Join(spec.Runtime, "manifest.json"))
+		if err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(content, &manifest) != nil || !manifest.Capabilities.Graphics {
+			return nil, errors.New("当前引擎核心尚未包含iOS显示组件，无法启动图形桌面")
+		}
+		resolution, err := os.ReadFile(filepath.Join(spec.Directory, "gfx-res"))
+		if err != nil {
+			return nil, err
+		}
+		var width, height int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(resolution)), "%dx%d", &width, &height); err != nil || width < 1 || height < 1 || width > 8192 || height > 8192 {
+			return nil, errors.New("设备显示分辨率无效")
+		}
+		if options.SharedMemory == "" || strings.ContainsAny(options.SharedMemory, ",\r\n\x00") {
+			return nil, errors.New("显示组件需要有效的宿主共享内存对象")
+		}
+		machine += fmt.Sprintf(",gfx-device=apple-gfx-mmio,memory-backend=ram0,gfx-modes=%dx%d@%d", width, height, hz)
+		args = append(args, "-object", fmt.Sprintf("memory-backend-file,id=ram0,size=%dG,mem-path=%s,share=on", memory, options.SharedMemory))
+	}
+	args = append(args, "-M", machine)
+	nvram := filepath.Join(spec.Directory, "nvram.bin")
+	args = append(args, "-drive", "file="+nvram+",if=pflash,format=raw,offset=16384,file.locking=off", "-drive", "file="+nvram+",if=none,id=aux-pci,format=raw,offset=16384,file.locking=off")
+	disk := filepath.Join(spec.Directory, "Disk.img")
+	rootDisk, format := disk, "raw"
+	readOnly := ""
+	if regular(filepath.Join(spec.Directory, "Disk.qcow2")) == nil {
+		rootDisk = filepath.Join(spec.Directory, "Disk.qcow2")
+		format = "qcow2"
+		readOnly = ",readonly=on"
+	}
+	args = append(args, "-drive", "file="+disk+",if=pflash,format=raw,file.locking=off"+readOnly, "-drive", "file="+rootDisk+",if=none,id=root-pci,format="+format+",file.locking=off")
+	if sep := filepath.Join(spec.Directory, "SEPStorage"); regular(sep) == nil {
+		args = append(args, "-drive", "file="+sep+",if=none,id=sep-storage,format=raw,file.locking=off")
+	}
+	if options.QMP != "" {
+		network, address, err := monitorAddress(options.QMP)
+		if err != nil {
+			return nil, err
+		}
+		if network == "unix" {
+			args = append(args, "-qmp", "unix:"+address+",server=on,wait=off")
+		} else {
+			chardev, err := localChardev("qmp", address, true)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, "-chardev", chardev, "-mon", "chardev=qmp,mode=control")
+		}
+	}
+	if options.GuestTransport != "" {
+		chardev, err := localChardev("vsock", options.GuestTransport, false)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "-chardev", chardev, "-device", fmt.Sprintf("sinapis-vsock-pci,guest-cid=%d,chardev=vsock", spec.CID))
+	}
+	if options.USBTransport != "" {
+		chardev, err := localChardev("vusb", options.USBTransport, true)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "-chardev", chardev, "-global", "vresearch-vusb.chardev=vusb")
+	}
+	cmd := exec.Command(NativeExecutable(spec.Runtime), args...)
+	cmd.Dir = spec.Directory
+	cmd.Env = append(os.Environ(), "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name, "REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz))
+	return cmd, nil
+}

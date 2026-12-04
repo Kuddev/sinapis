@@ -20,6 +20,13 @@ import (
 )
 
 type Spec struct {
+	System    string    `json:"system,omitempty"`
+	Version   string    `json:"version,omitempty"`
+	Model     string    `json:"model,omitempty"`
+	CPUs      int       `json:"cpus,omitempty"`
+	MemoryGiB int       `json:"memory_gib,omitempty"`
+	DiskGiB   int       `json:"disk_gib,omitempty"`
+	DisplayHz int       `json:"display_hz,omitempty"`
 	Endpoint  string    `json:"endpoint,omitempty"`
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -61,8 +68,14 @@ func (s Spec) Validate() error {
 	if strings.TrimSpace(s.Name) == "" || len(s.Name) > 128 || strings.ContainsAny(s.Name, "\r\n\x00") {
 		return errors.New("设备名称应为 1 至 128 字符")
 	}
-	if s.Engine != "vphone-linux" && s.Engine != "vphone-cli" {
+	if s.Engine != "sinapis-ios" && s.Engine != "vphone-linux" && s.Engine != "vphone-cli" {
 		return errors.New("当前只实现 vphone-linux 与 vphone-cli 引擎")
+	}
+	if s.System != "" && s.System != "ios" && s.System != "macos" && s.System != "android" && s.System != "windows" && s.System != "linux" {
+		return errors.New("未知客体系统")
+	}
+	if s.CPUs < 0 || s.CPUs > 64 || s.MemoryGiB < 0 || s.MemoryGiB > 128 || s.DiskGiB < 0 || s.DiskGiB > 2048 || s.DisplayHz < 0 || s.DisplayHz > 240 {
+		return errors.New("设备资源参数超出范围")
 	}
 	if !filepath.IsAbs(s.Directory) || !filepath.IsAbs(s.Runtime) {
 		return errors.New("VM 与运行时必须使用绝对路径")

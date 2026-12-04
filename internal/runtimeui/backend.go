@@ -57,7 +57,7 @@ func (b *Backend) Configure(settings uiapi.Settings) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	before := b.Options
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" || settings.WSLDistro == "" {
 		b.Options.DataDir = settings.DataDir
 	}
 	b.Options.WSLDistro, b.Options.WSLHelper = settings.WSLDistro, settings.WSLHelper
@@ -113,7 +113,7 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		}
 	case "register":
 		event, err = b.register(ctx, controller, request)
-	case "start", "stop":
+	case "start", "stop", "pause", "resume":
 		bounded, cancel := context.WithTimeout(ctx, 70*time.Second)
 		defer cancel()
 		var record vm.Record
@@ -123,6 +123,12 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 			stage := "引擎启动请求已接受"
 			if request.Action == "stop" {
 				stage = "关机请求已处理"
+			}
+			if request.Action == "pause" {
+				stage = "设备已暂停"
+			}
+			if request.Action == "resume" {
+				stage = "设备已继续运行"
 			}
 			event, err = b.snapshotEvent(ctx, stage)
 			event.Detail = record.Detail

@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: launcher-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   GOWORK: "off"
 

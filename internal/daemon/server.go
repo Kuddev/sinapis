@@ -84,6 +84,18 @@ func Handler(manager *Manager) http.Handler {
 		}
 		write(w, map[string]string{"log": string(data)})
 	})
+	for _, action := range []string{"pause", "resume"} {
+		mux.HandleFunc("POST /v1/vms/{id}/"+action, func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			record, err := manager.SetPaused(ctx, r.PathValue("id"), action == "pause")
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			write(w, record)
+		})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != "" || r.Host != "sinapis" {
 			http.Error(w, "local IPC only", http.StatusForbidden)

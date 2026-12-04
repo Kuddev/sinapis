@@ -1,0 +1,62 @@
+package engine
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Kuddev/sinapis/internal/vm"
+)
+
+func nativeFixture(t *testing.T) vm.Spec {
+	t.Helper()
+	root := t.TempDir()
+	spec := vm.Spec{Name: "iPhone", Engine: "sinapis-ios", System: "ios", Directory: filepath.Join(root, "device space"), Runtime: filepath.Join(root, "engine space"), CID: 3, CPUs: 6, MemoryGiB: 6, DiskGiB: 64}
+	os.MkdirAll(spec.Directory, 0700)
+	os.MkdirAll(spec.Runtime, 0700)
+	for _, p := range []string{NativeExecutable(spec.Runtime), filepath.Join(spec.Directory, "OpenAVB.bin"), filepath.Join(spec.Directory, "OpenSEP.bin"), filepath.Join(spec.Directory, "Disk.img"), filepath.Join(spec.Directory, "nvram.bin")} {
+		if err := os.WriteFile(p, []byte{0}, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(spec.Directory, "ecid"), []byte("0x1234"), 0600)
+	os.WriteFile(filepath.Join(spec.Directory, "gfx-res"), []byte("1290x2796"), 0600)
+	return spec
+}
+
+func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
+	spec := nativeFixture(t)
+	os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":true}}`), 0600)
+	cmd, err := NativeCommand(spec, NativeOptions{QMP: "tcp://127.0.0.1:1337", GuestTransport: "127.0.0.1:9000", USBTransport: "127.0.0.1:9001", SharedMemory: filepath.Join(t.TempDir(), "ram")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(cmd.Args, "\n")
+	for _, expected := range []string{"gfx-modes=1290x2796@120", "6,maxcpus=7", "tcg,thread=multi,tb-size=2048", "sinapis-vsock-pci,guest-cid=3,chardev=vsock", "socket,id=vsock,host=127.0.0.1,port=9000,server=off"} {
+		if !strings.Contains(joined, expected) {
+			t.Fatalf("missing %s: %s", expected, joined)
+		}
+	}
+	if cmd.Path != NativeExecutable(spec.Runtime) || strings.Contains(joined, "wsl") {
+		t.Fatalf("non-native command: %s", joined)
+	}
+	if _, err := NativeCommand(spec, NativeOptions{Headless: true, GuestTransport: "0.0.0.0:9000"}); err == nil {
+		t.Fatal("public channel allowed")
+	}
+}
+
+func TestCoreCannotClaimGraphicIOS(t *testing.T) {
+	spec := nativeFixture(t)
+	os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":false}}`), 0600)
+	if _, err := NativeCommand(spec, NativeOptions{}); err == nil {
+		t.Fatal("headless core used as full iOS runtime")
+	}
+	cmd, err := NativeCommand(spec, NativeOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(cmd.Args, " "), "memory-backend") {
+		t.Fatal("headless core requested unimplemented shared graphics RAM")
+	}
+}

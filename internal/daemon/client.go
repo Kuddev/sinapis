@@ -96,6 +96,19 @@ func (c *Client) Stop(ctx context.Context, id string) (vm.Record, error) {
 	err := c.request(ctx, "POST", "/v1/vms/"+id+"/stop", nil, &r)
 	return r, err
 }
+
+func (c *Client) SetPaused(ctx context.Context, id string, paused bool) (vm.Record, error) {
+	var record vm.Record
+	if _, err := (vm.Library{}).Directory(id); err != nil {
+		return record, err
+	}
+	action := "resume"
+	if paused {
+		action = "pause"
+	}
+	err := c.request(ctx, "POST", "/v1/vms/"+id+"/"+action, nil, &record)
+	return record, err
+}
 func (c *Client) Log(ctx context.Context, id string) (string, error) {
 	if _, err := (vm.Library{}).Directory(id); err != nil {
 		return "", err

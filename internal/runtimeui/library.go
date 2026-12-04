@@ -32,7 +32,7 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 	b.revision++
 	revision := b.revision
 	b.mu.Unlock()
-	if !confirmed && runtime.GOOS != "windows" {
+	if !confirmed && (runtime.GOOS != "windows" || options.WSLDistro == "") {
 		root := options.DataDir
 		if root == "" {
 			var err error
@@ -114,7 +114,7 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 func device(record vm.Record, confirmed bool) uiapi.Device {
 	state := record.State
 	switch state {
-	case "starting", "running", "stopping", "stopped", "failed", "needs_attention", "unknown":
+	case "starting", "running", "paused", "stopping", "stopped", "failed", "needs_attention", "unknown":
 	default:
 		state = "unknown"
 	}
@@ -127,9 +127,18 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 		"logs":     {Available: confirmed, Reason: "刷新资料库后读取后台日志。"},
 		"console":  {Reason: "运行时启动时打开独立窗口；尚未实现重新聚焦控制台。"},
 		"snapshot": {Reason: "尚未接入运行时保存状态。"},
-		"resume":   {Reason: "尚未接入运行时恢复状态。"},
+		"pause":    {Available: confirmed && record.Engine != "vphone-cli" && (state == "running" || state == "starting"), Reason: "设备运行时可暂停。"},
+		"resume":   {Available: confirmed && record.Engine != "vphone-cli" && state == "paused", Reason: "暂停的设备可继续运行。"},
 	}
 	d := uiapi.Device{Endpoint: record.Endpoint, ID: record.ID, Name: record.Name, System: "ios", Engine: record.Engine, State: state, Directory: record.Directory, LogPath: record.Log, Detail: record.Detail, Capabilities: capabilities}
+	if record.System != "" {
+		d.System = record.System
+	}
+	d.Version, d.Model = record.Version, record.Model
+	d.Resources = uiapi.Resources{CPUs: record.CPUs, MemoryGiB: record.MemoryGiB, DiskGiB: record.DiskGiB}
+	if record.Engine == "sinapis-ios" {
+		d.Accelerator = "ARM64 → x86-64 转译"
+	}
 	if d.Endpoint == "" && runtime.GOOS == "linux" && record.Engine == "vphone-linux" {
 		d.Endpoint = fmt.Sprintf("vsock://%d:1339", record.CID)
 	}
