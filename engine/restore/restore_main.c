@@ -20,11 +20,12 @@ static int absolute_path(const char *value){
 static void log_message(int level,const char *text,void *context){(void)context;fprintf(stderr,"[restore:%d] %s",level,text);fflush(stderr);}
 static void progress(int step,double value,void *context){(void)context;fprintf(stderr,"SINAPIS_PROGRESS %d %.6f\n",step,value);fflush(stderr);}
 int main(int argc,char **argv){
- if(argc==2&&strcmp(argv[1],"--help")==0){puts("sinapis-restore-core --restore-dir DIR --cache-dir DIR --ecid HEX --vusb 127.0.0.1:PORT --usbmux 127.0.0.1:PORT [--ticket FILE] [--shsh-only]");return 0;}
+ if(argc==2&&strcmp(argv[1],"--help")==0){puts("sinapis-restore-core --restore-dir DIR --cache-dir DIR --ecid HEX --vusb 127.0.0.1:PORT --usbmux 127.0.0.1:PORT [--ticket FILE] [--shsh-only | --boot-ramdisk]");return 0;}
  struct vphone_restore_options options;memset(&options,0,sizeof(options));options.erase=true;options.log_cb=log_message;options.progress_cb=progress;
  const char *vusb=NULL,*mux=NULL;
  for(int i=1;i<argc;i++){
   if(strcmp(argv[i],"--shsh-only")==0){options.shsh_only=true;continue;}
+  if(strcmp(argv[i],"--boot-ramdisk")==0){options.no_restore=true;continue;}
   if(i+1>=argc){fprintf(stderr,"missing argument\n");return 2;}
   const char *name=argv[i++],*value=argv[i];
   if(strcmp(name,"--restore-dir")==0)options.restore_dir=value;
@@ -35,7 +36,7 @@ int main(int argc,char **argv){
   else if(strcmp(name,"--ecid")==0){char *end=NULL;errno=0;options.ecid=strtoull(value,&end,16);if(errno==ERANGE||!end||end==value||*end||!options.ecid||strspn(value,"0123456789abcdefABCDEFxX")!=strlen(value))return 2;}
   else{fprintf(stderr,"unknown argument: %s\n",name);return 2;}
  }
- if(!options.restore_dir||!options.cache_dir||!options.ecid||!loopback_endpoint(vusb)||!loopback_endpoint(mux)||!absolute_path(options.restore_dir)||!absolute_path(options.cache_dir)||(options.ticket_path&&!absolute_path(options.ticket_path))){fprintf(stderr,"explicit restore paths, virtual transports and ECID are required\n");return 2;}
+ if((options.no_restore&&options.shsh_only)||!options.restore_dir||!options.cache_dir||!options.ecid||!loopback_endpoint(vusb)||!loopback_endpoint(mux)||!absolute_path(options.restore_dir)||!absolute_path(options.cache_dir)||(options.ticket_path&&!absolute_path(options.ticket_path))){fprintf(stderr,"explicit restore paths, virtual transports, ECID and one operation are required\n");return 2;}
  char ecid[32];snprintf(ecid,sizeof(ecid),"%llx",(unsigned long long)options.ecid);
 #ifdef _WIN32
  _putenv_s("SINAPIS_VUSB_ENDPOINT",vusb);_putenv_s("SINAPIS_VUSB_ECID",ecid);_putenv_s("USBMUXD_SOCKET_ADDRESS",mux);

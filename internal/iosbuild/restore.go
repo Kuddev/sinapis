@@ -19,6 +19,7 @@ type RestoreOptions struct {
 	ECID                                 uint64
 	VUSB, USBMux                         string
 	SHSHOnly                             bool
+	BootRamdisk                          bool
 }
 type RestoreProgress struct {
 	Step     int
@@ -35,6 +36,9 @@ func localRestoreEndpoint(value string) bool {
 	return err == nil && n > 0
 }
 func RestoreCommand(ctx context.Context, o RestoreOptions) (*exec.Cmd, error) {
+	if o.SHSHOnly && o.BootRamdisk {
+		return nil, errors.New("ticket fetching and ramdisk boot are separate operations")
+	}
 	if o.ECID == 0 || !localRestoreEndpoint(o.VUSB) || !localRestoreEndpoint(o.USBMux) {
 		return nil, errors.New("restore requires explicit local transports and ECID")
 	}
@@ -63,6 +67,9 @@ func RestoreCommand(ctx context.Context, o RestoreOptions) (*exec.Cmd, error) {
 	}
 	if o.SHSHOnly {
 		args = append(args, "--shsh-only")
+	}
+	if o.BootRamdisk {
+		args = append(args, "--boot-ramdisk")
 	}
 	return exec.CommandContext(ctx, o.Helper, args...), nil
 }

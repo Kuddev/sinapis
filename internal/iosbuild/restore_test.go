@@ -26,6 +26,16 @@ func TestNativeRestoreArgumentBoundary(t *testing.T) {
 	if !strings.Contains(args, "--ecid\n1234") || cmd.Path != helper {
 		t.Fatal(args)
 	}
+	o.BootRamdisk = true
+	boot, err := RestoreCommand(context.Background(), o)
+	if err != nil || boot.Args[len(boot.Args)-1] != "--boot-ramdisk" {
+		t.Fatal("ramdisk boot was not selected", err)
+	}
+	o.SHSHOnly = true
+	if _, err := RestoreCommand(context.Background(), o); err == nil {
+		t.Fatal("conflicting ticket and ramdisk operations accepted")
+	}
+	o.SHSHOnly = false
 	o.VUSB = "0.0.0.0:1234"
 	if _, err = RestoreCommand(context.Background(), o); err == nil {
 		t.Fatal("public restore endpoint accepted")

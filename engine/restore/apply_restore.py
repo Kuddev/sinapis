@@ -21,6 +21,16 @@ start=s.index('    if (fake_stdout) {',s.index('\ndone:'))
 end=s.index('\n    set_update_progress_func',start)
 s=s[:start]+s[end:]
 p.write_text(s)
+# Expose upstream's existing FLAG_NO_RESTORE through the standalone bridge so
+# the same native transport can boot an SSH ramdisk without rewriting disks.
+p=out/'Include/vphone_restore_bridge.h'
+s=p.read_text(encoding='utf-8')
+s=s.replace('    bool erase;', '    bool erase;\n    /* Boot the selected restore ramdisk, then stop before restoring storage. */\n    bool no_restore;', 1)
+p.write_text(s,encoding='utf-8')
+p=out/'Bridge/vphone_restore_bridge.c'
+s=p.read_text(encoding='utf-8')
+s=s.replace('    if (options->shsh_only) {', '    if (options->no_restore) {\n        flags |= FLAG_NO_RESTORE;\n    }\n    if (options->shsh_only) {', 1)
+p.write_text(s,encoding='utf-8')
 p=out/'config.h';s=p.read_text();s=s.replace('#define _DARWIN_BETTER_REALPATH 1','')
 s+='''
 #ifdef _WIN32

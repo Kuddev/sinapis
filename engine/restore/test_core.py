@@ -5,6 +5,7 @@ import subprocess,sys,tempfile
 binary=Path(sys.argv[1]).resolve()
 help_result=subprocess.run([str(binary),'--help'],capture_output=True,text=True,timeout=10)
 assert help_result.returncode==0 and '--restore-dir' in help_result.stdout,help_result
+assert '--boot-ramdisk' in help_result.stdout,help_result
 missing=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
 assert missing.returncode==2,missing
 with tempfile.TemporaryDirectory() as directory:
@@ -16,4 +17,9 @@ with tempfile.TemporaryDirectory() as directory:
   result=subprocess.run([str(binary),'--restore-dir',directory,'--cache-dir',directory,
     '--ecid',ecid,'--vusb','127.0.0.1:1','--usbmux','127.0.0.1:2'],capture_output=True,text=True,timeout=10)
   assert result.returncode==2,result
-print('7 native restore-core validation cases passed')
+with tempfile.TemporaryDirectory() as directory:
+ result=subprocess.run([str(binary),'--restore-dir',directory,'--cache-dir',directory,
+   '--ecid','123456789','--vusb','127.0.0.1:1','--usbmux','127.0.0.1:2',
+   '--boot-ramdisk','--shsh-only'],capture_output=True,text=True,timeout=10)
+ assert result.returncode==2,result
+print('8 native restore-core validation cases passed')
