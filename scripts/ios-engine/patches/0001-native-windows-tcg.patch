@@ -9,11 +9,11 @@ index 0e118aa..6e613b8 100644
 +#ifdef CONFIG_LINUX
  #include <linux/perf_event.h>
  #include <sys/syscall.h>
- 
+
 @@ -2900,6 +2901,22 @@ void vphone_mark_op(CPUARMState *env, uint64_t op, uint64_t arg)
      qemu_mutex_unlock(&vphone_mark_lock);
  }
- 
+
 +#else
 +/* Linux perf markers are diagnostic only; guest HINT remains a NOP elsewhere. */
 +bool vphone_mark_on(void)
