@@ -41,6 +41,8 @@ jobs:
             mingw-w64-clang-x86_64-libpng
             mingw-w64-clang-x86_64-libslirp
             mingw-w64-clang-x86_64-libtasn1
+            mingw-w64-clang-x86_64-nettle
+            mingw-w64-clang-x86_64-gmp
             mingw-w64-clang-x86_64-zstd
       - name: Build and exercise native board and QMP
         shell: msys2 {0}

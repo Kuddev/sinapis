@@ -22,7 +22,7 @@ cd "$work/build"
 "$src/configure" --target-list=aarch64-softmmu --cc=clang --cxx=clang++ \
     --extra-cflags="-I$work/deps/include" --extra-ldflags="-L$work/deps/lib" \
     --without-default-features --enable-tcg --enable-slirp --enable-zstd --enable-pixman --enable-png \
-    --enable-tools --enable-lzfse --disable-pvg --disable-werror
+    --enable-tools --enable-lzfse --enable-nettle --disable-pvg --disable-werror
 ninja -j "${SINAPIS_BUILD_JOBS:-4}" qemu-system-aarch64.exe qemu-img.exe
 python "$repo/scripts/ios-engine/smoke.py" --qemu "$work/build/qemu-system-aarch64.exe" --out "$work/smoke.json"
 python "$repo/scripts/ios-engine/package.py" --repo "$repo" --work "$work" --prefix "$MINGW_PREFIX" --out "$repo/build/ios-engine"
