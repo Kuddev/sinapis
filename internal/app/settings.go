@@ -68,10 +68,7 @@ func (m *Model) settingsGroup(c ui.C, title string, body func()) {
 func (m *Model) settingSwitch(c ui.C, label, desc string, value *bool) {
 	supported := label != "开机自启" && label != "自动更新引擎" && label != "崩溃报告"
 	if !supported {
-		if desc != "" {
-			desc += " · "
-		}
-		desc += "即将推出"
+		return
 	}
 	m.settingRow(c, label, desc, func() {
 		if ui.Switch(c, value, "").Label(m.tr(label)).Disabled(!supported).Changed() {
@@ -84,8 +81,8 @@ func (m *Model) settingsGeneral(c ui.C) {
 	m.settingsGroup(c, "通用", func() {
 		m.settingSwitch(c, "开机自启", "", &m.settings.StartAtLogin)
 		m.settingRow(c, "关闭窗口时", "", func() {
-			options := []string{"最小化到托盘", "退出"}
-			if ui.Select(c, &m.settings.CloseBehavior, options, m.tr).Label(m.tr("关闭窗口时")).Disabled(true).Changed() {
+			options := []string{"exit", "tray"}
+			if ui.Select(c, &m.settings.CloseBehavior, options, m.closeBehaviorLabel).Label(m.tr("关闭窗口时")).Disabled(true).Changed() {
 				c.After(m.saveSettings)
 			}
 		})
@@ -162,7 +159,9 @@ func (m *Model) settingsStorage(c ui.C) {
 			m.pathPicker(c, "数据位置", &m.settings.DataDir, true)
 			ui.Wrap(c, m.tr("虚拟机、系统镜像与引擎都保存在这里")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 			m.storageBar(c, design.SettingsStorageHeight)
-			if ui.Button(c, fmt.Sprintf("清理 %s", sizeLabel(m.state.CacheBytes))).Outline().Small().Clicked() {
+			if m.state.CacheBytes == 0 {
+				ui.Text(c, m.tr("无需清理")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+			} else if m.state.CacheBytes > 0 && ui.Button(c, fmt.Sprintf("清理 %s", sizeLabel(m.state.CacheBytes))).Outline().Small().Clicked() {
 				c.After(func() { m.cleanConfirm = true })
 			}
 		})
@@ -179,18 +178,11 @@ func (m *Model) settingsStorage(c ui.C) {
 func (m *Model) settingsNetwork(c ui.C) {
 	m.settingsGroup(c, "网络", func() {
 		m.settingRow(c, "代理", "", func() {
-			for _, mode := range []string{"不使用", "跟随系统", "手动"} {
-				mode := mode
-				b := ui.Button(c, m.tr(mode)).Ghost().Small()
-				if m.settings.ProxyMode == mode {
-					b.Tonal()
-				}
-				if b.Clicked() {
-					c.After(func() { m.settings.ProxyMode = mode; m.saveSettings() })
-				}
+			if ui.Choice(c, &m.settings.ProxyMode, []string{"none", "system", "manual"}, m.proxyModeLabel).Label(m.tr("代理")).Changed() {
+				c.After(m.saveSettings)
 			}
 		})
-		if m.settings.ProxyMode == "手动" {
+		if m.settings.ProxyMode == "manual" {
 			ui.Row(c).FillWidth().PadX(design.S20).Gap(design.S8).Children(func() {
 				m.savedText(c, &m.settings.ProxyHost, "主机", design.ProxyHostWidth)
 				m.savedText(c, &m.settings.ProxyPort, "端口", design.ProxyPortWidth)
@@ -201,17 +193,27 @@ func (m *Model) settingsNetwork(c ui.C) {
 			})
 		}
 		m.settingRow(c, "下载源", "", func() {
-			if ui.Select(c, &m.settings.DownloadSource, []string{"Apple 官方", "自动选择最快"}, m.tr).Label(m.tr("下载源")).Changed() {
+			if ui.Select(c, &m.settings.DownloadSource, []string{"auto", "apple"}, m.sourceLabel).Label(m.tr("下载源")).Changed() {
 				c.After(m.saveSettings)
 			}
 		})
 		m.settingRow(c, "同时下载", "", func() {
-			if ui.Select(c, &m.settings.DownloadConcurrency, []int{1, 2, 3, 4, 5, 6, 7, 8}, func(v int) string { return fmt.Sprint(v) }).Label(m.tr("同时下载")).Changed() {
-				c.After(m.saveSettings)
-			}
+			ui.Row(c).Width(design.SettingsStepperWidth).Height(design.ButtonM).Items(ui.Center).Radius(design.RMD).Border(design.Hairline, m.palette.Strong).Children(func() {
+				if ui.Button(c, m.tr("减少同时下载数")).Icon(lucide.ChevronLeft).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency <= 1).Clicked() {
+					c.After(func() { m.settings.DownloadConcurrency--; m.saveSettings() })
+				}
+				ui.Text(c, fmt.Sprint(m.settings.DownloadConcurrency)).Grow(1).TextCenter().FontSize(design.FontSmall).Bold()
+				if ui.Button(c, m.tr("增加同时下载数")).Icon(lucide.Plus).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency >= 8).Clicked() {
+					c.After(func() { m.settings.DownloadConcurrency++; m.saveSettings() })
+				}
+			})
 		})
 		m.settingRow(c, "限速", "", func() {
-			if ui.Select(c, &m.settings.LimitMBps, []int{0, 10, 5, -1}, func(v int) string {
+			limits := []int{0, 10, 5}
+			if m.settings.LimitMBps > 0 && m.settings.LimitMBps != 10 && m.settings.LimitMBps != 5 {
+				limits = append(limits, m.settings.LimitMBps)
+			}
+			if ui.Select(c, &m.settings.LimitMBps, limits, func(v int) string {
 				if v == 0 {
 					return m.tr("不限")
 				}
@@ -238,7 +240,8 @@ func (m *Model) settingsEngine(c ui.C) {
 				c.After(m.saveSettings)
 			}
 		})
-		ui.Column(c).FillWidth().Pad(design.S20).Children(func() { m.pathPicker(c, "引擎目录", &m.settings.DataDir, false) })
+		engineDir := dataSubdirectory(m.settings.DataDir, "engines")
+		ui.Column(c).FillWidth().Pad(design.S20).Children(func() { m.pathPicker(c, "引擎目录", &engineDir, false) })
 	})
 }
 func (m *Model) settingsPrivacy(c ui.C) {
@@ -249,7 +252,8 @@ func (m *Model) settingsPrivacy(c ui.C) {
 				c.After(m.exportDiagnostics)
 			}
 		})
-		ui.Column(c).FillWidth().Pad(design.S20).Children(func() { m.pathPicker(c, "日志位置", &m.settings.DataDir, false) })
+		logDir := dataSubdirectory(m.settings.DataDir, "logs")
+		ui.Column(c).FillWidth().Pad(design.S20).Children(func() { m.pathPicker(c, "日志位置", &logDir, false) })
 	})
 }
 func (m *Model) settingsAbout(c ui.C) {
@@ -282,16 +286,21 @@ func (m *Model) settingsAbout(c ui.C) {
 	})
 }
 func (m *Model) savedText(c ui.C, value *string, label string, width float32) {
+	field := m.settingsFields[label]
+	if field == nil {
+		field = &settingsField{}
+		m.settingsFields[label] = field
+	}
 	b := ui.TextField(c, value, m.tr(label), m.tr(label)).Width(width)
 	if b.Changed() {
-		m.settingsTextDirty = true
+		field.dirty = true
 	}
 	focused := b.State().Focused
-	if b.Submitted() || (m.settingsTextFocused && !focused && m.settingsTextDirty) {
-		m.settingsTextDirty = false
+	if b.Submitted() || (field.focused && !focused && field.dirty) {
+		field.dirty = false
 		c.After(m.saveSettings)
 	}
-	m.settingsTextFocused = focused
+	field.focused = focused
 }
 func (m *Model) saveSettings() {
 	copy := m.settings

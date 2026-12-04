@@ -12,6 +12,12 @@ func (m *Model) tr(s string) string {
 }
 
 var english = map[string]string{
+	"代理":                "Proxy",
+	"保持设备在后台运行":         "Keep devices running in the background",
+	"仅官方源":              "Official sources only",
+	"无需清理":              "No cleanup needed",
+	"减少同时下载数":           "Decrease simultaneous downloads",
+	"增加同时下载数":           "Increase simultaneous downloads",
 	"启动设备后可安装应用":        "Start the device to install an app",
 	"安装或启动尚未确认，请重试":     "Installation or launch is unconfirmed. Please retry.",
 	"松开以安装":             "Release to install",

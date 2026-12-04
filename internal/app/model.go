@@ -38,31 +38,32 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
-	deviceView                                           deviceView
-	observing                                            bool
-	miniGraphs                                           map[badgeKey]*miniGraph
-	developer                                            bool
-	settingsSaved                                        bool
-	now, savedAt                                         time.Duration
-	leds                                                 map[gfx.ID]*ledPaint
-	stageCache                                           map[stageKey]*gfx.Canvas
-	dropActive                                           bool
-	dropInvalid                                          bool
-	dropDevice, dropName                                 string
-	dropTargets                                          map[gfx.ID]string
-	installation                                         installFeedback
-	dropID                                               gfx.ID
-	taskVisuals                                          map[string]*taskHeaderVisual
-	deviceLabels                                         map[string]deviceLabels
-	badgeLabels                                          map[badgeKey]string
-	librarySubtitle, taskCount                           string
-	hostValues                                           [4]string
-	settingsSection                                      string
-	settingsTextDirty, settingsTextFocused, cleanConfirm bool
-	pendingSettings                                      *uiapi.Settings
-	logQuery                                             string
-	deviceMenuOpen                                       bool
-	menuDevice                                           string
+	deviceView                 deviceView
+	observing                  bool
+	miniGraphs                 map[badgeKey]*miniGraph
+	developer                  bool
+	settingsSaved              bool
+	now, savedAt               time.Duration
+	leds                       map[gfx.ID]*ledPaint
+	stageCache                 map[stageKey]*gfx.Canvas
+	dropActive                 bool
+	dropInvalid                bool
+	dropDevice, dropName       string
+	dropTargets                map[gfx.ID]string
+	installation               installFeedback
+	dropID                     gfx.ID
+	taskVisuals                map[string]*taskHeaderVisual
+	deviceLabels               map[string]deviceLabels
+	badgeLabels                map[badgeKey]string
+	librarySubtitle, taskCount string
+	hostValues                 [4]string
+	settingsSection            string
+	cleanConfirm               bool
+	settingsFields             map[string]*settingsField
+	pendingSettings            *uiapi.Settings
+	logQuery                   string
+	deviceMenuOpen             bool
+	menuDevice                 string
 
 	initial                                                *ui.EffectState[uiapi.Snapshot, int]
 	loadStarted                                            bool
@@ -135,6 +136,7 @@ func New(backend uiapi.Backend) *Model {
 	}
 	m.developer = os.Getenv("SINAPIS_DEV") == "1"
 	m.settingsSection = "通用"
+	m.settingsFields = make(map[string]*settingsField)
 	m.taskVisuals = make(map[string]*taskHeaderVisual)
 	m.deviceLabels = make(map[string]deviceLabels)
 	m.badgeLabels = make(map[badgeKey]string)
@@ -302,6 +304,7 @@ func (m *Model) accept(msg message) {
 	if e.Snapshot != nil && e.Err == nil && (!msg.observation || e.Snapshot.Revision >= m.state.Revision) {
 		dirty := m.settings != m.state.Settings
 		m.state = *e.Snapshot
+		m.state.Settings = normalizeUISettings(m.state.Settings)
 		if (!msg.observation && msg.operation == 0) || !dirty || (!msg.observation && m.lastRequest.Action == "settings") {
 			m.settings = m.state.Settings
 		}

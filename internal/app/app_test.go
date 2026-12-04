@@ -15,7 +15,7 @@ import (
 
 // All devices and progress below are UI fixtures, not running guest systems.
 func fixture(count int) uiapi.Snapshot {
-	s := uiapi.Snapshot{Settings: uiapi.Settings{Appearance: "light", Language: "zh-CN", Onboarded: true, DataDir: "/data/sinapis"},
+	s := uiapi.Snapshot{Settings: uiapi.Settings{Appearance: "light", Language: "zh-CN", Onboarded: true, DataDir: "/data/sinapis", CloseBehavior: "exit", ProxyMode: "system", DownloadSource: "auto", DownloadConcurrency: 4},
 		Environment: uiapi.Environment{OS: "windows", Arch: "amd64", CPUs: 12, MemoryGiB: 32, FreeDiskGiB: 240, Checked: true}, CacheBytes: 0}
 	s.Systems = []uiapi.System{
 		{ID: "ios", Name: "iPhone", Engine: "vphone-linux", Method: "WSL2 · 实验性 · 较慢", Available: true, Resources: uiapi.Resources{CPUs: 4, MemoryGiB: 8, DiskGiB: 64}},

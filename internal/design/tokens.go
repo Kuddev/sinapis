@@ -235,6 +235,7 @@ const (
 	SettingsContentMax       float32 = 720
 	SettingsRowHeight        float32 = 60
 	SettingsControlMax       float32 = 320
+	SettingsStepperWidth     float32 = 112
 	ThemePreviewWidth        float32 = 112
 	ThemePreviewHeight       float32 = 76
 	PathHeight               float32 = 36
