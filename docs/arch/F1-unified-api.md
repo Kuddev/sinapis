@@ -33,8 +33,8 @@ belongs to the daemon and persists independently of desktop windows.
 The old HTTP implementation remains an internal compatibility component for
 existing transport tests. The executable's daemon entry point serves gRPC.
 Pool APIs are declared and return Unimplemented until CoW leasing is available.
-Idempotency keys and forced admission are rejected before execution until their
-state machines are implemented; clients never receive speculative success.
+Idempotency keys are rejected before execution until their replay state machine
+is implemented. Forced VM start bypasses only F10 memory admission.
 
 Validation: real local-socket authentication, scope isolation, service routing,
 revocation, cancellation, partial-success serialization and cursor expiry tests;

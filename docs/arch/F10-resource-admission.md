@@ -15,5 +15,5 @@ connected. No idle UI timer is involved.
 
 Pool.Lease/Return remains explicitly Unimplemented until CoW device creation and
 runtime ownership are integrated. Windows engines currently have kill-on-close
-Job Object ownership; CPU quotas, restricted process tokens and cgroup/QoS
+Job Object ownership; restricted process tokens are applied before launch. CPU quotas and cgroup/QoS
 configuration remain separate platform work.
