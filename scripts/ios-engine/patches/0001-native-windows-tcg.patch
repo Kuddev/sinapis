@@ -1,3 +1,14 @@
+diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
+index 02e44ac..30b0b89 100644
+--- a/hw/usb/dev-hid.c
++++ b/hw/usb/dev-hid.c
+@@ -1043,2 +1043 @@ static int usb_hid_pointer_poll(USBHIDState *us, uint8_t *buf, int len)
+-            struct timespec ts;
+-            clock_gettime(CLOCK_BOOTTIME, &ts);
++            uint64_t now = get_clock();
+@@ -1046 +1045 @@ static int usb_hid_pointer_poll(USBHIDState *us, uint8_t *buf, int len)
+-                    (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec, tablet[0],
++                    now, tablet[0],
 diff --git a/target/arm/helper.c b/target/arm/helper.c
 index 0e118aa..2ce85ef 100644
 --- a/target/arm/helper.c
