@@ -84,10 +84,18 @@ index 4c1ca49..1d0c4ba 100644
 +[target.'cfg(windows)'.dependencies]
 +windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 diff --git a/crates/metal2vulkan-runtime/src/buffer.rs b/crates/metal2vulkan-runtime/src/buffer.rs
-index 61b2cb4..0143b7f 100644
+index 61b2cb4..c580caf 100644
 --- a/crates/metal2vulkan-runtime/src/buffer.rs
 +++ b/crates/metal2vulkan-runtime/src/buffer.rs
-@@ -868,7 +868,6 @@ impl HostPages {
+@@ -35,7 +35,6 @@ use super::heap::{Heap, HeapType};
+ use super::host_aliases::Alias;
+ use super::host_memory::{HeldBack, KeepAlive, Release};
+ use super::host_ram::RamOnDevice;
+-#[cfg(unix)]
+ use super::host_residency::{Again, Residency};
+ use super::memory::{Mapped, MemoryClass, Placement, BLOCK_BYTES};
+ use super::program_objects::ProgramObject;
+@@ -868,7 +867,6 @@ impl HostPages {
              return None;
          }
          let pages = import.pages(ReadApart::VkBuffer);
@@ -95,7 +103,7 @@ index 61b2cb4..0143b7f 100644
          if matches!(pages, ImportPages::StandIn(_)) {
              return None;
          }
-@@ -1163,7 +1162,6 @@ enum Objects {
+@@ -1163,7 +1161,6 @@ enum Objects {
      /// Imported until the import goes.
      Fixed(Imported),
      /// Released while idle, and imported again at the next read (`host_residency.rs`).
@@ -103,7 +111,7 @@ index 61b2cb4..0143b7f 100644
      Releasable(Residency),
  }
  
-@@ -1171,11 +1169,9 @@ enum Objects {
+@@ -1171,11 +1168,9 @@ enum Objects {
  /// keeps them, or held, from one that may release them, for as long as the read lasts.
  pub(super) enum ImportPages<'a> {
      Fixed(&'a Pages),
@@ -115,7 +123,7 @@ index 61b2cb4..0143b7f 100644
      StandIn(Arc<FixedPages>),
  }
  
-@@ -1185,9 +1181,7 @@ impl std::ops::Deref for ImportPages<'_> {
+@@ -1185,9 +1180,7 @@ impl std::ops::Deref for ImportPages<'_> {
      fn deref(&self) -> &Pages {
          match self {
              ImportPages::Fixed(pages) => pages,
@@ -125,7 +133,7 @@ index 61b2cb4..0143b7f 100644
              ImportPages::StandIn(stand_in) => &stand_in.pages,
          }
      }
-@@ -1222,7 +1216,6 @@ impl HostImport {
+@@ -1222,7 +1215,6 @@ impl HostImport {
  
      /// The import of `pages`, no pages lying in it yet, which the device releases while idle and
      /// `again` imports again (`host_residency.rs`).
@@ -133,7 +141,7 @@ index 61b2cb4..0143b7f 100644
      fn releasable(
          device: &Device,
          pages: Pages,
-@@ -1297,7 +1290,6 @@ impl HostImport {
+@@ -1297,7 +1289,6 @@ impl HostImport {
      }
  
      /// Its residency, where the device may release it while idle.
@@ -141,7 +149,7 @@ index 61b2cb4..0143b7f 100644
      pub(super) fn residency(&self) -> Option<&Residency> {
          match &*self.objects {
              Objects::Fixed(_) => None,
-@@ -1313,7 +1305,6 @@ impl HostImport {
+@@ -1313,7 +1304,6 @@ impl HostImport {
          self.note_read_apart(reason);
          match &*self.objects {
              Objects::Fixed(imported) => ImportPages::Fixed(&imported.pages),
@@ -149,7 +157,7 @@ index 61b2cb4..0143b7f 100644
              Objects::Releasable(residency) => match residency.exposed() {
                  Some(held) => ImportPages::Held(held),
                  None => {
-@@ -1332,7 +1323,6 @@ impl HostImport {
+@@ -1332,7 +1322,6 @@ impl HostImport {
      pub(super) fn blit_pages(&self) -> Result<(ImportPages<'_>, Option<ImportHold>), Error> {
          match &*self.objects {
              Objects::Fixed(imported) => Ok((ImportPages::Fixed(&imported.pages), None)),
@@ -157,7 +165,7 @@ index 61b2cb4..0143b7f 100644
              Objects::Releasable(residency) => {
                  let held = residency.for_blit()?;
                  let hold = ImportHold::Held(Arc::clone(&held));
-@@ -1346,7 +1336,6 @@ impl HostImport {
+@@ -1346,7 +1335,6 @@ impl HostImport {
      fn listing(&self) -> Option<ImportPages<'_>> {
          match &*self.objects {
              Objects::Fixed(imported) => Some(ImportPages::Fixed(&imported.pages)),
@@ -165,7 +173,7 @@ index 61b2cb4..0143b7f 100644
              Objects::Releasable(residency) => residency.listing().map(ImportPages::Held),
          }
      }
-@@ -1357,7 +1346,6 @@ impl HostImport {
+@@ -1357,7 +1345,6 @@ impl HostImport {
          self.note_read_apart(reason);
          match &*self.objects {
              Objects::Fixed(_) => false,
@@ -173,15 +181,59 @@ index 61b2cb4..0143b7f 100644
              Objects::Releasable(residency) => residency.expose(),
          }
      }
-@@ -2623,7 +2611,6 @@ impl Device {
+@@ -1497,7 +1484,6 @@ impl Drop for HostImport {
+             // replaced its pages), and what waits for the free with them: a driver may list a
+             // pointer import's memory in every submission, which fails where its pages were
+             // unmapped.
+-            #[cfg(unix)]
+             Objects::Releasable(residency) => match residency.let_go() {
+                 Some(held) => {
+                     held.leave(left);
+@@ -1956,7 +1942,6 @@ pub(super) struct BufferParts {
+     pub(super) mirror: Option<Arc<Mirror>>,
+     /// What imports a no-copy buffer's dma-bufs again, where the device may release its import
+     /// while idle (`host_residency.rs`).
+-    #[cfg(unix)]
+     pub(super) again: Option<Again>,
+ }
+ 
+@@ -2440,7 +2425,6 @@ impl Device {
+             of_heap,
+             drops_writes: false,
+             mirror,
+-            #[cfg(unix)]
+             again: None,
+         });
+         Ok((buffer, bytes))
+@@ -2586,7 +2570,6 @@ impl Device {
+             of_heap: false,
+             drops_writes: false,
+             mirror: None,
+-            #[cfg(unix)]
+             again: None,
+         }))
+     }
+@@ -2608,7 +2591,6 @@ impl Device {
+             of_heap,
+             drops_writes,
+             mirror,
+-            #[cfg(unix)]
+             again,
+         } = parts;
+         let pages = self.pages_of(raw, memory, offset, base, reach);
+@@ -2623,10 +2605,8 @@ impl Device {
                      (false, true) => None,
                      (false, false) => Some(KeptBecause::Pointer),
                  };
 -                #[cfg(unix)]
                  let import = self.host_import(pages, again, kept);
-                 #[cfg(not(unix))]
-                 let import = Arc::new(HostImport::new(self, pages, kept));
-@@ -2649,7 +2636,6 @@ impl Device {
+-                #[cfg(not(unix))]
+-                let import = Arc::new(HostImport::new(self, pages, kept));
++
+                 self.host_lie(identity.key, import, release, drops_writes)
+             }
+             Owner::Runtime | Owner::Vulkan => Lie::Fixed(Arc::new(FixedPages {
+@@ -2649,7 +2629,6 @@ impl Device {
      /// The import of a no-copy buffer's `pages`: one the device releases while idle where
      /// `again` imports them again and the device keeps a stand-in for it and a thread to release
      /// it (`host_residency.rs`), else one it keeps, for `kept` where nothing imports it again.
@@ -189,11 +241,48 @@ index 61b2cb4..0143b7f 100644
      fn host_import(
          &self,
          pages: Pages,
+@@ -3523,7 +3502,6 @@ impl Buffer {
+ 
+     /// The pages a buffer of its own lies in for good (the runtime's memory, or the caller's
+     /// `VkBuffer`); `None` for a no-copy buffer and a heap's.
+-    #[cfg(unix)]
+     fn fixed_pages(&self) -> Option<Arc<FixedPages>> {
+         match &self.0.bytes {
+             Bytes::Own(OwnBytes {
 diff --git a/crates/metal2vulkan-runtime/src/buffer_descriptor.rs b/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
-index 815919a..1b8c0f7 100644
+index 815919a..3db5529 100644
 --- a/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
 +++ b/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
-@@ -657,7 +657,6 @@ impl Device {
+@@ -10,7 +10,6 @@ use super::address::{
+     AddressPlacement, AddressRange, GpuAddress, Held, Place, PlacementConflict, RangeToken,
+ };
+ use super::address_pool::AddressPool;
+-#[cfg(unix)]
+ use super::buffer::Pages;
+ use super::buffer::{
+     usage, Buffer, BufferParts, HostCell, HostPages, Lying, Modes, Owner, ReadApart,
+@@ -30,7 +29,6 @@ use super::host_memory::{
+     ImportRequest, ImportWindow, Importer, KeepAlive, Source,
+ };
+ use super::host_ram::{RamOnDevice, Routed};
+-#[cfg(unix)]
+ use super::host_residency::Again;
+ use super::memory::{ImportFailure, MemoryClass, Placement};
+ use super::read_only_view::ReadOnlyView;
+@@ -587,12 +585,9 @@ impl Device {
+             // imported yet, is released while idle and bound in the chunk's import at its next
+             // use where that is made by then (`host_residency.rs`).
+             Some((buffer, memory)) => {
+-                #[cfg(unix)]
+                 let again = (routed.as_ref().filter(|_| !of_heap))
+                     .and_then(|routed| routed.run_again(&memory))
+                     .map(|run| Again::ram_run(self, run, (length, window, class)));
+-                #[cfg(not(unix))]
+-                let again = None;
+                 (buffer, memory, again)
+             }
+             None => {
+@@ -657,12 +652,10 @@ impl Device {
                      match unsafe { self.import_by_pointer(importer, pointer, length, host, class) }
                      {
                          Ok(Ok((buffer, memory))) => {
@@ -201,7 +290,21 @@ index 815919a..1b8c0f7 100644
                              let again = (!of_heap && !drops_writes)
                                  .then(|| Again::pointer(self, pointer, (length, window, class)))
                                  .flatten();
-@@ -1354,7 +1353,6 @@ impl Device {
+-                            #[cfg(not(unix))]
+-                            let again = None;
++
+                             Ok((buffer, memory, again))
+                         }
+                         // SAFETY: as above.
+@@ -715,7 +708,6 @@ impl Device {
+             of_heap,
+             drops_writes,
+             mirror: None,
+-            #[cfg(unix)]
+             again,
+         });
+         // A buffer just made lies in its pages (`HostCell::current`), looked at once (their lock,
+@@ -1354,7 +1346,6 @@ impl Device {
      /// as the first was, over an import of the pages mapped at the pointer now, which the kept
      /// import would read too. Refused as the first import may be, typed as the import answers
      /// (out of memory among them), or with the device lost.
@@ -209,8 +312,44 @@ index 815919a..1b8c0f7 100644
      pub(super) fn import_pointer_again(
          &self,
          pointer: NonNull<u8>,
+@@ -1755,7 +1746,6 @@ impl Device {
+             of_heap,
+             drops_writes: read_only,
+             mirror: None,
+-            #[cfg(unix)]
+             again: None,
+         });
+         let drops = copied.drops_writes();
+diff --git a/crates/metal2vulkan-runtime/src/device/mod.rs b/crates/metal2vulkan-runtime/src/device/mod.rs
+index 45a0da2..d874915 100644
+--- a/crates/metal2vulkan-runtime/src/device/mod.rs
++++ b/crates/metal2vulkan-runtime/src/device/mod.rs
+@@ -518,7 +518,6 @@ pub(super) struct DeviceShared {
+     pub(super) live_buffers: super::live_buffers::LiveBuffers,
+     /// The imports of the caller's dma-bufs it releases while idle, and the thread that releases
+     /// them (`host_residency.rs`).
+-    #[cfg(unix)]
+     pub(super) residency: super::host_residency::Sweeper,
+     /// How its command buffers are timed on the GPU (`gpu_time.rs`).
+     pub(super) timing: Timing,
+@@ -825,7 +824,6 @@ impl Drop for DeviceShared {
+         // this teardown runs on its thread.
+         self.reaper.stop();
+         // What the residency thread releases holds the device: none is left.
+-        #[cfg(unix)]
+         self.residency.stop();
+         self.completion.stop();
+         self.contexts.stop();
+@@ -2144,7 +2142,6 @@ impl Device {
+             fresh: Default::default(),
+             owners: Default::default(),
+             live_buffers: Default::default(),
+-            #[cfg(unix)]
+             residency: Default::default(),
+             timing,
+             view_reinterpretation,
 diff --git a/crates/metal2vulkan-runtime/src/dma_buf.rs b/crates/metal2vulkan-runtime/src/dma_buf.rs
-index 8ee3a56..8592dcb 100644
+index 8ee3a56..e7da05c 100644
 --- a/crates/metal2vulkan-runtime/src/dma_buf.rs
 +++ b/crates/metal2vulkan-runtime/src/dma_buf.rs
 @@ -92,6 +92,7 @@ use ash::vk;
@@ -340,7 +479,15 @@ index 8ee3a56..8592dcb 100644
  pub(super) struct DmaBufImage {
      pub(super) raw: vk::Image,
      pub(super) import: Arc<DmaBufPages>,
-@@ -884,6 +901,7 @@ impl Device {
+@@ -858,6 +875,7 @@ pub(super) enum DmaBufRefusal {
+ 
+ /// An image over dma-buf pages made and not yet bound: its requirements, and the request for
+ /// its pages.
++#[cfg(unix)]
+ struct Unbound {
+     raw: vk::Image,
+     requirements: vk::MemoryRequirements,
+@@ -884,6 +902,7 @@ impl Device {
      /// source fails or answers against its contract; the driver refuses the import. Everything
      /// made is released then. The source is called at most once, once the image is made and
      /// checked, with no lock of the runtime's held (the caller holds none).
@@ -348,7 +495,7 @@ index 8ee3a56..8592dcb 100644
      pub(super) fn dma_buf_image(
          &self,
          plan: &ImagePlan,
-@@ -896,6 +914,7 @@ impl Device {
+@@ -896,6 +915,7 @@ impl Device {
  
      /// [`Device::dma_buf_image`], with the kind of each refusal ([`DmaBufRefusal`]), which a
      /// texture in place over a buffer's dma-buf pages is counted by (`in_place.rs`).
@@ -356,7 +503,23 @@ index 8ee3a56..8592dcb 100644
      pub(super) fn dma_buf_image_or_why(
          &self,
          plan: &ImagePlan,
-@@ -1506,6 +1525,7 @@ impl ModifierMemory {
+@@ -920,6 +940,7 @@ impl Device {
+ 
+     /// [`Device::dma_buf_image`]'s image made and checked, unbound, with the request for its
+     /// pages; why not where the device makes none before the source is asked.
++    #[cfg(unix)]
+     fn dma_buf_image_unbound(
+         &self,
+         plan: &ImagePlan,
+@@ -1034,6 +1055,7 @@ impl Device {
+     /// `unbound`'s image bound to a dedicated import of the dma-buf the caller's source makes of
+     /// its pages, of `texels`' memory type, and counted; why not, the image released, where the
+     /// source fails or answers against its contract or the driver refuses the import or binding.
++    #[cfg(unix)]
+     fn bind_dma_buf_image(
+         &self,
+         unbound: Unbound,
+@@ -1506,6 +1528,7 @@ impl ModifierMemory {
  /// An allocation of the device's own, host-visible and exported as a dma-buf, mapped: the pages of
  /// the device's check of textures over dma-buf pages (`in_place_check.rs`), which the runtime
  /// runs no `udmabuf` code to make. Freed (and so unmapped) as it drops.
@@ -364,7 +527,7 @@ index 8ee3a56..8592dcb 100644
  pub(super) struct ExportedPages {
      device: Device,
      memory: vk::DeviceMemory,
-@@ -1516,8 +1536,10 @@ pub(super) struct ExportedPages {
+@@ -1516,8 +1539,10 @@ pub(super) struct ExportedPages {
  
  // SAFETY: the allocation's handle and mapping are the device's, used by one holder at a time; the
  // mapping's address is plain data.
@@ -375,7 +538,7 @@ index 8ee3a56..8592dcb 100644
  impl ExportedPages {
      /// `length` bytes of host-visible, host-coherent memory, exported as a dma-buf and mapped, of
      /// the first such type that is host-cached and not device-local where one is (system memory as
-@@ -1639,6 +1661,7 @@ impl ExportedPages {
+@@ -1639,6 +1664,7 @@ impl ExportedPages {
      }
  }
  
@@ -542,6 +705,97 @@ index 3d230e8..a091208 100644
  pub(super) fn refuse_unwritable(_window: &ImportWindow, _counts: &Counters) -> Result<(), Error> {
      Ok(())
  }
+diff --git a/crates/metal2vulkan-runtime/src/host_ram.rs b/crates/metal2vulkan-runtime/src/host_ram.rs
+index f1f3d2e..140efad 100644
+--- a/crates/metal2vulkan-runtime/src/host_ram.rs
++++ b/crates/metal2vulkan-runtime/src/host_ram.rs
+@@ -137,13 +137,15 @@ use super::host_memory::{
+     RunResolver,
+ };
+ use super::host_residency;
+-#[cfg(unix)]
+ use super::host_residency::Again;
+ use super::memory::{ImportFailure, Mapped, MemoryClass, Placement};
+ use super::program_objects::ProgramObject;
+ use super::Device;
+ use crate::device::WeakDevice;
++#[cfg(unix)]
+ use crate::dma_buf::DmaBufSource;
++#[cfg(windows)]
++type DmaBufSource = std::convert::Infallible;
+ use crate::release;
+ use ash::vk;
+ use metal2vulkan::error::{Feature, RuntimeDriverDefect, Unsupported};
+@@ -261,6 +263,7 @@ impl HostRam {
+     /// lock of the runtime's held, and is kept with each import it made until that import is
+     /// freed. A source that fails, or answers otherwise, leaves the chunk to its pointer. No Metal
+     /// counterpart.
++    #[cfg(unix)]
+     pub fn with_dma_buf(mut self, source: DmaBufSource) -> HostRam {
+         self.dma_buf = Some(source);
+         self
+@@ -1609,7 +1612,6 @@ impl Device {
+     /// while idle (`host_residency.rs`), bound again in the run's chunk's import as `again`
+     /// says (its window and length), as at its making ([`Device::bind_in`]): `None` where the
+     /// chunk is not imported, or the buffer cannot be bound in it.
+-    #[cfg(unix)]
+     pub(crate) fn ram_run_in_chunk(&self, run: &RunAgain, again: &Again) -> Option<Pages> {
+         let chunk = run.ram.made(run.slot)?;
+         // SAFETY: the window's pages are the bytes of the run in the RAM, as at the buffer's
+@@ -1631,7 +1633,6 @@ impl Device {
+     /// ([`RamOnDevice::run_alone`]: the chunk's import where it is made, the device's thread
+     /// asked for it where not), never the chunk's own import nor a wait for one. Refused as the
+     /// run's import is, or with the device lost.
+-    #[cfg(unix)]
+     pub(crate) fn ram_run_alone_again(
+         &self,
+         run: &RunAgain,
+@@ -1858,22 +1859,29 @@ impl Device {
+             }
+             imported
+         };
+-        let Some(source) = ram.dma_buf.as_ref() else {
+-            return by_pointer(span);
+-        };
+-        let as_dma_buf = |span: Range<u64>| {
+-            // SAFETY: the caller's.
+-            let (raw, placement) =
+-                unsafe { self.ram_span_as_dma_buf(importer, span.clone(), source) }?;
+-            self.shared().counts.host_ram_dma_buf_imported();
+-            Ok(self.ram_chunk(ram, span, of, raw, placement))
+-        };
+-        match self.pointer_imports_tax_submissions() {
+-            true => as_dma_buf(span.clone()).or_else(|_: Error| by_pointer(span)),
+-            false => match by_pointer(span.clone()) {
+-                Ok(chunk) => Ok(chunk),
+-                Err(refused) => as_dma_buf(span).map_err(|_: Error| refused),
+-            },
++        #[cfg(not(unix))]
++        {
++            by_pointer(span)
++        }
++        #[cfg(unix)]
++        {
++            let Some(source) = ram.dma_buf.as_ref() else {
++                return by_pointer(span);
++            };
++            let as_dma_buf = |span: Range<u64>| {
++                // SAFETY: the caller's.
++                let (raw, placement) =
++                    unsafe { self.ram_span_as_dma_buf(importer, span.clone(), source) }?;
++                self.shared().counts.host_ram_dma_buf_imported();
++                Ok(self.ram_chunk(ram, span, of, raw, placement))
++            };
++            match self.pointer_imports_tax_submissions() {
++                true => as_dma_buf(span.clone()).or_else(|_: Error| by_pointer(span)),
++                false => match by_pointer(span.clone()) {
++                    Ok(chunk) => Ok(chunk),
++                    Err(refused) => as_dma_buf(span).map_err(|_: Error| refused),
++                },
++            }
+         }
+     }
+ 
 diff --git a/crates/metal2vulkan-runtime/src/host_residency.rs b/crates/metal2vulkan-runtime/src/host_residency.rs
 index a9e8240..2c8c760 100644
 --- a/crates/metal2vulkan-runtime/src/host_residency.rs
@@ -621,9 +875,18 @@ index a9e8240..2c8c760 100644
                  chunks,
                  source,
 diff --git a/crates/metal2vulkan-runtime/src/in_place_check.rs b/crates/metal2vulkan-runtime/src/in_place_check.rs
-index cc24c2b..8b14996 100644
+index cc24c2b..003743a 100644
 --- a/crates/metal2vulkan-runtime/src/in_place_check.rs
 +++ b/crates/metal2vulkan-runtime/src/in_place_check.rs
+@@ -632,7 +632,7 @@ impl ClassPages {
+ /// A no-copy buffer of `length` bytes over anonymous pages mapped for it, imported by their
+ /// pointer, which its keep-alive unmaps ([`Anonymous`]). `None` where the device makes none, or
+ /// does not import the pointer (dma-bufs, or a copied host buffer, `copied.rs`).
+-#[cfg(unix)]
++#[cfg(any(unix, windows))]
+ fn pointer_pages(device: &Device, length: u64) -> Option<ClassPages> {
+     let start = map_anonymous(length)?;
+     let pages: crate::KeepAlive = Box::new(Anonymous { start, length });
 @@ -650,7 +650,6 @@ fn pointer_pages(device: &Device, length: u64) -> Option<ClassPages> {
  /// keep-alive, not a deallocator, so the buffer's release runs at Metal's moment and waits for no
  /// batch submitted before it (`HostPages`'s release), and `pages` goes once the import is freed
@@ -650,6 +913,45 @@ index cc24c2b..8b14996 100644
  impl Drop for Anonymous {
      fn drop(&mut self) {
          unmap(self.start, self.length);
+@@ -713,7 +709,7 @@ fn unmap(pointer: NonNull<u8>, length: u64) {
+ }
+ 
+ /// No anonymous pages are mapped on this system: the class is unchecked.
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, windows)))]
+ fn pointer_pages(_device: &Device, _length: u64) -> Option<ClassPages> {
+     None
+ }
+@@ -980,3 +976,29 @@ fn host_page() -> u64 {
+     }
+     4096
+ }
++
++#[cfg(windows)]
++fn unmap(pointer: NonNull<u8>, _length: u64) {
++    use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
++    // SAFETY: the check owns this complete allocation and no GPU work reaches it.
++    unsafe { VirtualFree(pointer.as_ptr().cast(), 0, MEM_RELEASE) };
++}
++
++#[cfg(windows)]
++fn map_anonymous(length: u64) -> Option<NonNull<u8>> {
++    use windows_sys::Win32::System::Memory::{
++        VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
++    };
++    // SAFETY: a private, zero-initialized allocation owned by the check's keep-alive.
++    NonNull::new(
++        unsafe {
++            VirtualAlloc(
++                std::ptr::null(),
++                usize::try_from(length).ok()?,
++                MEM_RESERVE | MEM_COMMIT,
++                PAGE_READWRITE,
++            )
++        }
++        .cast(),
++    )
++}
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
 index 24e013d..5b123c9 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
@@ -671,10 +973,18 @@ index 24e013d..5b123c9 100644
  #[cfg(unix)]
  mod host_shared_pointers;
 diff --git a/crates/metal2vulkan-runtime/src/rebind.rs b/crates/metal2vulkan-runtime/src/rebind.rs
-index 9505520..652dd3d 100644
+index 9505520..8e6fac6 100644
 --- a/crates/metal2vulkan-runtime/src/rebind.rs
 +++ b/crates/metal2vulkan-runtime/src/rebind.rs
-@@ -780,9 +780,7 @@ pub(super) struct Taken {
+@@ -68,7 +68,6 @@
+ //!   dma-bufs, each such image is made again over a dma-buf of its own new pages before the rebind
+ //!   settles (`Device::dma_buf_images_again`, `dma_buf.rs`), and refused likewise where it is not.
+ 
+-#[cfg(unix)]
+ use super::buffer::Imported;
+ use super::buffer::{Buffer, Detached, HostCell, HostPages, Lying, WeakBuffer};
+ use super::command_buffer::CommandBufferShared;
+@@ -780,9 +779,7 @@ pub(super) struct Taken {
  /// nothing of a command buffer not yet submitted: their free, and the deallocator after it, run
  /// in that call, and the recording that named them never runs (its pin of the pages moved).
  pub(super) enum ImportHold {
@@ -684,7 +994,7 @@ index 9505520..652dd3d 100644
      Waiting(Weak<Imported>),
  }
  
-@@ -790,9 +788,7 @@ impl ImportHold {
+@@ -790,9 +787,7 @@ impl ImportHold {
      /// Held weakly from now on.
      fn wait(&mut self) {
          match self {
@@ -694,16 +1004,18 @@ index 9505520..652dd3d 100644
              ImportHold::Waiting(_) => {}
          }
      }
-@@ -802,7 +798,6 @@ impl ImportHold {
+@@ -800,9 +795,7 @@ impl ImportHold {
+     /// The objects, held until the command buffer completes: `None` where they went.
+     fn retained(self) -> Option<Box<dyn Any + Send + Sync>> {
          match self {
-             #[cfg(unix)]
+-            #[cfg(unix)]
              ImportHold::Held(held) => Some(Box::new(held)),
 -            #[cfg(unix)]
              ImportHold::Waiting(held) => held
                  .upgrade()
                  .map(|held| Box::new(held) as Box<dyn Any + Send + Sync>),
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 6ff3b4b..a1073a3 100644
+index 6ff3b4b..6c30f5c 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
 @@ -167,7 +167,6 @@ pub(crate) mod host_shadow;
@@ -714,10 +1026,35 @@ index 6ff3b4b..a1073a3 100644
  mod rotation;
  mod shared;
  mod staging_copy;
+@@ -226,7 +225,6 @@ pub(super) struct TextureState {
+     /// Each Vulkan format's `DRM_FORMAT_MOD_LINEAR` tiling features, asked of the driver at the
+     /// first image of that tiling planned in it (`dma_buf.rs`'s `modifier_features`): one entry
+     /// per format at most.
+-    #[cfg(unix)]
+     pub(super) modifier_features: Mutex<HashMap<Format, FormatFeatureFlags2>>,
+     /// The memory types a heap's buffer and its textures' images take, worked out at the first
+     /// heap's (`texture/heap.rs`).
+@@ -272,7 +270,6 @@ impl TextureState {
+             usage_answers: Mutex::new(UsageAnswers::default()),
+             sample_moves: Mutex::new(Vec::new()),
+             format_answers: Mutex::new(HashMap::new()),
+-            #[cfg(unix)]
+             modifier_features: Mutex::new(HashMap::new()),
+             heap_types: std::sync::OnceLock::new(),
+             requirements: Mutex::new(requirements::RequirementAnswers::new(
 diff --git a/crates/metal2vulkan-runtime/src/work_counts.rs b/crates/metal2vulkan-runtime/src/work_counts.rs
-index daef77a..798f9b8 100644
+index daef77a..9a9819f 100644
 --- a/crates/metal2vulkan-runtime/src/work_counts.rs
 +++ b/crates/metal2vulkan-runtime/src/work_counts.rs
+@@ -2584,7 +2584,7 @@ impl Counters {
+     /// The kernel was asked about `mappings` of the process's mappings, for their write
+     /// permission, before an import of host pages (`host_memory.rs`'s `refuse_unwritable`, which
+     /// asks only on Linux).
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", windows))]
+     pub(crate) fn host_mappings_queried(&self, mappings: u64) {
+         if mappings > 0 {
+             self.host_mappings_queried
 @@ -2914,7 +2914,6 @@ impl Counters {
  
      /// The driver was asked a format's `DRM_FORMAT_MOD_LINEAR` tiling features (`dma_buf.rs`'s
