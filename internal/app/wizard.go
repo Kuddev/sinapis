@@ -148,7 +148,7 @@ func (m *Model) selectTile(c ui.C, system string, selected, advance bool) {
 	if system == "macos" {
 		name, description, download, estimate = "Mac", "macOS Tahoe 26 · 显卡加速桌面", "约 14 GB", "首次约 40 分钟"
 	}
-	tile := ui.ButtonBase(c.Key(system), m.tr(name)).Grow(1).Height(design.TileHeight).Pad(design.S16).Gap(design.S16).Radius(design.RGroup).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Hover(ui.Look{}.Border(m.palette.Strong)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent))
+	tile := ui.ButtonBase(c.Key(system), m.tr(name)).Basis(design.Zero).Grow(1).Height(design.TileHeight).Pad(design.S16).Gap(design.S16).Radius(design.RGroup).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Hover(ui.Look{}.Border(m.palette.Strong)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent))
 	if selected {
 		tile.Background(m.palette.Tonal.Over(m.palette.Surface)).Stroke(design.Stroke, m.palette.Accent)
 	}
@@ -164,7 +164,7 @@ func (m *Model) selectTile(c ui.C, system string, selected, advance bool) {
 			})
 		})
 		if selected {
-			ui.Icon(c, lucide.CircleCheck).Size(design.TileCheck, design.TileCheck).Color(m.palette.Accent)
+			ui.Icon(c, lucide.CircleCheck).Absolute().Top(design.S12).Right(design.S12).Size(design.TileCheck, design.TileCheck).Color(m.palette.Accent)
 		}
 	})
 	if tile.Clicked() {
@@ -223,12 +223,12 @@ func (m *Model) resourcePicker(c ui.C) {
 	ui.Row(c).FillWidth().Gap(design.S12).Children(func() {
 		for _, preset := range []struct{ name, detail string }{{"流畅", "8 核 · 8 GB"}, {"均衡", "6 核 · 6 GB"}, {"节省", "4 核 · 4 GB"}} {
 			preset := preset
-			b := ui.ButtonBase(c, m.tr(preset.name)).Grow(1).Height(design.PresetHeight).Pad(design.S12).Radius(design.RLG).Border(design.Hairline, m.palette.Hairline)
+			b := ui.ButtonBase(c, m.tr(preset.name)).Basis(design.Zero).Grow(1).Height(design.PresetHeight).Pad(design.S12).Radius(design.RLG).Border(design.Hairline, m.palette.Hairline)
 			if m.form.Preset == preset.name {
 				b.Background(m.palette.Tonal.Over(m.palette.Surface)).Stroke(design.Stroke, m.palette.Accent)
 			}
 			b.Children(func() {
-				ui.Column(c).Gap(design.S8).Children(func() {
+				ui.Column(c).Fill().Center().Gap(design.S8).Children(func() {
 					ui.Text(c, m.tr(preset.name)).FontSize(design.FontH3).Bold()
 					ui.Text(c, preset.detail).FontSize(design.FontCaption).Color(m.palette.Secondary)
 				})

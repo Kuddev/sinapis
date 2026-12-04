@@ -12,6 +12,8 @@ func (m *Model) tr(s string) string {
 }
 
 var english = map[string]string{
+	"剩余约 %d 分钟": "About %d minutes remaining",
+	"剩余不到 1 分钟": "Less than a minute remaining",
 	"iPhone 一键准备：芥子会自动从 Apple 获取系统并完成安装，无需自备镜像。":       "Prepare your iPhone: Sinapis downloads the system from Apple and completes installation.",
 	"一个轻巧的安装包，准备你的 iPhone。系统由芥子自动获取。":                  "A small installer to prepare your iPhone. Sinapis downloads the system for you.",
 	"需要 Windows 11 或 Linux · 16 GB 内存 · 剩余磁盘 80 GB 以上": "Requires Windows 11 or Linux, 16 GB memory and at least 80 GB free disk space",

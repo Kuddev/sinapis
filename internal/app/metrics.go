@@ -24,10 +24,10 @@ func (m *Model) metrics(c ui.C, device *uiapi.Device) {
 							break
 						}
 					}
-					ui.Column(c.Key(kind.key)).Grow(1).Height(design.MetricHeight).Pad(design.MetricPadding).Gap(design.S6).Radius(design.RLG).Background(m.palette.Surface2).Children(func() {
+					ui.Column(c.Key(kind.key)).Basis(design.Zero).Grow(1).Height(design.MetricHeight).Pad(design.MetricPadding).Gap(design.S6).Radius(design.RLG).Background(m.palette.Surface2).Children(func() {
 						ui.Text(c, m.tr(kind.label)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 						if device.State != "running" || metric == nil || !metric.Known {
-							ui.Text(c, m.tr("未运行")).FontSize(design.FontSmall).Color(m.palette.Tertiary)
+							ui.Text(c, m.tr(metricAvailability(device.State))).FontSize(design.FontSmall).Color(m.palette.Tertiary)
 							return
 						}
 						ui.Text(c, fmt.Sprintf("%.1f %s", metric.Value, metric.Unit)).FontSize(design.FontMetric).Bold()
@@ -103,4 +103,29 @@ func (m *Model) cardMetric(c ui.C, device *uiapi.Device, key, name string) {
 			ui.Slot(c).Size(design.MiniGraphWidth, design.MiniGraphHeight).Draw(v.draw)
 		}
 	})
+}
+
+func knownCardMetrics(device *uiapi.Device) bool {
+	if device == nil {
+		return false
+	}
+	cpu, memory := false, false
+	for _, metric := range device.Metrics {
+		if !metric.Known || math.IsNaN(metric.Value) || math.IsInf(metric.Value, 0) {
+			continue
+		}
+		if metric.Name == "cpu" {
+			cpu = true
+		}
+		if metric.Name == "memory" {
+			memory = true
+		}
+	}
+	return cpu && memory
+}
+func metricAvailability(state string) string {
+	if state == "running" {
+		return "等待采样"
+	}
+	return "未运行"
 }

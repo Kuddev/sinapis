@@ -86,7 +86,7 @@ func (m *Model) library(c ui.C) {
 			for col := 0; col < columns; col++ {
 				index := row.Index*columns + col
 				if index >= len(m.visibleDevices) {
-					ui.Column(row.C).Grow(1)
+					ui.Column(row.C).Basis(design.Zero).Grow(1)
 					continue
 				}
 				device := &m.state.Devices[m.visibleDevices[index]]
@@ -118,7 +118,7 @@ func (m *Model) emptyLibrary(c ui.C) {
 	})
 }
 func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
-	surface := ui.Column(c.Key(device.ID)).Grow(1).Height(height).Pad(design.CardPadding).Radius(design.RXL).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline)
+	surface := ui.Column(c.Key(device.ID)).Basis(design.Zero).Grow(1).Height(height).Pad(design.CardPadding).Radius(design.RXL).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline)
 	if m.dropActive && m.dropDevice == device.ID {
 		surface.Ring(design.FocusWidth, m.palette.Accent)
 	}
@@ -153,7 +153,7 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 				ui.Text(c, device.Model).FontSize(design.FontCaption).Color(m.palette.Tertiary).Ellipsis().Grow(1)
 			})
 			ui.Row(c).FillWidth().Gap(design.S6).MarginTop(design.NavGap).Children(func() {
-				if device.State == "running" {
+				if device.State == "running" && knownCardMetrics(device) {
 					m.cardMetric(c, device, "cpu", "CPU")
 					m.cardMetric(c, device, "memory", "内存")
 				} else {
@@ -252,7 +252,7 @@ func (m *Model) deviceAction(c ui.C, device *uiapi.Device, quiet bool) {
 func (m *Model) hostStrip(c ui.C) {
 	ui.Row(c).FillWidth().Height(design.HostHeight).PadX(design.S20).Gap(design.S20).Radius(design.RGroup).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Children(func() {
 		for _, item := range []struct{ label, value, detail string }{{"处理器", m.hostValues[0], "本机资源"}, {"内存", m.hostValues[1], "可用资源"}, {"存储", m.hostValues[2], "数据位置"}, {"加速", m.hostValues[3], "按设备自动选择"}} {
-			ui.Column(c).Grow(1).Gap(design.S2).Justify(ui.Center).Children(func() {
+			ui.Column(c).Basis(design.Zero).Grow(1).Gap(design.S2).Justify(ui.Center).Children(func() {
 				ui.Text(c, m.tr(item.label)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 				ui.Text(c, item.value).FontSize(design.FontH3).Bold()
 				ui.Text(c, m.tr(item.detail)).FontSize(design.FontCaption).Color(m.palette.Tertiary)

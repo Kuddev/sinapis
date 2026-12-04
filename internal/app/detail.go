@@ -104,8 +104,8 @@ func (m *Model) deviceDetail(c ui.C) {
 		case "overview":
 			if c.Bounds().Width >= design.DetailColumnBreakpoint {
 				ui.Row(c).FillWidth().Gap(design.S20).Children(func() {
-					ui.Column(c).Grow(design.DetailColumnRatio).Gap(design.S12).Children(func() { ui.Text(c, m.tr("运行状况")).FontSize(design.FontH2).Bold(); m.metrics(c, device) })
-					ui.Column(c).Grow(design.One - design.DetailColumnRatio).Children(func() {
+					ui.Column(c).Basis(design.Zero).Grow(design.DetailColumnRatio).Gap(design.S12).Children(func() { ui.Text(c, m.tr("运行状况")).FontSize(design.FontH2).Bold(); m.metrics(c, device) })
+					ui.Column(c).Basis(design.Zero).Grow(design.One - design.DetailColumnRatio).Children(func() {
 						m.panel(c, func() { ui.Text(c, m.tr("规格")).FontSize(design.FontH2).Bold(); m.specification(c, device) })
 					})
 				})

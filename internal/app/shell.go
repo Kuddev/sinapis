@@ -200,7 +200,7 @@ func (m *Model) sidebar(c ui.C) {
 					icon        gfx.Icon
 				}{{"设置", "settings", lucide.Settings}, {"帮助与关于", "help", lucide.CircleQuestionMark}} {
 					item := item
-					b := ui.ButtonBase(c, m.tr(item.label)).FillWidth().Height(design.NavHeight).PadX(design.S12).Gap(design.NavGap).Radius(design.RNav).Items(ui.Center).Hover(ui.Look{}.Background(m.palette.Hover)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Tooltip(m.tr(item.label)).Children(func() {
+					b := ui.ButtonBase(c, m.tr(item.label)).FillWidth().Height(design.NavHeight).PadX(design.S12).Gap(design.NavGap).Radius(design.RNav).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(m.palette.Hover)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Tooltip(m.tr(item.label)).Children(func() {
 						ui.Icon(c, item.icon).Size(design.NavIcon, design.NavIcon).Color(m.palette.Secondary)
 						if !compact {
 							ui.Text(c, m.tr(item.label)).FontSize(design.FontSmall).Color(m.palette.Secondary)

@@ -74,7 +74,11 @@ func (m *Model) taskVisual(task *uiapi.Task) *taskHeaderVisual {
 	}
 	if v.remaining != task.ETA {
 		v.remaining = task.ETA
-		v.eta = fmt.Sprintf("剩余约 %d 分钟", int(task.ETA/time.Minute))
+		if task.ETA > 0 && task.ETA < time.Minute {
+			v.eta = m.tr("剩余不到 1 分钟")
+		} else {
+			v.eta = fmt.Sprintf(m.tr("剩余约 %d 分钟"), int(task.ETA/time.Minute))
+		}
 	}
 	return v
 }
