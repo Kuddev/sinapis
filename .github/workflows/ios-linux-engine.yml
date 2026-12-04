@@ -1,0 +1,62 @@
+name: Native Linux iOS engine with graphics
+
+on:
+  workflow_dispatch:
+    inputs:
+      renderer_run:
+        description: Verified Linux renderer artifact run
+        required: true
+        default: '47323915274'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  linux-graphics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch verified renderer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RENDERER_RUN: ${{ inputs.renderer_run }}
+        run: |
+          gh run download "$RENDERER_RUN" --repo "$GITHUB_REPOSITORY" --name native-ios-renderer-linux-amd64 --dir "$RUNNER_TEMP/renderer-artifact"
+          cd "$RUNNER_TEMP/renderer-artifact"
+          sha256sum -c SHA256SUMS
+          echo 'edbf92ea5883a5c5c36eab7a5713f44af78c778137fa48d46f8ad7fc34556c73  sinapis-ios-renderer-linux-amd64.tar.gz' | sha256sum -c -
+          mkdir "$RUNNER_TEMP/renderer-runtime"
+          tar -xzf sinapis-ios-renderer-linux-amd64.tar.gz -C "$RUNNER_TEMP/renderer-runtime"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev libpng-dev libtasn1-6-dev nettle-dev libzstd-dev libvulkan1 mesa-vulkan-drivers patchelf
+      - name: Build and exercise Linux engine
+        env:
+          SINAPIS_ENGINE_BUILD: ${{ runner.temp }}/linux-engine
+          SINAPIS_RENDERER_PREFIX: ${{ runner.temp }}/renderer-runtime
+          SINAPIS_BUILD_JOBS: '2'
+        run: bash scripts/ios-engine/build-linux.sh
+      - name: Package engine and corresponding source
+        run: |
+          mkdir -p "$RUNNER_TEMP/package/runtime/lib"
+          cp "$RUNNER_TEMP/linux-engine/build/qemu-system-aarch64" "$RUNNER_TEMP/linux-engine/build/qemu-img" "$RUNNER_TEMP/package/runtime/"
+          cp "$RUNNER_TEMP/renderer-runtime/lib/libreims_vgpu_c.so" "$RUNNER_TEMP/package/runtime/lib/"
+          cp "$RUNNER_TEMP/linux-engine/"*-smoke.json "$RUNNER_TEMP/linux-engine/smoke.json" "$RUNNER_TEMP/package/runtime/"
+          cp "$RUNNER_TEMP/renderer-runtime/NOTICE" "$RUNNER_TEMP/package/runtime/"
+          patchelf --set-rpath '$ORIGIN/lib' "$RUNNER_TEMP/package/runtime/qemu-system-aarch64"
+          cp "$RUNNER_TEMP/linux-engine/qemu/COPYING" "$RUNNER_TEMP/package/runtime/QEMU-COPYING"
+          tar -czf "$RUNNER_TEMP/package/sinapis-ios-engine-linux-amd64.tar.gz" -C "$RUNNER_TEMP/package/runtime" .
+          tar --exclude=.git -czf "$RUNNER_TEMP/package/sinapis-ios-engine-source.tar.gz" -C "$RUNNER_TEMP/linux-engine" qemu lzfse
+          cp "$RUNNER_TEMP/renderer-artifact/sinapis-ios-renderer-source.tar.gz" "$RUNNER_TEMP/package/"
+          cd "$RUNNER_TEMP/package"
+          sha256sum *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-ios-engine-linux-amd64-graphics
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/package/*.tar.gz
+            ${{ runner.temp }}/package/SHA256SUMS
