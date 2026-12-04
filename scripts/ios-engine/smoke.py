@@ -49,7 +49,9 @@ def main():
                 '-m', '256M', '-smp', '1,maxcpus=2', '-bios', str(directory / 'test-rom.bin'),
                 '-drive', f'file={directory / "aux.img"},if=pflash,format=raw',
                 '-drive', f'file={directory / "root.img"},if=pflash,format=raw',
-                '-display', 'none', '-serial', 'none', '-monitor', 'none', '-S',
+                '-display', 'none', '-nic', 'user,model=virtio-net-pci',
+                '-global', 'virtio-net-pci.romfile=',
+                '-serial', 'none', '-monitor', 'none', '-S',
                 '-qmp', f'tcp:127.0.0.1:{port},server=off']
         if has_vsock:
             argv += ['-chardev', f'socket,id=vsock,host=127.0.0.1,port={stream.getsockname()[1]},server=off',

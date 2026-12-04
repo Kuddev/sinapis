@@ -54,7 +54,7 @@ def main():
         listener.bind(('127.0.0.1', 0))
         listener.listen(1)
         listener.settimeout(15)
-        argv = [qemu, '-machine', 'virt', '-cpu', 'cortex-a57', '-accel', 'tcg', '-m', '128M',
+        argv = [qemu, '-machine', 'virt', '-cpu', 'cortex-a57', '-accel', 'tcg', '-m', '128M', '-nic', 'none',
                 '-display', 'none', '-monitor', 'none', '-serial', 'stdio', '-kernel', str(kernel),
                 '-semihosting-config', 'enable=on,target=native', '-global', 'virtio-mmio.force-legacy=false',
                 '-chardev', f'socket,id=vsock,host=127.0.0.1,port={listener.getsockname()[1]},server=off,reconnect-ms=100',
@@ -123,7 +123,7 @@ def main():
             if proc.returncode:
                 raise RuntimeError(proc.stderr.read().decode(errors='replace'))
             for invalid in [2, 4294967295]:
-                check = subprocess.run([qemu, '-machine', 'virt', '-display', 'none', '-monitor', 'none',
+                check = subprocess.run([qemu, '-machine', 'virt', '-nic', 'none', '-display', 'none', '-monitor', 'none',
                                         '-serial', 'none', '-S', '-chardev', 'null,id=vsock',
                                         '-device', f'sinapis-vsock-device,chardev=vsock,guest-cid={invalid}'],
                                        capture_output=True, text=True, timeout=10)

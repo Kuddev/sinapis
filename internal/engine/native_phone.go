@@ -90,7 +90,7 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	}
 	rom := filepath.Join(spec.Directory, "OpenSEP.bin")
 	machine := fmt.Sprintf("vresearch101,ecid=0x%x,sep-rom=%s", ecid, rom)
-	args := []string{"-accel", "tcg,thread=multi,tb-size=2048", "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none"}
+	args := []string{"-accel", "tcg,thread=multi,tb-size=2048", "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none", "-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="}
 	if !options.Headless {
 		manifest, err := ReadManifest(spec.Runtime)
 		if err != nil {
@@ -164,6 +164,6 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	}
 	cmd := exec.Command(NativeExecutable(spec.Runtime), args...)
 	cmd.Dir = spec.Directory
-	cmd.Env = append(os.Environ(), "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name, "REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz))
+	cmd.Env = append(os.Environ(), "REIMS_VGPU_WINDOW=0", "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name, "REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz))
 	return cmd, nil
 }
