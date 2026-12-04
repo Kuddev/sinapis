@@ -1,0 +1,29 @@
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -33,0 +34,3 @@
++#ifdef _WIN32
++#include "qemu/sinapis-shared-memory.h"
++#endif
+@@ -1021,0 +1025,3 @@
++#ifdef _WIN32
++    g_autofree SinapisMemorySection *sections = NULL;
++#endif
+@@ -1116,0 +1123,16 @@
++#ifdef _WIN32
++    sections = g_new0(SinapisMemorySection, memory_ranges->len);
++    for (guint index = 0; index < memory_ranges->len; index++) {
++        RvgMemoryRange *range = &g_array_index(memory_ranges, RvgMemoryRange, index);
++        ram_addr_t offset;
++        RAMBlock *block = qemu_ram_block_from_host(range->host_address, false, &offset);
++        if (!block || !(sections[index].handle = sinapis_memory_section(block->mr))) {
++            error_setg(errp, "Sinapis GPU requires section-backed guest RAM");
++            goto fail;
++        }
++        sections[index].offset = offset;
++    }
++    config->memory_files = NULL;
++    status = sinapis_rvg_device_create_with_sections(config, sections,
++                                                     memory_ranges->len, &s->pgdev);
++#else
+@@ -1117,0 +1140 @@
++#endif
