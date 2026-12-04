@@ -1,0 +1,184 @@
+diff --git a/crates/reims-vgpu-c/Cargo.toml b/crates/reims-vgpu-c/Cargo.toml
+index c9fd44c..ea49a6b 100644
+--- a/crates/reims-vgpu-c/Cargo.toml
++++ b/crates/reims-vgpu-c/Cargo.toml
+@@ -54,3 +54,6 @@ objc2-foundation.workspace = true
+ 
+ [lints]
+ workspace = true
++
++[target.'cfg(windows)'.dependencies]
++windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Memory", "Win32_System_Threading"] }
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index a98cf3e..9d4c228 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -598,6 +598,18 @@ typedef struct {
+   const RvgDirtySource *dirty_source;
+ } RvgDeviceConfig;
+ 
++// Sinapis Windows extension. Each handle is a pagefile section, held by the
++// caller until create returns; the device keeps an independent duplicate.
++// offset is relative to the section, in host pages. No CRT fd conversion.
++typedef struct {
++  uint64_t handle;
++  uint64_t offset;
++} SinapisMemorySection;
++RvgStatus sinapis_rvg_device_create_with_sections(
++    const RvgDeviceConfig *config, const SinapisMemorySection *sections,
++    size_t count, RvgDevice **device);
++
++
+ // Bytes the library allocated; free them with rvg_bytes_free.
+ typedef struct {
+   uint8_t *data;
+diff --git a/crates/reims-vgpu-c/src/device.rs b/crates/reims-vgpu-c/src/device.rs
+index 879bd05..d60d202 100644
+--- a/crates/reims-vgpu-c/src/device.rs
++++ b/crates/reims-vgpu-c/src/device.rs
+@@ -9,7 +9,10 @@
+ use std::ffi::c_void;
+ use std::mem::MaybeUninit;
+ use std::num::NonZeroU64;
++#[cfg(unix)]
+ use std::os::fd::{FromRawFd, OwnedFd};
++#[cfg(windows)]
++use std::os::windows::io::OwnedHandle as OwnedFd;
+ use std::sync::Arc;
+ use std::time::Duration;
+ 
+@@ -538,6 +541,7 @@ fn file_refusal(r: &RvgMemoryRange, f: &RvgMemoryRangeFile, page: NonZeroU64) ->
+ 
+ /// The host's page size (`sysconf(_SC_PAGESIZE)`, which does not fail): 16 KiB on arm64 macOS,
+ /// 4 KiB on x86-64.
++#[cfg(unix)]
+ fn host_page_size() -> NonZeroU64 {
+     // SAFETY: a query of a constant; it reads and writes no memory of the caller's.
+     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+@@ -548,6 +552,7 @@ fn host_page_size() -> NonZeroU64 {
+ }
+ 
+ /// The size of the file `fd` names (`fstat`).
++#[cfg(unix)]
+ fn file_size(fd: i32) -> std::io::Result<u64> {
+     let mut st = MaybeUninit::<libc::stat>::zeroed();
+     // SAFETY: `st` is a writable `struct stat`; an `fd` that names no open file is an error the
+@@ -561,6 +566,7 @@ fn file_size(fd: i32) -> std::io::Result<u64> {
+ }
+ 
+ /// A duplicate of `fd`, close-on-exec (`fcntl(F_DUPFD_CLOEXEC)`), which the map holds.
++#[cfg(unix)]
+ fn duplicate(fd: i32) -> std::io::Result<OwnedFd> {
+     // SAFETY: `fcntl` reads and writes no memory of the caller's; an `fd` that names no open
+     // file is an error the call returns.
+@@ -798,6 +804,31 @@ unsafe fn live<'a>(device: *const RvgDevice, call: &'static str) -> &'a RvgDevic
+ pub unsafe extern "C" fn rvg_device_create(
+     config: *const RvgDeviceConfig,
+     device: *mut *mut RvgDevice,
++) -> RvgStatus {
++    // SAFETY: the same caller contract, with no Windows section extension.
++    unsafe { create_device(config, device, None) }
++}
++
++/// Create an Apple-PV device over Windows section handles. The legacy config
++/// and RvgMemoryRangeFile ABI stay unchanged; handles are never narrowed to fd.
++///
++/// # Safety
++/// As rvg_device_create; sections holds count entries in memory-map order.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn sinapis_rvg_device_create_with_sections(
++    config: *const RvgDeviceConfig,
++    sections: *const crate::sections::SinapisMemorySection,
++    count: usize,
++    device: *mut *mut RvgDevice,
++) -> RvgStatus {
++    // SAFETY: the caller keeps the config, ranges and sections live.
++    unsafe { create_device(config, device, Some((sections, count))) }
++}
++
++unsafe fn create_device(
++    config: *const RvgDeviceConfig,
++    device: *mut *mut RvgDevice,
++    sections: Option<(*const crate::sections::SinapisMemorySection, usize)>,
+ ) -> RvgStatus {
+     ffi::export(|| {
+         // SAFETY: the caller's contract.
+@@ -830,7 +861,14 @@ pub unsafe extern "C" fn rvg_device_create(
+             return refuse(RVG_ERR_INVALID_ARGUMENT);
+         }
+         // SAFETY: the config's contract: NULL or a live map, and NULL or its files.
+-        let memory_map = match unsafe { memory_map(c.memory_map, c.memory_files) } {
++        let memory_map = match unsafe {
++            match sections {
++                Some((sections, count)) if c.memory_files.is_null() =>
++                    crate::sections::memory_map(c.memory_map, sections, count),
++                Some(_) => Err(RVG_ERR_INVALID_ARGUMENT),
++                None => memory_map(c.memory_map, c.memory_files),
++            }
++        } {
+             Ok(m) => m,
+             Err(s) => return refuse(s),
+         };
+@@ -1099,3 +1137,21 @@ pub unsafe extern "C" fn rvg_device_did_resume(device: *mut RvgDevice) {
+ 
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(windows)]
++fn host_page_size() -> NonZeroU64 {
++    let mut info = std::mem::MaybeUninit::uninit();
++    // SAFETY: the OS fills a SYSTEM_INFO record.
++    unsafe {
++        windows_sys::Win32::System::SystemInformation::GetSystemInfo(info.as_mut_ptr());
++        NonZeroU64::new(u64::from(info.assume_init().dwPageSize)).unwrap()
++    }
++}
++#[cfg(windows)]
++fn file_size(_fd: i32) -> std::io::Result<u64> {
++    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "use the Sinapis Windows section API"))
++}
++#[cfg(windows)]
++fn duplicate(_fd: i32) -> std::io::Result<OwnedFd> {
++    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "use the Sinapis Windows section API"))
++}
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index a63ab48..d2d8e0a 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -468,7 +468,11 @@ pub unsafe extern "C" fn rvg_graphics_device_set_doorbell(
+     ffi::export(|| {
+         // SAFETY: the caller's contract.
+         let d = unsafe { live(device, "rvg_graphics_device_set_doorbell") };
+-        if d.device.set_doorbell(fd) {
++        #[cfg(unix)]
++        let accepted = d.device.set_doorbell(fd);
++        #[cfg(windows)]
++        let accepted = { let _ = (d, fd); false };
++        if accepted {
+             RVG_OK
+         } else {
+             RVG_ERR_INVALID_ARGUMENT
+diff --git a/crates/reims-vgpu-c/src/lib.rs b/crates/reims-vgpu-c/src/lib.rs
+index e6974e6..4697c47 100644
+--- a/crates/reims-vgpu-c/src/lib.rs
++++ b/crates/reims-vgpu-c/src/lib.rs
+@@ -65,11 +65,11 @@ pub use status::RvgStatus;
+ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+ 
+ /// The platform every handle is made on: the product's, on macOS.
+-#[cfg(not(any(test, feature = "vulkan", target_os = "linux")))]
++#[cfg(not(any(test, feature = "vulkan", target_os = "linux", windows)))]
+ pub(crate) type Plat = reims_vgpu::MetalPlatform;
+ /// The platform every handle is made on, on Linux and with the `vulkan` feature: the Vulkan
+ /// platform, over metal2vulkan's runtime (architecture 2.2).
+-#[cfg(all(not(test), any(feature = "vulkan", target_os = "linux")))]
++#[cfg(all(not(test), any(feature = "vulkan", target_os = "linux", windows)))]
+ pub(crate) type Plat = reims_vgpu::VulkanPlatform;
+ /// The platform every handle is made on: core's testkit platform in this crate's unit tests.
+ #[cfg(test)]
+@@ -109,3 +109,5 @@ pub(crate) fn null_handle(call: &'static str) -> ! {
+ 
+ #[cfg(test)]
+ mod testkit;
++
++mod sections;

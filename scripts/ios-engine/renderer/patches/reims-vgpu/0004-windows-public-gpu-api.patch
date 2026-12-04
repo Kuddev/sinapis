@@ -117,6 +117,19 @@ index 8472ce6..bc97df3 100644
          Some(ScanoutDraw {
              platform,
              device,
+diff --git a/crates/reims-vgpu/src/graphics/vulkan.rs b/crates/reims-vgpu/src/graphics/vulkan.rs
+index 8f3f29d..ff6b099 100644
+--- a/crates/reims-vgpu/src/graphics/vulkan.rs
++++ b/crates/reims-vgpu/src/graphics/vulkan.rs
+@@ -18,7 +18,7 @@ use super::{Presented, Shown};
+ use crate::display::no_catch;
+ use crate::entry;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", windows))]
+ mod linux;
+ #[cfg(target_os = "macos")]
+ mod macos;
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
 index 0cd5d01..f0ee01e 100644
 --- a/crates/reims-vgpu/src/lib.rs
@@ -130,3 +143,16 @@ index 0cd5d01..f0ee01e 100644
  pub type DefaultPlatform = VulkanPlatform;
  pub use reims_vgpu_window::{
      BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn,
+diff --git a/crates/reims-vgpu/src/window/vulkan.rs b/crates/reims-vgpu/src/window/vulkan.rs
+index c16496a..cb356ea 100644
+--- a/crates/reims-vgpu/src/window/vulkan.rs
++++ b/crates/reims-vgpu/src/window/vulkan.rs
+@@ -2,7 +2,7 @@
+ //! the window's swapchain, on either OS (`swapchain.rs`), and each OS's window asks the sink for
+ //! it its own way (`linux.rs`, `macos.rs`).
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", windows))]
+ mod linux;
+ #[cfg(target_os = "macos")]
+ mod macos;
