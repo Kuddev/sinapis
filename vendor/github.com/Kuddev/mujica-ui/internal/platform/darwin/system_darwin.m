@@ -1,0 +1,1320 @@
+#import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
+#import <dispatch/dispatch.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "system_darwin.h"
+#include "cursor_owner_darwin.h"
+
+static const size_t mujica_max_clipboard_bytes = 64u << 20;
+
+static char *mujica_copy_utf8(NSString *value) {
+    if (value == nil) {
+        return NULL;
+    }
+    const char *utf8 = value.UTF8String;
+    if (utf8 == NULL) {
+        return NULL;
+    }
+    return strdup(utf8);
+}
+
+static void mujica_set_error(char **error_message, NSString *message) {
+    if (error_message == NULL) {
+        return;
+    }
+    *error_message = mujica_copy_utf8(message ?: @"unknown macOS system error");
+}
+
+static NSString *mujica_string(const char *value) {
+    if (value == NULL) {
+        return @"";
+    }
+    return [NSString stringWithUTF8String:value];
+}
+
+// The pasteboard has no change notification on macOS: what a clipboard viewer watches is its
+// change count, so this polls it on the main queue for as long as a caller wants the news.
+// The timer exists only between mujica_system_watch_clipboard(1) and (0); an application that
+// never asks pays nothing.
+extern void mujicaSystemClipboardChanged(void);
+
+static dispatch_source_t mujica_clipboard_timer = NULL;
+static NSInteger mujica_clipboard_count = 0;
+
+static void mujica_clipboard_poll(void *unused) {
+    (void)unused;
+    @autoreleasepool {
+        NSInteger count = [NSPasteboard generalPasteboard].changeCount;
+        if (count != mujica_clipboard_count) {
+            mujica_clipboard_count = count;
+            mujicaSystemClipboardChanged();
+        }
+    }
+}
+
+static void mujica_on_main_sync(dispatch_block_t operation) {
+    if (NSThread.isMainThread) {
+        operation();
+        return;
+    }
+    dispatch_sync(dispatch_get_main_queue(), operation);
+}
+
+// mujica_on_main_async runs operation on the main thread without waiting for it: at once when
+// the caller is that thread, queued otherwise. Nothing waits on the result, so a process whose
+// main thread runs no event loop (a test with a fake host) is not blocked by it.
+static void mujica_on_main_async(dispatch_block_t operation) {
+    if (NSThread.isMainThread) {
+        operation();
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), operation);
+}
+
+// mujica_system_watch_clipboard starts (enable 1) or stops (0) reporting changes of the
+// pasteboard. Starting twice does nothing. The timer changes on the main queue in the order
+// the calls were made; a notification after a stop is dropped on the Go side, which clears its
+// callback before this runs.
+void mujica_system_watch_clipboard(int enable) {
+    mujica_on_main_async(^{
+        if (!enable) {
+            if (mujica_clipboard_timer != NULL) {
+                dispatch_source_cancel(mujica_clipboard_timer);
+                mujica_clipboard_timer = NULL;
+            }
+            return;
+        }
+        if (mujica_clipboard_timer != NULL) {
+            return;
+        }
+        mujica_clipboard_count = [NSPasteboard generalPasteboard].changeCount;
+        mujica_clipboard_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(mujica_clipboard_timer, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), 250 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler_f(mujica_clipboard_timer, mujica_clipboard_poll);
+        dispatch_resume(mujica_clipboard_timer);
+    });
+}
+
+// mujica_run_panel shows a native panel modally and then makes the window that was
+// key before it key again. The panel leaves the application without a key window
+// on some systems, and the first click afterwards goes to activating one instead
+// of to the control under the pointer.
+static NSModalResponse mujica_run_panel(NSSavePanel *panel) {
+    NSWindow *previous = NSApp.keyWindow;
+    NSModalResponse response = [panel runModal];
+    if (previous != nil && previous.visible) {
+        [previous makeKeyAndOrderFront:nil];
+    }
+    return response;
+}
+
+static NSArray<NSString *> *mujica_extensions(
+    const char *const *extensions,
+    size_t extension_count,
+    NSString **error
+) {
+    if (extension_count == 0) {
+        return nil;
+    }
+    NSMutableArray<NSString *> *values = [NSMutableArray arrayWithCapacity:extension_count];
+    for (size_t index = 0; index < extension_count; index++) {
+        NSString *value = mujica_string(extensions[index]);
+        if (value == nil) {
+            if (error != NULL) {
+                *error = [NSString stringWithFormat:@"file extension %zu is not valid UTF-8", index];
+            }
+            return nil;
+        }
+        [values addObject:value];
+    }
+    return values;
+}
+
+int mujica_system_clipboard_text(char **text, char **error_message) {
+    if (text == NULL) {
+        mujica_set_error(error_message, @"clipboard output is missing");
+        return -1;
+    }
+    *text = NULL;
+    __block int status = 0;
+    __block char *result = NULL;
+    __block char *failure = NULL;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+            NSString *value = [pasteboard stringForType:NSPasteboardTypeString];
+            if (value == nil) {
+                result = strdup("");
+            } else if ([value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > mujica_max_clipboard_bytes) {
+                failure = mujica_copy_utf8(@"clipboard text exceeds 64 MiB");
+                status = -1;
+            } else {
+                result = mujica_copy_utf8(value);
+            }
+            if (status == 0 && result == NULL) {
+                failure = mujica_copy_utf8(@"failed to allocate clipboard text");
+                status = -1;
+            }
+        }
+    });
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+        return status;
+    }
+    *text = result;
+    return 0;
+}
+
+int mujica_system_set_clipboard_text(const char *text, char **error_message) {
+    __block int status = 0;
+    __block char *failure = NULL;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            NSString *value = mujica_string(text);
+            if (value == nil) {
+                failure = mujica_copy_utf8(@"clipboard text is not valid UTF-8");
+                status = -1;
+                return;
+            }
+            NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+            [pasteboard clearContents];
+            if (![pasteboard setString:value forType:NSPasteboardTypeString]) {
+                failure = mujica_copy_utf8(@"AppKit refused clipboard text");
+                status = -1;
+            }
+        }
+    });
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+    }
+    return status;
+}
+
+static NSPasteboard *mujica_pasteboard_named(const char *name) {
+    if (name == NULL) {
+        return NSPasteboard.generalPasteboard;
+    }
+    return [NSPasteboard pasteboardWithName:mujica_string(name)];
+}
+
+// mujica_system_pasteboard_put_html writes html as public.html beside alt as
+// public.utf8-plain-text, the pair a rich copy leaves: a reader takes whichever
+// flavour it knows, and a plain reader still pastes.
+int mujica_system_pasteboard_put_html(const char *pasteboard, const char *html, const char *alt) {
+    __block char *failure = NULL;
+    dispatch_block_t operation = ^{
+        @autoreleasepool {
+            NSString *rich = mujica_string(html);
+            NSString *plain = mujica_string(alt);
+            if (rich == nil || plain == nil) {
+                failure = mujica_copy_utf8(@"clipboard html is not valid UTF-8");
+                return;
+            }
+            NSPasteboard *board = mujica_pasteboard_named(pasteboard);
+            NSData *data = [rich dataUsingEncoding:NSUTF8StringEncoding];
+            [board clearContents];
+            if (![board setData:data forType:NSPasteboardTypeHTML]) {
+                failure = mujica_copy_utf8(@"AppKit refused clipboard html");
+                return;
+            }
+            [board setString:plain forType:NSPasteboardTypeString];
+        }
+    };
+    if (pasteboard == NULL) {
+        mujica_on_main_sync(operation);
+    } else {
+        operation();
+    }
+    if (failure != NULL) {
+        free(failure);
+        return -1;
+    }
+    return 0;
+}
+
+// mujica_system_pasteboard_html reads a named pasteboard's public.html as UTF-8,
+// "" when it holds none. Status: 0 html in *value, -1 failure with *error_message.
+int mujica_system_pasteboard_html(const char *pasteboard, char **value, char **error_message) {
+    if (value == NULL) {
+        mujica_set_error(error_message, @"clipboard output is missing");
+        return -1;
+    }
+    *value = NULL;
+    __block int status = 0;
+    __block char *result = NULL;
+    __block char *failure = NULL;
+    dispatch_block_t operation = ^{
+        @autoreleasepool {
+            NSPasteboard *board = mujica_pasteboard_named(pasteboard);
+            NSData *data = [board dataForType:NSPasteboardTypeHTML];
+            if (data == nil) {
+                return;
+            }
+            if (data.length > mujica_max_clipboard_bytes) {
+                failure = mujica_copy_utf8(@"clipboard html exceeds 64 MiB");
+                status = -1;
+                return;
+            }
+            NSString *html = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (html == nil) {
+                failure = mujica_copy_utf8(@"clipboard html is not valid UTF-8");
+                status = -1;
+                return;
+            }
+            result = mujica_copy_utf8(html);
+            if (result == NULL) {
+                failure = mujica_copy_utf8(@"failed to allocate clipboard html");
+                status = -1;
+            }
+        }
+    };
+    if (pasteboard == NULL) {
+        mujica_on_main_sync(operation);
+    } else {
+        operation();
+    }
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+        return status;
+    }
+    if (result == NULL) {
+        result = strdup("");
+    }
+    *value = result;
+    return 0;
+}
+
+// mujica_system_pasteboard_text is mujica_system_clipboard_text for a named
+// pasteboard, the plain flavour of the pair put_html writes.
+int mujica_system_pasteboard_text(const char *pasteboard, char **value, char **error_message) {
+    if (value == NULL) {
+        mujica_set_error(error_message, @"clipboard output is missing");
+        return -1;
+    }
+    *value = NULL;
+    __block int status = 0;
+    __block char *result = NULL;
+    __block char *failure = NULL;
+    dispatch_block_t operation = ^{
+        @autoreleasepool {
+            NSPasteboard *board = mujica_pasteboard_named(pasteboard);
+            NSString *text = [board stringForType:NSPasteboardTypeString];
+            if (text == nil) {
+                return;
+            }
+            if ([text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > mujica_max_clipboard_bytes) {
+                failure = mujica_copy_utf8(@"clipboard text exceeds 64 MiB");
+                status = -1;
+                return;
+            }
+            result = mujica_copy_utf8(text);
+            if (result == NULL) {
+                failure = mujica_copy_utf8(@"failed to allocate clipboard text");
+                status = -1;
+            }
+        }
+    };
+    if (pasteboard == NULL) {
+        mujica_on_main_sync(operation);
+    } else {
+        operation();
+    }
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+        return status;
+    }
+    if (result == NULL) {
+        result = strdup("");
+    }
+    *value = result;
+    return 0;
+}
+
+static NSArray<NSPasteboardType> *mujica_image_types(void) {
+    return @[NSPasteboardTypePNG, NSPasteboardTypeTIFF];
+}
+
+int mujica_system_clipboard_has_image(const char *pasteboard) {
+    __block int has = 0;
+    dispatch_block_t operation = ^{
+        @autoreleasepool {
+            has = [mujica_pasteboard_named(pasteboard) availableTypeFromArray:mujica_image_types()] != nil;
+        }
+    };
+    if (pasteboard == NULL) {
+        mujica_on_main_sync(operation);
+    } else {
+        operation();
+    }
+    return has;
+}
+
+int mujica_system_clipboard_image_png(const char *pasteboard, size_t max_png, size_t max_raw, uint8_t **data, size_t *length, char **error_message) {
+    if (data == NULL || length == NULL) {
+        mujica_set_error(error_message, @"clipboard image output is missing");
+        return -1;
+    }
+    *data = NULL;
+    *length = 0;
+    __block int status = 0;
+    __block uint8_t *result = NULL;
+    __block size_t result_length = 0;
+    __block char *failure = NULL;
+    dispatch_block_t operation = ^{
+        @autoreleasepool {
+            NSPasteboard *board = mujica_pasteboard_named(pasteboard);
+            NSData *png = [board dataForType:NSPasteboardTypePNG];
+            if (png == nil) {
+                NSData *tiff = [board dataForType:NSPasteboardTypeTIFF];
+                if (tiff == nil) {
+                    status = 1;
+                    return;
+                }
+                if (tiff.length > max_raw) {
+                    status = 2;
+                    return;
+                }
+                NSBitmapImageRep *representation = [NSBitmapImageRep imageRepWithData:tiff];
+                if (representation == nil) {
+                    failure = mujica_copy_utf8(@"clipboard TIFF could not be decoded");
+                    status = -1;
+                    return;
+                }
+                png = [representation representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                if (png == nil) {
+                    failure = mujica_copy_utf8(@"clipboard image could not be converted to PNG");
+                    status = -1;
+                    return;
+                }
+            }
+            if (png.length == 0) {
+                status = 1;
+                return;
+            }
+            if (png.length > max_png) {
+                status = 2;
+                return;
+            }
+            result = malloc(png.length);
+            if (result == NULL) {
+                failure = mujica_copy_utf8(@"failed to allocate clipboard image");
+                status = -1;
+                return;
+            }
+            memcpy(result, png.bytes, png.length);
+            result_length = png.length;
+        }
+    };
+    if (pasteboard == NULL) {
+        mujica_on_main_sync(operation);
+    } else {
+        operation();
+    }
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+        return status;
+    }
+    *data = result;
+    *length = result_length;
+    return 0;
+}
+
+int mujica_system_pasteboard_put_image(const char *pasteboard, const uint8_t *png, size_t length, int as_tiff) {
+    @autoreleasepool {
+        NSPasteboard *board = mujica_pasteboard_named(pasteboard);
+        NSData *bytes = [NSData dataWithBytes:png length:length];
+        [board clearContents];
+        if (!as_tiff) {
+            return [board setData:bytes forType:NSPasteboardTypePNG] ? 0 : -1;
+        }
+        NSBitmapImageRep *representation = [NSBitmapImageRep imageRepWithData:bytes];
+        NSData *tiff = representation.TIFFRepresentation;
+        return tiff != nil && [board setData:tiff forType:NSPasteboardTypeTIFF] ? 0 : -1;
+    }
+}
+
+int mujica_system_clipboard_files(const char *pasteboard, size_t max, mujica_system_string_array *paths, char **error_message) {
+    if (paths == NULL) {
+        mujica_set_error(error_message, @"clipboard files output is missing");
+        return -1;
+    }
+    paths->items = NULL;
+    paths->count = 0;
+    __block int status = 1;
+    __block char **items = NULL;
+    __block size_t count = 0;
+    dispatch_block_t operation = ^{
+        @autoreleasepool {
+            NSPasteboard *board = mujica_pasteboard_named(pasteboard);
+            NSArray *urls = [board readObjectsForClasses:@[NSURL.class]
+                                                 options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+            NSUInteger wanted = MIN(urls.count, (NSUInteger)max);
+            if (wanted == 0) {
+                return;
+            }
+            items = calloc(wanted, sizeof(char *));
+            if (items == NULL) {
+                status = -1;
+                return;
+            }
+            for (NSURL *url in urls) {
+                if (count == wanted) {
+                    break;
+                }
+                // A file reference URL (file:///.file/id=...) names the file by
+                // identity; its file path URL is the path the file has now.
+                NSURL *located = url.isFileReferenceURL ? url.filePathURL : url;
+                NSString *path = located.path;
+                char *copy = path.length > 0 ? mujica_copy_utf8(path) : NULL;
+                if (copy != NULL) {
+                    items[count++] = copy;
+                }
+            }
+            if (count > 0) {
+                status = 0;
+            }
+        }
+    };
+    if (pasteboard == NULL) {
+        mujica_on_main_sync(operation);
+    } else {
+        operation();
+    }
+    if (status == 0) {
+        paths->items = items;
+        paths->count = count;
+        return 0;
+    }
+    mujica_system_string_array partial = {items, count};
+    mujica_system_free_string_array(partial);
+    if (status != 1) {
+        mujica_set_error(error_message, @"failed to allocate clipboard files");
+    }
+    return status;
+}
+
+int mujica_system_pasteboard_put_files(const char *pasteboard, const char *const *paths, size_t count, const char *names) {
+    __block int status = -1;
+    dispatch_block_t operation = ^{
+        @autoreleasepool {
+            NSPasteboard *board = mujica_pasteboard_named(pasteboard);
+            NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:count];
+            for (size_t index = 0; index < count; index++) {
+                NSString *path = mujica_string(paths[index]);
+                if (path == nil) {
+                    return;
+                }
+                [urls addObject:[NSURL fileURLWithPath:path]];
+            }
+            [board clearContents];
+            if (![board writeObjects:urls]) {
+                return;
+            }
+            if (names != NULL) {
+                NSString *text = mujica_string(names);
+                if (text != nil) {
+                    [board setString:text forType:NSPasteboardTypeString];
+                }
+            }
+            status = 0;
+        }
+    };
+    if (pasteboard == NULL) {
+        mujica_on_main_sync(operation);
+    } else {
+        operation();
+    }
+    return status;
+}
+
+static NSCursor *mujica_cursor(uint8_t shape, NSString **error) {
+    switch (shape) {
+        case 0:
+            return NSCursor.arrowCursor;
+        case 1:
+            return NSCursor.IBeamCursor;
+        case 2:
+            return NSCursor.pointingHandCursor;
+        case 3:
+            return NSCursor.crosshairCursor;
+        case 4:
+            if (error != NULL) {
+                *error = @"macOS does not expose a public wait cursor";
+            }
+            return nil;
+        case 5:
+            return NSCursor.resizeLeftRightCursor;
+        case 6:
+            return NSCursor.resizeUpDownCursor;
+        case 7:
+            // An SDK older than 15 does not declare the symbols, so the
+            // compile-time check has to come before @available: the runtime
+            // check alone still needs the names to compile.
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+            if (@available(macOS 15.0, *)) {
+                return [NSCursor frameResizeCursorFromPosition:NSCursorFrameResizePositionTopLeft
+                                                 inDirections:NSCursorFrameResizeDirectionsAll];
+            }
+#endif
+            if (error != NULL) {
+                *error = @"diagonal resize cursors require macOS 15 or newer";
+            }
+            return nil;
+        case 8:
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+            if (@available(macOS 15.0, *)) {
+                return [NSCursor frameResizeCursorFromPosition:NSCursorFrameResizePositionTopRight
+                                                 inDirections:NSCursorFrameResizeDirectionsAll];
+            }
+#endif
+            if (error != NULL) {
+                *error = @"diagonal resize cursors require macOS 15 or newer";
+            }
+            return nil;
+        case 9:
+            return NSCursor.operationNotAllowedCursor;
+        case 10:
+            return NSCursor.closedHandCursor;
+        case 11: {
+            // A fully transparent cursor: a surface that draws its own pointer
+            // (a remote desktop picture) uses it to keep the system pointer
+            // out of the way. Its masks touch no pixel of the screen.
+            static NSCursor *hidden = nil;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
+                [image lockFocus];
+                [[NSColor clearColor] set];
+                NSRectFill(NSMakeRect(0, 0, 1, 1));
+                [image unlockFocus];
+                hidden = [[NSCursor alloc] initWithImage:image hotSpot:NSMakePoint(0, 0)];
+            });
+            return hidden;
+        }
+        default:
+            if (error != NULL) {
+                *error = [NSString stringWithFormat:@"invalid cursor shape %u", shape];
+            }
+            return nil;
+    }
+}
+
+// mujica_apply_cursor shows cursor now and keeps it for every window, on the main thread.
+static void mujica_apply_cursor(NSCursor *cursor) {
+    // Only the frontmost window under the pointer may defer cursor control to its native content.
+    NSWindow *underPointer = mujica_window_at_pointer();
+    NSView *root = underPointer.contentView;
+    BOOL native = root != nil && mujica_view_has_native_cursor(root, [root convertPoint:underPointer.mouseLocationOutsideOfEventStream fromView:nil]);
+    if (!native) {
+        [cursor set];
+    }
+    for (NSWindow *window in NSApp.windows) {
+        NSView *view = window.contentView;
+        if (view == nil) {
+            continue;
+        }
+        // A Mujica view remembers the cursor and re-applies it whenever
+        // AppKit rebuilds its cursor rectangles, which it does after any
+        // layout change; a rectangle added once would be thrown away then.
+        if ([view respondsToSelector:@selector(mujicaSetCursor:)]) {
+            [(id)view performSelector:@selector(mujicaSetCursor:) withObject:cursor];
+        } else {
+            [view discardCursorRects];
+            [view addCursorRect:view.bounds cursor:cursor];
+        }
+    }
+}
+
+int mujica_system_set_cursor(uint8_t shape, char **error_message) {
+    __block int status = 0;
+    __block char *failure = NULL;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            NSString *error = nil;
+            NSCursor *cursor = mujica_cursor(shape, &error);
+            if (cursor == nil) {
+                failure = mujica_copy_utf8(error);
+                status = -1;
+                return;
+            }
+            mujica_apply_cursor(cursor);
+        }
+    });
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+    }
+    return status;
+}
+
+// mujica_system_set_cursor_image makes a picture the pointer. The pixels are width by height rows
+// top down, blue, green, red, alpha with the color multiplied by alpha; scale is how many of
+// them cover a point, so the cursor is as many points as the picture was made for.
+int mujica_system_set_cursor_image(int width, int height, int hot_x, int hot_y, double scale, const uint8_t *pixels, char **error_message) {
+    __block int status = 0;
+    __block char *failure = NULL;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            size_t length = (size_t)width * (size_t)height * 4;
+            CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            NSData *data = [NSData dataWithBytes:pixels length:length];
+            CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+            CGImageRef image = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)width * 4, space,
+                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little,
+                                             provider, NULL, false, kCGRenderingIntentDefault);
+            CGDataProviderRelease(provider);
+            CGColorSpaceRelease(space);
+            if (image == NULL) {
+                failure = mujica_copy_utf8(@"macOS could not make an image of the cursor");
+                status = -1;
+                return;
+            }
+            NSBitmapImageRep *representation = [[NSBitmapImageRep alloc] initWithCGImage:image];
+            CGImageRelease(image);
+            NSImage *picture = [[NSImage alloc] initWithSize:NSMakeSize(width / scale, height / scale)];
+            [picture addRepresentation:representation];
+            NSCursor *cursor = [[NSCursor alloc] initWithImage:picture hotSpot:NSMakePoint(hot_x / scale, hot_y / scale)];
+            mujica_apply_cursor(cursor);
+        }
+    });
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+    }
+    return status;
+}
+
+int mujica_system_open_files(
+    const char *title,
+    const char *const *extensions,
+    size_t extension_count,
+    int allow_multiple,
+    int choose_directories,
+    mujica_system_string_array *paths,
+    char **error_message
+) {
+    if (paths == NULL) {
+        mujica_set_error(error_message, @"open file output is missing");
+        return -1;
+    }
+    paths->items = NULL;
+    paths->count = 0;
+    __block int status = 0;
+    __block char *failure = NULL;
+    __block char **items = NULL;
+    __block size_t count = 0;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            NSString *extensionError = nil;
+            NSArray<NSString *> *allowed = mujica_extensions(extensions, extension_count, &extensionError);
+            if (extension_count > 0 && allowed == nil) {
+                failure = mujica_copy_utf8(extensionError);
+                status = -1;
+                return;
+            }
+            NSString *panelTitle = mujica_string(title);
+            if (panelTitle == nil) {
+                failure = mujica_copy_utf8(@"open file title is not valid UTF-8");
+                status = -1;
+                return;
+            }
+            NSOpenPanel *panel = [NSOpenPanel openPanel];
+            panel.canChooseFiles = choose_directories == 0;
+            panel.canChooseDirectories = choose_directories != 0;
+            panel.allowsMultipleSelection = allow_multiple != 0;
+            panel.resolvesAliases = YES;
+            if (panelTitle.length > 0) {
+                panel.title = panelTitle;
+            }
+            if (allowed.count > 0) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                panel.allowedFileTypes = allowed;
+#pragma clang diagnostic pop
+                panel.allowsOtherFileTypes = NO;
+            }
+            NSModalResponse response = mujica_run_panel(panel);
+            if (response == NSModalResponseCancel) {
+                status = 1;
+                return;
+            }
+            if (response != NSModalResponseOK) {
+                failure = mujica_copy_utf8(@"open file panel returned an unexpected result");
+                status = -1;
+                return;
+            }
+            NSArray<NSURL *> *urls = panel.URLs;
+            count = urls.count;
+            if (count == 0) {
+                failure = mujica_copy_utf8(@"open panel returned no paths");
+                status = -1;
+                return;
+            }
+            items = calloc(count, sizeof(char *));
+            if (items == NULL) {
+                failure = mujica_copy_utf8(@"failed to allocate open file results");
+                status = -1;
+                return;
+            }
+            for (size_t index = 0; index < count; index++) {
+                NSURL *url = urls[index];
+                if (!url.isFileURL || url.path == nil) {
+                    failure = mujica_copy_utf8(@"open file panel returned a non-file URL");
+                    status = -1;
+                    return;
+                }
+                items[index] = mujica_copy_utf8(url.path);
+                if (items[index] == NULL) {
+                    failure = mujica_copy_utf8(@"failed to allocate an open file path");
+                    status = -1;
+                    return;
+                }
+            }
+        }
+    });
+    if (status != 0) {
+        if (items != NULL) {
+            mujica_system_string_array partial = {items, count};
+            mujica_system_free_string_array(partial);
+        }
+        if (status < 0) {
+            if (error_message != NULL) {
+                *error_message = failure;
+            } else {
+                free(failure);
+            }
+        }
+        return status;
+    }
+    paths->items = items;
+    paths->count = count;
+    return 0;
+}
+
+static int mujica_system_save_file_internal(
+    const char *title,
+    const char *suggested_name,
+    const char *default_extension,
+    const char *const *extensions,
+    size_t extension_count,
+    const char *checkbox_label,
+    int checkbox_initial,
+    int *checkbox_checked,
+    char **path,
+    char **error_message
+) {
+    if (path == NULL || (checkbox_label != NULL && checkbox_checked == NULL)) {
+        mujica_set_error(error_message, @"save file output is missing");
+        return -1;
+    }
+    *path = NULL;
+    if (checkbox_checked != NULL) {
+        *checkbox_checked = 0;
+    }
+    __block int status = 0;
+    __block int selected = 0;
+    __block char *failure = NULL;
+    __block char *result = NULL;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            NSString *extensionError = nil;
+            NSArray<NSString *> *allowed = mujica_extensions(extensions, extension_count, &extensionError);
+            NSString *panelTitle = mujica_string(title);
+            NSString *name = mujica_string(suggested_name);
+            NSString *defaultType = mujica_string(default_extension);
+            NSString *checkboxLabel = checkbox_label != NULL ? mujica_string(checkbox_label) : nil;
+            if ((extension_count > 0 && allowed == nil) || panelTitle == nil || name == nil || defaultType == nil || (checkbox_label != NULL && checkboxLabel == nil)) {
+                failure = mujica_copy_utf8(extensionError ?: @"save file options are not valid UTF-8");
+                status = -1;
+                return;
+            }
+            if (defaultType.length > 0 && ![allowed containsObject:defaultType]) {
+                allowed = [@[defaultType] arrayByAddingObjectsFromArray:allowed ?: @[]];
+            }
+            NSSavePanel *panel = [NSSavePanel savePanel];
+            NSButton *checkbox = nil;
+            if (checkboxLabel != nil) {
+                NSView *accessory = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 32)] autorelease];
+                checkbox = [NSButton checkboxWithTitle:checkboxLabel target:nil action:nil];
+                checkbox.frame = NSMakeRect(0, 0, 400, 28);
+                checkbox.state = checkbox_initial != 0 ? NSControlStateValueOn : NSControlStateValueOff;
+                [accessory addSubview:checkbox];
+                panel.accessoryView = accessory;
+            }
+            if (panelTitle.length > 0) {
+                panel.title = panelTitle;
+            }
+            if (name.length > 0) {
+                panel.nameFieldStringValue = name;
+            }
+            if (allowed.count > 0) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                panel.allowedFileTypes = allowed;
+#pragma clang diagnostic pop
+                panel.allowsOtherFileTypes = NO;
+                panel.extensionHidden = NO;
+            }
+            NSModalResponse response = mujica_run_panel(panel);
+            if (response == NSModalResponseCancel) {
+                status = 1;
+                return;
+            }
+            if (response != NSModalResponseOK) {
+                failure = mujica_copy_utf8(@"save file panel returned an unexpected result");
+                status = -1;
+                return;
+            }
+            NSURL *url = panel.URL;
+            if (!url.isFileURL || url.path == nil) {
+                failure = mujica_copy_utf8(@"save file panel returned a non-file URL");
+                status = -1;
+                return;
+            }
+            result = mujica_copy_utf8(url.path);
+            if (result == NULL) {
+                failure = mujica_copy_utf8(@"failed to allocate save file path");
+                status = -1;
+            } else if (checkbox != nil) {
+                selected = checkbox.state == NSControlStateValueOn ? 1 : 0;
+            }
+        }
+    });
+    if (status != 0) {
+        free(result);
+        if (status < 0) {
+            if (error_message != NULL) {
+                *error_message = failure;
+            } else {
+                free(failure);
+            }
+        }
+        return status;
+    }
+    *path = result;
+    if (checkbox_checked != NULL) {
+        *checkbox_checked = selected;
+    }
+    return 0;
+}
+
+int mujica_system_save_file(
+    const char *title, const char *suggested_name, const char *default_extension,
+    const char *const *extensions, size_t extension_count, char **path, char **error_message
+) {
+    return mujica_system_save_file_internal(title, suggested_name, default_extension,
+        extensions, extension_count, NULL, 0, NULL, path, error_message);
+}
+
+int mujica_system_save_file_with_checkbox(
+    const char *title, const char *suggested_name, const char *default_extension,
+    const char *const *extensions, size_t extension_count, const char *checkbox_label,
+    int checkbox_initial, int *checkbox_checked, char **path, char **error_message
+) {
+    return mujica_system_save_file_internal(title, suggested_name, default_extension,
+        extensions, extension_count, checkbox_label, checkbox_initial, checkbox_checked, path, error_message);
+}
+
+int mujica_system_reduce_motion(void) {
+    __block int reduce = 0;
+    mujica_on_main_sync(^{
+        reduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+    });
+    return reduce;
+}
+
+// mujica_system_preferred_languages is the user's language list, one tag per line,
+// most preferred first. The caller frees it with mujica_system_free.
+char *mujica_system_preferred_languages(void) {
+    @autoreleasepool {
+        NSString *joined = [NSLocale.preferredLanguages componentsJoinedByString:@"\n"];
+        return mujica_copy_utf8(joined == nil ? @"" : joined);
+    }
+}
+
+// mujica_system_dark_appearance reports whether the system is set to its dark look:
+// what the application's own appearance resolves to, which follows the system
+// unless the application pinned it.
+// mujica_appearance_override is what mujica_system_set_appearance last pinned: 0 none,
+// 1 light, 2 dark. While one is pinned the application's effective appearance
+// is the pinned one, so the system's own setting is read from the user defaults.
+static int mujica_appearance_override = 0;
+
+// mujica_system_effective_dark is whether what the application draws resolves to
+// dark: the system's look, or the pinned one.
+int mujica_system_effective_dark(void) {
+    __block int dark = 0;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            NSAppearance *appearance = NSApplication.sharedApplication.effectiveAppearance;
+            NSAppearanceName name = [appearance bestMatchFromAppearancesWithNames:@[
+                NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+            ]];
+            dark = [name isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+        }
+    });
+    return dark;
+}
+
+int mujica_system_dark_appearance(void) {
+    if (mujica_appearance_override == 0) {
+        return mujica_system_effective_dark();
+    }
+    __block int dark = 0;
+    mujica_on_main_sync(^{
+        NSString *style = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"];
+        dark = [style isEqualToString:@"Dark"] ? 1 : 0;
+    });
+    return dark;
+}
+
+// mujica_system_set_appearance pins the look of everything the system draws for the
+// application (its windows' buttons, menus, file dialogs, native text editing):
+// 1 light, 2 dark, 0 gives it back to the system.
+void mujica_system_set_appearance(int mode) {
+    mujica_on_main_sync(^{
+        mujica_appearance_override = mode;
+        NSAppearance *appearance = nil;
+        if (mode == 1) {
+            appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        } else if (mode == 2) {
+            appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        }
+        NSApplication.sharedApplication.appearance = appearance;
+    });
+}
+
+extern void mujicaSystemAppearanceChanged(void);
+
+// MujicaAppearanceObserver hears the application's effective appearance change,
+// which the system does when the user switches between light and dark, or when
+// the setting follows the time of day.
+@interface MujicaAppearanceObserver : NSObject
+@end
+
+@implementation MujicaAppearanceObserver
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    mujicaSystemAppearanceChanged();
+}
+@end
+
+// mujica_system_watch_appearance starts reporting changes of the system appearance.
+// Calling it again does nothing.
+void mujica_system_watch_appearance(void) {
+    static MujicaAppearanceObserver *observer = nil;
+    mujica_on_main_sync(^{
+        if (observer != nil) {
+            return;
+        }
+        observer = [[MujicaAppearanceObserver alloc] init];
+        [NSApplication.sharedApplication addObserver:observer
+                                          forKeyPath:@"effectiveAppearance"
+                                             options:NSKeyValueObservingOptionNew
+                                             context:NULL];
+    });
+}
+
+int mujica_system_open_url(const char *target, char **error_message) {
+    __block int status = 0;
+    __block char *failure = NULL;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            NSString *value = mujica_string(target);
+            NSURL *url = value == nil ? nil : [NSURL URLWithString:value];
+            if (url == nil) {
+                failure = mujica_copy_utf8(@"external URL is not valid UTF-8 or is malformed");
+                status = -1;
+                return;
+            }
+            if (![NSWorkspace.sharedWorkspace openURL:url]) {
+                failure = mujica_copy_utf8(@"NSWorkspace could not open the external URL");
+                status = -1;
+            }
+        }
+    });
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+    }
+    return status;
+}
+
+int mujica_system_reveal_path(const char *path, char **error_message) {
+    __block int status = 0;
+    __block char *failure = NULL;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            NSString *value = mujica_string(path);
+            if (value == nil) {
+                failure = mujica_copy_utf8(@"file path is not valid UTF-8");
+                status = -1;
+                return;
+            }
+            if (![NSWorkspace.sharedWorkspace selectFile:value inFileViewerRootedAtPath:@""]) {
+                failure = mujica_copy_utf8(@"Finder could not select the file");
+                status = -1;
+            }
+        }
+    });
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+    }
+    return status;
+}
+
+int mujica_system_scheme_handler(const char *scheme, char **error_message) {
+    // LaunchServices answers from any thread, so this does not wait for the main
+    // thread, which a test binary or a caller already off it may never run.
+    @autoreleasepool {
+        NSString *value = mujica_string(scheme);
+        NSURL *url = value == nil ? nil : [NSURL URLWithString:[value stringByAppendingString:@":"]];
+        if (url == nil) {
+            if (error_message != NULL) {
+                *error_message = mujica_copy_utf8(@"URL scheme is not valid UTF-8 or is malformed");
+            }
+            return -1;
+        }
+        return [NSWorkspace.sharedWorkspace URLsForApplicationsToOpenURL:url].count > 0 ? 1 : 0;
+    }
+}
+
+int mujica_system_play_sound(uint8_t sound, char **error_message) {
+    __block int status = 0;
+    __block char *failure = NULL;
+    mujica_on_main_sync(^{
+        @autoreleasepool {
+            if (sound == 0) {
+                NSBeep();
+                return;
+            }
+            NSArray<NSString *> *names = @[@"", @"Glass", @"Purr", @"Basso", @"Pop"];
+            if (sound >= names.count) {
+                failure = mujica_copy_utf8([NSString stringWithFormat:@"invalid system sound %u", sound]);
+                status = -1;
+                return;
+            }
+            NSSound *value = [NSSound soundNamed:names[sound]];
+            if (value == nil || ![value play]) {
+                failure = mujica_copy_utf8([NSString stringWithFormat:@"system sound %@ is unavailable", names[sound]]);
+                status = -1;
+            }
+        }
+    });
+    if (status != 0) {
+        if (error_message != NULL) {
+            *error_message = failure;
+        } else {
+            free(failure);
+        }
+    }
+    return status;
+}
+
+@interface MujicaNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation MujicaNotificationDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
+    if (@available(macOS 11.0, *)) {
+        completionHandler(UNNotificationPresentationOptionSound |
+                          UNNotificationPresentationOptionList |
+                          UNNotificationPresentationOptionBanner);
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        completionHandler(UNNotificationPresentationOptionSound |
+                          UNNotificationPresentationOptionAlert);
+#pragma clang diagnostic pop
+    }
+}
+@end
+
+static MujicaNotificationDelegate *mujica_notification_delegate(void) {
+    static MujicaNotificationDelegate *delegate = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        delegate = [[MujicaNotificationDelegate alloc] init];
+    });
+    return delegate;
+}
+
+static UNNotificationSettings *mujica_notification_settings(UNUserNotificationCenter *center) {
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    __block UNNotificationSettings *result = nil;
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        result = [settings retain];
+        dispatch_semaphore_signal(semaphore);
+    }];
+    dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+    dispatch_release(semaphore);
+    return [result autorelease];
+}
+
+static int mujica_request_notification_authorization(
+    UNUserNotificationCenter *center,
+    char **error_message
+) {
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    __block BOOL granted = NO;
+    __block NSError *failure = nil;
+    [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                          completionHandler:^(BOOL allowed, NSError *error) {
+        granted = allowed;
+        failure = [error retain];
+        dispatch_semaphore_signal(semaphore);
+    }];
+    dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+    dispatch_release(semaphore);
+    if (failure != nil) {
+        mujica_set_error(error_message, [NSString stringWithFormat:@"notification authorization failed: %@", failure.localizedDescription]);
+        [failure release];
+        return -1;
+    }
+    if (!granted) {
+        mujica_set_error(error_message, @"notification permission was denied");
+        return -2;
+    }
+    return 0;
+}
+
+int mujica_system_show_fatal_error(const char *title, const char *message) {
+    if (!NSThread.isMainThread) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSString *alertTitle = mujica_string(title);
+        NSString *alertMessage = mujica_string(message);
+        if (alertTitle == nil || alertMessage == nil) {
+            return -1;
+        }
+        NSApplication *application = [NSApplication sharedApplication];
+        [application activateIgnoringOtherApps:YES];
+        NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+        alert.alertStyle = NSAlertStyleCritical;
+        alert.messageText = alertTitle;
+        alert.informativeText = alertMessage;
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+    }
+    return 0;
+}
+
+int mujica_system_send_notification(
+    const char *title,
+    const char *body,
+    char **error_message
+) {
+    @autoreleasepool {
+        NSString *bundleIdentifier = NSBundle.mainBundle.bundleIdentifier;
+        if (bundleIdentifier.length == 0) {
+            mujica_set_error(error_message, @"notifications require an application bundle identifier");
+            return -1;
+        }
+        NSString *notificationTitle = mujica_string(title);
+        NSString *notificationBody = mujica_string(body);
+        if (notificationTitle == nil || notificationBody == nil) {
+            mujica_set_error(error_message, @"notification text is not valid UTF-8");
+            return -1;
+        }
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        center.delegate = mujica_notification_delegate();
+        UNNotificationSettings *settings = mujica_notification_settings(center);
+        switch (settings.authorizationStatus) {
+            case UNAuthorizationStatusNotDetermined:
+                {
+                    int authorization = mujica_request_notification_authorization(center, error_message);
+                    if (authorization != 0) {
+                        return authorization;
+                    }
+                }
+                break;
+            case UNAuthorizationStatusDenied:
+                mujica_set_error(error_message, @"notification permission is denied in System Settings");
+                return -2;
+            case UNAuthorizationStatusAuthorized:
+            case UNAuthorizationStatusProvisional:
+                break;
+            default:
+                mujica_set_error(error_message, @"notification authorization status is unsupported");
+                return -1;
+        }
+
+        UNMutableNotificationContent *content = [[[UNMutableNotificationContent alloc] init] autorelease];
+        content.title = notificationTitle;
+        content.body = notificationBody;
+        content.sound = UNNotificationSound.defaultSound;
+        UNNotificationRequest *request = [UNNotificationRequest
+            requestWithIdentifier:NSUUID.UUID.UUIDString
+                          content:content
+                          trigger:nil];
+        dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+        __block NSError *failure = nil;
+        [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+            failure = [error retain];
+            dispatch_semaphore_signal(semaphore);
+        }];
+        dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+        dispatch_release(semaphore);
+        if (failure != nil) {
+            mujica_set_error(error_message, [NSString stringWithFormat:@"send notification: %@", failure.localizedDescription]);
+            [failure release];
+            return -1;
+        }
+        return 0;
+    }
+}
+
+void mujica_system_free(void *memory) {
+    free(memory);
+}
+
+void mujica_system_free_string_array(mujica_system_string_array values) {
+    if (values.items == NULL) {
+        return;
+    }
+    for (size_t index = 0; index < values.count; index++) {
+        free(values.items[index]);
+    }
+    free(values.items);
+}

@@ -1,0 +1,51 @@
+# github.com/Kuddev/mujica-ui v0.0.0-20261115160524-3c348b5fd79c
+## explicit; go 1.26.0
+github.com/Kuddev/mujica-ui/app
+github.com/Kuddev/mujica-ui/components
+github.com/Kuddev/mujica-ui/field
+github.com/Kuddev/mujica-ui/gfx
+github.com/Kuddev/mujica-ui/headless
+github.com/Kuddev/mujica-ui/internal/autostart
+github.com/Kuddev/mujica-ui/internal/bidi
+github.com/Kuddev/mujica-ui/internal/dbus
+github.com/Kuddev/mujica-ui/internal/dbusmenu
+github.com/Kuddev/mujica-ui/internal/diag
+github.com/Kuddev/mujica-ui/internal/filewatch
+github.com/Kuddev/mujica-ui/internal/fontfile
+github.com/Kuddev/mujica-ui/internal/fontname
+github.com/Kuddev/mujica-ui/internal/grapheme
+github.com/Kuddev/mujica-ui/internal/ibus
+github.com/Kuddev/mujica-ui/internal/iconshape
+github.com/Kuddev/mujica-ui/internal/input
+github.com/Kuddev/mujica-ui/internal/interaction
+github.com/Kuddev/mujica-ui/internal/linebreak
+github.com/Kuddev/mujica-ui/internal/platform
+github.com/Kuddev/mujica-ui/internal/platform/darwin
+github.com/Kuddev/mujica-ui/internal/platform/linux
+github.com/Kuddev/mujica-ui/internal/platform/web
+github.com/Kuddev/mujica-ui/internal/platform/windows
+github.com/Kuddev/mujica-ui/internal/raster
+github.com/Kuddev/mujica-ui/internal/reloadwire
+github.com/Kuddev/mujica-ui/internal/render
+github.com/Kuddev/mujica-ui/internal/scene
+github.com/Kuddev/mujica-ui/internal/semantic
+github.com/Kuddev/mujica-ui/internal/textcache
+github.com/Kuddev/mujica-ui/internal/textmetrics
+github.com/Kuddev/mujica-ui/internal/uniprops
+github.com/Kuddev/mujica-ui/keymap
+github.com/Kuddev/mujica-ui/leaks
+github.com/Kuddev/mujica-ui/markdown
+github.com/Kuddev/mujica-ui/text
+github.com/Kuddev/mujica-ui/ui
+# github.com/ebitengine/purego v0.11.1
+## explicit; go 1.25.0
+github.com/ebitengine/purego
+github.com/ebitengine/purego/internal/cgo
+github.com/ebitengine/purego/internal/fakecgo
+github.com/ebitengine/purego/internal/strings
+# golang.org/x/sys v0.50.0
+## explicit; go 1.26.0
+golang.org/x/sys/unix
+# howett.net/plist v1.0.1
+## explicit; go 1.12
+howett.net/plist

@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Build native launchers and a portable archive; never download guest OS assets."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "0.1.0-dev"
+
+
+def run(argv, env=None):
+    subprocess.run(argv, cwd=ROOT, env=env, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--go", default=shutil.which("go"), help="Go executable")
+    parser.add_argument("--target", choices=[f"{osname}-{arch}" for osname in
+                        ("windows", "linux", "darwin") for arch in ("amd64", "arm64")])
+    args = parser.parse_args()
+    if not args.go:
+        parser.error("Go is required; use --go /path/to/go")
+    go = str(Path(args.go).resolve())
+    target = args.target or subprocess.check_output(
+        [go, "env", "GOOS", "GOARCH"], cwd=ROOT, text=True).strip().replace("\n", "-")
+    osname, arch = target.split("-")
+    env = dict(os.environ, GOOS=osname, GOARCH=arch, GOWORK="off",
+               CGO_ENABLED="1" if osname == "darwin" else "0")
+    output = ROOT / "build" / target
+    output.mkdir(parents=True, exist_ok=True)
+    ext = ".exe" if osname == "windows" else ""
+    gui = output / ("Sinapis.exe" if osname == "windows" else "sinapis")
+    ctl = output / ("sinapisctl" + ext)
+    flags = "-s -w" + (" -H=windowsgui" if osname == "windows" else "")
+    run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=" + flags,
+         "-o", str(gui), "./cmd/sinapis"], env)
+    run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w",
+         "-o", str(ctl), "./cmd/sinapisctl"], env)
+    files = [(ctl, ctl.name)]
+    extra = []
+    if osname == "darwin":
+        files.append((gui, "Sinapis.app/Contents/MacOS/Sinapis"))
+        extra.append(("Sinapis.app/Contents/Info.plist", plistlib.dumps({
+            "CFBundleIdentifier": "dev.sinapis.launcher", "CFBundleName": "Sinapis",
+            "CFBundleDisplayName": "Sinapis · 芥子", "CFBundleExecutable": "Sinapis",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": "1", "NSHighResolutionCapable": True,
+        })))
+    else:
+        files.append((gui, gui.name))
+    if osname == "windows":
+        helper = output / "wsl" / "sinapisctl"
+        helper.parent.mkdir(exist_ok=True)
+        wsl_env = dict(env, GOOS="linux", CGO_ENABLED="0")
+        run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w",
+             "-o", str(helper), "./cmd/sinapisctl"], wsl_env)
+        files.append((helper, "wsl/sinapisctl"))
+    for name in ("README.md", "THIRD_PARTY_NOTICES.md", "docs/validation.md"):
+        source = ROOT / name
+        if source.is_file():
+            files.append((source, name))
+    for module in ("github.com/Kuddev/mujica-ui", "github.com/ebitengine/purego",
+                   "golang.org/x/sys", "howett.net/plist"):
+        for name in ("LICENSE", "NOTICE", "PATENTS"):
+            source = ROOT / "vendor" / module / name
+            if source.is_file():
+                files.append((source, f"licenses/{module}/{name}"))
+    files.extend([(ROOT / "assets/icons/LICENSE", "licenses/lucide/LICENSE"),
+                  (ROOT / "third_party/mujica/THIRD_PARTY_NOTICES.md",
+                   "licenses/mujica/THIRD_PARTY_NOTICES.md"),
+                  (ROOT / "third_party/go/LICENSE", "licenses/go/LICENSE"),
+                  (ROOT / "third_party/go/PATENTS", "licenses/go/PATENTS")])
+    manifest = {"version": VERSION, "target": target, "contains_guest_images": False,
+                "go": subprocess.check_output([go, "version"], text=True).strip(),
+                "files": {name: {"bytes": source.stat().st_size,
+                                   "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+                          for source, name in files}}
+    extra.append(("BUILD.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode()))
+    archive = ROOT / "build" / f"sinapis-{VERSION}-{target}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for source, name in files:
+            z.write(source, name)
+        for name, data in extra:
+            z.writestr(name, data)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n")
+    print(json.dumps({"archive": str(archive), "bytes": archive.stat().st_size,
+                      "sha256": digest}, ensure_ascii=False))
+    if archive.stat().st_size > 40_000_000:
+        raise SystemExit("Portable archive exceeds the 40 MB acceptance target")
+
+
+if __name__ == "__main__":
+    main()

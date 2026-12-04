@@ -1,0 +1,8 @@
+#ifndef MUJICA_DOCK_BADGE_DARWIN_H
+#define MUJICA_DOCK_BADGE_DARWIN_H
+
+/* Sets the text of the red badge on the application's Dock tile, or removes the
+ * badge for NULL. Main thread only. */
+void mujica_application_set_badge_label(const char *label);
+
+#endif

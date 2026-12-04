@@ -1,0 +1,94 @@
+#ifndef MUJICA_SYSTEM_DARWIN_H
+#define MUJICA_SYSTEM_DARWIN_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    char **items;
+    size_t count;
+} mujica_system_string_array;
+
+int mujica_system_clipboard_text(char **text, char **error_message);
+int mujica_system_set_clipboard_text(const char *text, char **error_message);
+// Clipboard images. A NULL pasteboard name is the general pasteboard (main
+// thread); a name selects a private one, which the tests use.
+int mujica_system_clipboard_has_image(const char *pasteboard);
+// Status: 0 PNG returned in *data (free with mujica_system_free), 1 no image,
+// 2 too large, -1 failure with *error_message.
+int mujica_system_clipboard_image_png(const char *pasteboard, size_t max_png, size_t max_raw, uint8_t **data, size_t *length, char **error_message);
+// Puts an image (PNG bytes) on a named pasteboard, as TIFF when as_tiff is set.
+int mujica_system_pasteboard_put_image(const char *pasteboard, const uint8_t *png, size_t length, int as_tiff);
+// Copied files. A NULL pasteboard name is the general pasteboard (main thread).
+// Status: 0 paths returned in *paths (free with mujica_system_free_string_array),
+// 1 no files, -1 failure with *error_message. At most max paths are returned.
+int mujica_system_clipboard_files(const char *pasteboard, size_t max, mujica_system_string_array *paths, char **error_message);
+// Puts file URLs on a named pasteboard, as Finder does after a copy. names is
+// the text a file manager also leaves there (the file names, one per line).
+int mujica_system_pasteboard_put_files(const char *pasteboard, const char *const *paths, size_t count, const char *names);
+// Writes html as public.html beside alt as public.utf8-plain-text on a named
+// pasteboard; NULL is the general one (main thread).
+int mujica_system_pasteboard_put_html(const char *pasteboard, const char *html, const char *alt);
+// Reads a named pasteboard's public.html as UTF-8 into *value (free with
+// mujica_system_free); "" when it holds none.
+int mujica_system_pasteboard_html(const char *pasteboard, char **value, char **error_message);
+// Reads a named pasteboard's plain text the same way.
+int mujica_system_pasteboard_text(const char *pasteboard, char **value, char **error_message);
+// Shows a modal alert. It must run on the main thread; elsewhere it returns -1.
+int mujica_system_show_fatal_error(const char *title, const char *message);
+int mujica_system_set_cursor(uint8_t shape, char **error_message);
+int mujica_system_set_cursor_image(int width, int height, int hot_x, int hot_y, double scale, const uint8_t *pixels, char **error_message);
+int mujica_system_open_files(
+    const char *title,
+    const char *const *extensions,
+    size_t extension_count,
+    int allow_multiple,
+    int choose_directories,
+    mujica_system_string_array *paths,
+    char **error_message
+);
+int mujica_system_save_file(
+    const char *title,
+    const char *suggested_name,
+    const char *default_extension,
+    const char *const *extensions,
+    size_t extension_count,
+    char **path,
+    char **error_message
+);
+int mujica_system_save_file_with_checkbox(
+    const char *title,
+    const char *suggested_name,
+    const char *default_extension,
+    const char *const *extensions,
+    size_t extension_count,
+    const char *checkbox_label,
+    int checkbox_initial,
+    int *checkbox_checked,
+    char **path,
+    char **error_message
+);
+int mujica_system_open_url(const char *target, char **error_message);
+int mujica_system_reveal_path(const char *path, char **error_message);
+// Whether any application is registered for the URL scheme (no trailing colon):
+// 1 yes, 0 no, -1 failure with *error_message.
+int mujica_system_scheme_handler(const char *scheme, char **error_message);
+int mujica_system_reduce_motion(void);
+char *mujica_system_preferred_languages(void);
+int mujica_system_dark_appearance(void);
+int mujica_system_effective_dark(void);
+void mujica_system_set_appearance(int mode);
+void mujica_system_watch_appearance(void);
+// Starts (1) or stops (0) polling the pasteboard; each change calls mujicaSystemClipboardChanged.
+void mujica_system_watch_clipboard(int enable);
+int mujica_system_play_sound(uint8_t sound, char **error_message);
+int mujica_system_send_notification(
+    const char *title,
+    const char *body,
+    char **error_message
+);
+
+void mujica_system_free(void *memory);
+void mujica_system_free_string_array(mujica_system_string_array values);
+
+#endif

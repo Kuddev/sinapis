@@ -1,0 +1,117 @@
+package platform
+
+import (
+	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/mujica-ui/internal/render"
+	"github.com/Kuddev/mujica-ui/internal/scene"
+)
+
+// NativeCuts returns the parts of a native view that are not the view's, in logical window pixels:
+// where Mujica draws over it on a higher layer (rectangles and labels, not shadows, which have no
+// edge to cut at). Adapters whose native view lies above Mujica's drawing cut these out of it, so
+// what Mujica draws shows and takes the pointer. Touching parts are joined, so a menu is one cut and
+// not a hundred. The result is appended to into.
+func NativeCuts(view NativeView, rectangles []render.Rectangle, labels []TextLabel, into []gfx.Rect) []gfx.Rect {
+	start := len(into)
+	add := func(b gfx.Rect) {
+		b = intersectRect(b, view.Bounds)
+		if b.Width <= 0 || b.Height <= 0 {
+			return
+		}
+		into = joinRect(into, start, b)
+	}
+	for i := range rectangles {
+		r := &rectangles[i]
+		if r.Layer <= view.Layer || r.Kind == scene.KindShadow || r.Color.Alpha <= 0 {
+			continue
+		}
+		b := gfx.Rect{X: r.Bounds.X, Y: r.Bounds.Y, Width: r.Bounds.Width, Height: r.Bounds.Height}
+		if r.Clipped {
+			b = intersectRect(b, gfx.Rect{X: r.Clip.X, Y: r.Clip.Y, Width: r.Clip.Width, Height: r.Clip.Height})
+		}
+		add(b)
+	}
+	for i := range labels {
+		l := &labels[i]
+		if l.Layer <= view.Layer {
+			continue
+		}
+		b := gfx.Rect{X: l.X, Y: l.Y, Width: l.Width, Height: l.Height}
+		if l.Clipped {
+			b = intersectRect(b, l.Clip)
+		}
+		add(b)
+	}
+	return into
+}
+
+// NativeCovers appends the parts of the view where Mujica handles the pointer without drawing
+// anything (view.Covers, cut to the view). An adapter whose native view lies above Mujica's drawing
+// gives the pointer to Mujica in these as well as in the cuts, but keeps the picture of the view.
+// Touching parts are joined.
+func NativeCovers(view NativeView, into []gfx.Rect) []gfx.Rect {
+	start := len(into)
+	for _, cover := range view.Covers {
+		if b := intersectRect(cover, view.Bounds); b.Width > 0 && b.Height > 0 {
+			into = joinRect(into, start, b)
+		}
+	}
+	return into
+}
+
+func intersectRect(a, b gfx.Rect) gfx.Rect {
+	left, top := max(a.X, b.X), max(a.Y, b.Y)
+	right, bottom := min(a.X+a.Width, b.X+b.Width), min(a.Y+a.Height, b.Y+b.Height)
+	if right <= left || bottom <= top {
+		return gfx.Rect{}
+	}
+	return gfx.Rect{X: left, Y: top, Width: right - left, Height: bottom - top}
+}
+
+// joinRect adds b to the rectangles from start on, joining it with any it touches.
+func joinRect(list []gfx.Rect, start int, b gfx.Rect) []gfx.Rect {
+	for merged := true; merged; {
+		merged = false
+		for i := start; i < len(list); i++ {
+			o := list[i]
+			if o.X <= b.X+b.Width && b.X <= o.X+o.Width && o.Y <= b.Y+b.Height && b.Y <= o.Y+o.Height {
+				left, top := min(o.X, b.X), min(o.Y, b.Y)
+				b = gfx.Rect{X: left, Y: top, Width: max(o.X+o.Width, b.X+b.Width) - left, Height: max(o.Y+o.Height, b.Y+b.Height) - top}
+				list = append(list[:i], list[i+1:]...)
+				merged = true
+				break
+			}
+		}
+	}
+	return append(list, b)
+}
+
+// WebBridgeScript is what every page is given before its own scripts run: window.mujica, with
+// postMessage(text) to the application and onmessage for what the application posts. The engine's
+// message channel is window.webkit.messageHandlers.mujica (WebKit) or window.chrome.webview
+// (WebView2), which the adapter wires to WebViewConfig.OnMessage.
+const WebBridgeScript = `(function () {
+  if (window.mujica) return;
+  var send = function (text) {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mujica) {
+      window.webkit.messageHandlers.mujica.postMessage(String(text));
+    } else if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(String(text));
+    }
+  };
+  var mujica = { onmessage: null, postMessage: send,
+    deliver: function (text) { if (typeof mujica.onmessage === 'function') mujica.onmessage({ data: text }); } };
+  Object.defineProperty(window, 'mujica', { value: mujica });
+})();`
+
+// WebBridgeMainFrameOnlyScript is WebBridgeScript for the main frame alone: a subframe returns
+// before window.mujica is defined, so the document the application loaded is the one with the
+// bridge. An engine that can restrict injection to a frame (WebKit's forMainFrameOnly,
+// WebKitGTK's top frame) is told that as well; this check is what WebView2, which injects into
+// every frame, has instead. It does not restrict the engine's own message channel, only the
+// script, so an application that needs to know which frame posted a message still has to account
+// for a subframe addressing that channel itself.
+const WebBridgeMainFrameOnlyScript = `(function () {
+  if (window.top !== window) return;
+` + WebBridgeScript + `
+})();`

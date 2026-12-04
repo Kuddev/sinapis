@@ -1,0 +1,151 @@
+//go:build darwin
+
+package darwin
+
+/*
+#cgo LDFLAGS: -framework Cocoa
+#include <stdlib.h>
+#include "native.h"
+#include "status_item_darwin.h"
+*/
+import "C"
+
+import (
+	"errors"
+	"runtime/cgo"
+	"sync/atomic"
+	"unsafe"
+
+	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/mujica-ui/internal/platform"
+)
+
+type nativeStatusItem struct {
+	token          unsafe.Pointer
+	handle         cgo.Handle
+	removed        atomic.Bool
+	onClick        func(platform.StatusClick)
+	menu           func() []platform.MenuItem
+	currentEntries []platform.MenuEntry
+}
+
+// AddStatusItem puts an icon in the menu bar. Press events arrive on the
+// event-loop thread.
+func (application *nativeApplication) AddStatusItem(config platform.StatusItemConfig) (platform.StatusItem, error) {
+	if !config.Icon.Valid() {
+		return nil, errors.New("darwin: status icon pixels do not match its size")
+	}
+	item := &nativeStatusItem{onClick: config.OnClick, menu: config.Menu}
+	item.handle = cgo.NewHandle(item)
+	tooltip := C.CString(config.Tooltip)
+	defer C.free(unsafe.Pointer(tooltip))
+	pixels := C.CBytes(config.Icon.RGBA)
+	defer C.free(pixels)
+	hasMenu := config.Menu != nil
+	item.token = C.mujica_status_item_create(tooltip, nativeStatusIcon(config.Icon, pixels), C.uintptr_t(item.handle), C.int(boolInt(hasMenu)))
+	if item.token == nil {
+		item.handle.Delete()
+		return nil, errors.New("darwin: failed to create the status item")
+	}
+	return item, nil
+}
+
+func nativeStatusIcon(icon platform.StatusIcon, pixels unsafe.Pointer) C.mujica_status_icon {
+	return C.mujica_status_icon{size: C.int(icon.Size), rgba: (*C.uchar)(pixels), template_image: C.int(boolInt(icon.Template))}
+}
+
+func (item *nativeStatusItem) SetIcon(icon platform.StatusIcon) error {
+	if !icon.Valid() {
+		return errors.New("darwin: status icon pixels do not match its size")
+	}
+	if item.removed.Load() {
+		return errors.New("darwin: status item is removed")
+	}
+	pixels := C.CBytes(icon.RGBA)
+	defer C.free(pixels)
+	if C.mujica_status_item_set_icon(item.token, nativeStatusIcon(icon, pixels)) == 0 {
+		return errors.New("darwin: failed to replace the status icon")
+	}
+	return nil
+}
+
+func (item *nativeStatusItem) SetTooltip(tooltip string) {
+	if item.removed.Load() {
+		return
+	}
+	text := C.CString(tooltip)
+	defer C.free(unsafe.Pointer(text))
+	C.mujica_status_item_set_tooltip(item.token, text)
+}
+
+// Remove posts the removal to the event loop, so it may be called anywhere.
+func (item *nativeStatusItem) Remove() {
+	if !item.removed.Swap(true) {
+		C.mujica_application_post_status_remove(item.token)
+	}
+}
+
+//export mujicaStatusItemClicked
+func mujicaStatusItemClicked(handle C.uintptr_t, button C.int, x, y, width, height C.float, dismissed C.int) {
+	item := cgo.Handle(handle).Value().(*nativeStatusItem)
+	if item.removed.Load() || item.onClick == nil {
+		return
+	}
+	pointer := gfx.PointerButtonPrimary
+	if button == 2 {
+		pointer = gfx.PointerButtonSecondary
+	}
+	item.onClick(platform.StatusClick{
+		Button:         pointer,
+		Anchor:         platform.ScreenRect{X: float32(x), Y: float32(y), Width: float32(width), Height: float32(height)},
+		PanelDismissed: dismissed != 0,
+	})
+}
+
+//export mujicaStatusItemUpdateMenu
+func mujicaStatusItemUpdateMenu(handle C.uintptr_t) {
+	item := cgo.Handle(handle).Value().(*nativeStatusItem)
+	if item.removed.Load() || item.menu == nil {
+		return
+	}
+	item.updateMenu()
+}
+
+func (item *nativeStatusItem) updateMenu() {
+	entries := platform.NumberMenu(item.menu())
+	item.currentEntries = entries
+	if len(entries) == 0 {
+		C.mujica_status_item_set_menu_entries(item.token, nil, 0)
+		return
+	}
+	size := unsafe.Sizeof(C.mujica_menu_entry{})
+	memory := C.malloc(C.size_t(size) * C.size_t(len(entries)))
+	defer C.free(memory)
+	native := unsafe.Slice((*C.mujica_menu_entry)(memory), len(entries))
+	for index, entry := range entries {
+		native[index] = C.mujica_menu_entry{id: C.int(entry.ID), disabled: C.int(boolInt(entry.Disabled)), checked: C.int(boolInt(entry.Checked)), children: C.int(entry.Children)}
+		if !entry.Separator {
+			native[index].title = C.CString(entry.Title)
+		}
+	}
+	defer func() {
+		for _, entry := range native {
+			if entry.title != nil {
+				C.free(unsafe.Pointer(entry.title))
+			}
+		}
+	}()
+	C.mujica_status_item_set_menu_entries(item.token, &native[0], C.int(platform.TopLevel(entries)))
+}
+
+//export mujicaStatusItemMenuChosen
+func mujicaStatusItemMenuChosen(handle C.uintptr_t, id C.int) {
+	item := cgo.Handle(handle).Value().(*nativeStatusItem)
+	if item.removed.Load() {
+		return
+	}
+	platform.Select(item.currentEntries, int(id))
+}
+
+// Quit closes every window, close requests notwithstanding, and ends the loop.
+func (application *nativeApplication) Quit() { C.mujica_application_quit() }

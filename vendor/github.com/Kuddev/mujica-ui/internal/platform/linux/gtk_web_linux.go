@@ -1,0 +1,1071 @@
+//go:build linux && mujicagtk
+
+package linux
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"unsafe"
+
+	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/mujica-ui/internal/platform"
+	"github.com/ebitengine/purego"
+)
+
+// Web pages inside the window (ADR 0064): the system's WebKitGTK, one widget per page, stacked over
+// the window's drawing area in a GtkOverlay and placed where Mujica leaves a hole. What Mujica draws on
+// a layer above the hole shows over the page (the Wayland subsurface lies above everything GTK
+// draws). The engine is loaded when a window opens its first page; an application that opens none
+// never loads it.
+
+// webKit is the engine's entry points.
+type webKit struct {
+	managerNew        func() uintptr
+	managerRegister   func(manager uintptr, name *byte) int32
+	managerAddScript  func(manager, script uintptr)
+	scriptNew         func(source *byte, frames, time int32, allow, block uintptr) uintptr
+	viewNew           func(manager uintptr) uintptr
+	loadURI           func(view uintptr, uri *byte)
+	loadHTML          func(view uintptr, content, base *byte)
+	reload            func(view uintptr)
+	goBack, goForward func(view uintptr)
+	getURI            func(view uintptr) uintptr
+	getContext        func(view uintptr) uintptr
+	setZoom           func(view uintptr, level float64)
+	registerScheme    func(context uintptr, scheme *byte, callback, data, destroy uintptr)
+	securityManager   func(context uintptr) uintptr
+	schemeSecure      func(manager uintptr, scheme *byte)
+	schemeCORS        func(manager uintptr, scheme *byte)
+	schemeURI         func(request uintptr) uintptr
+	schemeFinish      func(request, stream uintptr, length int64, mime *byte)
+	schemeFinishError func(request, err uintptr)
+	jscString         func(value uintptr) uintptr
+	resultValue       func(result uintptr) uintptr
+	memoryStream      func(data uintptr, length int64, destroy uintptr) uintptr
+	gMalloc           func(size uint64) uintptr
+	quarkFrom         func(name *byte) uint32
+	errorLiteral      func(domain uint32, code int32, message *byte) uintptr
+	// Either way of running a script is there: the first from 2.40, the second before.
+	evaluate       func(view uintptr, script *byte, length int64, world, source, cancellable, callback, data uintptr)
+	run            func(view uintptr, script *byte, cancellable, callback, data uintptr)
+	evaluateFinish func(view, result uintptr, failure *uintptr) uintptr
+	runFinish      func(view, result uintptr, failure *uintptr) uintptr
+	resultUnref    func(result uintptr)
+	jscJSON        func(value uintptr, indent uint32) uintptr
+	free           uintptr
+	// For a page held to a proxy (2.16, and 2.32 for the data manager's setter); nil without.
+	contextEphemeral   func() uintptr
+	viewWithContext    func(context uintptr) uintptr
+	viewManager        func(view uintptr) uintptr
+	proxySettingsNew   func(uri *byte, ignore uintptr) uintptr
+	proxySettingsFree  func(settings uintptr)
+	contextDataManager func(context uintptr) uintptr
+	managerSetProxy    func(manager uintptr, mode int32, settings uintptr)
+	contextSetProxy    func(context uintptr, mode int32, settings uintptr)
+	// The 2.36 answer, which carries a status and headers; nil on an engine that has only the stream
+	// and type form, where a scheme's status and headers are dropped.
+	schemeResponse    bool
+	responseNew       func(stream uintptr, length int64) uintptr
+	responseStatus    func(response uintptr, status uint32, reason *byte)
+	responseType      func(response uintptr, mime *byte)
+	responseHeaders   func(response uintptr, headers uintptr)
+	finishResponse    func(request, response uintptr)
+	soupHeadersNew    func(kind int32) uintptr
+	soupHeadersAppend func(headers uintptr, name, value *byte)
+	// schemeWebView tells which page the request is for, so a late answer for a page that closed can
+	// be dropped; objectRef keeps a request alive until its answer arrives.
+	schemeWebView func(request uintptr) uintptr
+	objectRef     func(object uintptr) uintptr
+	// Navigation decisions, new windows and downloads.
+	decisionUse, decisionIgnore func(decision uintptr)
+	navigationAction            func(decision uintptr) uintptr
+	actionRequest               func(action uintptr) uintptr
+	actionUserGesture           func(action uintptr) int32
+	actionRedirect              func(action uintptr) int32 // 2.20, nil before
+	uriRequestURI               func(request uintptr) uintptr
+	downloadRequest             func(download uintptr) uintptr
+	downloadWebView             func(download uintptr) uintptr
+	downloadSetDestination      func(download uintptr, destination *byte)
+	downloadAllowOverwrite      func(download uintptr, allow int32)
+	downloadCancel              func(download uintptr)
+	// viewNetworkSession is 2.40; before it the context's download-started is used instead.
+	viewNetworkSession func(view uintptr) uintptr
+	// downloadDestinationPath says set_destination takes a path (2.40 and later) rather than a URI,
+	// decided from the library's own major and minor version at load time.
+	downloadDestinationPath bool
+}
+
+var (
+	webOnce sync.Once
+	webAPI  *webKit
+	webErr  error
+)
+
+func loadWebKit(g *gtkLibrary) (*webKit, error) {
+	webOnce.Do(func() {
+		var err error
+		found := false
+		for _, name := range []string{"libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.0.so.37"} {
+			var library uintptr
+			if library, err = purego.Dlopen(name, purego.RTLD_NOW|purego.RTLD_GLOBAL); err == nil {
+				g.libraries = append(g.libraries, library)
+				found = true
+				break
+			}
+		}
+		if !found {
+			webErr = fmt.Errorf("%w: WebKitGTK is not installed: install libwebkit2gtk-4.1-0 (Debian, Ubuntu) or webkit2gtk4.1 (Fedora)", platform.ErrWebViewUnsupported)
+			return
+		}
+		for _, name := range []string{"libjavascriptcoregtk-4.1.so.0", "libjavascriptcoregtk-4.0.so.18"} {
+			if library, err := purego.Dlopen(name, purego.RTLD_NOW|purego.RTLD_GLOBAL); err == nil {
+				g.libraries = append(g.libraries, library)
+				break
+			}
+		}
+		k := &webKit{}
+		// webkit_download_set_destination takes a path from WebKitGTK 2.40 and a URI before it. The
+		// 4.1 soname has existed since 2.36, so it does not say which form this library expects;
+		// ask the library's own version instead, and keep the URI form when it cannot be read.
+		var major, minor func() uint32
+		if g.lookup(&major, "webkit_get_major_version") && g.lookup(&minor, "webkit_get_minor_version") {
+			if m, n := major(), minor(); m > 2 || (m == 2 && n >= 40) {
+				k.downloadDestinationPath = true
+			}
+		}
+		for _, r := range []struct {
+			function any
+			symbol   string
+		}{
+			{&k.resultValue, "webkit_javascript_result_get_js_value"},
+			{&k.managerNew, "webkit_user_content_manager_new"}, {&k.managerRegister, "webkit_user_content_manager_register_script_message_handler"},
+			{&k.managerAddScript, "webkit_user_content_manager_add_script"}, {&k.scriptNew, "webkit_user_script_new"},
+			{&k.viewNew, "webkit_web_view_new_with_user_content_manager"}, {&k.loadURI, "webkit_web_view_load_uri"},
+			{&k.loadHTML, "webkit_web_view_load_html"}, {&k.reload, "webkit_web_view_reload"}, {&k.goBack, "webkit_web_view_go_back"},
+			{&k.goForward, "webkit_web_view_go_forward"}, {&k.getURI, "webkit_web_view_get_uri"}, {&k.getContext, "webkit_web_view_get_context"}, {&k.setZoom, "webkit_web_view_set_zoom_level"},
+			{&k.registerScheme, "webkit_web_context_register_uri_scheme"}, {&k.schemeURI, "webkit_uri_scheme_request_get_uri"},
+			{&k.schemeFinish, "webkit_uri_scheme_request_finish"}, {&k.schemeFinishError, "webkit_uri_scheme_request_finish_error"},
+			{&k.jscString, "jsc_value_to_string"},
+			{&k.memoryStream, "g_memory_input_stream_new_from_data"}, {&k.gMalloc, "g_malloc"},
+			{&k.quarkFrom, "g_quark_from_string"}, {&k.errorLiteral, "g_error_new_literal"},
+			{&k.objectRef, "g_object_ref"},
+			{&k.decisionUse, "webkit_policy_decision_use"}, {&k.decisionIgnore, "webkit_policy_decision_ignore"},
+			{&k.navigationAction, "webkit_navigation_policy_decision_get_navigation_action"},
+			{&k.actionRequest, "webkit_navigation_action_get_request"},
+			{&k.actionUserGesture, "webkit_navigation_action_is_user_gesture"},
+			{&k.uriRequestURI, "webkit_uri_request_get_uri"},
+			{&k.downloadRequest, "webkit_download_get_request"},
+			{&k.downloadWebView, "webkit_download_get_web_view"},
+			{&k.downloadSetDestination, "webkit_download_set_destination"},
+			{&k.downloadAllowOverwrite, "webkit_download_set_allow_overwrite"},
+			{&k.downloadCancel, "webkit_download_cancel"},
+		} {
+			if !g.lookup(r.function, r.symbol) {
+				webErr = fmt.Errorf("%w: WebKitGTK lacks %s", platform.ErrWebViewUnsupported, r.symbol)
+				return
+			}
+		}
+		if !g.lookup(&k.evaluate, "webkit_web_view_evaluate_javascript") {
+			k.evaluate = nil
+		}
+		if !g.lookup(&k.run, "webkit_web_view_run_javascript") {
+			k.run = nil
+		}
+		if k.evaluate == nil && k.run == nil {
+			webErr = fmt.Errorf("%w: WebKitGTK cannot run scripts", platform.ErrWebViewUnsupported)
+			return
+		}
+		g.lookup(&k.evaluateFinish, "webkit_web_view_evaluate_javascript_finish")
+		g.lookup(&k.runFinish, "webkit_web_view_run_javascript_finish")
+		g.lookup(&k.resultUnref, "webkit_javascript_result_unref")
+		g.lookup(&k.jscJSON, "jsc_value_to_json")
+		g.lookup(&k.securityManager, "webkit_web_context_get_security_manager")
+		g.lookup(&k.schemeSecure, "webkit_security_manager_register_uri_scheme_as_secure")
+		g.lookup(&k.schemeCORS, "webkit_security_manager_register_uri_scheme_as_cors_enabled")
+		// A redirect is not a user gesture even when the request that led to it was one.
+		g.lookup(&k.actionRedirect, "webkit_navigation_action_is_redirect")
+		g.lookup(&k.viewNetworkSession, "webkit_web_view_get_network_session")
+		k.free = g.symbol("g_free")
+		if !g.lookup(&k.contextEphemeral, "webkit_web_context_new_ephemeral") ||
+			!g.lookup(&k.viewWithContext, "webkit_web_view_new_with_context") ||
+			!g.lookup(&k.viewManager, "webkit_web_view_get_user_content_manager") ||
+			!g.lookup(&k.proxySettingsNew, "webkit_network_proxy_settings_new") ||
+			!g.lookup(&k.proxySettingsFree, "webkit_network_proxy_settings_free") {
+			k.contextEphemeral = nil
+		}
+		if !g.lookup(&k.contextDataManager, "webkit_web_context_get_website_data_manager") ||
+			!g.lookup(&k.managerSetProxy, "webkit_website_data_manager_set_network_proxy_settings") {
+			k.managerSetProxy = nil
+		}
+		g.lookup(&k.contextSetProxy, "webkit_web_context_set_network_proxy_settings")
+		// The answer object and libsoup's headers exist from WebKitGTK 2.36; on an older engine the
+		// shell falls back to webkit_uri_scheme_request_finish, which has no status or headers.
+		if g.lookup(&k.responseNew, "webkit_uri_scheme_response_new") &&
+			g.lookup(&k.responseStatus, "webkit_uri_scheme_response_set_status") &&
+			g.lookup(&k.responseType, "webkit_uri_scheme_response_set_content_type") &&
+			g.lookup(&k.responseHeaders, "webkit_uri_scheme_response_set_http_headers") &&
+			g.lookup(&k.finishResponse, "webkit_uri_scheme_request_finish_with_response") &&
+			g.lookup(&k.soupHeadersNew, "soup_message_headers_new") &&
+			g.lookup(&k.soupHeadersAppend, "soup_message_headers_append") {
+			k.schemeResponse = true
+		}
+		g.lookup(&k.schemeWebView, "webkit_uri_scheme_request_get_web_view")
+		webAPI = k
+	})
+	return webAPI, webErr
+}
+
+// webQuirks keeps a virtual machine or a container from breaking the engine: without a GPU render
+// node its buffer sharing between processes fails and pages stay blank.
+func webQuirks() {
+	if os.Getenv("WEBKIT_DISABLE_DMABUF_RENDERER") == "" {
+		if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
+			os.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+		}
+	}
+}
+
+// WebKitLoadEvent.
+const (
+	webLoadStarted   = 0
+	webLoadCommitted = 2
+	webLoadFinished  = 3
+)
+
+// WebKitPolicyDecisionType: a navigation in this view. A new window is asked about through the
+// create signal, and a response is left to the engine's own policy.
+const webDecisionNavigation = 0
+
+// gtkWebView is one page.
+type gtkWebView struct {
+	w       *gtkWindow
+	k       *webKit
+	id      uint32
+	handle  uintptr // the key of its callbacks
+	widget  uintptr
+	manager uintptr
+	private *webContext // the page's ephemeral context, when it has one of its own
+	config  platform.WebViewConfig
+	closed  bool
+	results platform.WebResults
+	shown   bool
+	// downloadOwner announces this page's downloads: the default context or network session,
+	// which outlives the page, or a proxy's, which goes with its context. downloadHandler is the
+	// connection to it; only a shared owner's connection is removed by hand.
+	downloadOwner   uintptr
+	downloadHandler uint64
+	// at is where the widget is, in widget units; zoom is the page's zoom.
+	at   viewPlace
+	zoom float64
+}
+
+// viewPlace is a rectangle in the overlay's units.
+type viewPlace struct{ x, y, width, height int32 }
+
+var (
+	webViews      = map[uintptr]*gtkWebView{}
+	webNext       uintptr
+	webSchemes    = map[string]*platform.WebScheme{}
+	webSchemeDone = map[webSchemeKey]bool{}
+	webProxies    = map[string]*webContext{}
+)
+
+// webSchemeKey is a scheme registered with one context: the default, or a context of a page's own.
+type webSchemeKey struct {
+	context uintptr
+	name    string
+}
+
+// webContext is an ephemeral WebKit context a page runs in. The pages held to one proxy share one;
+// a page that asked to keep nothing, or both to keep nothing and to use a proxy, has one of its
+// own. Nothing it keeps outlives it, and it goes with its last page.
+type webContext struct {
+	proxy  string
+	object uintptr
+	pages  int
+}
+
+// WebKitNetworkProxyMode.
+const (
+	webProxyNone   = 1
+	webProxyCustom = 2
+)
+
+// proxyContext is the context for pages held to proxy, shared by the pages behind that proxy and
+// made the first time.
+func proxyContext(g *gtkLibrary, k *webKit, proxy string) (*webContext, error) {
+	if context := webProxies[proxy]; context != nil {
+		context.pages++
+		return context, nil
+	}
+	context, err := newProxyContext(k, proxy)
+	if err != nil {
+		return nil, err
+	}
+	webProxies[proxy] = context
+	return context, nil
+}
+
+// newProxyContext makes an ephemeral context with the requested network policy. It is not
+// shared: a page that asked for a proxy and to keep nothing gets one of these, so it shares
+// nothing with the pages behind the same proxy.
+func newProxyContext(k *webKit, proxy string) (*webContext, error) {
+	if k.contextEphemeral == nil || (k.managerSetProxy == nil && k.contextSetProxy == nil) {
+		return nil, fmt.Errorf("%w: WebKitGTK cannot hold a page to a proxy (2.16 or newer is required)", platform.ErrWebViewUnsupported)
+	}
+	context, err := newEphemeralContext(k)
+	if err != nil {
+		return nil, err
+	}
+	mode := int32(webProxyCustom)
+	var settings uintptr
+	if proxy == platform.WebProxyDirect {
+		mode = webProxyNone
+	} else {
+		// No hosts are left out: loopback goes through the proxy too, and names are the proxy's to resolve.
+		uri := cString("socks5://" + proxy)
+		settings = k.proxySettingsNew(&uri[0], 0)
+	}
+	if k.managerSetProxy != nil {
+		k.managerSetProxy(k.contextDataManager(context.object), mode, settings)
+	} else {
+		k.contextSetProxy(context.object, mode, settings)
+	}
+	if settings != 0 {
+		k.proxySettingsFree(settings)
+	}
+	context.proxy = proxy
+	return context, nil
+}
+
+// newEphemeralContext makes an ephemeral context: a page in it keeps nothing once it closes.
+func newEphemeralContext(k *webKit) (*webContext, error) {
+	if k.contextEphemeral == nil {
+		return nil, fmt.Errorf("%w: WebKitGTK cannot open a page without a persistent store (2.16 or newer is required)", platform.ErrWebViewUnsupported)
+	}
+	object := k.contextEphemeral()
+	if object == 0 {
+		return nil, fmt.Errorf("%w: WebKitGTK made no context", platform.ErrWebViewUnsupported)
+	}
+	return &webContext{object: object, pages: 1}, nil
+}
+
+// leave lets go of the context for one page; the last page ends it.
+func (context *webContext) leave(g *gtkLibrary) {
+	context.pages--
+	if context.pages > 0 {
+		return
+	}
+	// Only a shared context is in webProxies. A page that asked for a proxy and to keep nothing has
+	// a context of its own with the proxy's settings, and must not drop the shared one behind the
+	// same proxy.
+	if context.proxy != "" && webProxies[context.proxy] == context {
+		delete(webProxies, context.proxy)
+	}
+	for key := range webSchemeDone {
+		if key.context == context.object {
+			delete(webSchemeDone, key)
+		}
+	}
+	g.objectUnref(context.object)
+}
+
+// openWebView is the window's WebHost.Open.
+func (w *gtkWindow) openWebView(c platform.WebViewConfig) (platform.WebView, error) {
+	if c.TopCornerRadius != 0 {
+		return nil, fmt.Errorf("%w: native rounded web views are unavailable on GTK", platform.ErrWebViewUnsupported)
+	}
+	if w.closed || w.overlay == 0 {
+		return nil, platform.ErrWebViewUnsupported
+	}
+	for _, v := range w.views {
+		if v.id == c.ID {
+			return nil, fmt.Errorf("linux: a web view with id %d is already open", c.ID)
+		}
+	}
+	g := w.g
+	webQuirks()
+	k, err := loadWebKit(g)
+	if err != nil {
+		return nil, err
+	}
+	var private *webContext
+	switch {
+	case c.PrivateSession != nil:
+		value, e := c.PrivateSession.Bind("linux:"+c.Proxy, func() (any, func(), error) {
+			var context *webContext
+			var err error
+			if c.Proxy != "" {
+				context, err = newProxyContext(k, c.Proxy)
+			} else {
+				context, err = newEphemeralContext(k)
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			// 会话持有一份引用，空白窗口仍存在时不能因最后一个网页关闭而丢失登录。
+			return context, func() { context.leave(g) }, nil
+		})
+		if e != nil {
+			return nil, e
+		}
+		private = value.(*webContext)
+		private.pages++
+	case c.Proxy != "" && c.Ephemeral:
+		// A page that asks for both needs its own ephemeral context with the proxy's settings. The
+		// shared context behind the same proxy would do the proxy but would also share its cookies
+		// and localStorage with every other page behind that proxy.
+		if private, err = newProxyContext(k, c.Proxy); err != nil {
+			return nil, err
+		}
+	case c.Proxy != "":
+		if private, err = proxyContext(g, k, c.Proxy); err != nil {
+			return nil, err
+		}
+	case c.Ephemeral:
+		if private, err = newEphemeralContext(k); err != nil {
+			return nil, err
+		}
+	}
+	cb := callbacks()
+	webNext++
+	v := &gtkWebView{w: w, k: k, id: c.ID, handle: webNext, config: c, private: private}
+	if private != nil {
+		v.widget = k.viewWithContext(private.object)
+		v.manager = k.viewManager(v.widget)
+	} else {
+		v.manager = k.managerNew()
+	}
+	name := cString("mujica")
+	k.managerRegister(v.manager, &name[0])
+	source, frames := cString(platform.WebBridgeScript), int32(0)
+	if c.BridgeMainFrameOnly {
+		source, frames = cString(platform.WebBridgeMainFrameOnlyScript), 1 // WEBKIT_USER_CONTENT_INJECT_TOP_FRAME
+	}
+	k.managerAddScript(v.manager, k.scriptNew(&source[0], frames, 0, 0, 0))
+	if c.InitScript != "" {
+		init := cString(c.InitScript)
+		k.managerAddScript(v.manager, k.scriptNew(&init[0], frames, 0, 0, 0))
+	}
+	g.connect(v.manager, "script-message-received::mujica", cb.webMessage, v.handle)
+	if private == nil {
+		v.widget = k.viewNew(v.manager)
+	}
+	// Placed by its margins from the overlay's top left; hidden until a frame says where.
+	g.widgetSetHAlign(v.widget, 1)
+	g.widgetSetVAlign(v.widget, 1)
+	g.overlayAdd(w.overlay, v.widget)
+	g.connect(v.widget, "load-changed", cb.webLoad, v.handle)
+	g.connect(v.widget, "focus-in-event", cb.event, w.id)
+	g.connect(v.widget, "focus-out-event", cb.event, w.id)
+	g.connect(v.widget, "decide-policy", cb.webDecide, v.handle)
+	g.connect(v.widget, "create", cb.webCreate, v.handle)
+	// Downloads are announced by the network session the page belongs to (2.40), which is also the
+	// page's own when it is held to a proxy; before 2.40 the context announces them.
+	downloadOwner := uintptr(0)
+	if k.viewNetworkSession != nil {
+		downloadOwner = k.viewNetworkSession(v.widget)
+	}
+	if downloadOwner == 0 {
+		downloadOwner = k.getContext(v.widget)
+	}
+	v.downloadOwner = downloadOwner
+	v.downloadHandler = g.connect(downloadOwner, "download-started", cb.webDownload, v.handle)
+	if c.Scheme != nil && c.Scheme.Name != "" {
+		v.registerScheme(c.Scheme)
+	}
+	webViews[v.handle] = v
+	w.views = append(w.views, v)
+	switch {
+	case c.HTML != "":
+		v.LoadHTML(c.HTML, c.BaseURL)
+	case c.URL != "":
+		v.Load(c.URL)
+	}
+	if len(w.viewRects) > 0 {
+		w.layoutViews() // the application may have declared its place before it opened
+	}
+	return v, nil
+}
+
+// registerScheme makes the engine ask the application for a custom scheme's resources. The engine's
+// default context is shared by every page without a proxy, so the scheme is registered once with
+// each context and answered by the latest page that declared it.
+func (v *gtkWebView) registerScheme(s *platform.WebScheme) {
+	webSchemes[s.Name] = s
+	k := v.k
+	context := k.getContext(v.widget)
+	key := webSchemeKey{context, s.Name}
+	if webSchemeDone[key] {
+		return
+	}
+	webSchemeDone[key] = true
+	name := cString(s.Name)
+	k.registerScheme(context, &name[0], callbacks().webScheme, 0, 0)
+	if k.securityManager != nil {
+		manager := k.securityManager(context)
+		if k.schemeSecure != nil {
+			k.schemeSecure(manager, &name[0])
+		}
+		if k.schemeCORS != nil {
+			k.schemeCORS(manager, &name[0])
+		}
+	}
+}
+
+func (v *gtkWebView) Load(address string) {
+	if v.closed {
+		return
+	}
+	text := cString(address)
+	v.k.loadURI(v.widget, &text[0])
+}
+
+func (v *gtkWebView) LoadHTML(html, base string) {
+	if v.closed {
+		return
+	}
+	content := cString(html)
+	var baseAddress *byte
+	if base != "" {
+		text := cString(base)
+		baseAddress = &text[0]
+	}
+	v.k.loadHTML(v.widget, &content[0], baseAddress)
+}
+
+func (v *gtkWebView) Reload() {
+	if !v.closed {
+		v.k.reload(v.widget)
+	}
+}
+
+func (v *gtkWebView) Back() {
+	if !v.closed {
+		v.k.goBack(v.widget)
+	}
+}
+
+func (v *gtkWebView) Forward() {
+	if !v.closed {
+		v.k.goForward(v.widget)
+	}
+}
+
+func (v *gtkWebView) Eval(script string) {
+	if v.closed {
+		return
+	}
+	text := cString(script)
+	if v.k.evaluate != nil {
+		v.k.evaluate(v.widget, &text[0], -1, 0, 0, 0, 0, 0)
+		return
+	}
+	v.k.run(v.widget, &text[0], 0, 0, 0)
+}
+
+type webEvalRequest struct {
+	view   *gtkWebView
+	id     uint64
+	modern bool
+}
+
+var webEvalNext uintptr
+var webEvalPending = map[uintptr]webEvalRequest{}
+var webEvalCallback = purego.NewCallback(func(source, result, token uintptr) {
+	r, ok := webEvalPending[token]
+	if !ok {
+		return
+	}
+	delete(webEvalPending, token)
+	k, g := r.view.k, r.view.w.g
+	var failure, value, legacy uintptr
+	if r.modern {
+		value = k.evaluateFinish(source, result, &failure)
+	} else {
+		legacy = k.runFinish(source, result, &failure)
+		if legacy != 0 {
+			value = k.resultValue(legacy)
+			defer k.resultUnref(legacy)
+		}
+	}
+	if r.modern && value != 0 {
+		defer g.objectUnref(value)
+	}
+	var err error
+	if failure != 0 {
+		// GError 的 message 为借用指针，先复制再释放。
+		e := (*struct {
+			domain  uint32
+			code    int32
+			message uintptr
+		})(unsafe.Pointer(failure))
+		err = fmt.Errorf("WebKitGTK: %s", goString(e.message))
+		g.errorFree(failure)
+	}
+	text := "null"
+	if value != 0 && err == nil {
+		encoded := k.jscJSON(value, 0)
+		if encoded != 0 {
+			text = goString(encoded)
+			g.gFree(encoded)
+		}
+	}
+	r.view.results.Finish(r.id, text, err)
+})
+
+func (v *gtkWebView) EvalResult(script string, done func(string, error)) {
+	if v.closed {
+		done("", platform.ErrWebViewClosed)
+		return
+	}
+	modern := v.k.evaluate != nil && v.k.evaluateFinish != nil
+	if v.k.jscJSON == nil || (!modern && (v.k.run == nil || v.k.runFinish == nil || v.k.resultUnref == nil)) {
+		done("", platform.ErrWebViewUnsupported)
+		return
+	}
+	id, ok := v.results.Add(done)
+	if !ok {
+		return
+	}
+	webEvalNext++
+	webEvalPending[webEvalNext] = webEvalRequest{v, id, modern}
+	text := cString(script)
+	if modern {
+		v.k.evaluate(v.widget, &text[0], -1, 0, 0, 0, webEvalCallback, webEvalNext)
+	} else {
+		v.k.run(v.widget, &text[0], 0, webEvalCallback, webEvalNext)
+	}
+}
+
+func (v *gtkWebView) PostMessage(text string) {
+	encoded, err := json.Marshal(text)
+	if err != nil {
+		return
+	}
+	v.Eval("window.mujica.deliver(" + string(encoded) + ");")
+}
+
+func (v *gtkWebView) Focus() {
+	if !v.closed && v.shown {
+		v.w.g.widgetGrabFocus(v.widget)
+	}
+}
+
+func (v *gtkWebView) Close() {
+	if v.closed {
+		return
+	}
+	w := v.w
+	v.release()
+	views := w.views[:0]
+	for _, other := range w.views {
+		if other != v {
+			views = append(views, other)
+		}
+	}
+	clear(w.views[len(views):])
+	w.views = views
+	w.g.widgetDestroy(v.widget)
+	w.layoutViews()
+}
+
+// release forgets the page; its widget goes with the window or with Close.
+func (v *gtkWebView) release() {
+	v.closed = true
+	v.results.Close()
+	delete(webViews, v.handle)
+	// A handler on the shared default context or network session outlives the page, so it is
+	// removed here; one on the page's own context goes with that context.
+	if v.downloadHandler != 0 {
+		v.w.g.signalDisc(v.downloadOwner, v.downloadHandler)
+	}
+	v.downloadHandler, v.downloadOwner = 0, 0
+	if v.private != nil {
+		v.private.leave(v.w.g)
+		v.private = nil
+	}
+	if v.w.webFocus == v.widget {
+		v.w.webFocus = 0
+		v.w.setNativeKeys(false)
+	}
+}
+
+// place puts the page where Mujica left its hole; a page with no place is hidden.
+func (v *gtkWebView) place(at viewPlace, found bool) {
+	g := v.w.g
+	// A widget unit is not a logical pixel when GTK draws at a scale of its own (X11): the page
+	// is zoomed so that its pixels are.
+	if zoom := float64(v.w.ratio); found && zoom != v.zoom {
+		v.zoom = zoom
+		v.k.setZoom(v.widget, zoom)
+	}
+	if !found {
+		if v.shown {
+			g.widgetHide(v.widget)
+			v.shown = false
+		}
+		return
+	}
+	if !v.shown || v.at != at {
+		v.at = at
+		g.widgetSetMarginX(v.widget, at.x)
+		g.widgetSetMarginY(v.widget, at.y)
+		g.widgetSetSize(v.widget, max(at.width, 1), max(at.height, 1))
+	}
+	if !v.shown {
+		g.widgetShow(v.widget)
+		v.shown = true
+	}
+}
+
+// message is the page posting text to the application; result is a WebKitJavascriptResult.
+func (v *gtkWebView) message(result uintptr) {
+	if v.closed || v.config.OnMessage == nil && v.config.OnWebMessage == nil || result == 0 {
+		return
+	}
+	k := v.k
+	value := k.resultValue(result)
+	text := k.jscString(value)
+	if text == 0 {
+		return
+	}
+	defer v.w.g.gFree(text)
+	body := goString(text)
+	if v.config.OnMessage != nil {
+		v.config.OnMessage(body)
+	}
+	if v.config.OnWebMessage != nil {
+		v.config.OnWebMessage(platform.WebMessage{Text: body})
+	}
+}
+
+// loadChanged follows the page's navigation.
+func (v *gtkWebView) loadChanged(event int32) {
+	if v.closed || v.config.OnLoad == nil {
+		return
+	}
+	address := goString(v.k.getURI(v.widget))
+	switch event {
+	case webLoadStarted:
+		v.config.OnLoad(platform.WebLoad{Phase: platform.WebLoadStarted, URL: address})
+	case webLoadCommitted:
+		v.config.OnLoad(platform.WebLoad{Phase: platform.WebLoadCommitted, URL: address})
+	case webLoadFinished:
+		v.config.OnLoad(platform.WebLoad{Phase: platform.WebLoadFinished, URL: address})
+	}
+}
+
+// navigationAllowed asks the application whether the view may make a navigation. An application
+// that set no Navigate allows every one.
+func (v *gtkWebView) navigationAllowed(address string, mainFrame, userGesture bool) bool {
+	if v.config.Navigate == nil {
+		return true
+	}
+	return v.config.Navigate(platform.WebNavigation{URL: address, MainFrame: mainFrame, UserGesture: userGesture})
+}
+
+// decidePolicy makes the engine's navigation decision from the application's answer, before the
+// request leaves for the network. New windows and responses are left to the engine, which asks
+// about the first through create and keeps its own policy for the second.
+func (v *gtkWebView) decidePolicy(decision uintptr, kind int32) uintptr {
+	k := v.k
+	if v.closed || k == nil || kind != webDecisionNavigation {
+		return 0
+	}
+	action := k.navigationAction(decision)
+	if action == 0 {
+		return 0
+	}
+	// WebKitGTK's navigation action names no target frame (it has no WebKitFrame and the frame API
+	// cannot be reached from it), so a subframe navigation cannot be told apart from the main
+	// frame's: everything is reported as the main frame. The decision still cancels the right
+	// request; only the MainFrame bit is coarse on this engine.
+	//
+	// The redirect flag needs WebKitGTK 2.20; on an older engine a redirect keeps the gesture of
+	// the request that led to it.
+	gesture := k.actionUserGesture(action) != 0
+	if k.actionRedirect != nil && k.actionRedirect(action) != 0 {
+		gesture = false
+	}
+	address := goString(k.uriRequestURI(k.actionRequest(action)))
+	if v.navigationAllowed(address, true, gesture) {
+		k.decisionUse(decision)
+	} else {
+		k.decisionIgnore(decision)
+	}
+	return 1
+}
+
+// createWindow answers a window.open or target=_blank. The page never opens in the window: an
+// allowed address goes to the system's browser, and a refused or nil NewWindow opens nothing.
+func (v *gtkWebView) createWindow(action uintptr) {
+	if v.closed || v.config.NewWindow == nil || action == 0 {
+		return
+	}
+	address := goString(v.k.uriRequestURI(v.k.actionRequest(action)))
+	if v.config.NewWindow(address) && platform.OpenableURL(address) {
+		_ = OpenURL(address)
+	}
+}
+
+// downloadStarted is a download the engine is about to make. The default session is shared by
+// every page, and each connected its own handler, so only the page whose view started it answers.
+func (v *gtkWebView) downloadStarted(download uintptr) {
+	if v.closed || download == 0 || v.k.downloadWebView(download) != v.widget {
+		return
+	}
+	v.w.g.connect(download, "decide-destination", callbacks().webDestination, v.handle)
+}
+
+// downloadDestination names the file and asks the application before the body is written. A
+// refused download is cancelled; an allowed one is never saved over a file that exists.
+func (v *gtkWebView) downloadDestination(download uintptr, suggested string) {
+	if v.closed {
+		v.k.downloadCancel(download)
+		return
+	}
+	address := ""
+	if request := v.k.downloadRequest(download); request != 0 {
+		address = goString(v.k.uriRequestURI(request))
+	}
+	if v.config.Download == nil || !v.config.Download(address) {
+		v.k.downloadCancel(download)
+		return
+	}
+	folder := downloadsFolder(v.w.g)
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		v.k.downloadCancel(download)
+		return
+	}
+	destination := platform.FreeDownloadPath(folder, platform.DownloadFileName(suggested, address))
+	text := cString(destination)
+	if v.k.downloadDestinationPath {
+		v.k.downloadSetDestination(download, &text[0])
+	} else {
+		uri := v.w.g.filenameToURI(&text[0], nil, nil)
+		if uri == 0 {
+			v.k.downloadCancel(download)
+			return
+		}
+		defer v.w.g.gFree(uri)
+		v.k.downloadSetDestination(download, (*byte)(unsafePointer(uri)))
+	}
+	v.k.downloadAllowOverwrite(download, 0)
+}
+
+// downloadsFolder is where the desktop says the user keeps downloads (the XDG special directory),
+// or the fallback beside the home folder when it does not say.
+func downloadsFolder(g *gtkLibrary) string {
+	if g.userSpecialDir != nil {
+		if directory := goString(g.userSpecialDir(2)); directory != "" {
+			return directory
+		}
+	}
+	return platform.DownloadsFolder()
+}
+
+// serveScheme answers a request to a custom scheme from the application's resources. An asynchronous
+// scheme keeps the request alive and finishes it on the loop, from the answer the application brings
+// back.
+func serveScheme(g *gtkLibrary, request uintptr) {
+	k := webAPI
+	if k == nil {
+		return
+	}
+	address := goString(k.schemeURI(request))
+	parsed, err := url.Parse(address)
+	if err != nil {
+		parsed = &url.URL{}
+	}
+	path := strings.TrimPrefix(parsed.Path, "/")
+	scheme := webSchemes[parsed.Scheme]
+	// The page the request is for, so an answer that arrives after it closed is dropped. Only
+	// WebKitGTK 2.40 and newer can name it: an older engine has no
+	// webkit_uri_scheme_request_get_web_view, so the page is unknowable and its answer is finished as
+	// the engine asks, as before.
+	var page *gtkWebView
+	if k.schemeWebView != nil {
+		view := k.schemeWebView(request)
+		for _, candidate := range webViews {
+			if candidate.widget == view && !candidate.closed {
+				page = candidate
+				break
+			}
+		}
+	}
+	if scheme != nil && scheme.ServeAsync != nil {
+		// The engine waits for the answer: hold the request until the application gives one, from
+		// whatever goroutine did the work, and finish it on the loop.
+		k.objectRef(request)
+		var answered sync.Once
+		scheme.ServeAsync(platform.WebRequest{Path: path}, func(response platform.WebResponse) {
+			// A request has one answer: a second call would make the engine finish it twice.
+			answered.Do(func() {
+				answer := platform.AnswerWebResponse(response, true)
+				app := gtkRunning.Load()
+				if app == nil {
+					// There is no loop left to finish on, and GTK may only be touched from there.
+					g.objectUnref(request)
+					return
+				}
+				app.enqueue(func() {
+					defer g.objectUnref(request) // the reference held for the wait
+					finishScheme(g, k, page, request, answer)
+				})
+			})
+		})
+		return
+	}
+	response, found := platform.ServeWebScheme(scheme, path)
+	finishScheme(g, k, page, request, platform.AnswerWebResponse(response, found))
+}
+
+// finishScheme sends one answer to the engine. The synchronous form arrives here inside the callback,
+// the asynchronous form later on the loop; either way the page may be gone by then. An engine before
+// 2.40 cannot name the request's page, so page is nil for a reason other than the page being gone: only
+// a request whose page the engine can name is checked, and one it cannot name is finished as before.
+func finishScheme(g *gtkLibrary, k *webKit, page *gtkWebView, request uintptr, answer platform.WebAnswer) {
+	if k.schemeWebView != nil && (page == nil || page.closed) {
+		// The page closed while the answer was being made: the engine has nothing left to show.
+		return
+	}
+	if !k.schemeResponse {
+		// An engine without the answer object takes a stream and a type only: the status and the
+		// headers are dropped. A 404 is still the failed load the engine shows for a missing resource.
+		if answer.Status == 404 {
+			domain, message := cString("mujica"), cString("not found")
+			failure := k.errorLiteral(k.quarkFrom(&domain[0]), 404, &message[0])
+			k.schemeFinishError(request, failure)
+			g.errorFree(failure)
+			return
+		}
+		stream := schemeStream(k, answer.Body)
+		mime := cString(answer.MIME)
+		k.schemeFinish(request, stream, int64(len(answer.Body)), &mime[0])
+		g.objectUnref(stream)
+		return
+	}
+	stream := schemeStream(k, answer.Body)
+	response := k.responseNew(stream, int64(len(answer.Body)))
+	reason := cString(answer.Reason)
+	k.responseStatus(response, uint32(answer.Status), &reason[0])
+	mime := cString(answer.MIME)
+	k.responseType(response, &mime[0])
+	// The type and the stream's length are fields of the response of their own, so the header set
+	// carries everything else. The response takes ownership of it.
+	headers := k.soupHeadersNew(1) // SOUP_MESSAGE_HEADERS_RESPONSE
+	for _, header := range answer.Headers {
+		if header.Name == "Content-Type" || header.Name == "Content-Length" {
+			continue
+		}
+		name, value := cString(header.Name), cString(header.Value)
+		k.soupHeadersAppend(headers, &name[0], &value[0])
+	}
+	k.responseHeaders(response, headers)
+	k.finishResponse(request, response)
+	g.objectUnref(response)
+	g.objectUnref(stream)
+}
+
+// schemeStream is the body as a GInputStream the engine reads; the stream frees its memory.
+func schemeStream(k *webKit, body []byte) uintptr {
+	memory := k.gMalloc(uint64(max(len(body), 1)))
+	copy(unsafeSlice(memory, len(body)), body)
+	return k.memoryStream(memory, int64(len(body)), k.free)
+}
+
+// setNativeViews takes the places the application keeps for native views.
+func (w *gtkWindow) setNativeViews(views []platform.NativeView) {
+	w.viewRects = append(w.viewRects[:0], views...)
+	w.layoutViews()
+}
+
+// layoutViews puts the pages where the hole for each is. The hole is on the grid the widgets are
+// placed on, so the bounds are brought to whole widget units first.
+func (w *gtkWindow) layoutViews() {
+	if w.scene == nil {
+		return
+	}
+	ratio := float64(w.ratio)
+	w.snapped = w.snapped[:0]
+	w.places = w.places[:0]
+	for _, view := range w.viewRects {
+		b := view.Bounds
+		left, top := math.Round(float64(b.X)*ratio), math.Round(float64(b.Y)*ratio)
+		right, bottom := math.Round(float64(b.X+b.Width)*ratio), math.Round(float64(b.Y+b.Height)*ratio)
+		if right <= left || bottom <= top {
+			continue
+		}
+		w.snapped = append(w.snapped, platform.NativeView{ID: view.ID, Layer: view.Layer, Covers: view.Covers, Bounds: gfx.Rect{
+			X: float32(left / ratio), Y: float32(top / ratio), Width: float32((right - left) / ratio), Height: float32((bottom - top) / ratio),
+		}})
+		w.places = append(w.places, viewPlace{int32(left), int32(top), int32(right - left), int32(bottom - top)})
+	}
+	w.scene.setViews(w.snapped)
+	for _, v := range w.views {
+		at, found := viewPlace{}, false
+		for i := range w.snapped {
+			if w.snapped[i].ID == v.id {
+				at, found = w.places[i], true
+				break
+			}
+		}
+		v.place(at, found)
+	}
+	w.updateOverlayRegions()
+	w.queuePaint()
+}
+
+// updateOverlayRegions makes the pointer, and on X11 the picture, the page's where it shows and
+// Mujica's where Mujica draws over it.
+func (w *gtkWindow) updateOverlayRegions() {
+	if w.wl != nil {
+		w.wl.updateRegions(w, int32(w.width+0.5), int32(w.height+0.5))
+		return
+	}
+	w.layoutPieces()
+}
+
+// webFocusChanged is a page gaining or losing the keyboard.
+func (w *gtkWindow) webFocusChanged(widget uintptr, in bool) {
+	switch {
+	case in:
+		w.webFocus = widget
+		w.setNativeKeys(true)
+	case w.webFocus == widget:
+		w.webFocus = 0
+		w.setNativeKeys(false)
+	}
+}
+
+// setNativeKeys says who has the keyboard: a page (true) or Mujica. While a page has it the keys go
+// to GTK's focus widget and the input method is the page's.
+func (w *gtkWindow) setNativeKeys(on bool) {
+	if w.nativeKeys == on {
+		return
+	}
+	w.nativeKeys = on
+	if on {
+		clear(w.keys.down)
+		if w.config.OnFocusLost != nil {
+			frame, err := w.config.OnFocusLost()
+			w.present(frame, err)
+		}
+	}
+	if w.ime != nil {
+		w.ime.sync()
+	}
+}
+
+// takeKeys gives the keyboard back to Mujica, as a press in Mujica's content does.
+func (w *gtkWindow) takeKeys() {
+	if w.webFocus != 0 {
+		w.g.windowSetFocus(w.toplevel, 0)
+	}
+}

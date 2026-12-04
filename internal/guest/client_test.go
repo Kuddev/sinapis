@@ -1,0 +1,125 @@
+package guest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestRejectUnsafeEndpoints(t *testing.T) {
+	for _, endpoint := range []string{"http://example.com:1339", "http://192.168.1.1:1339", "https://127.0.0.1:1339", "http://user:pass@127.0.0.1:1339", "http://127.0.0.1:1339/base", "http://127.0.0.1:1339?x=1", "http://127.0.0.1:0", "http://127.0.0.1", "vsock://2:1339", "vsock://3:0", "vsock://3:4294967295"} {
+		t.Run(endpoint, func(t *testing.T) {
+			c, err := New(endpoint)
+			if err == nil {
+				c.Close()
+				t.Fatal("accepted invalid endpoint")
+			}
+		})
+	}
+}
+
+func TestRPCValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		status      int
+		wantError   bool
+	}{
+		{"valid", `{"id":1,"result":{"ok":true}}`, 200, false},
+		{"null result", `{"id":1,"result":null}`, 200, false},
+		{"error", `{"id":1,"error":{"message":"install failed"}}`, 200, true},
+		{"missing result", `{"id":1}`, 200, true},
+		{"wrong id", `{"id":99,"result":{}}`, 200, true},
+		{"invalid json", `garbage`, 200, true},
+		{"http error", `{"error":"fail"}`, 500, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "POST" || r.URL.Path != "/v1/rpc" {
+					t.Errorf("bad request: %s %s", r.Method, r.URL)
+				}
+				var request map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+				}
+				if request["method"] != "apps.launch" {
+					t.Errorf("bad method: %v", request)
+				}
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.reply))
+			}))
+			defer srv.Close()
+			c, err := New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			_, err = c.RPC(context.Background(), "apps.launch", map[string]string{"bundle_id": "dev.sinapis.example"})
+			if (err != nil) != tc.wantError {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestCancellation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+		}
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = c.Health(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lost context cancellation: %v", err)
+	}
+}
+
+func TestRedirectNotFollowed(t *testing.T) {
+	called := false
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Health(context.Background()); err == nil {
+		t.Fatal("accepted redirect")
+	}
+	if called {
+		t.Fatal("followed redirect")
+	}
+}
+
+func TestHealthRejectsFailurePayload(t *testing.T) {
+	for _, reply := range []string{`{"error":{"message":"not ready"}}`, `{"ok":false}`, `[]`, `null`, `{}`} {
+		t.Run(reply, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(reply)) }))
+			defer srv.Close()
+			client, err := New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if _, err := client.Health(context.Background()); err == nil {
+				t.Fatal("failure reported healthy")
+			}
+		})
+	}
+}

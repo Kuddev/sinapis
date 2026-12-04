@@ -1,0 +1,16 @@
+/build/
+/.cache/
+/.tools/
+/data/
+*.ipa
+*.ipsw
+*.img
+*.qcow2
+*.dmg
+*.part
+
+
+/go.work
+/go.work.sum
+__pycache__/
+*.pyc
