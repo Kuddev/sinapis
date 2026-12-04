@@ -1,0 +1,339 @@
+// Package provision persists recipe checkpoints independently of a GUI window.
+package provision
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+)
+
+var ErrWaiting = errors.New("preparation is waiting for a required capability")
+
+type Record struct {
+	Schema  int           `json:"schema"`
+	Request uiapi.Request `json:"request"`
+	Task    uiapi.Task    `json:"task"`
+}
+
+type Store struct{ Root string }
+
+func validID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil && strings.ToLower(id) == id
+}
+
+func (s Store) path(id string) (string, error) {
+	if !validID(id) {
+		return "", errors.New("invalid task ID")
+	}
+	if !filepath.IsAbs(s.Root) {
+		return "", errors.New("task root must be absolute")
+	}
+	return filepath.Join(s.Root, id+".json"), nil
+}
+
+func (s Store) lock(id string) (*filelock.Lock, error) {
+	if _, err := s.path(id); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.Root, 0700); err != nil {
+		return nil, err
+	}
+	return filelock.Acquire(filepath.Join(s.Root, id+".lock"))
+}
+
+func recipe(system string) []uiapi.Step {
+	var steps []uiapi.Step
+	var entries [][2]string
+	switch system {
+	case "ios":
+		entries = [][2]string{{"engine", "准备引擎"}, {"firmware", "下载 iOS 固件"}, {"components", "下载系统组件"}, {"verify", "校验文件"}, {"firmware.build", "生成虚拟固件"}, {"restore", "恢复系统"}, {"install", "安装组件"}, {"boot", "首次启动"}, {"setup", "完成设置"}}
+	case "macos":
+		entries = [][2]string{{"engine", "准备引擎"}, {"installer", "下载 macOS 安装器"}, {"verify", "校验文件"}, {"create", "创建虚拟机"}, {"install", "安装 macOS"}, {"tools", "安装增强工具"}, {"finish", "完成"}}
+	}
+	for _, entry := range entries {
+		steps = append(steps, uiapi.Step{ID: entry[0], Name: entry[1], State: "waiting"})
+	}
+	return steps
+}
+
+func (s Store) Create(ctx context.Context, r uiapi.Request) (Record, error) {
+	if r.System != "ios" && r.System != "macos" {
+		return Record{}, errors.New("此系统还没有准备配方")
+	}
+	if strings.TrimSpace(r.Name) == "" || len(r.Name) > 128 || strings.ContainsAny(r.Name, "\r\n\x00") {
+		return Record{}, errors.New("设备名称无效")
+	}
+	if !filepath.IsAbs(r.Directory) || strings.ContainsAny(r.Directory, "\r\n\x00,") {
+		return Record{}, errors.New("设备位置必须是有效的绝对路径")
+	}
+	if r.Resources.CPUs < 1 || r.Resources.CPUs > 64 || r.Resources.MemoryGiB < 1 || r.Resources.MemoryGiB > 128 || r.Resources.DiskGiB < 16 || r.Resources.DiskGiB > 2048 {
+		return Record{}, errors.New("设备资源配置无效")
+	}
+	if r.Version == "" {
+		return Record{}, errors.New("请选择系统版本")
+	}
+	if err := ctx.Err(); err != nil {
+		return Record{}, err
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return Record{}, err
+	}
+	id := hex.EncodeToString(random[:])
+	lock, err := s.lock(id)
+	if err != nil {
+		return Record{}, err
+	}
+	defer lock.Close()
+	now := time.Now().UTC()
+	r.Action = "provision"
+	r.Settings = nil
+	record := Record{Schema: 1, Request: r, Task: uiapi.Task{ID: id, Name: r.Name + " · 首次准备", DeviceID: id, System: r.System, Version: r.Version, Model: r.Model, State: "waiting", Started: now, Updated: now, CanResume: true, CanCancel: true, Steps: recipe(r.System)}}
+	return record, s.save(ctx, record)
+}
+
+func (s Store) Read(id string) (Record, error) {
+	path, err := s.path(id)
+	if err != nil {
+		return Record{}, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return Record{}, err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return Record{}, err
+	}
+	if !stat.Mode().IsRegular() || stat.Size() > 4<<20 {
+		return Record{}, errors.New("invalid task checkpoint")
+	}
+	decoder := json.NewDecoder(io.LimitReader(f, 4<<20))
+	decoder.DisallowUnknownFields()
+	var record Record
+	if err := decoder.Decode(&record); err != nil {
+		return record, err
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return record, errors.New("extra task checkpoint content")
+	}
+	if record.Schema != 1 || record.Task.ID != id || len(record.Task.Steps) != len(recipe(record.Request.System)) {
+		return record, errors.New("task checkpoint schema mismatch")
+	}
+	for i, step := range recipe(record.Request.System) {
+		if record.Task.Steps[i].ID != step.ID {
+			return record, errors.New("task recipe changed")
+		}
+	}
+	return record, nil
+}
+
+func (s Store) List() ([]Record, error) {
+	entries, err := os.ReadDir(s.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var records []Record
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), ".json")
+		if !validID(id) {
+			continue
+		}
+		r, err := s.Read(id)
+		if err != nil {
+			return nil, fmt.Errorf("读取准备任务 %s: %w", id, err)
+		}
+		// A released execution lock proves that a previous process stopped; merely
+		// opening a second window must not relabel a still-running task.
+		if r.Task.State == "running" {
+			if lock, err := s.lock(id); err == nil {
+				r.Task.State = "paused"
+				r.Task.CanResume = true
+				r.Task.CanPause = false
+				r.Task.CanCancel = true
+				lock.Close()
+			}
+		}
+		records = append(records, r)
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].Task.Started.Before(records[j].Task.Started) })
+	return records, nil
+}
+
+func (s Store) save(ctx context.Context, r Record) error {
+	path, err := s.path(r.Task.ID)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if len(data) > 4<<20 {
+		return errors.New("task checkpoint exceeds limit")
+	}
+	f, err := os.CreateTemp(s.Root, ".task-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if err = f.Chmod(0600); err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	return replace(f.Name(), path)
+}
+
+func (s Store) Cancel(ctx context.Context, id string) (Record, error) {
+	lock, err := s.lock(id)
+	if err != nil {
+		return Record{}, err
+	}
+	defer lock.Close()
+	r, err := s.Read(id)
+	if err != nil {
+		return r, err
+	}
+	if r.Task.State == "completed" {
+		return r, errors.New("已完成任务不能取消")
+	}
+	r.Task.State = "cancelled"
+	r.Task.CanCancel = false
+	r.Task.CanResume = true
+	r.Task.CanPause = false
+	r.Task.Updated = time.Now().UTC()
+	return r, s.save(ctx, r)
+}
+
+// Driver completes one checkpoint. It must verify persisted output when retried.
+type Driver interface {
+	RunStep(context.Context, Record, string, func(uiapi.Step)) error
+}
+
+func (s Store) Run(ctx context.Context, id string, driver Driver, emit func(uiapi.Task)) (Record, error) {
+	lock, err := s.lock(id)
+	if err != nil {
+		return Record{}, err
+	}
+	defer lock.Close()
+	r, err := s.Read(id)
+	if err != nil {
+		return r, err
+	}
+	if r.Task.State == "completed" {
+		return r, nil
+	}
+	publish := func() {
+		if emit != nil {
+			emit(r.Task.Clone())
+		}
+	}
+	for i := range r.Task.Steps {
+		step := &r.Task.Steps[i]
+		if step.State == "completed" || step.State == "skipped" {
+			continue
+		}
+		r.Task.State = "running"
+		r.Task.Error = ""
+		r.Task.CanResume = false
+		r.Task.CanRetry = false
+		r.Task.CanPause = true
+		r.Task.CanCancel = true
+		step.State = "running"
+		r.Task.Updated = time.Now().UTC()
+		if err := s.save(ctx, r); err != nil {
+			return r, err
+		}
+		publish()
+		var last time.Time
+		if driver == nil {
+			err = ErrWaiting
+		} else {
+			err = driver.RunStep(ctx, r, step.ID, func(update uiapi.Step) {
+				if update.ID != "" && update.ID != step.ID {
+					return
+				}
+				step.Bytes, step.Total, step.Rate, step.ETA, step.Detail = update.Bytes, update.Total, update.Rate, update.ETA, update.Detail
+				if time.Since(last) >= 100*time.Millisecond {
+					last = time.Now()
+					publish()
+				}
+			})
+		}
+		if err != nil {
+			r.Task.State = "failed"
+			step.State = "failed"
+			r.Task.CanRetry = true
+			r.Task.CanPause = false
+			r.Task.CanCancel = true
+			r.Task.Error = err.Error()
+			if errors.Is(err, ErrWaiting) {
+				r.Task.State = "waiting"
+				step.State = "waiting"
+				r.Task.CanResume = true
+				r.Task.CanRetry = false
+				step.Detail = "等待（即将支持）"
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				r.Task.State = "paused"
+				step.State = "waiting"
+				r.Task.CanResume = true
+			}
+			r.Task.Updated = time.Now().UTC()
+			saveErr := s.save(context.Background(), r)
+			publish()
+			return r, errors.Join(err, saveErr)
+		}
+		step.State = "completed"
+		r.Task.Progress = float32(i+1) / float32(len(r.Task.Steps))
+		r.Task.Updated = time.Now().UTC()
+		if err = s.save(ctx, r); err != nil {
+			return r, err
+		}
+		publish()
+	}
+	r.Task.State = "completed"
+	r.Task.CanCancel = false
+	r.Task.CanPause = false
+	r.Task.CanResume = false
+	r.Task.CanRetry = false
+	r.Task.Error = ""
+	err = s.save(ctx, r)
+	publish()
+	return r, err
+}

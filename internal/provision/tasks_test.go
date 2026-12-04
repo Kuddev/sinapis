@@ -1,0 +1,87 @@
+package provision
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+)
+
+type driverFunc func(context.Context, Record, string, func(uiapi.Step)) error
+
+func (f driverFunc) RunStep(c context.Context, r Record, id string, p func(uiapi.Step)) error {
+	return f(c, r, id, p)
+}
+
+func testTask(t *testing.T) (Store, Record) {
+	t.Helper()
+	s := Store{Root: filepath.Join(t.TempDir(), "tasks")}
+	r, err := s.Create(context.Background(), uiapi.Request{System: "ios", Name: "iPhone 17 Pro", Version: "26.6.2", Model: "iPhone17,3", Directory: filepath.Join(t.TempDir(), "device"), Resources: uiapi.Resources{CPUs: 4, MemoryGiB: 4, DiskGiB: 64}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, r
+}
+
+func TestResumeRetainsCompletedCheckpointsAfterRestart(t *testing.T) {
+	s, r := testTask(t)
+	count := 0
+	_, err := s.Run(context.Background(), r.Task.ID, driverFunc(func(ctx context.Context, r Record, id string, p func(uiapi.Step)) error {
+		count++
+		if id == "components" {
+			return context.Canceled
+		}
+		return nil
+	}), nil)
+	if !errors.Is(err, context.Canceled) || count != 3 {
+		t.Fatalf("interruption %d %v", count, err)
+	}
+	s = Store{Root: s.Root}
+	loaded, err := s.Read(r.Task.ID)
+	if err != nil || loaded.Task.State != "paused" || loaded.Task.Steps[0].State != "completed" {
+		t.Fatalf("checkpoint %+v %v", loaded, err)
+	}
+	var resumed []string
+	finished, err := s.Run(context.Background(), r.Task.ID, driverFunc(func(ctx context.Context, r Record, id string, p func(uiapi.Step)) error {
+		resumed = append(resumed, id)
+		return nil
+	}), nil)
+	if err != nil || finished.Task.State != "completed" || len(resumed) != 7 || resumed[0] != "components" {
+		t.Fatalf("resumed %v %+v %v", resumed, finished.Task, err)
+	}
+}
+
+func TestWaitingAndConcurrentOwnership(t *testing.T) {
+	s, r := testTask(t)
+	waiting, err := s.Run(context.Background(), r.Task.ID, nil, nil)
+	if !errors.Is(err, ErrWaiting) || waiting.Task.State != "waiting" || waiting.Task.Steps[0].State != "waiting" {
+		t.Fatalf("waiting %+v %v", waiting, err)
+	}
+	lock, err := s.lock(r.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Run(context.Background(), r.Task.ID, nil, nil)
+	if !errors.Is(err, filelock.ErrBusy) {
+		t.Fatalf("second owner %v", err)
+	}
+	lock.Close()
+	if _, err := s.Read("../../outside"); err == nil {
+		t.Fatal("path traversal accepted")
+	}
+}
+
+func TestObserverCannotMutatePersistedTask(t *testing.T) {
+	s, r := testTask(t)
+	_, err := s.Run(context.Background(), r.Task.ID, driverFunc(func(context.Context, Record, string, func(uiapi.Step)) error { return nil }), func(task uiapi.Task) { task.Steps[0].State = "poison" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Read(r.Task.ID)
+	if err != nil || got.Task.Steps[0].State != "completed" {
+		t.Fatalf("mutated checkpoint %+v %v", got, err)
+	}
+}

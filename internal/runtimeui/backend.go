@@ -13,6 +13,7 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/control"
+	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
 	"github.com/Kuddev/sinapis/recipes"
@@ -35,6 +36,7 @@ type Backend struct {
 	Controller              Controller
 	Catalog                 func() ([]recipes.Recipe, error)
 	CheckUpdate             func(context.Context) (string, error)
+	Provisioner             provision.Driver
 
 	mu        sync.Mutex
 	records   []vm.Record
@@ -137,9 +139,10 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		}
 	case "runtime", "runtime.fetch":
 		event, err = b.download(ctx, request, emit)
-	case "task.resume", "task.retry":
+	case "task.resume", "task.retry", "task.cancel":
 		if !strings.HasPrefix(request.ID, "runtime:") {
-			return finish(event, ErrUnsupported)
+			event, err = b.prepare(ctx, request, emit)
+			return finish(event, err)
 		}
 		request.ID = strings.TrimPrefix(request.ID, "runtime:")
 		event, err = b.download(ctx, request, emit)
@@ -169,7 +172,7 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 			}
 		}
 	case "provision":
-		err = fmt.Errorf("%w：%s", ErrUnsupported, provisionReason(request.System))
+		event, err = b.prepare(ctx, request, emit)
 	default:
 		err = fmt.Errorf("%w：%s", ErrUnsupported, request.Action)
 	}

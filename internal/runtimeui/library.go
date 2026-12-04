@@ -67,6 +67,16 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 	for _, record := range records {
 		snapshot.Devices = append(snapshot.Devices, device(record, confirmed))
 	}
+	prepared, err := b.taskStore().List()
+	if err != nil {
+		return uiapi.Snapshot{}, err
+	}
+	for _, record := range prepared {
+		snapshot.Tasks = append(snapshot.Tasks, record.Task.Clone())
+		if record.Task.State != "completed" && record.Task.State != "cancelled" {
+			snapshot.Devices = append(snapshot.Devices, uiapi.Device{ID: record.Task.DeviceID, Name: record.Request.Name, System: record.Request.System, Version: record.Request.Version, Model: record.Request.Model, Directory: record.Request.Directory, State: "preparing", Progress: record.Task.Progress, Resources: record.Request.Resources})
+		}
+	}
 	for _, entry := range entries {
 		snapshot.CacheBytes += entry.Bytes
 	}
