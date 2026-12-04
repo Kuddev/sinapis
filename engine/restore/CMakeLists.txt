@@ -41,3 +41,36 @@ if(SINAPIS_RESTORE_SOURCES)
   add_executable(sinapis-irecovery-probe irecovery_probe.c)
   target_link_libraries(sinapis-irecovery-probe PRIVATE sinapis_irecovery)
 endif()
+
+option(SINAPIS_FULL_RESTORE "Build the native restore core" OFF)
+if(SINAPIS_FULL_RESTORE)
+  if(NOT SINAPIS_RESTORE_SOURCES)
+    message(FATAL_ERROR "SINAPIS_RESTORE_SOURCES is required")
+  endif()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(RESTORE_DEPS REQUIRED IMPORTED_TARGET libimobiledevice-1.0 libimobiledevice-glue-1.0 libplist-2.0 libusbmuxd-2.0 libtatsu-1.0 libcurl)
+  find_package(OpenSSL REQUIRED)
+  find_package(ZLIB REQUIRED)
+  find_path(LZFSE_INCLUDE_DIR lzfse.h REQUIRED)
+  find_library(LZFSE_LIBRARY lzfse REQUIRED)
+  execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/apply_restore.py
+    ${SINAPIS_RESTORE_SOURCES}/restore ${CMAKE_CURRENT_BINARY_DIR}/restore COMMAND_ERROR_IS_FATAL ANY)
+  file(GLOB_RECURSE RESTORE_C CONFIGURE_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/restore/*.c)
+  add_library(sinapis_restore_core STATIC ${RESTORE_C})
+  target_include_directories(sinapis_restore_core PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/restore/Include
+    PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/restore ${CMAKE_CURRENT_BINARY_DIR}/restore/Bridge
+    ${CMAKE_CURRENT_BINARY_DIR}/restore/Core ${CMAKE_CURRENT_BINARY_DIR}/restore/Recovery
+    ${CMAKE_CURRENT_BINARY_DIR}/restore/Transfer ${CMAKE_CURRENT_BINARY_DIR}/restore/Firmware
+    ${CMAKE_CURRENT_BINARY_DIR}/restore/Firmware/Containers ${CMAKE_CURRENT_BINARY_DIR}/restore/Firmware/Images
+    ${CMAKE_CURRENT_SOURCE_DIR}/compat ${LZFSE_INCLUDE_DIR})
+  target_compile_definitions(sinapis_restore_core PRIVATE HAVE_CONFIG_H=1 IDEVICERESTORE_NOMAIN=1 _DEFAULT_SOURCE=1)
+  target_link_directories(sinapis_restore_core PUBLIC ${RESTORE_DEPS_STATIC_LIBRARY_DIRS})
+  target_link_libraries(sinapis_restore_core PUBLIC sinapis_irecovery PkgConfig::RESTORE_DEPS OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB ${LZFSE_LIBRARY})
+  if(WIN32)
+    target_link_libraries(sinapis_restore_core PUBLIC winpthread)
+  else()
+    target_link_libraries(sinapis_restore_core PUBLIC pthread m)
+  endif()
+  add_executable(sinapis-restore-core restore_main.c)
+  target_link_libraries(sinapis-restore-core PRIVATE sinapis_restore_core)
+endif()

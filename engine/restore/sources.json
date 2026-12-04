@@ -52,6 +52,256 @@
       "path": "glue/COPYING",
       "url": "https://raw.githubusercontent.com/libimobiledevice/libimobiledevice-glue/864943c7ad090ca1d90f49d1cd1321a84e9db617/COPYING",
       "sha256": "e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c"
+    },
+    {
+      "path": "restore/Bridge/vphone_restore_bridge.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Bridge/vphone_restore_bridge.c",
+      "sha256": "1595255bbfb2c1f7c43cf45b33778c87a60ee1311ff109612d19289fcd2bd39a"
+    },
+    {
+      "path": "restore/Bridge/vphone_zip_stub.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Bridge/vphone_zip_stub.c",
+      "sha256": "fb4774ce9c9c673d42ffb92d519b60d6ac5e4540cd56c00cad648d4655dba66a"
+    },
+    {
+      "path": "restore/Bridge/zip.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Bridge/zip.h",
+      "sha256": "78c4a8be584b6ae8b77a5a44244167ae385cec5c7cbe2a3b6d03140e26bae1f7"
+    },
+    {
+      "path": "restore/COPYING",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/COPYING",
+      "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+    },
+    {
+      "path": "restore/Core/common.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/common.c",
+      "sha256": "7a8f19a72227836098ae97ecd58c725088a66cc3a7c31f51aa16a04a4edfcfc3"
+    },
+    {
+      "path": "restore/Core/common.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/common.h",
+      "sha256": "5a5930ce10aa0ca8868a5de2c657098e2393dee0dbf227560f9c0ecf039d023a"
+    },
+    {
+      "path": "restore/Core/deviceinterfaced.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/deviceinterfaced.c",
+      "sha256": "dfc99be80d68b7dd8bdf9d553cedf8cb6aa09af0640b5eaf0d835660ec2b1feb"
+    },
+    {
+      "path": "restore/Core/deviceinterfaced.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/deviceinterfaced.h",
+      "sha256": "134441718726c43247774494ea76ad8cf2ee2bebd200515d369a9a09fbe15eff"
+    },
+    {
+      "path": "restore/Core/idevicerestore.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/idevicerestore.c",
+      "sha256": "cdeef64604029811c407e543a6b81b6ae84b8140398a3a813504fb838936c826"
+    },
+    {
+      "path": "restore/Core/idevicerestore.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/idevicerestore.h",
+      "sha256": "9359aa871d0c4a0f193aab839a8aa58c1fce444a14b27709d81954aed58b59fd"
+    },
+    {
+      "path": "restore/Core/locking.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/locking.c",
+      "sha256": "1c7acdcfa3927be9f9084cc34f8443890126fa195abc0beabe71490cce09b349"
+    },
+    {
+      "path": "restore/Core/locking.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/locking.h",
+      "sha256": "294acafa9e892a3e7796108e9471891bb1a5a6d206db49dbda6688efa30afdad"
+    },
+    {
+      "path": "restore/Core/log.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/log.c",
+      "sha256": "c1b63f312f91f54e1f5ecfde4ef5374986bc6a50b321f904b3e396c69195c9cb"
+    },
+    {
+      "path": "restore/Core/log.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Core/log.h",
+      "sha256": "95195f662e13bef513e73f88bcf7b0ab966eebba51dfdffad1d8c67885c7ced8"
+    },
+    {
+      "path": "restore/Firmware/Containers/fls.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Containers/fls.c",
+      "sha256": "883cac463d0685e6d941105a64ce0da18792e123fb78e76e88fca64a4229448e"
+    },
+    {
+      "path": "restore/Firmware/Containers/fls.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Containers/fls.h",
+      "sha256": "ffc73cfdbb854d672b7116ab5b9c595e31dd30865dd6ac1120c33bd136b4b710"
+    },
+    {
+      "path": "restore/Firmware/Containers/ftab.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Containers/ftab.c",
+      "sha256": "f5bac2122f15d6a8e0f6eed0720739bcced93fc94755a42866067e19cf33678f"
+    },
+    {
+      "path": "restore/Firmware/Containers/ftab.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Containers/ftab.h",
+      "sha256": "0851b2d8f1bea123cfcd338d13449414a2eded384bd23fe137c0a17fc88c5856"
+    },
+    {
+      "path": "restore/Firmware/Containers/mbn.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Containers/mbn.c",
+      "sha256": "b3afbb2358a4fe4c7f9b2743f4493dc45362a89efdc1c9956ffcc50cf8ce41f1"
+    },
+    {
+      "path": "restore/Firmware/Containers/mbn.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Containers/mbn.h",
+      "sha256": "664d05bd5c36766a5fd98f2da58a58fca9d5b3b1cfe7f7e10aca4a41bd976123"
+    },
+    {
+      "path": "restore/Firmware/Images/ace3.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Images/ace3.c",
+      "sha256": "17dc30feef12792b5b149cbf5f62d419943f5fde5a9e6921f3fd2155938e1bb4"
+    },
+    {
+      "path": "restore/Firmware/Images/ace3.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Images/ace3.h",
+      "sha256": "0dcaae0ffaf60b5215f4869f617af2b53ed4d83444b7dc7a6e82837eba573552"
+    },
+    {
+      "path": "restore/Firmware/Images/img3.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Images/img3.c",
+      "sha256": "2e67bdf8a6092b59f70907730a478386117557fbd3ff80d788ec43005d60a7bf"
+    },
+    {
+      "path": "restore/Firmware/Images/img3.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Images/img3.h",
+      "sha256": "693c904f865d23e4548be70303406bb8456ac2695fcd39a982d1076ee6d9dd34"
+    },
+    {
+      "path": "restore/Firmware/Images/img4.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Images/img4.c",
+      "sha256": "6a153eb208cf470cab1ce2e74aef11b8d9c896cbba57327972d7a2a8895e43db"
+    },
+    {
+      "path": "restore/Firmware/Images/img4.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Firmware/Images/img4.h",
+      "sha256": "bba4d5bf9190a64b2c06952dbba05596edac596d982517a934b4f9341d8ac5b1"
+    },
+    {
+      "path": "restore/Include/vphone_restore_bridge.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Include/vphone_restore_bridge.h",
+      "sha256": "2acdc4739f6a577d19ee530152f64afe7a59c6de7598e2e211463068f7a9c549"
+    },
+    {
+      "path": "restore/Recovery/dfu.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/dfu.c",
+      "sha256": "e66fbae4e653624010058b55a749c20ad6242e7653220e2a563e35eb461322d8"
+    },
+    {
+      "path": "restore/Recovery/dfu.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/dfu.h",
+      "sha256": "63c983814a9718aec756568fe8a379c68648785993f2395a15263c5d73e1f25f"
+    },
+    {
+      "path": "restore/Recovery/limera1n.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/limera1n.c",
+      "sha256": "9f0d6a4dc7bb71d8d6bdc0e1b94382c49dc64a9647917c3112aef943f6df5942"
+    },
+    {
+      "path": "restore/Recovery/limera1n.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/limera1n.h",
+      "sha256": "528081d7d344ba2adde1ba2cd3b4d9accf42814a9395026fee0a4aae6fd9248f"
+    },
+    {
+      "path": "restore/Recovery/limera1n_payload.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/limera1n_payload.h",
+      "sha256": "1fe6166c9f700d4c1e2e118a402e37e436f2d48f6e6c5fa69d8841c196398c8a"
+    },
+    {
+      "path": "restore/Recovery/normal.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/normal.c",
+      "sha256": "63f15f7e4e23eb7783138e931382c539831cea3edea2a5c5acb6aec80e354f99"
+    },
+    {
+      "path": "restore/Recovery/normal.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/normal.h",
+      "sha256": "db075c24585a62ecd9f14cea53d5fe20c42007e339cb145fa62db7faf14772b5"
+    },
+    {
+      "path": "restore/Recovery/openavb.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/openavb.c",
+      "sha256": "1b05871f253fedb202b8581332d58818083e3f5169fb326875a29b76e35c75ac"
+    },
+    {
+      "path": "restore/Recovery/openavb.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/openavb.h",
+      "sha256": "b2cd4285d69f1fcd04022fe5dc3ac398362326c711b03d1e7f8b53b47510315d"
+    },
+    {
+      "path": "restore/Recovery/recovery.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/recovery.c",
+      "sha256": "ad1a48f8710fe015b0f3ae3a46c6f204c54cb61d302f39219cf84be15656e826"
+    },
+    {
+      "path": "restore/Recovery/recovery.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Recovery/recovery.h",
+      "sha256": "dcb16fe864bd9f0b94009d798db2572e6f6dedc85b269f368f807cfeb50bbc9e"
+    },
+    {
+      "path": "restore/Transfer/asr.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/asr.c",
+      "sha256": "3605eaa6bfe466289ac1e816b232af9fad373506e536844e649d0cf0874b3d7e"
+    },
+    {
+      "path": "restore/Transfer/asr.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/asr.h",
+      "sha256": "f1cc4481f4f6851fe65ed15216bb7b6bbacaae9834902bd77c1fc477b27d0526"
+    },
+    {
+      "path": "restore/Transfer/download.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/download.c",
+      "sha256": "b648d22304c7c52a76eaf8e0972a68d525208fef76900402181d64ba94c6a9fe"
+    },
+    {
+      "path": "restore/Transfer/download.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/download.h",
+      "sha256": "8d68ea2adb6cb6257a38c7cb2696267df44f09508902daff044d38dc49bfed12"
+    },
+    {
+      "path": "restore/Transfer/fdr.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/fdr.c",
+      "sha256": "56b99894837f6de9710708fdca2763fe7d17134c59eed313841f50deb2decb5c"
+    },
+    {
+      "path": "restore/Transfer/fdr.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/fdr.h",
+      "sha256": "68c4186a87e7785ea0128019f80c5d355b7a69e85a143428d883e2b4c0e44885"
+    },
+    {
+      "path": "restore/Transfer/ipsw.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/ipsw.c",
+      "sha256": "22a8e2b3e187f2ffa14ef6be851d0d5339606ed7f3a2616c27c364023ca66da7"
+    },
+    {
+      "path": "restore/Transfer/ipsw.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/ipsw.h",
+      "sha256": "9863af4425924cbbdbc8a675e852ec8007b975b2af0ca1b1b6fb6239de5ebc5c"
+    },
+    {
+      "path": "restore/Transfer/restore.c",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/restore.c",
+      "sha256": "2b51a3bf923b963e8c272e76696dd62ae03fc3ee849948af88084c29716fedb4"
+    },
+    {
+      "path": "restore/Transfer/restore.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/Transfer/restore.h",
+      "sha256": "51edaae9c50523a749e9c66aa347228415126493d4763e8374a53361c7ddde78"
+    },
+    {
+      "path": "restore/config.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/config.h",
+      "sha256": "5a5e92944b6daf9139d258908cda6433c5f683285b3b6b25162586508ebd17a1"
+    },
+    {
+      "path": "restore/endianness.h",
+      "url": "https://raw.githubusercontent.com/Lakr233/vphone-cli/36bb0e562c0468aca98451c118eef86b2b7084ea/VPhoneExecutable/VPhoneCommand/VPhoneRestore/MobileRestoreCore/endianness.h",
+      "sha256": "e1ac8bc16c6dae7acfcaebe6d5c0f52e8d0cf5caf6fb378049f9e19c6dcebf80"
     }
   ]
 }

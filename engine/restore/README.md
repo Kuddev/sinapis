@@ -69,3 +69,28 @@ included in `NOTICE`.
 Distributing a helper build includes this overlay, the matching staged sources,
 license files and build instructions. Renaming the helper does not remove those
 requirements or attribute upstream code to Sinapis.
+
+## Standalone restore core
+
+Build the pinned dependencies into an isolated prefix, then enable the full
+restore core. Go invokes the resulting executable as a separate process.
+
+```sh
+python3 engine/restore/build_dependencies.py /tmp/sinapis-restore-deps /tmp/sinapis-restore-prefix
+PKG_CONFIG_PATH=/tmp/sinapis-restore-prefix/lib/pkgconfig cmake -S engine/restore \
+  -B /tmp/sinapis-restore-full-build -DSINAPIS_FULL_RESTORE=ON \
+  -DSINAPIS_RESTORE_SOURCES=/tmp/sinapis-restore-sources \
+  -DCMAKE_PREFIX_PATH=/tmp/sinapis-restore-prefix
+cmake --build /tmp/sinapis-restore-full-build --parallel 2
+python3 engine/restore/test_core.py /tmp/sinapis-restore-full-build/sinapis-restore-core
+```
+
+The source overlay replaces Darwin FILE stream swapping and nanosecond clock
+calls with process output capture and a portable monotonic clock. It retains the
+upstream restore implementation, Apple ticket handling and component ordering.
+RestoreOS traffic uses the selected VM's loopback usbmux listener; recovery mode
+uses its virtual-USB socket. Both addresses and the expected ECID are explicit.
+
+Linux arm64 compilation and linking passed on 2026-12-04. The three argument /
+missing-source cases and seven synthetic virtual-USB probe cases passed. This
+build has not yet restored an iOS guest or passed the Windows native runner.
