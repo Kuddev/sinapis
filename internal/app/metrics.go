@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"github.com/Kuddev/sinapis/internal/design"
 	"math"
 
 	"github.com/Kuddev/mujica-ui/gfx"
@@ -12,7 +13,7 @@ import (
 var metricNames = []struct{ key, label string }{{"cpu", "CPU"}, {"memory", "内存"}, {"disk", "磁盘"}, {"network", "网络"}}
 
 func (m *Model) metrics(c ui.C, device *uiapi.Device) {
-	ui.Row(c).FillWidth().Gap(16).Children(func() {
+	ui.Row(c).FillWidth().Gap(design.S16).Children(func() {
 		for _, kind := range metricNames {
 			var metric *uiapi.Metric
 			for i := range device.Metrics {
@@ -21,17 +22,17 @@ func (m *Model) metrics(c ui.C, device *uiapi.Device) {
 					break
 				}
 			}
-			ui.Column(c.Key(kind.key)).Grow(1).Gap(8).Children(func() {
-				ui.Text(c, m.tr(kind.label)).FontSize(12).Muted()
+			ui.Column(c.Key(kind.key)).Grow(1).Gap(design.S8).Children(func() {
+				ui.Text(c, m.tr(kind.label)).FontSize(design.S12).Muted()
 				value := "—"
 				if metric != nil && metric.Known {
 					value = fmt.Sprintf("%.1f %s", metric.Value, metric.Unit)
 				}
-				ui.Text(c, value).FontSize(18)
+				ui.Text(c, value).FontSize(design.FontH2)
 				if metric != nil && len(metric.Samples) > 1 {
-					ui.Slot(c).Height(40).FillWidth().Draw(func(d *ui.DrawContext) { drawMetric(d, metric.Samples) })
+					ui.Slot(c).Height(design.S40).FillWidth().Draw(func(d *ui.DrawContext) { drawMetric(d, metric.Samples) })
 				} else {
-					ui.Text(c, m.tr("等待采样")).FontSize(12).Muted()
+					ui.Text(c, m.tr("等待采样")).FontSize(design.S12).Muted()
 				}
 			})
 		}

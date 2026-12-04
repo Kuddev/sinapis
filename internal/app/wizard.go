@@ -2,78 +2,87 @@ package app
 
 import (
 	"fmt"
-	"runtime"
-
+	"github.com/Kuddev/mujica-ui/gfx"
 	"github.com/Kuddev/mujica-ui/icons/lucide"
 	"github.com/Kuddev/mujica-ui/ui"
+	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
-var wizardSteps = []string{"选择系统", "版本与机型", "资源", "确认"}
+var wizardSteps = []string{"选择设备", "配置", "确认"}
 
 func (m *Model) openWizard(system string) {
-	m.form = wizard{Open: true, System: system}
+	m.form = wizard{Open: true, System: system, Preset: "均衡"}
 	m.wizardPaintStep = -1
-	for _, entry := range m.tileEntrances {
-		entry.started = false
+	for _, e := range m.tileEntrances {
+		e.started = false
 	}
-	m.form.CPU.Value, m.form.Memory.Value, m.form.Disk.Value = 4, 8, 64
+	m.form.CPU.Value, m.form.Memory.Value, m.form.Disk.Value = design.DefaultCPU, design.DefaultMemory, design.DefaultDisk
 	if system != "" {
 		m.chooseSystem(system)
+		m.form.Step = 1
+		m.run(uiapi.Request{Action: "catalog", System: system})
 	}
 }
-
 func (m *Model) chooseSystem(system string) {
 	m.form.System = system
 	m.form.Versions = nil
 	m.form.Version = ""
-	for _, s := range m.state.Systems {
-		if s.ID == system {
-			m.form.Name = s.Name
-			m.form.CPU.Value = float32(s.Resources.CPUs)
-			m.form.Memory.Value = float32(s.Resources.MemoryGiB)
-			m.form.Disk.Value = float32(s.Resources.DiskGiB)
-		}
+	if system == "ios" {
+		m.form.Name = "iPhone 17 Pro"
+	} else {
+		m.form.Name = "Mac · Tahoe 26.6"
 	}
+	m.setPreset("均衡")
 }
-
+func (m *Model) setPreset(name string) {
+	cpu, memory := design.DefaultCPU, design.DefaultMemory
+	switch name {
+	case "流畅":
+		cpu, memory = design.PerformanceCPU, design.PerformanceMemory
+	case "节省":
+		cpu, memory = design.EconomyCPU, design.EconomyMemory
+	}
+	if m.state.Environment.CPUs > 0 {
+		cpu = min(cpu, max(1, m.state.Environment.CPUs/2))
+	}
+	if m.state.Environment.MemoryGiB > 0 {
+		memory = min(memory, max(1, int(m.state.Environment.MemoryGiB/2)))
+	}
+	m.form.CPU.Value, m.form.Memory.Value = float32(cpu), float32(memory)
+	m.form.Preset = name
+}
 func (m *Model) newDevice(c ui.C) {
-	ui.ModalWith(c, &m.form.Open, m.tr("新建设备"), ui.ModalSpec{Width: 820, Height: 580}, func() {
-		ui.Row(c).FillWidth().Gap(12).Children(func() {
-			for i, label := range wizardSteps {
-				ui.Icon(c, lucide.Circle).Size(8, 8).Color(m.theme.Primary)
-				t := ui.Text(c, m.tr(label)).FontSize(13)
-				if m.form.Step == i {
-					t.Color(m.theme.Primary).Bold()
-				} else {
-					t.Muted()
-				}
-				if i < 3 {
-					ui.Spacer(c)
-				}
-			}
-		})
+	ui.ModalWith(c, &m.form.Open, m.tr("新建设备"), ui.ModalSpec{Width: design.WizardWidth, Height: design.WizardHeight}, func() {
+		m.stepper(c)
 		if m.wizardPaintStep != m.form.Step {
 			m.wizardEntrance.started = false
+			m.wizardEntrance.slide.X = design.StepSlide
+			if m.wizardPaintStep > m.form.Step {
+				m.wizardEntrance.slide.X = -design.StepSlide
+			}
 			m.wizardPaintStep = m.form.Step
 		}
-		ui.Scroll(c).FillWidth().Grow(1).Gap(16).PadY(20).Draw(m.wizardEntrance.before).DrawOver(m.wizardEntrance.after).Children(func() {
+		ui.Scroll(c).FillWidth().Grow(1).Gap(design.S20).PadTop(design.S8).Draw(m.wizardEntrance.before).DrawOver(m.wizardEntrance.after).Children(func() {
 			switch m.form.Step {
 			case 0:
 				m.systemGallery(c)
 			case 1:
 				m.versionPicker(c)
-			case 2:
 				m.resourcePicker(c)
-			case 3:
+			case 2:
 				m.confirmProvision(c)
 			}
 		})
 	}, func() {
-		if m.form.Step > 0 && ui.Button(c, m.tr("上一步")).Ghost().Disabled(m.busy).Clicked() {
+		if ui.Button(c, m.tr("取消")).Ghost().Clicked() {
+			c.After(func() { m.form.Open = false })
+		}
+		ui.Spacer(c)
+		if m.form.Step > 0 && ui.Button(c, m.tr("上一步")).Outline().Disabled(m.busy).Clicked() {
 			c.After(func() { m.form.Step-- })
 		}
-		if m.form.Step < 3 {
+		if m.form.Step < 2 {
 			if ui.Button(c, m.tr("下一步")).Solid().Disabled(!m.canAdvance() || m.busy).Clicked() {
 				c.After(func() {
 					m.form.Step++
@@ -82,163 +91,216 @@ func (m *Model) newDevice(c ui.C) {
 					}
 				})
 			}
-		} else if ui.Button(c, m.tr("开始置备")).Solid().Disabled(!m.form.Accepted || m.form.Name == "" || m.busy || !m.provisionAvailable()).Clicked() {
+		} else if ui.Button(c, m.tr("创建设备")).Solid().Disabled(!m.form.Accepted || m.form.Name == "" || m.form.Version == "" || m.busy).Clicked() {
 			c.After(func() {
-				m.run(uiapi.Request{Action: "provision", System: m.form.System, Name: m.form.Name, Version: m.form.Version, Model: m.form.Model,
-					Directory: m.form.Directory, Resources: uiapi.Resources{CPUs: int(m.form.CPU.Value), MemoryGiB: int(m.form.Memory.Value), DiskGiB: int(m.form.Disk.Value)}})
+				request := uiapi.Request{Action: "provision", System: m.form.System, Name: m.form.Name, Version: m.form.Version, Model: m.form.Model, Directory: m.form.Directory, Resources: uiapi.Resources{CPUs: int(m.form.CPU.Value), MemoryGiB: int(m.form.Memory.Value), DiskGiB: int(m.form.Disk.Value)}}
+				m.run(request)
 				m.form.Open = false
-				m.page = "tasks"
+				m.navigate("tasks")
 			})
 		}
 	})
 }
-
+func (m *Model) stepper(c ui.C) {
+	ui.Row(c).FillWidth().Height(design.StepperHeight).Gap(design.S8).Items(ui.Center).Children(func() {
+		for i, label := range wizardSteps {
+			color := m.palette.Tertiary
+			fill := gfx.Color{}
+			border := m.palette.Strong
+			if i <= m.form.Step {
+				color = m.palette.Accent
+				border = m.palette.Accent
+			}
+			if i < m.form.Step {
+				fill = m.palette.Accent
+				color = design.White
+			}
+			ui.Column(c).Size(design.StepDot, design.StepDot).Radius(design.RFull).Border(design.Stroke, border).Background(fill).Center().Children(func() {
+				if i < m.form.Step {
+					ui.Icon(c, lucide.Check).Size(design.IconTiny, design.IconTiny).Color(color)
+				} else {
+					ui.Text(c, fmt.Sprint(i+1)).FontSize(design.FontMicro).Bold().Color(color)
+				}
+			})
+			ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Color(color)
+			if i < len(wizardSteps)-1 {
+				ui.Column(c).Grow(1).Height(design.Stroke).Background(m.palette.Strong)
+			}
+		}
+	})
+}
 func (m *Model) canAdvance() bool {
-	switch m.form.Step {
-	case 0:
-		for _, system := range m.state.Systems {
-			if system.ID == m.form.System {
-				return system.ID == "ios" || system.ID == "macos"
-			}
-		}
-		return false
-	case 1:
-		return m.form.Version != ""
-	case 2:
-		return m.form.CPU.Value >= 1 && m.form.Memory.Value >= 1 && m.form.Disk.Value >= 16
+	if m.form.Step == 0 {
+		return m.form.System == "ios" || m.form.System == "macos"
 	}
-	return true
+	return m.form.Version != "" && m.form.CPU.Value >= 1 && m.form.Memory.Value >= 1
 }
-
 func (m *Model) systemGallery(c ui.C) {
-	ui.Grid(c, 300).FillWidth().Gap(16).Children(func() {
-		for index, system := range m.state.Systems {
-			system := system
-			tile := ui.Column(c.Key(system.ID)).FillWidth().Pad(20).Gap(12).Radius(12).Background(m.theme.CardElevated)
-			if index < len(m.tileEntrances) {
-				tile.Draw(m.tileEntrances[index].before).DrawOver(m.tileEntrances[index].after)
-			}
-			if m.form.System == system.ID {
-				tile.Ring(2, m.theme.Ring)
-			}
-			tile.Children(func() {
-				icon := lucide.Smartphone
-				if system.ID == "macos" || system.ID == "import" {
-					icon = lucide.Monitor
-				}
-				ui.Icon(c, icon).Size(32, 32).Color(m.theme.MutedForeground)
-				ui.Text(c, system.Name).FontSize(18).Bold()
-				ui.Wrap(c, m.tr(system.Method)).FillWidth().FontSize(12).Muted()
-				ui.Wrap(c, m.tr(system.Detail)).FillWidth().FontSize(12).Muted()
-				label := "选择"
-				if m.form.System == system.ID {
-					label = "已选择"
-				}
-				if system.ID == "android" || system.ID == "import" {
-					label = "即将推出"
-				}
-				if ui.Button(c, m.tr(label)+" "+system.Name).Tonal().Disabled((system.ID == "android" || system.ID == "import") || m.busy).Clicked() {
-					c.After(func() { m.chooseSystem(system.ID) })
-				}
+	ui.Text(c, m.tr("系统")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+	ui.Row(c).FillWidth().Gap(design.S16).Children(func() {
+		m.selectTile(c, "ios", m.form.System == "ios", false)
+		m.selectTile(c, "macos", m.form.System == "macos", false)
+	})
+	ui.Text(c, m.tr("即将推出")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+	ui.Row(c).FillWidth().Gap(design.S12).Children(func() {
+		for _, label := range []string{"Android 手机", "导入 Windows / Linux"} {
+			ui.Row(c).Grow(1).Height(design.SidebarEnvironmentHeight).PadX(design.S12).Gap(design.S8).Items(ui.Center).Radius(design.RNav).Border(design.Hairline, m.palette.Hairline).Opacity(design.MutedAlpha).Children(func() {
+				ui.Icon(c, lucide.Smartphone).Size(design.Icon16, design.Icon16)
+				ui.Text(c, m.tr(label)).FontSize(design.FontSmall)
 			})
 		}
 	})
 }
-
+func (m *Model) selectTile(c ui.C, system string, selected, advance bool) {
+	name, description, download, estimate := "iPhone", "真实 iOS 26 · 可安装 .ipa 应用", "约 9 GB", "首次约 60 分钟"
+	if system == "macos" {
+		name, description, download, estimate = "Mac", "macOS Tahoe 26 · 显卡加速桌面", "约 14 GB", "首次约 40 分钟"
+	}
+	tile := ui.ButtonBase(c.Key(system), m.tr(name)).Grow(1).Height(design.TileHeight).Pad(design.S16).Gap(design.S16).Radius(design.RGroup).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Hover(ui.Look{}.Border(m.palette.Strong)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent))
+	if selected {
+		tile.Background(m.palette.Tonal.Over(m.palette.Surface)).Stroke(design.Stroke, m.palette.Accent)
+	}
+	tile.Children(func() {
+		device := uiapi.Device{System: system}
+		m.stage(c, system+"-tile", &device, design.TileStageSize, design.TilePhoneHeight, design.TileLaptopWidth).Width(design.TileStageSize)
+		ui.Column(c).Grow(1).Gap(design.S6).Children(func() {
+			ui.Text(c, name).FontSize(design.FontLead).LineHeight(design.LineLead).Bold()
+			ui.Wrap(c, m.tr(description)).FillWidth().FontSize(design.FontSmall).Color(m.palette.Secondary)
+			ui.Flow(c).Gap(design.S4).Children(func() {
+				ui.Text(c, m.tr(download)).FontSize(design.FontMicro).Color(m.palette.Tertiary)
+				ui.Text(c, m.tr(estimate)).FontSize(design.FontMicro).Color(m.palette.Tertiary)
+			})
+		})
+		if selected {
+			ui.Icon(c, lucide.CircleCheck).Size(design.TileCheck, design.TileCheck).Color(m.palette.Accent)
+		}
+	})
+	if tile.Clicked() {
+		c.After(func() {
+			if advance {
+				m.openWizard(system)
+			} else {
+				m.chooseSystem(system)
+			}
+		})
+	}
+}
 func (m *Model) versionPicker(c ui.C) {
-	ui.TextField(c, &m.form.Name, m.tr("设备名称"), "iPhone").FillWidth()
+	m.fieldLabel(c, "系统版本")
 	if len(m.form.Versions) == 0 {
-		ui.Wrap(c, m.tr("正在读取官方版本目录；目录可用后选择版本。")).FillWidth().Muted()
-		if !m.busy && ui.Button(c, m.tr("重新读取目录")).Outline().Clicked() {
+		ui.Wrap(c, m.tr("正在读取系统版本")).FillWidth().FontSize(design.FontSmall).Color(m.palette.Tertiary)
+		if !m.busy && ui.Button(c, m.tr("重新读取")).Outline().Small().Clicked() {
 			m.callCatalog(c)
 		}
+	} else {
+		choices := make([]string, 0, len(m.form.Versions))
+		for _, v := range m.form.Versions {
+			choices = append(choices, v.ID)
+		}
+		if ui.Select(c, &m.form.Version, choices, func(id string) string {
+			for _, v := range m.form.Versions {
+				if v.ID == id {
+					return v.Name + " · " + sizeLabel(v.Bytes)
+				}
+			}
+			return id
+		}).FillWidth().Height(design.PathHeight).Label(m.tr("系统版本")).Changed() {
+			for _, v := range m.form.Versions {
+				if v.ID == m.form.Version {
+					m.form.Model = v.Model
+				}
+			}
+		}
 	}
-	for _, version := range m.form.Versions {
-		version := version
-		label := version.Name + " · " + version.Model + " · " + sizeLabel(version.Bytes)
-		if version.Recommended {
-			label += " · " + m.tr("推荐")
-		}
-		b := ui.Button(c.Key(version.ID), label).FillWidth()
-		if m.form.Version == version.ID {
-			b.Tonal()
-		} else {
-			b.Ghost()
-		}
-		if b.Clicked() {
-			c.After(func() { m.form.Version, m.form.Model = version.ID, version.Model })
-		}
+	if m.form.System == "ios" {
+		m.fieldLabel(c, "机型")
+		ui.TextField(c, &m.form.Model, m.tr("机型"), "iPhone 17 Pro（推荐）").FillWidth()
 	}
 	if m.failed {
-		ui.Wrap(c, m.detail).FillWidth().Color(m.theme.Foreground)
+		ui.Wrap(c, m.detail).FillWidth().FontSize(design.FontCaption).Color(m.palette.ErrorText)
 	}
 }
-
+func (m *Model) fieldLabel(c ui.C, label string) {
+	ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Weight(gfx.WeightSemibold)
+}
 func (m *Model) callCatalog(c ui.C) {
 	c.After(func() { m.run(uiapi.Request{Action: "catalog", System: m.form.System}) })
 }
-
 func (m *Model) resourcePicker(c ui.C) {
-	maxCPU := max(m.state.Environment.CPUs, runtime.NumCPU())
-	maxMemory := max(int(m.state.Environment.MemoryGiB), 32)
-	for _, s := range []struct {
-		name     string
-		state    *ui.SliderState
-		min, max float32
-		unit     string
-	}{
-		{"CPU", &m.form.CPU, 1, float32(maxCPU), "核"},
-		{"内存", &m.form.Memory, 1, float32(maxMemory), "GiB"},
-		{"磁盘", &m.form.Disk, 16, 512, "GiB"},
-	} {
-		ui.Row(c).FillWidth().Children(func() {
-			ui.Text(c, m.tr(s.name)).Bold()
-			ui.Spacer(c)
-			ui.Text(c, fmt.Sprintf("%.0f %s", s.state.Value, m.tr(s.unit))).FontSize(13)
-		})
-		ui.Slider(c, s.state).Range(s.min, s.max).Step(1).FillWidth().Label(m.tr(s.name))
-	}
-	if total := m.state.Environment.MemoryGiB; total > 0 && m.form.Memory.Value > float32(total)*.75 {
-		ui.Wrap(c, m.tr("分配内存超过本机的 75%，可能影响其他应用。")).FillWidth().Color(m.theme.Foreground)
-	}
-	ui.TextField(c, &m.form.Directory, m.tr("存储位置"), m.settings.DataDir).FillWidth()
-}
-
-func (m *Model) confirmProvision(c ui.C) {
-	if !m.provisionAvailable() {
-		for _, system := range m.state.Systems {
-			if system.ID == m.form.System {
-				ui.Wrap(c, system.Detail).FillWidth()
+	m.fieldLabel(c, "性能")
+	ui.Row(c).FillWidth().Gap(design.S12).Children(func() {
+		for _, preset := range []struct{ name, detail string }{{"流畅", "8 核 · 8 GB"}, {"均衡", "6 核 · 6 GB"}, {"节省", "4 核 · 4 GB"}} {
+			preset := preset
+			b := ui.ButtonBase(c, m.tr(preset.name)).Grow(1).Height(design.PresetHeight).Pad(design.S12).Radius(design.RLG).Border(design.Hairline, m.palette.Hairline)
+			if m.form.Preset == preset.name {
+				b.Background(m.palette.Tonal.Over(m.palette.Surface)).Stroke(design.Stroke, m.palette.Accent)
+			}
+			b.Children(func() {
+				ui.Column(c).Gap(design.S8).Children(func() {
+					ui.Text(c, m.tr(preset.name)).FontSize(design.FontH3).Bold()
+					ui.Text(c, preset.detail).FontSize(design.FontCaption).Color(m.palette.Secondary)
+				})
+			})
+			if b.Clicked() {
+				c.After(func() { m.setPreset(preset.name) })
 			}
 		}
+	})
+	if ui.Button(c, m.tr("自定义…")).Link().Clicked() {
+		c.After(func() { m.form.Custom = !m.form.Custom })
 	}
-	ui.Text(c, m.form.Name).FontSize(18).Bold()
-	ui.Text(c, m.form.Model+" · "+m.form.Version).Muted()
-	for _, version := range m.form.Versions {
-		if version.ID == m.form.Version {
-			m.property(c, "下载量", sizeLabel(version.Bytes))
+	if m.form.Custom {
+		cpu := max(1, m.state.Environment.CPUs/2)
+		memory := max(1, int(m.state.Environment.MemoryGiB/2))
+		ui.Slider(c, &m.form.CPU).Range(1, float32(cpu)).Step(1).FillWidth().Label(m.tr("处理器"))
+		ui.Slider(c, &m.form.Memory).Range(1, float32(memory)).Step(1).FillWidth().Label(m.tr("内存"))
+	}
+	m.fieldLabel(c, "存储位置")
+	ui.TextField(c, &m.form.Directory, m.tr("存储位置"), m.settings.DataDir).FillWidth().Mono()
+}
+func (m *Model) confirmProvision(c ui.C) {
+	ui.Column(c).FillWidth().Pad(design.S16).Radius(design.RLG).Background(m.palette.Surface2).Children(func() {
+		m.property(c, "设备", m.form.Name)
+		m.property(c, "系统", m.form.Version)
+		m.property(c, "处理器", fmt.Sprintf("%.0f 核", m.form.CPU.Value))
+		m.property(c, "内存", fmt.Sprintf("%.0f GB", m.form.Memory.Value))
+		m.property(c, "磁盘", fmt.Sprintf("%.0f GB · 按需增长", m.form.Disk.Value))
+		dir := m.form.Directory
+		if dir == "" {
+			dir = m.settings.DataDir
+		}
+		m.property(c, "位置", dir)
+	})
+	size := "正在获取"
+	for _, v := range m.form.Versions {
+		if v.ID == m.form.Version {
+			size = sizeLabel(v.Bytes)
 		}
 	}
-	m.property(c, "所需磁盘", fmt.Sprintf("%.0f GiB", m.form.Disk.Value))
-	m.property(c, "预计时长", m.tr("取决于网络与本机性能，置备时显示实际进度"))
-	dir := m.form.Directory
-	if dir == "" {
-		dir = m.settings.DataDir
-	}
-	m.property(c, "存储位置", dir)
-	ui.Wrap(c, m.tr("Apple 系统的使用须遵守其许可；请确认当前设备与用途符合适用条款。")).FillWidth().FontSize(12).Muted()
-	ui.Checkbox(c, &m.form.Accepted, m.tr("我已阅读并接受适用的系统许可"))
+	ui.Row(c).FillWidth().Gap(design.S24).Children(func() {
+		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
+			ui.Text(c, size).FontSize(design.FontH2).Bold()
+			ui.Text(c, m.tr("需要下载")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+		})
+		ui.Column(c).Width(design.Hairline).FillHeight().Background(m.palette.Divider)
+		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
+			ui.Text(c, m.tr("约 60 分钟")).FontSize(design.FontH2).Bold()
+			ui.Text(c, m.tr("首次准备")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+		})
+	})
+	m.callout(c, "芥子不分发任何 Apple 文件，系统由本机直接从 Apple 下载，补丁在本机生成。Apple 许可仅允许在 Apple 硬件上虚拟化，请仅用于个人学习与研究。")
+	ui.Checkbox(c, &m.form.Accepted, m.tr("我已了解"))
 }
-
 func (m *Model) property(c ui.C, name, value string) {
-	ui.Row(c).FillWidth().Gap(16).Children(func() { ui.Text(c, m.tr(name)).Width(110).FontSize(13).Muted(); ui.Wrap(c, value).Grow(1).FontSize(13) })
+	ui.Row(c).FillWidth().MinHeight(design.SpecRowHeight).Gap(design.S12).Items(ui.Center).Children(func() {
+		ui.Text(c, m.tr(name)).Width(design.SpecLabelWidth).FontSize(design.FontSmall).Color(m.palette.Secondary)
+		ui.Wrap(c, value).Grow(1).FontSize(design.FontSmall).Bold()
+	})
 }
-
-func (m *Model) provisionAvailable() bool {
-	for _, system := range m.state.Systems {
-		if system.ID == m.form.System {
-			return system.Available
-		}
-	}
-	return false
+func (m *Model) callout(c ui.C, text string) {
+	ui.Row(c).FillWidth().Pad(design.S12).Gap(design.S8).Radius(design.RNav).Background(m.palette.Info).Children(func() {
+		ui.Icon(c, lucide.Info).Size(design.Icon16, design.Icon16).Color(m.palette.InfoIcon)
+		ui.Wrap(c, m.tr(text)).Grow(1).FontSize(design.FontCaption).LineHeight(design.LineMono).Color(m.palette.InfoText)
+	})
 }
+func (m *Model) provisionAvailable() bool { return true }

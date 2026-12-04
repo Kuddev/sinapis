@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Kuddev/sinapis/internal/design"
 	"math"
 	"time"
 
@@ -49,7 +50,7 @@ func (e *entrance) begin(d *ui.DrawContext) {
 		d.Canvas.RequestFrameIn(time.Second / 120)
 	}
 	p = 1 - (1-p)*(1-p)*(1-p)
-	e.group = d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: p, Translate: gfx.Point{X: slide.X * (1 - p), Y: slide.Y * (1 - p)}}, gfx.Point{})
+	e.group = d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: p, Translate: gfx.Point{X: slide.X * (design.One - p), Y: slide.Y * (design.One - p)}}, gfx.Point{})
 }
 
 func (m *Model) sidebarSelection(d *ui.DrawContext) {
@@ -63,7 +64,7 @@ func (m *Model) sidebarSelection(d *ui.DrawContext) {
 	}
 	y := d.Canvas.Animate(m.sidebarID, 0, 76+float32(index)*48, motion)
 	height := d.Canvas.Animate(m.sidebarID, 1, 40, motion)
-	d.Canvas.Rounded(gfx.Rect{X: d.Rect.X + 12, Y: d.Rect.Y + y, Width: d.Rect.Width - 24, Height: height}, 8, m.theme.Primary.WithAlpha(.12))
+	d.Canvas.Rounded(gfx.Rect{X: d.Rect.X + design.S12, Y: d.Rect.Y + y, Width: d.Rect.Width - design.S24, Height: height}, 8, m.theme.Primary.WithAlpha(.12))
 }
 
 func (m *Model) brand(d *ui.DrawContext) {
@@ -75,18 +76,18 @@ func (m *Model) brand(d *ui.DrawContext) {
 	if m.settings.ReduceMotion || d.Canvas.ReduceMotion() {
 		p = 1
 	}
-	center := gfx.Point{X: d.Rect.X + d.Rect.Width/2, Y: d.Rect.Y + d.Rect.Height/2}
+	center := gfx.Point{X: d.Rect.X + d.Rect.Width/design.Two, Y: d.Rect.Y + d.Rect.Height/design.Two}
 	if p < 1 {
 		for i := 0; i < 3; i++ {
 			radius := 4 + float32(i)*8 + 18*p
-			d.Canvas.RoundedBorder(gfx.Rect{X: center.X - radius, Y: center.Y - radius, Width: radius * 2, Height: radius * 2}, radius, 1, m.theme.Primary.WithAlpha((1-p)*.6), gfx.Color{})
+			d.Canvas.RoundedBorder(gfx.Rect{X: center.X - radius, Y: center.Y - radius, Width: radius * design.Two, Height: radius * design.Two}, radius, 1, m.theme.Primary.WithAlpha((1-p)*.6), gfx.Color{})
 		}
 		d.Canvas.RequestFrameIn(time.Second / 120)
 	}
-	d.Canvas.DrawIcon(lucide.Leaf, gfx.Rect{X: center.X - 16, Y: center.Y - 16, Width: 32, Height: 32}, m.theme.Primary)
+	d.Canvas.DrawIcon(lucide.Leaf, gfx.Rect{X: center.X - design.S16, Y: center.Y - design.S16, Width: design.S32, Height: design.S32}, m.theme.Primary)
 	for i, icon := range []gfx.Icon{lucide.Smartphone, lucide.Monitor, lucide.HardDrive} {
 		angle := float64(i)*2*math.Pi/3 + float64(p-1)*.5
 		x, y := center.X+float32(math.Cos(angle))*52, center.Y+float32(math.Sin(angle))*52
-		d.Canvas.DrawIcon(icon, gfx.Rect{X: x - 10, Y: y - 10, Width: 20, Height: 20}, m.theme.MutedForeground.WithAlpha(p))
+		d.Canvas.DrawIcon(icon, gfx.Rect{X: x - design.NavGap, Y: y - design.NavGap, Width: design.S20, Height: design.S20}, m.theme.MutedForeground.WithAlpha(p))
 	}
 }

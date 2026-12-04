@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"github.com/Kuddev/sinapis/internal/design"
 
 	native "github.com/Kuddev/mujica-ui/app"
 	"github.com/Kuddev/mujica-ui/icons/lucide"
@@ -30,7 +31,7 @@ func (m *Model) deviceDetail(c ui.C) {
 		}
 		return
 	}
-	ui.Row(c).FillWidth().Gap(16).Items(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Gap(design.S16).Items(ui.Center).Children(func() {
 		if ui.Button(c, m.tr("返回资料库")).Icon(lucide.ChevronLeft).IconOnly().Ghost().Clicked() {
 			c.After(func() { m.page = "library" })
 		}
@@ -38,14 +39,14 @@ func (m *Model) deviceDetail(c ui.C) {
 		if device.System == "macos" {
 			icon = lucide.Monitor
 		}
-		ui.Icon(c, icon).Size(40, 40).Color(m.theme.MutedForeground)
-		ui.Column(c).Grow(1).Gap(4).Children(func() {
-			ui.Text(c, device.Name).FontSize(22).Bold()
-			ui.Text(c, m.tr(stateLabel(device.State))).FontSize(12).Muted()
+		ui.Icon(c, icon).Size(design.S40, design.S40).Color(m.theme.MutedForeground)
+		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
+			ui.Text(c, device.Name).FontSize(design.SpecChipHeight).Bold()
+			ui.Text(c, m.tr(stateLabel(device.State))).FontSize(design.S12).Muted()
 		})
 		m.deviceAction(c, device, false)
 	})
-	ui.Row(c).FillWidth().Gap(4).Children(func() {
+	ui.Row(c).FillWidth().Gap(design.S4).Children(func() {
 		for _, tab := range detailTabs {
 			tab := tab
 			b := ui.Button(c.Key(tab.id), m.tr(tab.label)).Small()
@@ -60,7 +61,7 @@ func (m *Model) deviceDetail(c ui.C) {
 			}
 		}
 	})
-	ui.Scroll(c).FillWidth().Grow(1).Gap(20).Children(func() {
+	ui.Scroll(c).FillWidth().Grow(1).Gap(design.S20).Children(func() {
 		switch m.detailTab {
 		case "overview":
 			m.metrics(c, device)
@@ -69,10 +70,10 @@ func (m *Model) deviceDetail(c ui.C) {
 				m.property(c, "IP 地址", known(device.IP))
 				m.property(c, "启动时间", knownTime(device))
 				if device.Detail != "" {
-					ui.Wrap(c, device.Detail).FillWidth().FontSize(13).Muted()
+					ui.Wrap(c, device.Detail).FillWidth().FontSize(design.FontSmall).Muted()
 				}
 				if device.State == "running" {
-					ui.Text(c, m.tr("控制台使用独立窗口")).FontSize(12).Muted()
+					ui.Text(c, m.tr("控制台使用独立窗口")).FontSize(design.S12).Muted()
 				}
 			})
 			if device.System == "ios" {
@@ -118,9 +119,9 @@ func (m *Model) deviceDetail(c ui.C) {
 
 func (m *Model) ipaPanel(c ui.C, device uiapi.Device) {
 	m.panel(c, func() {
-		ui.Text(c, m.tr("iOS 应用")).FontSize(18).Bold()
+		ui.Text(c, m.tr("iOS 应用")).FontSize(design.FontH2).Bold()
 		ui.TextField(c, &m.ipaPath, m.tr("IPA 文件"), m.tr("选择要安装的 .ipa 文件")).FillWidth().Disabled(m.busy)
-		ui.Row(c).Gap(8).Children(func() {
+		ui.Row(c).Gap(design.S8).Children(func() {
 			if ui.Button(c, m.tr("选择 IPA")).Outline().Icon(lucide.FolderOpen).Disabled(m.busy).Clicked() {
 				c.After(m.chooseIPA)
 			}
@@ -129,7 +130,7 @@ func (m *Model) ipaPanel(c ui.C, device uiapi.Device) {
 			}
 		})
 		ui.Checkbox(c, &m.launchAfter, m.tr("安装成功后启动应用")).Disabled(m.busy)
-		ui.Row(c).Gap(8).Children(func() {
+		ui.Row(c).Gap(design.S8).Children(func() {
 			if ui.Button(c, m.tr("安装 IPA")).Tonal().Icon(lucide.Upload).Disabled(m.busy || m.ipaPath == "" || device.Endpoint == "").Clicked() {
 				c.After(func() {
 					m.run(uiapi.Request{Action: "install", ID: device.ID, Endpoint: device.Endpoint, Path: m.ipaPath, Launch: m.launchAfter})
@@ -158,8 +159,8 @@ func (m *Model) chooseIPA() {
 }
 
 func (m *Model) registerDialog(c ui.C) {
-	ui.ModalWith(c, &m.registrationOpen, m.tr("连接已有设备"), ui.ModalSpec{Width: 640}, func() {
-		ui.Column(c).FillWidth().Gap(12).Children(func() {
+	ui.ModalWith(c, &m.registrationOpen, m.tr("连接已有设备"), ui.ModalSpec{Width: design.CommandWidth}, func() {
+		ui.Column(c).FillWidth().Gap(design.S12).Children(func() {
 			ui.TextField(c, &m.registrationName, m.tr("设备名称"), "iPhone").FillWidth()
 			ui.TextField(c, &m.registrationDir, m.tr("设备目录"), m.tr("已置备的 VM 目录")).FillWidth()
 			ui.TextField(c, &m.registrationRuntime, m.tr("运行时路径"), m.tr("vphone 运行时目录或可执行文件")).FillWidth()

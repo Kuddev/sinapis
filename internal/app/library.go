@@ -2,12 +2,12 @@ package app
 
 import (
 	"fmt"
-	"strings"
-
 	"github.com/Kuddev/mujica-ui/gfx"
 	"github.com/Kuddev/mujica-ui/icons/lucide"
 	"github.com/Kuddev/mujica-ui/ui"
+	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"strings"
 )
 
 func (m *Model) reindex() {
@@ -16,7 +16,10 @@ func (m *Model) reindex() {
 	m.deviceRows = m.deviceRows[:0]
 	query := strings.ToLower(strings.TrimSpace(m.query))
 	for i, d := range m.state.Devices {
-		if m.filter != "all" && d.System != m.filter {
+		if m.filter == "running" && d.State != "running" {
+			continue
+		}
+		if m.filter != "all" && m.filter != "running" && d.System != m.filter {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(d.Name+" "+d.Version), query) {
@@ -26,62 +29,65 @@ func (m *Model) reindex() {
 		m.deviceRows = append(m.deviceRows, d.Name)
 	}
 }
-
 func (m *Model) library(c ui.C) {
-	ui.Row(c).FillWidth().Items(ui.Center).Gap(12).Children(func() {
-		ui.Text(c, m.tr("资料库")).FontSize(22).LineHeight(30).Bold()
-		ui.Spacer(c)
-		for _, item := range []struct{ id, label string }{{"all", "全部"}, {"ios", "iOS"}, {"macos", "macOS"}} {
-			item := item
-			b := ui.Button(c.Key(item.id), m.tr(item.label)).Small()
-			if m.filter == item.id {
-				b.Tonal()
-			} else {
-				b.Ghost()
-			}
-			if b.Clicked() {
-				c.After(func() { m.filter = item.id; m.reindex() })
-			}
+	running := 0
+	for _, d := range m.state.Devices {
+		if d.State == "running" {
+			running++
 		}
+	}
+	subtitle := fmt.Sprintf("共 %d 台", len(m.state.Devices))
+	if running > 0 {
+		subtitle = fmt.Sprintf("%d 台运行中 · 共 %d 台", running, len(m.state.Devices))
+	}
+	m.title(c, "设备", subtitle)
+	if len(m.state.Devices) == 0 {
+		m.emptyLibrary(c)
+		return
+	}
+	m.hostStrip(c)
+	ui.Row(c).FillWidth().Height(design.ButtonM).Gap(design.S8).Children(func() {
+		ui.Row(c).Height(design.ButtonM).Pad(design.S2).Gap(design.S2).Radius(design.RSegment).Background(m.palette.Chip).Children(func() {
+			for _, item := range []struct{ id, label string }{{"all", "全部"}, {"ios", "iOS"}, {"macos", "macOS"}, {"running", "运行中"}} {
+				item := item
+				b := ui.Button(c, m.tr(item.label)).Small().Ghost()
+				if m.filter == item.id {
+					b.Background(m.palette.Surface)
+				}
+				if b.Clicked() {
+					c.After(func() { m.filter = item.id; m.reindex() })
+				}
+			}
+		})
+		ui.Spacer(c)
+		ui.Button(c, m.tr("最近使用")).Ghost().Icon(lucide.ChevronDown)
 		if ui.Button(c, m.tr("网格视图")).Icon(lucide.LayoutGrid).IconOnly().Ghost().Clicked() {
 			c.After(func() { m.grid = true })
 		}
 		if ui.Button(c, m.tr("列表视图")).Icon(lucide.List).IconOnly().Ghost().Clicked() {
 			c.After(func() { m.grid = false })
 		}
-		if ui.Button(c, m.tr("刷新")).Icon(lucide.RefreshCw).IconOnly().Ghost().Disabled(m.busy).Clicked() {
-			m.call(c, "refresh", "")
-		}
 	})
-	if m.loading {
-		ui.Text(c, m.tr("正在读取资料库")).Muted()
-		return
-	}
-	if len(m.state.Devices) == 0 {
-		m.emptyLibrary(c)
-		return
-	}
 	if len(m.visibleDevices) == 0 {
-		ui.Wrap(c, m.tr("没有符合筛选条件的设备")).FillWidth().Muted()
+		ui.Wrap(c, m.tr("没有符合筛选条件的设备")).FillWidth().Color(m.palette.Secondary)
 		return
+	}
+	available := c.Bounds().Width - design.SidebarWidth - design.S32*design.Two
+	if m.collapsed || c.Bounds().Width < design.CompactWidth {
+		available = c.Bounds().Width - design.SidebarCompact - design.S24*design.Two
 	}
 	columns := 1
-	cardHeight := float32(240)
 	if m.grid {
-		available := c.Bounds().Width - 240 - 48
-		if m.collapsed || c.Bounds().Width < 1100 {
-			available = c.Bounds().Width - 64 - 48
-		}
-		columns = max(1, int((available+16)/272))
-		cardHeight = (available - float32(columns-1)*16) / float32(columns) * .75
+		columns = max(1, int((available+design.CardGap)/(design.CardBasis+design.CardGap)))
 	}
-	m.deviceList.EstimatedRowHeight = cardHeight + 16
-	if !m.grid {
-		m.deviceList.EstimatedRowHeight = 88
+	rowHeight := design.RowHeight + design.S4
+	if m.grid {
+		rowHeight = design.CardHeight + design.CardGap
 	}
+	m.deviceList.EstimatedRowHeight = rowHeight
 	rows := (len(m.visibleDevices) + columns - 1) / columns
 	ui.List(c.Part("devices"), &m.deviceList, rows, func(row ui.ListRow) {
-		row.Element.FillWidth().Gap(16).PadBottom(16).Children(func() {
+		row.Element.FillWidth().Gap(design.CardGap).PadBottom(design.CardGap).Children(func() {
 			for col := 0; col < columns; col++ {
 				index := row.Index*columns + col
 				if index >= len(m.visibleDevices) {
@@ -90,106 +96,153 @@ func (m *Model) library(c ui.C) {
 				}
 				device := &m.state.Devices[m.visibleDevices[index]]
 				if m.grid {
-					m.deviceCard(row.C, device, cardHeight)
+					m.deviceCard(row.C, device, design.CardHeight)
 				} else {
 					m.deviceRow(row.C, device)
 				}
 			}
 		})
-	}).Grow(1).FillWidth().Label(m.tr("设备资料库"))
+	}).Grow(1).FillWidth().Label(m.tr("设备"))
 }
-
 func (m *Model) emptyLibrary(c ui.C) {
-	ui.Column(c).FillWidth().Grow(1).Justify(ui.Center).Gap(24).Children(func() {
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			ui.Text(c, m.tr("创建第一台设备")).FontSize(22).Bold()
-			ui.Wrap(c, m.tr("选择系统，镜像将在需要时下载。")).FillWidth().Muted()
+	ui.Scroll(c).Fill().Children(func() {
+		ui.Column(c).FillWidth().MaxWidth(design.EmptyWidth).Self(ui.Center).Items(ui.Center).PadTop(design.EmptyTop).Children(func() {
+			ui.Row(c).Width(design.EmptyArtworkWidth).Height(design.EmptyArtworkHeight).Children(func() {
+				for _, system := range []string{"ios", "macos", "ios"} {
+					device := uiapi.Device{System: system}
+					m.stage(c, system+"-empty", &device, design.EmptyArtworkHeight, design.CardPhoneHeight, design.TileLaptopWidth).Grow(1)
+				}
+			})
+			ui.Text(c, m.tr("创建你的第一台设备")).FontSize(design.FontName).LineHeight(design.LineName).Bold().MarginTop(design.EmptyTitleGap)
+			ui.Wrap(c, m.tr("iPhone 与 Mac 一键准备：芥子会自动从 Apple 获取系统并完成安装，无需自备镜像。")).FillWidth().FontSize(design.FontBody).LineHeight(design.LineBody).Color(m.palette.Secondary).TextCenter().MarginTop(design.S8)
+			ui.Row(c).FillWidth().Gap(design.S16).MarginTop(design.EmptyTitleGap).Children(func() { m.selectTile(c, "ios", false, true); m.selectTile(c, "macos", false, true) })
+			if ui.Button(c, m.tr("已有虚拟机？导入设备")).Link().MarginTop(design.S20).Clicked() {
+				c.After(func() { m.registrationOpen = true })
+			}
 		})
-		ui.Row(c).FillWidth().Gap(16).Children(func() {
-			for _, item := range []struct {
-				id, name, detail string
-				icon             gfx.Icon
-			}{
-				{"ios", "iPhone", "运行 iOS 应用", lucide.Smartphone},
-				{"macos", "Mac", "完整 macOS 桌面", lucide.Monitor},
-				{"android", "Android", "即将推出", lucide.Smartphone},
-			} {
-				item := item
-				ui.Column(c.Key(item.id)).Grow(1).Pad(20).Gap(16).Radius(12).Background(m.theme.Card).Children(func() {
-					ui.Icon(c, item.icon).Size(40, 40).Color(m.theme.MutedForeground)
-					ui.Text(c, item.name).FontSize(18).Bold()
-					ui.Text(c, m.tr(item.detail)).FontSize(13).Muted()
-					if ui.Button(c, m.tr("选择")+" "+item.name).Tonal().Disabled(item.id == "android").Clicked() {
-						c.After(func() { m.openWizard(item.id) })
+	})
+}
+func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
+	surface := ui.Column(c.Key(device.ID)).Grow(1).Height(height).Pad(design.CardPadding).Radius(design.RXL).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline)
+	surface.Hit(ui.ID(c.Key(device.ID).Part("card")), device.Name).TransitionWith(design.Gentle.Motion()).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Translate: gfx.Point{Y: -design.S2}}))).Pressed(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardPressedScale}))).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Draw(cardElevation)
+	surface.Children(func() {
+		ui.Stack(c).FillWidth().Height(design.CardStageHeight).Children(func() {
+			m.stage(c, device.ID, device, design.CardStageHeight, design.CardPhoneHeight, design.CardLaptopWidth).StateFrom(surface).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardHoverScale}))).TransitionWith(design.Transition(design.Page, m.settings.ReduceMotion))
+			if surface.State().Hovered || surface.State().FocusVisible {
+				ui.Row(c).Absolute().Bottom(design.S12).Self(ui.Center).Height(design.ToolHeight).Pad(design.S4).Gap(design.S2).Radius(design.ToolRadius).Background(m.palette.Toolbar).Border(design.Hairline, m.palette.Hairline).Children(func() {
+					m.powerButton(c, device)
+					if ui.Button(c, m.tr("打开控制台")).Icon(lucide.Monitor).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Clicked() {
+						m.call(c, "console", device.ID)
 					}
+					more := ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS)
+					if more.Clicked() {
+						c.After(func() { m.menuDevice = device.ID; m.deviceMenuOpen = true })
+					}
+					ui.Menu(c, more, &m.deviceMenuOpen, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
 				})
 			}
 		})
-		if ui.Button(c, m.tr("连接已有设备")).Ghost().Icon(lucide.Plus).Clicked() {
-			c.After(func() { m.registrationOpen = true })
-		}
-	})
-}
-
-func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
-	surface := ui.Column(c.Key(device.ID)).Grow(1).Height(height).Radius(12).Background(m.theme.Card)
-	surface.TransitionWith(m.theme.Motion.Fast).
-		Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Translate: gfx.Point{Y: -2}}))).
-		Pressed(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: .985}))).Focus(ui.Look{}.Ring(2, m.theme.Ring))
-	surface.Draw(cardElevation)
-	surface.Children(func() {
-		surface.Hit(ui.ID(c.Part("surface")), device.Name)
-		ui.Column(c).FillWidth().Height(height - 118).Center().Background(m.theme.CardElevated).Children(func() {
-			icon := lucide.Smartphone
-			if device.System == "macos" {
-				icon = lucide.Monitor
-			}
-			ui.Icon(c, icon).Size(56, 56).Color(m.theme.MutedForeground).StateFrom(surface).
-				Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: 1.02}))).TransitionWith(m.theme.Motion.Fast)
-		})
-		ui.Column(c).FillWidth().Pad(16).Gap(8).Children(func() {
-			ui.Text(c, device.Name).FontSize(16).Bold().Ellipsis().FillWidth()
-			ui.Text(c, m.tr(stateLabel(device.State))).FontSize(12).Muted()
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				if ui.Button(c, m.tr("查看设备")).Ghost().Small().Clicked() {
-					c.After(func() { m.selected, m.page = device.ID, "detail" })
-				}
-				ui.Spacer(c)
-				m.deviceAction(c, device, true)
+		ui.Column(c).FillWidth().PadSides(design.S12, design.S12, design.S8, design.S12).Gap(design.S2).Children(func() {
+			ui.Row(c).FillWidth().Height(design.SpecChipHeight).Items(ui.Center).Gap(design.S6).Children(func() {
+				ui.Text(c, device.Name).FontSize(design.FontH3).Bold().Ellipsis().Grow(1)
+				m.statusPill(c, device.State)
+			})
+			ui.Row(c).Height(design.BadgeHeight).Gap(design.S6).Children(func() {
+				m.osBadge(c, device.System, device.Version)
+				ui.Text(c, device.Model).FontSize(design.FontCaption).Color(m.palette.Tertiary).Ellipsis().Grow(1)
+			})
+			ui.Row(c).FillWidth().Gap(design.S6).MarginTop(design.NavGap).Children(func() {
+				m.specChip(c, lucide.Cpu, resourceValue(device.Resources.CPUs, "核"))
+				m.specChip(c, lucide.MemoryStick, resourceValue(device.Resources.MemoryGiB, "GB"))
+				m.specChip(c, lucide.HardDrive, resourceValue(device.Resources.DiskGiB, "GB"))
 			})
 		})
 	})
+	if surface.DoubleClicked() {
+		c.After(func() {
+			action := "start"
+			if device.State == "running" {
+				action = "console"
+			}
+			m.run(uiapi.Request{Action: action, ID: device.ID})
+		})
+	} else if surface.Clicked() {
+		c.After(func() {
+			m.selected = device.ID
+			if device.State == "provisioning" {
+				m.navigate("tasks")
+			} else {
+				m.navigate("detail")
+			}
+		})
+	}
+	ui.ContextMenu(c, surface, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
 }
-
 func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
-	ui.Row(c.Key(device.ID)).FillWidth().Pad(16).Gap(16).Radius(12).Background(m.theme.Card).Items(ui.Center).Children(func() {
-		ui.Icon(c, lucide.Smartphone).Size(24, 24).Color(m.theme.MutedForeground)
-		ui.Column(c).Grow(1).Gap(4).Children(func() { ui.Text(c, device.Name).Bold(); ui.Text(c, device.Version).FontSize(12).Muted() })
-		ui.Text(c, m.tr(stateLabel(device.State))).FontSize(12).Muted()
-		if ui.Button(c, m.tr("查看设备")).Ghost().Small().Clicked() {
-			c.After(func() { m.selected, m.page = device.ID, "detail" })
+	row := ui.Row(c.Key(device.ID)).FillWidth().Height(design.RowHeight).PadX(design.S12).Gap(design.S12).Radius(design.RLG).Items(ui.Center).Hit(ui.ID(c.Key(device.ID)), device.Name).Hover(ui.Look{}.Background(m.palette.Hover))
+	row.Children(func() {
+		m.stage(c, device.ID+"-row", device, design.RowStageHeight, design.S48, design.S64).Width(design.RowStageWidth)
+		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
+			ui.Text(c, device.Name).FontSize(design.FontH3).Bold()
+			m.osBadge(c, device.System, device.Version)
+		})
+		ui.Column(c).Width(design.RowStatusWidth).Children(func() { m.statusPill(c, device.State) })
+		ui.Row(c).Width(design.RowSpecsWidth).Gap(design.S6).Children(func() {
+			m.specChip(c, lucide.Cpu, resourceValue(device.Resources.CPUs, "核"))
+			m.specChip(c, lucide.MemoryStick, resourceValue(device.Resources.MemoryGiB, "GB"))
+		})
+		if row.State().Hovered {
+			m.powerButton(c, device)
 		}
-		m.deviceAction(c, device, true)
 	})
+	if row.Clicked() {
+		c.After(func() { m.selected = device.ID; m.navigate("detail") })
+	}
 }
-
+func (m *Model) powerButton(c ui.C, device *uiapi.Device) {
+	action, label, icon := "start", "启动", lucide.Play
+	if device.State == "running" {
+		action, label, icon = "stop", "关机", lucide.Square
+	}
+	if ui.Button(c, m.tr(label)).Icon(icon).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Disabled(!device.Capabilities[action].Available || m.busy).Clicked() {
+		m.call(c, action, device.ID)
+	}
+}
+func (m *Model) deviceMenu(c ui.C, menu *ui.MenuItems, device *uiapi.Device) {
+	if menu.Item(m.tr("打开详情")).Clicked() {
+		c.After(func() { m.selected = device.ID; m.navigate("detail") })
+	}
+	if menu.Item(m.tr("日志")).Clicked() {
+		m.call(c, "logs", device.ID)
+		c.After(func() { m.logsOpen = true })
+	}
+}
 func (m *Model) deviceAction(c ui.C, device *uiapi.Device, quiet bool) {
 	action, label, icon := "start", "启动", lucide.Play
 	if device.State == "running" {
 		action, label, icon = "console", "打开控制台", lucide.Monitor
 	}
-	capability := device.Capabilities[action]
-	b := ui.Button(c, m.tr(label)).Icon(icon).Disabled(!capability.Available || m.busy)
+	b := ui.Button(c, m.tr(label)).Icon(icon).Disabled(!device.Capabilities[action].Available || m.busy)
 	if quiet {
 		b.Tonal().Small()
 	} else {
-		b.Solid()
+		b.Solid().Large()
 	}
 	if b.Clicked() {
 		m.call(c, action, device.ID)
 	}
 }
-
+func (m *Model) hostStrip(c ui.C) {
+	ui.Row(c).FillWidth().Height(design.HostHeight).PadX(design.S20).Gap(design.S20).Radius(design.RGroup).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Children(func() {
+		for _, item := range []struct{ label, value, detail string }{{"处理器", fmt.Sprintf("%d 线程", m.state.Environment.CPUs), "本机资源"}, {"内存", fmt.Sprintf("%d GB", m.state.Environment.MemoryGiB), "可用资源"}, {"存储", fmt.Sprintf("%d GB 可用", m.state.Environment.FreeDiskGiB), "数据位置"}, {"加速", "ARM64 → x86-64 转译", "按设备自动选择"}} {
+			ui.Column(c).Grow(1).Gap(design.S2).Justify(ui.Center).Children(func() {
+				ui.Text(c, m.tr(item.label)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+				ui.Text(c, item.value).FontSize(design.FontH3).Bold()
+				ui.Text(c, m.tr(item.detail)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+			})
+		}
+	})
+}
 func stateLabel(state string) string {
 	switch state {
 	case "running":
@@ -197,7 +250,7 @@ func stateLabel(state string) string {
 	case "stopped":
 		return "已停止"
 	case "provisioning", "waiting", "running-task":
-		return "置备中"
+		return "准备中"
 	case "starting":
 		return "正在启动"
 	case "stopping":
@@ -208,24 +261,25 @@ func stateLabel(state string) string {
 		return "已完成"
 	case "cancelled":
 		return "已取消"
-	default:
-		return "需要处理"
 	}
+	return "需要处理"
 }
-
 func countLabel(n int) string { return fmt.Sprint(n) }
 func sizeLabel(n int64) string {
 	if n < 0 {
-		return "—"
+		return "正在获取"
 	}
-	if n >= 1<<30 {
-		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+	if n >= design.GigaBytes {
+		return fmt.Sprintf("%.1f GB", float64(n)/float64(design.GigaBytes))
 	}
-	return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	return fmt.Sprintf("%.1f MB", float64(n)/float64(design.MegaBytes))
 }
-
 func cardElevation(d *ui.DrawContext) {
+	level := 1
 	if d.State.Hovered {
-		d.Canvas.ElevateToken(d.Rect, 12, d.Theme.Elevation.E1, d.Opacity)
+		level = 2
+	}
+	for _, s := range design.Shadow(level, d.Theme.Background.Red < design.Half) {
+		d.Canvas.Shadow(d.Rect, design.RXL, s.Style, s.Color)
 	}
 }

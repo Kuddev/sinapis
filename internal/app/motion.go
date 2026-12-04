@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/Kuddev/sinapis/internal/design"
 	"time"
 
 	"github.com/Kuddev/mujica-ui/components"
@@ -68,17 +69,17 @@ func (v *stepVisual) bar(d *ui.DrawContext) {
 
 func (v *stepVisual) numbers(d *ui.DrawContext) {
 	progress := float32(d.Canvas.Now()-v.changed) / float32(100*time.Millisecond)
-	style := gfx.TextStyle{Size: 12, Color: d.Theme.MutedForeground}
+	style := gfx.TextStyle{Size: design.S12, Color: d.Theme.MutedForeground}
 	if progress >= 1 || v.previous == "" || v.reduce || d.Canvas.ReduceMotion() {
 		d.Canvas.Label(v.current, d.Rect, style)
 		return
 	}
 	progress = max(0, progress)
 	d.Canvas.Clip(d.Rect)
-	old := d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: 1 - progress, Translate: gfx.Point{Y: -8 * progress}}, gfx.Point{})
+	old := d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: design.One - progress, Translate: gfx.Point{Y: -design.S8 * progress}}, gfx.Point{})
 	d.Canvas.Label(v.previous, d.Rect, style)
 	d.Canvas.EndVisualGroup(old)
-	next := d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: progress, Translate: gfx.Point{Y: 8 * (1 - progress)}}, gfx.Point{})
+	next := d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: progress, Translate: gfx.Point{Y: design.S8 * (design.One - progress)}}, gfx.Point{})
 	d.Canvas.Label(v.current, d.Rect, style)
 	d.Canvas.EndVisualGroup(next)
 	d.Canvas.Unclip()
@@ -104,7 +105,7 @@ func (v *stepVisual) icon(d *ui.DrawContext) {
 		d.Canvas.DrawIcon(icon, d.Rect, color)
 		return
 	}
-	d.Canvas.DrawIconTransformed(icon, d.Rect, color, gfx.IconTransform{Reveal: max(.001, progress)})
+	d.Canvas.DrawIconTransformed(icon, d.Rect, color, gfx.IconTransform{Reveal: max(design.MinReveal, progress)})
 	d.Canvas.RequestFrameIn(time.Second / 120)
 }
 

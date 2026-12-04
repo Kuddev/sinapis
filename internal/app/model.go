@@ -21,6 +21,8 @@ type message struct {
 }
 
 type wizard struct {
+	Custom                       bool
+	Preset                       string
 	Open                         bool
 	Step                         int
 	System, Name, Version, Model string
@@ -33,6 +35,9 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
+	deviceMenuOpen bool
+	menuDevice     string
+
 	initial                                                *ui.EffectState[uiapi.Snapshot, int]
 	loadStarted                                            bool
 	sidebarEntrance, workspaceEntrance, wizardEntrance     *entrance
@@ -49,6 +54,13 @@ type Model struct {
 	logTaskID                                              string
 	backend                                                uiapi.Backend
 	state                                                  uiapi.Snapshot
+	palette                                                design.Palette
+	stages                                                 map[string]*stagePaint
+	doctorOpen, engineOpen                                 bool
+	engineSelected                                         string
+	nextPage                                               string
+	navigationAt, pageEnterAt                              time.Duration
+	pageGroup                                              gfx.VisualGroup
 	theme                                                  gfx.Theme
 	appearance                                             design.Appearance
 	page, selected, detailTab                              string
@@ -95,13 +107,14 @@ func New(backend uiapi.Backend) *Model {
 	if backend != nil {
 		m.initial = ui.NewEffect[uiapi.Snapshot, int](backend.Load)
 	}
+	m.stages = make(map[string]*stagePaint)
 	m.stepVisuals = make(map[string]*stepVisual)
-	m.sidebarEntrance = newEntrance(220*time.Millisecond, 0, gfx.Point{Y: 6})
-	m.workspaceEntrance = newEntrance(220*time.Millisecond, 40*time.Millisecond, gfx.Point{Y: 6})
-	m.wizardEntrance = newEntrance(180*time.Millisecond, 0, gfx.Point{X: 16})
+	m.sidebarEntrance = newEntrance(220*time.Millisecond, 0, gfx.Point{Y: design.S6})
+	m.workspaceEntrance = newEntrance(220*time.Millisecond, 40*time.Millisecond, gfx.Point{Y: design.S6})
+	m.wizardEntrance = newEntrance(180*time.Millisecond, 0, gfx.Point{X: design.S16})
 	m.wizardPaintStep = -1
 	for i := range m.tileEntrances {
-		m.tileEntrances[i] = newEntrance(180*time.Millisecond, time.Duration(i)*24*time.Millisecond, gfx.Point{Y: 6})
+		m.tileEntrances[i] = newEntrance(180*time.Millisecond, time.Duration(i)*24*time.Millisecond, gfx.Point{Y: design.S6})
 	}
 	m.sidebarDraw = func(d *ui.DrawContext) { m.sidebarEntrance.before(d); m.sidebarSelection(d) }
 	m.brandDraw = m.brand
@@ -116,14 +129,14 @@ func New(backend uiapi.Backend) *Model {
 	}
 	m.toasts.Duration = 4 * time.Second
 	m.pageDraw = m.beginPage
-	m.endPageDraw = func(d *ui.DrawContext) { d.Canvas.EndPresence() }
+	m.endPageDraw = func(d *ui.DrawContext) { d.Canvas.EndVisualGroup(m.pageGroup) }
 	return m
 }
 
 func (m *Model) Config() native.Config {
 	p := ui.NewPage(ui.PageConfig{View: m.view, Theme: &m.theme})
-	config := p.Config(native.Config{Title: "Sinapis · 芥子", Width: 1280, Height: 800,
-		MinWidth: 960, MinHeight: 700, Invalidator: &m.invalidator, OnWake: m.drain, OnClosed: m.Close})
+	config := p.Config(native.Config{Title: "芥子", Width: design.WindowWidth, Height: design.WindowHeight, WindowMode: native.WindowCustomTitlebar, TitlebarHeight: design.TitlebarHeight,
+		MinWidth: design.MinWidth, MinHeight: design.MinHeight, Invalidator: &m.invalidator, OnWake: m.drain, OnClosed: m.Close})
 	return config
 }
 
@@ -278,11 +291,12 @@ func (m *Model) applyTheme() {
 	case "classic-dark":
 		m.appearance = design.ClassicDark
 	case "system":
-		if native.SystemAppearance() == native.AppearanceDark {
+		if m.loadStarted && native.SystemAppearance() == native.AppearanceDark {
 			m.appearance = design.Dark
 		}
 	}
-	m.theme = design.Colors(m.appearance, m.settings.ReduceMotion).UI
+	m.palette = design.Colors(m.appearance, m.settings.ReduceMotion)
+	m.theme = m.palette.UI
 	for _, entry := range []*entrance{m.sidebarEntrance, m.workspaceEntrance, m.wizardEntrance} {
 		if entry != nil {
 			entry.reduced = m.settings.ReduceMotion
@@ -296,12 +310,25 @@ func (m *Model) applyTheme() {
 }
 
 func (m *Model) beginPage(d *ui.DrawContext) {
-	motion := m.theme.Motion.Normal
-	if m.settings.ReduceMotion {
-		motion.Duration = 0
+	now := d.Canvas.Now()
+	opacity := design.One
+	slide := design.Zero
+	if m.nextPage != "" {
+		p := min(design.One, float32(now-m.navigationAt)/float32(design.Exit))
+		opacity = design.One - p
+		slide = design.S4 * p
+	} else {
+		p := min(design.One, float32(now-m.pageEnterAt)/float32(design.Normal))
+		opacity = p
+		slide = design.S6 * (design.One - p)
 	}
-	d.Canvas.BeginPresence(m.pageID, 0,
-		gfx.Presence{Motion: motion, ExitMotion: gfx.Motion{Duration: 90 * time.Millisecond, Easing: gfx.EaseOut}, Fade: true, SlideIn: gfx.Point{Y: 6}}, gfx.Point{})
+	if m.settings.ReduceMotion {
+		slide = design.Zero
+	}
+	if opacity < design.One {
+		d.Canvas.RequestFrameIn(design.FrameInterval)
+	}
+	m.pageGroup = d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: opacity, Translate: gfx.Point{Y: slide}}, gfx.Point{})
 }
 
 func actionLabel(action string) string {
