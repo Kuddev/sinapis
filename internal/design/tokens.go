@@ -6,6 +6,15 @@ import (
 	"time"
 )
 
+// Native device-view input timing and guest-point wheel mapping (UI v3 §4.5).
+const (
+	DeviceInputInterval         = time.Second / 120
+	DeviceWheelMerge            = 120 * time.Millisecond
+	DeviceWheelEnd              = 60 * time.Millisecond
+	DeviceWheelPoints   float32 = 56
+	DeviceWheelNotch    float32 = 48
+)
+
 const (
 	Zero                     float32 = 0
 	Half                     float32 = .5

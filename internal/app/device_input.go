@@ -1,0 +1,278 @@
+package app
+
+import (
+	"math"
+	"strings"
+	"time"
+
+	"github.com/Kuddev/mujica-ui/gfx"
+	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
+	"github.com/Kuddev/sinapis/internal/design"
+)
+
+// deviceInput is confined to the window thread. A gesture keeps its initial
+// mode until release, so changing Alt or Shift cannot strand the second finger.
+type deviceInput struct {
+	sequence             uint64
+	display              uint32
+	send                 func([]*agentv1.InputEvent)
+	touch                bool
+	mode                 int
+	origin, last, second gfx.Point
+	keys                 [256]bool
+	wheel                bool
+	wheelAt, wheelStep   time.Duration
+	wheelTarget          gfx.Point
+}
+
+func normalizedPoint(r gfx.Rect, x, y float32) (gfx.Point, bool) {
+	if r.Width <= 0 || r.Height <= 0 || math.IsNaN(float64(x+y)) || math.IsInf(float64(x+y), 0) {
+		return gfx.Point{}, false
+	}
+	return gfx.Point{X: max(design.Zero, min(design.One, (x-r.X)/r.Width)), Y: max(design.Zero, min(design.One, (y-r.Y)/r.Height))}, x >= r.X && x <= r.X+r.Width && y >= r.Y && y <= r.Y+r.Height
+}
+
+func (i *deviceInput) emit(events ...*agentv1.InputEvent) {
+	for _, e := range events {
+		i.sequence++
+		e.Sequence, e.Display = i.sequence, i.display
+	}
+	if i.send != nil {
+		i.send(events)
+	}
+}
+
+func touchEvent(id uint32, phase agentv1.Touch_Phase, p gfx.Point) *agentv1.InputEvent {
+	pressure := float64(1)
+	if phase == agentv1.Touch_END || phase == agentv1.Touch_CANCEL {
+		pressure = 0
+	}
+	return &agentv1.InputEvent{Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{Id: id, Phase: phase, X: float64(p.X), Y: float64(p.Y), Pressure: pressure}}}
+}
+
+func (i *deviceInput) fingers(phase agentv1.Touch_Phase, p gfx.Point) {
+	i.last = p
+	if i.mode == 0 {
+		i.emit(touchEvent(0, phase, p))
+		return
+	}
+	q := gfx.Point{X: design.One - p.X, Y: design.One - p.Y}
+	if i.mode == 2 {
+		q.X = max(design.Zero, min(design.One, design.One-i.origin.X+p.X-i.origin.X))
+		q.Y = max(design.Zero, min(design.One, design.One-i.origin.Y+p.Y-i.origin.Y))
+	}
+	i.second = q
+	i.emit(touchEvent(0, phase, p), touchEvent(1, phase, q))
+}
+
+func (i *deviceInput) pointer(e gfx.PointerEvent, screen gfx.Rect) bool {
+	if e.Kind == gfx.PointerExit {
+		if i.touch && !e.Captured {
+			i.cancelTouch()
+		}
+		return i.touch
+	}
+	p, inside := normalizedPoint(screen, e.X, e.Y)
+	switch e.Kind {
+	case gfx.PointerDown:
+		if e.Button != gfx.PointerButtonPrimary || !inside {
+			return false
+		}
+		i.cancelTouch()
+		i.touch, i.mode, i.origin = true, 0, p
+		if e.Modifiers&gfx.ModifierAlt != 0 {
+			i.mode = 1
+			if e.Modifiers&gfx.ModifierShift != 0 {
+				i.mode = 2
+			}
+		}
+		i.fingers(agentv1.Touch_BEGIN, p)
+	case gfx.PointerMove:
+		if !i.touch || i.wheel {
+			return false
+		}
+		i.fingers(agentv1.Touch_MOVE, p)
+	case gfx.PointerUp:
+		if e.Button != gfx.PointerButtonPrimary || !i.touch || i.wheel {
+			return false
+		}
+		i.fingers(agentv1.Touch_END, p)
+		i.touch = false
+	default:
+		return false
+	}
+	return true
+}
+
+func (i *deviceInput) cancelTouch() {
+	if i.touch {
+		i.fingers(agentv1.Touch_CANCEL, i.last)
+	}
+	i.touch, i.wheel = false, false
+}
+
+// ScrollEvent deltas have already been normalized by Mujica to logical pixels;
+// a non-precise notch is 48 on Windows/X11. Precise deltas are guest points.
+func (i *deviceInput) scroll(e gfx.ScrollEvent, screen gfx.Rect, width, height int, pixelsPerPoint float32, now time.Duration) bool {
+	p, inside := normalizedPoint(screen, e.X, e.Y)
+	if !inside || width <= 0 || height <= 0 || (i.touch && !i.wheel) || (e.DeltaX == 0 && e.DeltaY == 0) {
+		return false
+	}
+	if !i.wheel || now-i.wheelAt > design.DeviceWheelMerge {
+		i.cancelTouch()
+		i.touch, i.wheel, i.mode = true, true, 0
+		i.wheelTarget, i.wheelStep = p, now
+		i.fingers(agentv1.Touch_BEGIN, p)
+	}
+	dx, dy := e.DeltaX, e.DeltaY
+	if !e.Precise {
+		dx *= design.DeviceWheelPoints / design.DeviceWheelNotch
+		dy *= design.DeviceWheelPoints / design.DeviceWheelNotch
+	}
+	if e.Modifiers&gfx.ModifierShift != 0 && dx == 0 {
+		dx, dy = dy, 0
+	}
+	if pixelsPerPoint <= 0 {
+		pixelsPerPoint = 1
+	}
+	i.wheelTarget.X = max(design.Zero, min(design.One, i.wheelTarget.X-dx*pixelsPerPoint/float32(width)))
+	i.wheelTarget.Y = max(design.Zero, min(design.One, i.wheelTarget.Y-dy*pixelsPerPoint/float32(height)))
+	i.wheelAt = now
+	return true
+}
+
+// tick is called only while a wheel gesture is active, at the 120 Hz input
+// cadence. Ending after the last move lets the guest calculate inertia.
+func (i *deviceInput) tick(now time.Duration) bool {
+	if !i.wheel {
+		return false
+	}
+	if now-i.wheelStep >= design.DeviceInputInterval {
+		i.wheelStep = now
+		if i.last != i.wheelTarget {
+			i.fingers(agentv1.Touch_MOVE, i.wheelTarget)
+		}
+	}
+	if now-i.wheelAt >= design.DeviceWheelEnd {
+		i.fingers(agentv1.Touch_END, i.last)
+		i.touch, i.wheel = false, false
+	}
+	return i.wheel
+}
+
+func hidKey(e gfx.KeyEvent) uint32 {
+	if e.Key >= gfx.KeyF1 && e.Key <= gfx.KeyF12 {
+		return 0x3a + uint32(e.Key-gfx.KeyF1)
+	}
+	if e.Key.IsModifier() {
+		return [...]uint32{0xe1, 0xe5, 0xe0, 0xe4, 0xe2, 0xe6, 0xe3, 0xe7}[e.Key-gfx.KeyShiftLeft]
+	}
+	switch e.Key {
+	case gfx.KeyEnter:
+		return 0x28
+	case gfx.KeyEscape:
+		return 0x29
+	case gfx.KeyBackspace:
+		return 0x2a
+	case gfx.KeyTab:
+		return 0x2b
+	case gfx.KeySpace:
+		return 0x2c
+	case gfx.KeyInsert:
+		return 0x49
+	case gfx.KeyHome:
+		return 0x4a
+	case gfx.KeyPageUp:
+		return 0x4b
+	case gfx.KeyDelete:
+		return 0x4c
+	case gfx.KeyEnd:
+		return 0x4d
+	case gfx.KeyPageDown:
+		return 0x4e
+	case gfx.KeyRight:
+		return 0x4f
+	case gfx.KeyLeft:
+		return 0x50
+	case gfx.KeyDown:
+		return 0x51
+	case gfx.KeyUp:
+		return 0x52
+	}
+	if len(e.Text) != 1 {
+		return 0
+	}
+	c := e.Text[0]
+	if c >= 'A' && c <= 'Z' {
+		c += 'a' - 'A'
+	}
+	if c >= 'a' && c <= 'z' {
+		return 4 + uint32(c-'a')
+	}
+	if c >= '1' && c <= '9' {
+		return 0x1e + uint32(c-'1')
+	}
+	if c == '0' {
+		return 0x27
+	}
+	if c == ' ' {
+		return 0x2c
+	}
+	if at := strings.IndexByte("-=[]\\", c); at >= 0 {
+		return 0x2d + uint32(at)
+	}
+	if at := strings.IndexByte(";'`,./", c); at >= 0 {
+		return 0x33 + uint32(at)
+	}
+	return 0
+}
+
+func (i *deviceInput) modifiers() uint32 {
+	var mask uint32
+	for code := uint32(0xe0); code <= 0xe7; code++ {
+		if i.keys[code] {
+			mask |= 1 << (code - 0xe0)
+		}
+	}
+	return mask
+}
+
+func (i *deviceInput) key(e gfx.KeyEvent) bool {
+	code := hidKey(e)
+	if code == 0 {
+		return false
+	}
+	if e.Release && !i.keys[code] {
+		return true
+	}
+	if e.Repeat {
+		return true
+	} // The guest owns held-key repeat.
+	i.keys[code] = !e.Release
+	mask := i.modifiers()
+	if e.Modifiers&gfx.ModifierControl != 0 && mask&0x11 == 0 {
+		mask |= 1
+	}
+	if e.Modifiers&gfx.ModifierShift != 0 && mask&0x22 == 0 {
+		mask |= 2
+	}
+	if e.Modifiers&gfx.ModifierAlt != 0 && mask&0x44 == 0 {
+		mask |= 4
+	}
+	if e.Modifiers&gfx.ModifierMeta != 0 && mask&0x88 == 0 {
+		mask |= 8
+	}
+	i.emit(&agentv1.InputEvent{Event: &agentv1.InputEvent_Key{Key: &agentv1.Key{UsagePage: 7, Code: code, Modifiers: mask, Pressed: !e.Release}}})
+	return true
+}
+
+func (i *deviceInput) reset() {
+	i.cancelTouch()
+	// Release ordinary keys before modifiers to preserve each chord's end.
+	for code, down := range i.keys {
+		if down {
+			i.keys[code] = false
+			i.emit(&agentv1.InputEvent{Event: &agentv1.InputEvent_Key{Key: &agentv1.Key{UsagePage: 7, Code: uint32(code), Modifiers: i.modifiers()}}})
+		}
+	}
+}

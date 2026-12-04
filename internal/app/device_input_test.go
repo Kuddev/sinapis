@@ -1,0 +1,148 @@
+package app
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"github.com/Kuddev/mujica-ui/gfx"
+	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
+	"github.com/Kuddev/sinapis/internal/agentproto"
+	"github.com/Kuddev/sinapis/internal/design"
+)
+
+func inputRecorder(t *testing.T) (*deviceInput, *[]*agentv1.InputEvent) {
+	t.Helper()
+	events := []*agentv1.InputEvent{}
+	i := &deviceInput{send: func(batch []*agentv1.InputEvent) {
+		for _, e := range batch {
+			if err := agentproto.ValidateInput(e); err != nil {
+				t.Fatalf("invalid event: %v", err)
+			}
+			if e.Sequence != uint64(len(events)+1) {
+				t.Fatal("input sequence is not ordered")
+			}
+			events = append(events, e)
+		}
+	}}
+	return i, &events
+}
+
+func TestDeviceTouchDragClampsAndPreservesLongPress(t *testing.T) {
+	i, events := inputRecorder(t)
+	screen := gfx.Rect{X: 100, Y: 80, Width: 200, Height: 400}
+	if i.pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, X: 50, Y: 80}, screen) {
+		t.Fatal("outside press entered guest")
+	}
+	if !i.pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, X: 200, Y: 280}, screen) {
+		t.Fatal("inside press rejected")
+	}
+	i.tick(time.Second)
+	if len(*events) != 1 {
+		t.Fatal("long press synthesized extra input")
+	}
+	i.pointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 500, Y: 0, Captured: true}, screen)
+	i.pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, X: 500, Y: 0}, screen)
+	if len(*events) != 3 || (*events)[0].GetTouch().X != .5 || (*events)[1].GetTouch().X != 1 || (*events)[1].GetTouch().Y != 0 || (*events)[2].GetTouch().Phase != agentv1.Touch_END {
+		t.Fatalf("wrong drag: %v", *events)
+	}
+	if i.touch {
+		t.Fatal("release left a touch down")
+	}
+}
+
+func TestDeviceMultiTouchKeepsGestureModeAndCancelsBoth(t *testing.T) {
+	for _, translation := range []bool{false, true} {
+		i, events := inputRecorder(t)
+		mods := gfx.ModifierAlt
+		if translation {
+			mods |= gfx.ModifierShift
+		}
+		screen := gfx.Rect{Width: 100, Height: 100}
+		i.pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, X: 20, Y: 30, Modifiers: mods}, screen)
+		i.pointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 30, Y: 40}, screen)
+		i.reset()
+		if len(*events) != 6 {
+			t.Fatalf("unpaired touches: %v", *events)
+		}
+		wantX, wantY := .7, .6
+		if translation {
+			wantX, wantY = .9, .8
+		}
+		p := (*events)[3].GetTouch()
+		if math.Abs(p.X-wantX) > 1e-6 || math.Abs(p.Y-wantY) > 1e-6 {
+			t.Fatalf("second finger %+v", p)
+		}
+		for _, e := range (*events)[4:] {
+			if e.GetTouch().Phase != agentv1.Touch_CANCEL {
+				t.Fatal("touch not cancelled")
+			}
+		}
+	}
+}
+
+func TestDeviceWheelUsesGuestPointsAndEndsWithoutIdleTimer(t *testing.T) {
+	i, events := inputRecorder(t)
+	screen := gfx.Rect{Width: 200, Height: 400}
+	i.scroll(gfx.ScrollEvent{X: 100, Y: 200, DeltaY: 48}, screen, 400, 800, 2, 0)
+	i.tick(design.DeviceInputInterval)
+	if got := (*events)[1].GetTouch().Y; math.Abs(got-.36) > 1e-6 {
+		t.Fatalf("notch maps to %v, want .36", got)
+	}
+	i.scroll(gfx.ScrollEvent{X: 100, Y: 200, DeltaY: 10, Precise: true, Modifiers: gfx.ModifierShift}, screen, 400, 800, 2, 20*time.Millisecond)
+	i.tick(30 * time.Millisecond)
+	if got := (*events)[2].GetTouch().X; math.Abs(got-.45) > 1e-6 {
+		t.Fatalf("precise horizontal delta: %v", got)
+	}
+	if i.tick(80*time.Millisecond) || i.wheel || i.touch {
+		t.Fatal("wheel did not settle")
+	}
+	if len(*events) != 4 || (*events)[3].GetTouch().Phase != agentv1.Touch_END {
+		t.Fatalf("wheel phases: %v", *events)
+	}
+	count := len(*events)
+	i.tick(time.Hour)
+	if len(*events) != count {
+		t.Fatal("idle tick emitted input")
+	}
+}
+
+func TestDeviceHIDModifiersRepeatAndFocusRelease(t *testing.T) {
+	i, events := inputRecorder(t)
+	i.key(gfx.KeyEvent{Key: gfx.KeyShiftRight, Modifiers: gfx.ModifierShift})
+	i.key(gfx.KeyEvent{Text: "a", Typed: "A", Modifiers: gfx.ModifierShift})
+	i.key(gfx.KeyEvent{Text: "a", Repeat: true, Modifiers: gfx.ModifierShift})
+	i.key(gfx.KeyEvent{Key: gfx.KeyMetaLeft, Modifiers: gfx.ModifierShift | gfx.ModifierMeta})
+	i.reset()
+	if len(*events) != 6 {
+		t.Fatalf("repeat or release count: %d", len(*events))
+	}
+	if k := (*events)[1].GetKey(); k.Code != 4 || k.UsagePage != 7 || k.Modifiers != 0x20 || !k.Pressed {
+		t.Fatalf("uppercase HID: %+v", k)
+	}
+	if (*events)[2].GetKey().Code != 0xe3 {
+		t.Fatal("Win key does not map to Command")
+	}
+	for _, e := range (*events)[3:] {
+		if e.GetKey().Pressed {
+			t.Fatal("focus loss left a key pressed")
+		}
+	}
+	if i.modifiers() != 0 {
+		t.Fatal("focus loss left modifiers")
+	}
+	if i.key(gfx.KeyEvent{Text: "中"}) {
+		t.Fatal("unsupported IME text became HID")
+	}
+}
+
+func TestDeviceHIDUSKeyboard(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		code uint32
+	}{{"a", 4}, {"Z", 29}, {"1", 30}, {"0", 39}, {"-", 45}, {"=", 46}, {"[", 47}, {"]", 48}, {"\\", 49}, {";", 51}, {"'", 52}, {"`", 53}, {",", 54}, {".", 55}, {"/", 56}} {
+		if got := hidKey(gfx.KeyEvent{Text: tc.text}); got != tc.code {
+			t.Errorf("%q: %d, want %d", tc.text, got, tc.code)
+		}
+	}
+}
