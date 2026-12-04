@@ -30,6 +30,9 @@ type Buffer struct {
 	unmap                 func() error
 	closed                atomic.Bool
 	leases                atomic.Int32
+	retiring              atomic.Bool
+	retired               chan struct{}
+	retireErr             error
 }
 type Frame struct {
 	Sequence, TimestampNS uint64
@@ -62,6 +65,10 @@ func Initialize(data []byte, width, height int) error {
 	if len(data) != size {
 		return errors.New("frame mapping has wrong length")
 	}
+	initializeHeader(data, width, height, stride)
+	return nil
+}
+func initializeHeader(data []byte, width, height, stride int) {
 	clear(data[:HeaderBytes])
 	binary.LittleEndian.PutUint64(data, magic)
 	binary.LittleEndian.PutUint32(data[8:], Version)
@@ -70,7 +77,6 @@ func Initialize(data []byte, width, height int) error {
 		binary.LittleEndian.PutUint32(data[offset:], value)
 	}
 	binary.LittleEndian.PutUint64(data[48:], uint64(stride*height))
-	return nil
 }
 func attach(data []byte, unmap func() error) (*Buffer, error) {
 	if len(data) < HeaderBytes || uintptr(unsafe.Pointer(&data[0]))%8 != 0 {
@@ -171,7 +177,50 @@ func (f *Frame) Release() {
 	}
 	atomic.AddUint32(f.buffer.u32(128+320*f.slot), ^uint32(0))
 	f.Pixels = nil
-	f.buffer.leases.Add(-1)
+	if f.buffer.leases.Add(-1) == 0 && f.buffer.retiring.Load() {
+		// Releasing from the UI never waits for unmapping or file cleanup.
+		go f.buffer.finishRetire()
+	}
+}
+
+// Retire prevents new readers and unmaps after the final lease is returned.
+// Callers may remove the mapping file once the returned channel closes.
+func (b *Buffer) Retire() <-chan struct{} {
+	b.life.Lock()
+	defer b.life.Unlock()
+	if b.retired != nil {
+		return b.retired
+	}
+	b.retired = make(chan struct{})
+	if b.closed.Load() {
+		close(b.retired)
+		return b.retired
+	}
+	b.closed.Store(true)
+	b.retiring.Store(true)
+	if b.leases.Load() == 0 {
+		go b.finishRetire()
+	}
+	return b.retired
+}
+
+func (b *Buffer) finishRetire() {
+	b.life.Lock()
+	defer b.life.Unlock()
+	if !b.retiring.Swap(false) {
+		return
+	}
+	if b.unmap != nil {
+		b.retireErr = b.unmap()
+	}
+	close(b.retired)
+}
+
+// RetireError is available after the retirement channel closes.
+func (b *Buffer) RetireError() error {
+	b.life.RLock()
+	defer b.life.RUnlock()
+	return b.retireErr
 }
 func (b *Buffer) Close() error {
 	b.life.Lock()
