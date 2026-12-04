@@ -23,9 +23,10 @@ var ErrUnsupported = errors.New("当前运行时尚未实现此操作")
 // Service owns launcher preferences and guest operations. Runtime supplies VM
 // lifecycle operations; configure Root and Runtime before calling Load or Run.
 type Service struct {
-	Secrets secrets.Store
-	Root    string
-	Runtime uiapi.Backend
+	DefaultDataDir string
+	Secrets        secrets.Store
+	Root           string
+	Runtime        uiapi.Backend
 
 	revision   atomic.Uint64
 	mu         sync.Mutex

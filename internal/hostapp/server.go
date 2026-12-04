@@ -54,6 +54,16 @@ func Serve(ctx context.Context, root string) error {
 	}
 	defer writer.Close()
 	backend := service.New(root)
+	backend.DefaultDataDir = root
+	// Preserve a previous UI's implicit data/ library when no root library exists.
+	if _, err := os.Stat(filepath.Join(root, "vms")); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(filepath.Join(root, "data", "vms")); err == nil {
+			backend.DefaultDataDir = filepath.Join(root, "data")
+		}
+		if _, err := os.Stat(filepath.Join(root, "data", "machines")); err == nil {
+			backend.DefaultDataDir = filepath.Join(root, "data")
+		}
+	}
 	runtime := runtimeui.New(control.Options{DataDir: root}, filepath.Join(root, "store"), "")
 	admission := &scheduler.Admission{}
 	var managersMu sync.Mutex

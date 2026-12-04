@@ -65,6 +65,9 @@ func (s *Service) loadSettings() (uiapi.Settings, error) {
 		return uiapi.Settings{}, err
 	}
 	defaults := uiapi.Settings{Appearance: "system", Language: "zh-CN", DataDir: filepath.Join(root, "data"), CheckUpdates: true, CloseBehavior: "exit", ProxyMode: "system", DownloadConcurrency: 4, DownloadSource: "apple"}
+	if s.DefaultDataDir != "" {
+		defaults.DataDir = s.DefaultDataDir
+	}
 	filename := filepath.Join(root, "settings.json")
 	stat, err := os.Lstat(filename)
 	if errors.Is(err, os.ErrNotExist) {
