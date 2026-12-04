@@ -2,32 +2,16 @@ diff --git a/target/arm/helper.c b/target/arm/helper.c
 index 0e118aa..2ce85ef 100644
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
-@@ -2700,11 +2700,10 @@ static void vphone_asid_trace(CPUARMState *env, uint64_t value)
-         }
-     }
-     if (on) {
+@@ -2703,2 +2703 @@ static void vphone_asid_trace(CPUARMState *env, uint64_t value)
 -        struct timespec ts;
 -        clock_gettime(CLOCK_MONOTONIC, &ts);
 +        uint64_t now = get_clock();
-         qemu_mutex_lock(&lock);
-         fprintf(f, "%" PRIu64 " %d %u %" PRIx64 "\n",
+@@ -2707 +2706 @@ static void vphone_asid_trace(CPUARMState *env, uint64_t value)
 -                (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec,
 +                now,
-                 env_cpu(env)->cpu_index, (unsigned)extract64(value, 48, 16),
-                 value & MAKE_64BIT_MASK(0, 48));
-         qemu_mutex_unlock(&lock);
-@@ -2725,6 +2724,7 @@ static void vphone_asid_trace(CPUARMState *env, uint64_t value)
-  * global totals. Work of every thread of the process, on any vCPU, kernel
-  * work on its behalf included, is counted; other processes are not.
-  */
+@@ -2727,0 +2727 @@ static void vphone_asid_trace(CPUARMState *env, uint64_t value)
 +#ifdef CONFIG_LINUX
- #include <linux/perf_event.h>
- #include <sys/syscall.h>
-
-@@ -2900,6 +2900,22 @@ void vphone_mark_op(CPUARMState *env, uint64_t op, uint64_t arg)
-     qemu_mutex_unlock(&vphone_mark_lock);
- }
-
+@@ -2902,0 +2903,16 @@ void vphone_mark_op(CPUARMState *env, uint64_t op, uint64_t arg)
 +#else
 +/* Linux perf markers are diagnostic only; guest HINT remains a NOP elsewhere. */
 +bool vphone_mark_on(void)
@@ -44,6 +28,3 @@ index 0e118aa..2ce85ef 100644
 +}
 +#endif
 +
- static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
-                             uint64_t value)
- {

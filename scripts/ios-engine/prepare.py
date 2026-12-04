@@ -21,6 +21,7 @@ def main():
     if not (src / '.git').exists():
         src.mkdir(parents=True, exist_ok=True)
         run('git', 'init', '-q', str(src))
+        run('git', 'config', 'core.autocrlf', 'false', cwd=src)
         run('git', 'remote', 'add', 'origin', pin['url'], cwd=src)
         run('git', 'fetch', '--depth', '1', 'origin', pin['commit'], cwd=src)
         run('git', 'checkout', '--detach', pin['commit'], cwd=src)
@@ -28,10 +29,11 @@ def main():
     if actual != pin['commit']:
         raise SystemExit(f'Existing source is {actual}, expected {pin["commit"]}; use a fresh build directory.')
     for patch in sorted((args.repo / 'scripts/ios-engine/patches').glob('*.patch')):
-        check = subprocess.run(['git', 'apply', '--check', str(patch)], cwd=src, capture_output=True)
+        data = patch.read_bytes().replace(b'\r\n', b'\n')
+        check = subprocess.run(['git', 'apply', '--unidiff-zero', '--check', '-'], input=data, cwd=src, capture_output=True)
         if check.returncode == 0:
-            run('git', 'apply', str(patch), cwd=src)
-        elif subprocess.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=src, capture_output=True).returncode:
+            subprocess.run(['git', 'apply', '--unidiff-zero', '-'], input=data, cwd=src, check=True)
+        elif subprocess.run(['git', 'apply', '--unidiff-zero', '--reverse', '--check', '-'], input=data, cwd=src, capture_output=True).returncode:
             raise SystemExit(f'Patch does not apply cleanly: {patch.name}\n{check.stderr.decode(errors="replace")}')
     overlay = args.repo / 'engine/qemu'
     if overlay.is_dir():
