@@ -1,0 +1,122 @@
+diff --git a/crates/reims-vgpu-window/Cargo.toml b/crates/reims-vgpu-window/Cargo.toml
+index d5ea772..03a1bb1 100644
+--- a/crates/reims-vgpu-window/Cargo.toml
++++ b/crates/reims-vgpu-window/Cargo.toml
+@@ -15,7 +15,7 @@ ash.workspace = true
+ 
+ # The window on Linux (`sdl`): SDL3 for the window, its input and its Vulkan surface, and the
+ # Vulkan crate's threads.
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+ reims-vgpu-vulkan.workspace = true
+ sdl3-sys.workspace = true
+ 
+@@ -105,3 +105,6 @@ reims-vgpu-core = { workspace = true, features = ["testkit"] }
+ 
+ [lints]
+ workspace = true
++
++[target.'cfg(windows)'.dependencies]
++uds_windows = "=1.2.1"
+diff --git a/crates/reims-vgpu-window/src/handle.rs b/crates/reims-vgpu-window/src/handle.rs
+index 65516df..f622482 100644
+--- a/crates/reims-vgpu-window/src/handle.rs
++++ b/crates/reims-vgpu-window/src/handle.rs
+@@ -829,7 +829,7 @@ mod tests {
+         }
+     }
+ 
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "windows"))]
+     impl FrameSink for PositionSink {
+         fn presenter(
+             &self,
+diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
+index a1403eb..4121247 100644
+--- a/crates/reims-vgpu-window/src/lib.rs
++++ b/crates/reims-vgpu-window/src/lib.rs
+@@ -60,7 +60,7 @@ pub mod scroll;
+ 
+ // The SDL3 window: Linux's (`native/linux.rs`), and macOS's with the `macos-sdl` feature, behind
+ // `REIMS_VGPU_WINDOW_IMPL`.
+-#[cfg(any(target_os = "linux", feature = "macos-sdl"))]
++#[cfg(any(target_os = "linux", target_os = "windows", feature = "macos-sdl"))]
+ mod sdl;
+ 
+ pub use config::{
+diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
+index 1438394..a2b389a 100644
+--- a/crates/reims-vgpu-window/src/native.rs
++++ b/crates/reims-vgpu-window/src/native.rs
+@@ -11,14 +11,14 @@
+ //!   the window's shell and cursor are SDL's shared ones (`sdl`), with Linux's side in
+ //!   `native/linux/sdl.rs`.
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "windows"))]
+ mod linux;
+ #[cfg(target_os = "macos")]
+ mod macos;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "windows"))]
+ pub use linux::FrameSink;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "windows"))]
+ pub(crate) use linux::{
+     Surface, close, cursor_changed, guest_mode_changed, host_screens, now, open, sdl as sdl_os,
+ };
+diff --git a/crates/reims-vgpu-window/src/native/linux/control.rs b/crates/reims-vgpu-window/src/native/linux/control.rs
+index 9e107a1..0a90b0c 100644
+--- a/crates/reims-vgpu-window/src/native/linux/control.rs
++++ b/crates/reims-vgpu-window/src/native/linux/control.rs
+@@ -15,7 +15,10 @@
+ //! is connected or the client is gone.
+ 
+ use std::io::{BufRead, BufReader, Write};
++#[cfg(unix)]
+ use std::os::unix::net::{UnixListener, UnixStream};
++#[cfg(windows)]
++use uds_windows::{UnixListener, UnixStream};
+ use std::path::{Path, PathBuf};
+ use std::sync::mpsc::{self, Sender};
+ use std::sync::{Arc, OnceLock};
+diff --git a/crates/reims-vgpu-window/src/present.rs b/crates/reims-vgpu-window/src/present.rs
+index c037e6e..d393002 100644
+--- a/crates/reims-vgpu-window/src/present.rs
++++ b/crates/reims-vgpu-window/src/present.rs
+@@ -117,7 +117,7 @@ impl Presenting {
+     /// `region`, with `cursor` over it: whether to draw again after [`RETRY`] (no image came in
+     /// time). Nothing without a presenter.
+     #[cfg_attr(
+-        all(target_os = "linux", not(test)),
++        all(any(target_os = "linux", target_os = "windows"), not(test)),
+         expect(dead_code, reason = "Linux's render thread draws with its decoration")
+     )]
+     pub(crate) fn draw(
+diff --git a/crates/reims-vgpu-window/src/sdl/shell.rs b/crates/reims-vgpu-window/src/sdl/shell.rs
+index 3917d33..4bdd751 100644
+--- a/crates/reims-vgpu-window/src/sdl/shell.rs
++++ b/crates/reims-vgpu-window/src/sdl/shell.rs
+@@ -199,7 +199,7 @@ pub(crate) fn close(id: u64) {
+ 
+ /// Window `id`'s render thread let its surface go: SDL's window goes where the display has ended.
+ #[cfg_attr(
+-    not(target_os = "linux"),
++    not(any(target_os = "linux", target_os = "windows")),
+     expect(dead_code, reason = "only Linux's render thread holds SDL's window")
+ )]
+ pub(crate) fn released(id: u64) {
+diff --git a/crates/reims-vgpu-window/src/sdl/units.rs b/crates/reims-vgpu-window/src/sdl/units.rs
+index ca49f7a..57483c1 100644
+--- a/crates/reims-vgpu-window/src/sdl/units.rs
++++ b/crates/reims-vgpu-window/src/sdl/units.rs
+@@ -9,7 +9,7 @@
+ //! AppKit's window takes, in points.
+ 
+ #![cfg_attr(
+-    all(not(target_os = "linux"), not(test)),
++    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
+     expect(dead_code, reason = "macOS's SDL windows open in AppKit's frames")
+ )]
+ 

@@ -3,9 +3,13 @@ recorded in sources.json. Original authorship and license files remain in the
 staged source tree. The upstream workspace is offered under
 GPL-2.0-or-later OR LGPL-3.0-or-later.
 
-The Windows transport files in overlay/reims-vgpu are Sinapis contributions,
-offered under the same license choice. They use Windows APIs directly; no code
-from the newer, ABI-incompatible renderer is included in this overlay.
+The graphics transport files in overlay/reims-vgpu/crates/reims-graphics are
+Sinapis contributions under the same license choice. The Windows Vulkan memory,
+clock and thread adapters derive from steelbrain/reims-vgpu at
+b159fb00a1759ce6f8a4ca11f301c5225ddb8528, under that same license choice.
+The Windows IOSurface adapter derives from the pinned YahiaAngelo Linux surface
+implementation. Sinapis changes retain the Apple-PV interface and adapt these
+platform services without replacing the device implementation.
 
 Distributions must include the applicable licenses, these notices, the pinned
 source, the patch files and the overlay corresponding to the binary.
