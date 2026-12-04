@@ -5,11 +5,13 @@ on:
   push:
     paths:
       - 'scripts/ios-engine/**'
+      - '!scripts/ios-engine/renderer/**'
       - 'engine/qemu/**'
       - '.github/workflows/ios-engine.yml'
   pull_request:
     paths:
       - 'scripts/ios-engine/**'
+      - '!scripts/ios-engine/renderer/**'
       - 'engine/qemu/**'
       - '.github/workflows/ios-engine.yml'
 
