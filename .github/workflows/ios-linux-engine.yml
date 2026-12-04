@@ -9,6 +9,7 @@ on:
       - scripts/ios-engine/build-nettle.sh
       - scripts/ios-engine/prepare.py
       - scripts/ios-engine/display-test.py
+      - scripts/ios-engine/package-linux.py
       - scripts/ios-engine/patches/**
       - engine/qemu/**
       - engine/include/sinapis_frames.h
@@ -48,6 +49,7 @@ jobs:
           tar -xzf sinapis-ios-renderer-linux-amd64.tar.gz -C "$RUNNER_TEMP/renderer-runtime"
       - name: Install build dependencies
         run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update
           sudo apt-get install -y ninja-build python3-venv cmake pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev libpng-dev libtasn1-6-dev libgmp-dev libzstd-dev libvulkan1 mesa-vulkan-drivers patchelf
           python3 -m venv "$RUNNER_TEMP/build-tools"
@@ -68,8 +70,12 @@ jobs:
           cp "$RUNNER_TEMP/renderer-runtime/NOTICE" "$RUNNER_TEMP/package/runtime/"
           patchelf --set-rpath '$ORIGIN/lib' "$RUNNER_TEMP/package/runtime/qemu-system-aarch64"
           cp "$RUNNER_TEMP/linux-engine/qemu/COPYING" "$RUNNER_TEMP/package/runtime/QEMU-COPYING"
+          python3 scripts/ios-engine/package-linux.py --runtime "$RUNNER_TEMP/package/runtime" --sources "$RUNNER_TEMP/system-library-sources"
+          python3 scripts/ios-engine/smoke.py --qemu "$RUNNER_TEMP/package/runtime/qemu-system-aarch64" --out "$RUNNER_TEMP/package/runtime/relocated-smoke.json"
+          python3 scripts/ios-engine/smoke.py --graphics --qemu "$RUNNER_TEMP/package/runtime/qemu-system-aarch64" --out "$RUNNER_TEMP/package/runtime/apple-pv-smoke.json"
           tar -czf "$RUNNER_TEMP/package/sinapis-ios-engine-linux-amd64.tar.gz" -C "$RUNNER_TEMP/package/runtime" .
           tar --exclude=.git -czf "$RUNNER_TEMP/package/sinapis-ios-engine-source.tar.gz" -C "$RUNNER_TEMP/linux-engine" qemu lzfse
+          tar -czf "$RUNNER_TEMP/package/sinapis-system-library-source.tar.gz" -C "$RUNNER_TEMP/system-library-sources" .
           cp "$RUNNER_TEMP/linux-engine/"nettle-*.tar.gz "$RUNNER_TEMP/package/"
           cp "$RUNNER_TEMP/renderer-artifact/sinapis-ios-renderer-source.tar.gz" "$RUNNER_TEMP/package/"
           cd "$RUNNER_TEMP/package"
