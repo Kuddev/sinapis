@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/ios-linux-engine.yml
       - scripts/ios-engine/build-linux.sh
+      - scripts/ios-engine/build-nettle.sh
   workflow_dispatch:
     inputs:
       renderer_run:
@@ -42,7 +43,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build python3-venv cmake pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev libpng-dev libtasn1-6-dev nettle-dev libzstd-dev libvulkan1 mesa-vulkan-drivers patchelf
+          sudo apt-get install -y ninja-build python3-venv cmake pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev libpng-dev libtasn1-6-dev libgmp-dev libzstd-dev libvulkan1 mesa-vulkan-drivers patchelf
           python3 -m venv "$RUNNER_TEMP/build-tools"
           "$RUNNER_TEMP/build-tools/bin/pip" install meson==1.9.1
           echo "$RUNNER_TEMP/build-tools/bin" >> "$GITHUB_PATH"
@@ -63,6 +64,7 @@ jobs:
           cp "$RUNNER_TEMP/linux-engine/qemu/COPYING" "$RUNNER_TEMP/package/runtime/QEMU-COPYING"
           tar -czf "$RUNNER_TEMP/package/sinapis-ios-engine-linux-amd64.tar.gz" -C "$RUNNER_TEMP/package/runtime" .
           tar --exclude=.git -czf "$RUNNER_TEMP/package/sinapis-ios-engine-source.tar.gz" -C "$RUNNER_TEMP/linux-engine" qemu lzfse
+          cp "$RUNNER_TEMP/linux-engine/"nettle-*.tar.gz "$RUNNER_TEMP/package/"
           cp "$RUNNER_TEMP/renderer-artifact/sinapis-ios-renderer-source.tar.gz" "$RUNNER_TEMP/package/"
           cd "$RUNNER_TEMP/package"
           sha256sum *.tar.gz > SHA256SUMS

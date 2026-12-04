@@ -3,6 +3,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 work=${SINAPIS_ENGINE_BUILD:?Set SINAPIS_ENGINE_BUILD}
 renderer=${SINAPIS_RENDERER_PREFIX:?Set SINAPIS_RENDERER_PREFIX}
+bash "$repo/scripts/ios-engine/build-nettle.sh"
 python3 "$repo/scripts/ios-engine/prepare.py" --repo "$repo" --work "$work"
 cmake -S "$work/lzfse" -B "$work/lzfse-build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -20,7 +21,7 @@ Version: 0.1.0
 Libs: -L\${libdir} -lreims_vgpu_c -Wl,-rpath,\${libdir}
 Cflags: -I\${includedir}
 EOF
-export PKG_CONFIG_PATH="$renderer/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export PKG_CONFIG_PATH="$work/deps/lib/pkgconfig:$renderer/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cd "$work/build"
 "$work/qemu/configure" --target-list=aarch64-softmmu \
     --extra-cflags="-I$work/deps/include" --extra-ldflags="-L$work/deps/lib" \
