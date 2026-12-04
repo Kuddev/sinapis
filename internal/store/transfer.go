@@ -38,17 +38,17 @@ func parseRange(value string) (start, end, total int64, err error) {
 	return
 }
 
-func (c *Cache) transfer(ctx context.Context, f *os.File, metaPath string, a Artifact, source string, m *partial, resumed int64, notify func(string, int64, int64, int64)) error {
+func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Artifact, source string, m *partial, resumed *int64, notify func(string, int64, int64, int64)) error {
 	for range 1024 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if m.Invalid {
+		if m.Invalid || (m.URL != "" && m.URL != source) {
 			if err := f.Truncate(0); err != nil {
 				return err
 			}
 			*m = partial{SHA256: a.SHA256}
-			resumed = 0
+			*resumed = 0
 		}
 		offset, err := f.Seek(0, io.SeekEnd)
 		if err != nil {
@@ -95,7 +95,7 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, metaPath string, a Art
 				return err
 			}
 			offset = 0
-			resumed = 0
+			*resumed = 0
 		case http.StatusPartialContent:
 			begin, end, size, err := parseRange(resp.Header.Get("Content-Range"))
 			if err != nil || begin != offset {
@@ -106,11 +106,23 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, metaPath string, a Art
 				resp.Body.Close()
 				return errors.New("续传区间长度与配方或响应不符")
 			}
-			if m.URL == source && m.ETag != "" && !strings.HasPrefix(m.ETag, "W/") && resp.Header.Get("ETag") != "" && m.ETag != resp.Header.Get("ETag") {
+			if m.URL == source && changedValidator(*m, resp.Header) {
 				resp.Body.Close()
-				return errors.New("续传期间 ETag 改变，未追加内容")
+				m.Invalid = true
+				if err := disk.writeMetadata(*m); err != nil {
+					return err
+				}
+				return errors.New("续传期间源文件版本改变，未追加内容；重试将重新下载")
 			}
 			length, total = end-begin+1, size
+		case http.StatusRequestedRangeNotSatisfiable:
+			resp.Body.Close()
+			size, err := unsatisfiedRangeSize(resp.Header.Get("Content-Range"))
+			if err != nil || offset == 0 || size != offset || (a.Size > 0 && size != a.Size) {
+				return errors.New("服务器拒绝续传，部分文件与源文件长度不符")
+			}
+			// Only the caller's SHA-256 verification can publish this partial.
+			return nil
 		default:
 			resp.Body.Close()
 			return fmt.Errorf("下载源返回 HTTP %d", resp.StatusCode)
@@ -123,25 +135,25 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, metaPath string, a Art
 			return errors.New("下载大小超过 64 GiB 上限")
 		}
 		*m = partial{SHA256: a.SHA256, URL: source, ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"), Total: total}
-		if err := writeMetadata(metaPath, *m); err != nil {
+		if err := disk.writeMetadata(*m); err != nil {
 			resp.Body.Close()
 			return err
 		}
-		notify("download", offset, total, resumed)
-		writer := &trackingWriter{file: f, offset: offset, total: total, resumed: resumed, notify: notify}
+		notify("download", offset, total, *resumed)
+		writer := &trackingWriter{file: f, offset: offset, total: total, resumed: *resumed, notify: notify}
 		limit := maxArtifactBytes - offset
-		if length >= 0 {
-			limit = length
-		}
-		if total > 0 {
+		if total >= 0 {
 			limit = min(limit, total-offset)
+		}
+		if length >= 0 {
+			limit = min(limit, length)
 		}
 		n, copyErr := io.CopyBuffer(writer, io.LimitReader(resp.Body, limit+1), make([]byte, 64<<10))
 		closeErr := resp.Body.Close()
 		syncErr := f.Sync()
 		if n > limit {
 			m.Invalid = true
-			_ = writeMetadata(metaPath, *m)
+			_ = disk.writeMetadata(*m)
 			return errors.New("下载内容超过响应声明长度")
 		}
 		if copyErr != nil {
@@ -157,7 +169,7 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, metaPath string, a Art
 			return fmt.Errorf("下载中断（可继续）：%w", io.ErrUnexpectedEOF)
 		}
 		written := offset + n
-		notify("download", written, total, resumed)
+		notify("download", written, total, *resumed)
 		if total < 0 || written == total {
 			return nil
 		}
@@ -186,4 +198,27 @@ func (w *trackingWriter) Write(p []byte) (int, error) {
 		w.last = time.Now()
 	}
 	return n, err
+}
+
+func changedValidator(previous partial, header http.Header) bool {
+	if previous.ETag != "" && !strings.HasPrefix(previous.ETag, "W/") {
+		next := header.Get("ETag")
+		return next != "" && next != previous.ETag
+	}
+	if previous.LastModified != "" {
+		next := header.Get("Last-Modified")
+		return next != "" && next != previous.LastModified
+	}
+	return false
+}
+
+func unsatisfiedRangeSize(value string) (int64, error) {
+	if !strings.HasPrefix(value, "bytes */") {
+		return 0, errors.New("无效的 416 Content-Range")
+	}
+	n, err := strconv.ParseInt(strings.TrimPrefix(value, "bytes */"), 10, 64)
+	if err != nil || n < 0 || n > maxArtifactBytes {
+		return 0, errors.New("无效的 416 总长度")
+	}
+	return n, nil
 }

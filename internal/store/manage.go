@@ -2,8 +2,8 @@ package store
 
 import (
 	"errors"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/Kuddev/sinapis/internal/filelock"
@@ -17,10 +17,25 @@ type Entry struct {
 
 func (c *Cache) List() ([]Entry, error) {
 	result := []Entry{}
-	dirs, err := os.ReadDir(filepath.Join(c.Root, "sha256"))
+	root, err := os.OpenRoot(c.Root)
 	if errors.Is(err, os.ErrNotExist) {
 		return result, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat("sha256")
+	if errors.Is(err, os.ErrNotExist) {
+		return result, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("缓存目录不是普通目录：sha256")
+	}
+	dirs, err := fs.ReadDir(root.FS(), "sha256")
 	if err != nil {
 		return nil, err
 	}
@@ -28,7 +43,7 @@ func (c *Cache) List() ([]Entry, error) {
 		if !dir.IsDir() || len(dir.Name()) != 2 {
 			continue
 		}
-		files, err := os.ReadDir(filepath.Join(c.Root, "sha256", dir.Name()))
+		files, err := fs.ReadDir(root.FS(), "sha256/"+dir.Name())
 		if err != nil {
 			return nil, err
 		}
@@ -59,23 +74,26 @@ func (c *Cache) Remove(hash string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
+	disk, err := openCacheShard(c.Root, strings.ToLower(hash), false)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return err
 	}
+	defer disk.Close()
 	lock, err := filelock.Acquire(path + ".lock")
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	for _, target := range []string{path, path + ".part", path + ".json"} {
-		if err := regular(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+	for _, suffix := range []string{"", ".part", ".json"} {
+		if err := disk.regular(suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-	for _, target := range []string{path, path + ".part", path + ".json"} {
-		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+	for _, suffix := range []string{"", ".part", ".json"} {
+		if err := disk.Remove(disk.name + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}

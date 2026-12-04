@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -104,7 +103,7 @@ func New(root, proxy string) (*Cache, error) {
 		return nil, err
 	}
 	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true,
-		DialContext: (&net.Dialer{Timeout: 20 * time.Second}).DialContext, TLSHandshakeTimeout: 15 * time.Second,
+		DialContext: dialDownload, TLSHandshakeTimeout: 15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 2}
 	if proxy != "" {
 		u, err := url.Parse(proxy)
@@ -151,55 +150,6 @@ type partial struct {
 	Invalid      bool   `json:"invalid,omitempty"`
 }
 
-func writeMetadata(path string, m partial) error {
-	data, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".sinapis-meta-*")
-	if err != nil {
-		return err
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(name, path)
-}
-
-func readMetadata(path string) (partial, error) {
-	var m partial
-	f, err := os.Open(path)
-	if err != nil {
-		return m, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
-	if err != nil {
-		return m, err
-	}
-	return m, json.Unmarshal(data, &m)
-}
-
-func regular(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("缓存条目不是普通文件：%s", path)
-	}
-	return nil
-}
-
 func (c *Cache) Fetch(ctx context.Context, a Artifact, update func(Progress)) (Result, error) {
 	var result Result
 	if err := a.Validate(); err != nil {
@@ -210,9 +160,11 @@ func (c *Cache) Fetch(ctx context.Context, a Artifact, update func(Progress)) (R
 	}
 	a.SHA256 = strings.ToLower(a.SHA256)
 	path, _ := c.Path(a.SHA256)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	disk, err := openCacheFiles(c.Root, a.SHA256)
+	if err != nil {
 		return result, err
 	}
+	defer disk.Close()
 	lock, err := filelock.Acquire(path + ".lock")
 	if err != nil {
 		return result, err
@@ -223,8 +175,8 @@ func (c *Cache) Fetch(ctx context.Context, a Artifact, update func(Progress)) (R
 			update(Progress{ID: a.ID, Stage: stage, Bytes: n, Total: total, ResumedFrom: resumed})
 		}
 	}
-	if err := regular(path); err == nil {
-		f, err := os.Open(path)
+	if err := disk.regular(""); err == nil {
+		f, err := disk.Open(disk.name)
 		if err != nil {
 			return result, err
 		}
@@ -241,16 +193,15 @@ func (c *Cache) Fetch(ctx context.Context, a Artifact, update func(Progress)) (R
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
-	partPath, metaPath := path+".part", path+".json"
-	if err := regular(partPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := disk.regular(".part"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := disk.OpenFile(disk.name+".part", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return result, err
 	}
 	defer f.Close()
-	meta, metaErr := readMetadata(metaPath)
+	meta, metaErr := disk.readMetadata()
 	stat, err := f.Stat()
 	if err != nil {
 		return result, err
@@ -268,42 +219,40 @@ func (c *Cache) Fetch(ctx context.Context, a Artifact, update func(Progress)) (R
 		meta = partial{SHA256: a.SHA256}
 	}
 	initial, _ := f.Seek(0, io.SeekEnd)
-	effectiveResume := initial
-	downloadNotify := func(stage string, n, total, resumed int64) {
-		effectiveResume = resumed
-		notify(stage, n, total, resumed)
-	}
 	var failures []error
 	for _, source := range a.URLs {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		err = c.transfer(ctx, f, metaPath, a, source, &meta, effectiveResume, downloadNotify)
+		err = c.transfer(ctx, f, disk, a, source, &meta, &initial, notify)
 		if err == nil {
-			n, hash, checkErr := verify(ctx, f, func(n, total int64) { notify("verify", n, total, effectiveResume) })
+			n, hash, checkErr := verify(ctx, f, func(n, total int64) { notify("verify", n, total, initial) })
 			if checkErr != nil {
 				return result, checkErr
 			}
 			if hash != a.SHA256 || (a.Size > 0 && n != a.Size) {
 				meta.Invalid = true
-				_ = writeMetadata(metaPath, meta)
+				_ = disk.writeMetadata(meta)
 				err = fmt.Errorf("SHA-256 校验失败：期望 %s，实际 %s", a.SHA256, hash)
 			} else {
+				if err := ctx.Err(); err != nil {
+					return result, err
+				}
 				if err := f.Sync(); err != nil {
 					return result, err
 				}
 				if err := f.Close(); err != nil {
 					return result, err
 				}
-				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				if _, err := disk.Lstat(disk.name); !errors.Is(err, os.ErrNotExist) {
 					return result, errors.New("提交缓存时目标已存在，未覆盖")
 				}
-				if err := os.Rename(partPath, path); err != nil {
+				if err := disk.Rename(disk.name+".part", disk.name); err != nil {
 					return result, err
 				}
-				_ = os.Remove(metaPath)
-				notify("complete", n, n, effectiveResume)
-				return Result{Path: path, Bytes: n, SHA256: hash, ResumedFrom: effectiveResume}, nil
+				_ = disk.Remove(disk.name + ".json")
+				notify("complete", n, n, initial)
+				return Result{Path: path, Bytes: n, SHA256: hash, ResumedFrom: initial}, nil
 			}
 		}
 		failures = append(failures, err)
