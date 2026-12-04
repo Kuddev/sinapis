@@ -17,7 +17,7 @@ permissions:
 jobs:
   windows-restore:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
@@ -29,23 +29,39 @@ jobs:
             mingw-w64-clang-x86_64-cmake
             mingw-w64-clang-x86_64-ninja
             mingw-w64-clang-x86_64-python
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-openssl
+            mingw-w64-clang-x86_64-curl
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-tools
+            autoconf
+            automake
+            libtool
+            make
       - name: Stage pinned source and build native helpers
         shell: msys2 {0}
         run: |
           set -euo pipefail
           source_dir=$(cygpath -m "$RUNNER_TEMP/sinapis-restore-sources")
           build_dir=$(cygpath -m "$RUNNER_TEMP/sinapis-restore-build")
+          prefix_dir=$(cygpath -m "$RUNNER_TEMP/sinapis-restore-prefix")
+          deps_dir=$(cygpath -m "$RUNNER_TEMP/sinapis-restore-deps")
           python engine/restore/stage_sources.py "$source_dir"
+          python engine/restore/build_dependencies.py "$deps_dir" "$prefix_dir"
+          export PKG_CONFIG_PATH="$(cygpath -u "$prefix_dir")/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           cmake -S engine/restore -B "$build_dir" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DSINAPIS_RESTORE_SOURCES="$source_dir"
+            -DCMAKE_BUILD_TYPE=Release -DSINAPIS_RESTORE_SOURCES="$source_dir" \
+            -DSINAPIS_FULL_RESTORE=ON -DCMAKE_PREFIX_PATH="$prefix_dir"
           cmake --build "$build_dir" --parallel 2
           python engine/restore/test_probe.py "$build_dir"
+          python engine/restore/test_core.py "$build_dir/sinapis-restore-core.exe"
       - name: Save helper binaries and corresponding source
         uses: actions/upload-artifact@v4
         with:
           name: sinapis-native-restore-windows-amd64
           retention-days: 14
           path: |
+            ${{ runner.temp }}/sinapis-restore-build/sinapis-restore-core.exe
             ${{ runner.temp }}/sinapis-restore-build/sinapis-restore.exe
             ${{ runner.temp }}/sinapis-restore-build/sinapis-irecovery-probe.exe
             ${{ runner.temp }}/sinapis-restore-build/libirecovery.c
