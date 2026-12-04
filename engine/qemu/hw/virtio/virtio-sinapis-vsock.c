@@ -289,7 +289,10 @@ static void reset_device(VirtIODevice *vdev)
     SinapisVSock *s = SINAPIS_VSOCK(vdev);
     clear_pending(s);
     s->transport_reset = false;
-    qemu_chr_fe_disconnect(&s->chr);
+    /* A socket client can still be connecting during initial virtio reset. */
+    if (s->connected) {
+        qemu_chr_fe_disconnect(&s->chr);
+    }
 }
 
 static void get_config(VirtIODevice *vdev, uint8_t *config)
