@@ -96,3 +96,9 @@ through `USBMUXD_SOCKET_ADDRESS=127.0.0.1:PORT` on Windows as on Linux.
 The complete chain is: selected QEMU virtual socket → VUSB → ConfigureMux →
 USBMux → loopback usbmuxd plist server → native libimobiledevice restore client.
 The owner must reconnect this chain after the guest changes USB mode.
+
+`RunRestore` executes the native restore core with explicit ECID, prepared
+manifest, cache and loopback virtual-USB/usbmux endpoints. It captures bounded
+output, validates structured progress and propagates nonzero exit/cancellation.
+The owner must provide a prepared firmware tree and reconnect virtual transports
+when the guest switches recovery modes. A process start is not restore success.
