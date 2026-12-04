@@ -177,24 +177,20 @@ func (m *Model) specification(c ui.C, d *uiapi.Device) {
 	m.pathPicker(c, "位置", &d.Directory, false)
 }
 func (m *Model) ipaPanel(c ui.C, device uiapi.Device) {
-	ui.Column(c).FillWidth().Height(design.DropHeight).Radius(design.RGroup).Background(m.palette.Surface2).Border(design.Stroke, m.palette.Strong).Dashed().Center().Gap(design.S6).Children(func() {
-		ui.Icon(c, lucide.Upload).Size(design.Icon24, design.Icon24).Color(m.palette.Tertiary)
-		ui.Text(c, m.tr("拖入 .ipa 文件以安装")).FontSize(design.FontBody).Bold()
-		if ui.Button(c, m.tr("或 选择文件…")).Link().Clicked() {
-			c.After(func() {
-				m.chooseIPA()
-				if m.ipaPath != "" {
-					m.run(uiapi.Request{Action: "install", ID: device.ID, Endpoint: device.Endpoint, Path: m.ipaPath, Launch: m.launchAfter})
-				}
+	if device.State == "running" && device.Capabilities["app.install"].Available {
+		ui.Column(c).FillWidth().Height(design.DropHeight).Radius(design.RGroup).Background(m.palette.Surface2).Border(design.Stroke, m.palette.Strong).Dashed().Center().Gap(design.S6).Children(func() {
+			ui.Icon(c, lucide.Upload).Size(design.Icon24, design.Icon24).Color(m.palette.Tertiary)
+			ui.Text(c, m.tr("拖入 .ipa 文件以安装")).FontSize(design.FontBody).Bold()
+			if ui.Button(c, m.tr("或 选择文件…")).Link().Disabled(m.busy).Clicked() {
+				c.After(func() { m.chooseDeviceIPA(&device) })
+			}
+			ui.Row(c).Absolute().Right(design.S12).Bottom(design.S8).Children(func() {
+				ui.Switch(c, &m.launchAfter, "").Label(m.tr("安装后打开"))
+				ui.Text(c, m.tr("安装后打开")).FontSize(design.FontCaption)
 			})
-		}
-		ui.Row(c).Absolute().Right(design.S12).Bottom(design.S8).Children(func() {
-			ui.Switch(c, &m.launchAfter, "").Label(m.tr("安装后打开"))
-			ui.Text(c, m.tr("安装后打开")).FontSize(design.FontCaption)
 		})
-	})
-	if device.State != "running" {
-		m.callout(c, "安装会在设备启动后自动进行")
+	} else if device.State != "running" {
+		m.callout(c, "启动设备后可安装应用")
 	}
 	if m.ipaPath != "" {
 		ui.Row(c).FillWidth().Height(design.AppInstallHeight).Gap(design.S12).Items(ui.Center).Children(func() {

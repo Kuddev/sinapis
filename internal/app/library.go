@@ -31,6 +31,7 @@ func (m *Model) reindex() {
 	}
 }
 func (m *Model) library(c ui.C) {
+	clear(m.dropTargets)
 	m.title(c, "设备", m.librarySubtitle)
 	if len(m.state.Devices) == 0 {
 		m.emptyLibrary(c)
@@ -115,9 +116,14 @@ func (m *Model) emptyLibrary(c ui.C) {
 }
 func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 	surface := ui.Column(c.Key(device.ID)).Grow(1).Height(height).Pad(design.CardPadding).Radius(design.RXL).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline)
+	if m.dropActive && m.dropDevice == device.ID {
+		surface.Ring(design.FocusWidth, m.palette.Accent)
+	}
 	surface.TransitionWith(design.Gentle.Motion()).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Translate: gfx.Point{Y: -design.S2}}))).Pressed(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardPressedScale}))).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Draw(cardElevation)
 	surface.Children(func() {
-		surface.Hit(ui.ID(c.Part("card")), device.Name)
+		id := ui.ID(c.Part("card"))
+		surface.Hit(id, device.Name)
+		m.dropTargets[id] = device.ID
 		ui.Stack(c).FillWidth().Height(design.CardStageHeight).Children(func() {
 			m.stage(c, device.ID, device, design.CardStageHeight, design.CardPhoneHeight, design.CardLaptopWidth).StateFrom(surface).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardHoverScale}))).TransitionWith(design.Transition(design.Page, m.settings.ReduceMotion))
 			if surface.State().Hovered || surface.State().FocusVisible {

@@ -47,6 +47,10 @@ type Model struct {
 	leds                                                 map[gfx.ID]*ledPaint
 	stageCache                                           map[stageKey]*gfx.Canvas
 	dropActive                                           bool
+	dropInvalid                                          bool
+	dropDevice, dropName                                 string
+	dropTargets                                          map[gfx.ID]string
+	installation                                         installFeedback
 	dropID                                               gfx.ID
 	taskVisuals                                          map[string]*taskHeaderVisual
 	deviceLabels                                         map[string]deviceLabels
@@ -138,6 +142,7 @@ func New(backend uiapi.Backend) *Model {
 	m.leds = make(map[gfx.ID]*ledPaint)
 	m.stageCache = make(map[stageKey]*gfx.Canvas)
 	m.stages = make(map[string]*stagePaint)
+	m.dropTargets = make(map[gfx.ID]string)
 	m.stepVisuals = make(map[string]*stepVisual)
 	m.sidebarEntrance = newEntrance(design.Startup, 0, gfx.Point{Y: design.S6})
 	m.workspaceEntrance = newEntrance(design.Startup, design.StartupDelay, gfx.Point{Y: design.S6})
@@ -246,6 +251,14 @@ func (m *Model) run(request uiapi.Request) {
 	m.operation++
 	op := m.operation
 	m.lastRequest = request
+	if request.Action == "install" {
+		m.installation = installFeedback{deviceID: request.ID, path: request.Path, name: dropFilename(request.Path), stage: "检查 IPA", active: true, launch: request.Launch, operation: op}
+	}
+	if request.Action == "launch" && m.installation.installed && m.installation.bundleID == request.ID {
+		m.installation.operation = op
+		m.installation.active, m.installation.failed = true, false
+		m.installation.stage = "启动应用"
+	}
 	if request.Action == "start" {
 		m.deviceView.autoOpen = request.ID
 		m.deviceView.err = ""
@@ -283,6 +296,9 @@ func (m *Model) accept(msg message) {
 		return
 	}
 	e := msg.event
+	if !msg.observation && msg.operation != 0 && msg.operation == m.installation.operation {
+		m.acceptInstall(e)
+	}
 	if e.Snapshot != nil && e.Err == nil && (!msg.observation || e.Snapshot.Revision >= m.state.Revision) {
 		dirty := m.settings != m.state.Settings
 		m.state = *e.Snapshot

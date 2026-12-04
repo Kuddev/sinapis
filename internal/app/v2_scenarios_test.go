@@ -53,6 +53,8 @@ func v2Scenario(page, appearance string) *Model {
 		m.page = "tasks"
 		m.logsOpen = true
 	case "detail-apps":
+		m.state.Devices[0].State = "running"
+		m.state.Devices[0].Capabilities["app.install"] = uiapi.Capability{Available: true}
 		m.page = "detail"
 		m.detailTab = "apps"
 		m.state.Devices[0].Apps = []uiapi.App{{BundleID: "dev.sinapis.notes", Name: "笔记", State: "not_running"}, {BundleID: "dev.sinapis.demo", Name: "Demo", State: "not_running"}}

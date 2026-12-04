@@ -374,11 +374,31 @@ func TestRenderDeviceViewScreens(t *testing.T) {
 	}
 	for _, size := range [][2]int{{1280, 800}, {1024, 680}} {
 		for _, theme := range []string{"light", "dark"} {
-			for _, state := range []string{"starting", "running", "paused", "unresponsive", "stopped"} {
+			for _, state := range []string{"starting", "running", "paused", "unresponsive", "stopped", "drop", "upload", "install", "launch", "install-failed"} {
 				m, _ := displayModel()
 				m.settings.Appearance = theme
 				m.applyTheme()
 				m.state.Devices[0].State = state
+				switch state {
+				case "drop":
+					m.state.Devices[0].State = "running"
+					m.dropActive, m.dropDevice, m.dropName = true, m.selected, "Demo.ipa"
+				case "upload", "install", "launch", "install-failed":
+					m.state.Devices[0].State = "running"
+					m.installation = installFeedback{deviceID: m.selected, name: "Demo.ipa", active: true, stage: "在 iOS 客体中安装"}
+					switch state {
+					case "upload":
+						m.installation.stage = "上传 IPA"
+						m.installation.bytes, m.installation.total = 42, 100
+					case "launch":
+						m.installation.stage = "启动应用"
+					case "install-failed":
+						m.installation.active = false
+						m.installation.failed = true
+						m.installation.stage = "安装未完成"
+						m.installation.detail = "需要更高版本的 iOS"
+					}
+				}
 				if state == "unresponsive" {
 					m.state.Devices[0].State = "running"
 					m.deviceView.healthKnown = true

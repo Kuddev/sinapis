@@ -239,6 +239,8 @@ func TestImmediateInitialLoadWakesBoundWindow(t *testing.T) {
 
 func TestPickerKeepsPathOnDeviceDetails(t *testing.T) {
 	m := configured(1)
+	m.state.Devices[0].State = "running"
+	m.state.Devices[0].Capabilities["app.install"] = uiapi.Capability{Available: true}
 	m.page = "detail"
 	m.detailTab = "apps"
 	m.selected = "device-0"
@@ -252,6 +254,13 @@ func TestPickerKeepsPathOnDeviceDetails(t *testing.T) {
 	click(t, d, "或 选择文件…")
 	if m.ipaPath != "/tmp/Example.ipa" {
 		t.Fatal("picker did not update IPA form")
+	}
+	if err := d.QueueOpenFiles(nil, native.ErrCanceled); err != nil {
+		t.Fatal(err)
+	}
+	click(t, d, "或 选择文件…")
+	if m.ipaPath != "" {
+		t.Fatal("cancelled picker retained the previous installation path")
 	}
 }
 

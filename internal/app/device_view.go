@@ -203,6 +203,8 @@ func (m *Model) devicePage(c ui.C) {
 		})
 		m.deviceTools(c, d)
 		m.deviceOverlay(c, d)
+		m.deviceDropOverlay(c)
+		m.deviceInstallCard(c)
 		if v.focused && m.now-v.focusAt < design.DeviceFocusHint {
 			ui.Text(c, m.tr("键盘输入已进入设备 · 点击画面外退出")).Absolute().Top(design.S16).Self(ui.Center).FontSize(design.FontCaption).Color(design.White).PadX(design.S12).PadY(design.S6).Radius(design.RGroup).Background(design.Black.WithAlpha(design.DeviceOverlayAlpha))
 			c.Canvas().RequestFrameIn(design.DeviceFocusHint - (m.now - v.focusAt))
@@ -477,7 +479,7 @@ func (m *Model) deviceButton(name string) {
 }
 
 func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
-	if m.page != "device" || m.form.Open || m.logsOpen || m.doctorOpen || m.commandOpen {
+	if m.page != "device" || m.form.Open || m.logsOpen || m.doctorOpen || m.commandOpen || m.installation.details {
 		return gfx.EventResult{}
 	}
 	v := &m.deviceView
@@ -571,6 +573,9 @@ func (m *Model) deviceToolbar(c ui.C) {
 }
 
 func (m *Model) chooseDeviceIPA(d *uiapi.Device) {
+	if m.busy || m.loading || d.State != "running" || !d.Capabilities["app.install"].Available {
+		return
+	}
 	m.ipaPath = ""
 	m.chooseIPA()
 	if m.ipaPath != "" {

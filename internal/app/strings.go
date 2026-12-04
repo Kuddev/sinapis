@@ -12,6 +12,14 @@ func (m *Model) tr(s string) string {
 }
 
 var english = map[string]string{
+	"启动设备后可安装应用":        "Start the device to install an app",
+	"安装或启动尚未确认，请重试":     "Installation or launch is unconfirmed. Please retry.",
+	"松开以安装":             "Release to install",
+	"仅支持 .ipa 文件":       "Only .ipa files are supported",
+	"正在上传 %d%%":         "Uploading %d%%",
+	"安装详情":              "Installation details",
+	"查看详情":              "View details",
+	"安装未完成":             "Installation incomplete",
 	"主屏幕  Ctrl+Shift+H": "Home screen  Ctrl+Shift+H",
 	"锁定或唤醒  Ctrl+L":     "Lock or wake  Ctrl+L",
 	"音量 +  Ctrl+↑":      "Volume up  Ctrl+Up",
@@ -58,7 +66,6 @@ var english = map[string]string{
 	"展开侧栏":                "Expand sidebar",
 	"搜索设备或命令":             "Search devices or commands",
 	"新建":                  "New",
-	"查看详情":                "View details",
 	"取消任务":                "Cancel task",
 	"重试":                  "Retry",
 	"搜索与命令":               "Search & commands",

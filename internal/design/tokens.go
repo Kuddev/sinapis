@@ -36,10 +36,14 @@ const (
 	DeviceFocusHint               = 2500 * time.Millisecond
 	DeviceUnresponsive            = 5 * time.Second
 	DeviceHomeDouble              = 400 * time.Millisecond
+	DeviceInstallHold             = 1200 * time.Millisecond
+	DeviceInstallHeight   float32 = 64
+	DeviceDropAlpha       float32 = .45
 )
 
 var DeviceCanvas = gfx.RGB24(0x0c0e11)
 var DeviceTools = gfx.RGB24(0x16191d).WithAlpha(.94)
+var DeviceInstallSurface = gfx.RGB24(0x16191d).WithAlpha(.82)
 var DeviceToolBorder = gfx.RGBA(255, 255, 255, .08)
 var DeviceToolText = gfx.RGBA(255, 255, 255, .80)
 

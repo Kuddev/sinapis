@@ -12,34 +12,58 @@ func (m *Model) activate() {
 	}
 }
 func (m *Model) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
-	if m.page != "detail" || m.detailTab != "apps" {
-		return gfx.EventResult{}
+	if event.Phase == gfx.FileDropLeave {
+		wasActive := m.dropActive
+		m.dropActive, m.dropInvalid, m.dropDevice, m.dropName = false, false, "", ""
+		return gfx.EventResult{Handled: wasActive, Repaint: wasActive}
 	}
-	device := m.currentDevice()
-	if device == nil || device.System != "ios" {
-		return gfx.EventResult{}
+	device := m.dropTarget(event)
+	if device == nil || device.System != "ios" || device.State != "running" || !device.Capabilities["app.install"].Available || m.busy || m.loading || m.form.Open || m.logsOpen || m.doctorOpen || m.commandOpen || m.registrationOpen || m.installation.details {
+		wasActive := m.dropActive
+		m.dropActive, m.dropDevice = false, ""
+		return gfx.EventResult{Repaint: wasActive}
 	}
-	switch event.Phase {
-	case gfx.FileDropOver:
-		m.dropActive = true
-		return gfx.EventResult{Handled: true, Repaint: true}
-	case gfx.FileDropLeave:
-		m.dropActive = false
-		return gfx.EventResult{Handled: true, Repaint: true}
-	case gfx.FileDropDrop:
-		m.dropActive = false
-		if len(event.Paths) != 1 || !strings.EqualFold(pathExtension(event.Paths[0]), ".ipa") {
-			m.failed = true
-			m.detail = "请选择一个 .ipa 文件"
-			return gfx.EventResult{Handled: true, Repaint: true}
+	valid := len(event.Paths) == 1 && strings.EqualFold(pathExtension(event.Paths[0]), ".ipa")
+	if event.Phase == gfx.FileDropOver {
+		m.dropActive, m.dropDevice = true, device.ID
+		m.dropInvalid = len(event.Paths) > 0 && !valid
+		m.dropName = ""
+		if len(event.Paths) == 1 {
+			m.dropName = dropFilename(event.Paths[0])
 		}
+		return gfx.EventResult{Handled: !m.dropInvalid, Repaint: true}
+	}
+	if event.Phase != gfx.FileDropDrop {
+		return gfx.EventResult{}
+	}
+	m.dropActive, m.dropDevice = false, ""
+	if valid {
 		m.ipaPath = event.Paths[0]
 		m.run(uiapi.Request{Action: "install", ID: device.ID, Endpoint: device.Endpoint, Path: m.ipaPath, Launch: m.launchAfter})
-		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	return gfx.EventResult{}
+	return gfx.EventResult{Handled: valid, Repaint: true}
+}
+
+func (m *Model) dropTarget(event gfx.FileDropEvent) *uiapi.Device {
+	if m.page == "device" || (m.page == "detail" && m.detailTab == "apps") {
+		return m.currentDevice()
+	}
+	if m.page == "library" {
+		id := m.dropTargets[event.Target]
+		for i := range m.state.Devices {
+			if m.state.Devices[i].ID == id {
+				return &m.state.Devices[i]
+			}
+		}
+	}
+	return nil
+}
+
+func dropFilename(path string) string {
+	return path[strings.LastIndexAny(path, "/\\")+1:]
 }
 func pathExtension(path string) string {
+	path = dropFilename(path)
 	at := strings.LastIndexByte(path, '.')
 	if at < 0 {
 		return ""
