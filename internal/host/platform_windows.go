@@ -37,6 +37,10 @@ func platformChecks(directory string) []Check {
 	if err != nil {
 		detail = "未找到 Vulkan 加载器；请安装显卡厂商驱动后重新检测"
 	}
-	checks = append(checks, Check{Name: "Vulkan 加载器", Available: err == nil, Blocking: err != nil, Detail: detail})
+	state := "warning"
+	if err != nil {
+		state = "missing"
+	}
+	checks = append(checks, Check{Name: "Vulkan 加载器", Available: err == nil, State: state, Blocking: err != nil, Detail: detail})
 	return checks
 }

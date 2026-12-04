@@ -36,7 +36,7 @@ func (s *Service) diagnostics(ctx context.Context, destination string) (uiapi.Ev
 	report := host.InspectDirectory(settings.DataDir)
 	checks := make([]map[string]any, 0, len(report.Checks))
 	for _, check := range report.Checks {
-		checks = append(checks, map[string]any{"name": check.Name, "available": check.Available})
+		checks = append(checks, map[string]any{"name": check.Name, "available": check.Available, "state": check.State, "blocking": check.Blocking})
 	}
 	devices := make([]map[string]any, 0, len(snapshot.Devices))
 	for _, device := range snapshot.Devices {

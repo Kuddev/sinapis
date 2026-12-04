@@ -17,7 +17,7 @@ func platformChecks(directory string) []Check {
 		checks = append(checks, Check{Name: "物理内存", Resource: "memory", Bytes: total, Available: total >= 16<<30, Detail: fmt.Sprintf("%.1f GiB；上游 iOS VM 建议宿主至少 16 GiB", float64(total)/(1<<30))})
 	}
 	manifests, _ := filepath.Glob("/usr/share/vulkan/icd.d/*.json")
-	checks = append(checks, Check{Name: "Vulkan ICD", Available: len(manifests) > 0, Detail: fmt.Sprintf("检测到 %d 个 ICD 描述文件；文件存在不等于 GPU 可用或特性满足要求", len(manifests))})
+	checks = append(checks, Check{Name: "Vulkan ICD", Available: len(manifests) > 0, State: "warning", Detail: fmt.Sprintf("检测到 %d 项 Vulkan 驱动配置，显卡与软件渲染模式将在引擎启动时确认", len(manifests))})
 	return append(checks, diskCheck(directory))
 }
 
