@@ -1,0 +1,198 @@
+package iosbuild
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"strings"
+	"testing"
+)
+
+func readSFTP(t *testing.T, c net.Conn) (byte, uint32, []byte) {
+	t.Helper()
+	var h [4]byte
+	if _, err := io.ReadFull(c, h[:]); err != nil {
+		t.Error(err)
+		return 0, 0, nil
+	}
+	n := binary.BigEndian.Uint32(h[:])
+	if n < 5 || n > maxSFTPPacket {
+		t.Error("invalid client packet")
+		return 0, 0, nil
+	}
+	data := make([]byte, n)
+	if _, err := io.ReadFull(c, data); err != nil {
+		t.Error(err)
+	}
+	return data[0], binary.BigEndian.Uint32(data[1:5]), data[5:]
+}
+func sendSFTP(t *testing.T, c net.Conn, kind byte, id uint32, payload []byte) {
+	t.Helper()
+	data := put32(nil, uint32(5+len(payload)))
+	data = append(data, kind)
+	data = put32(data, id)
+	data = append(data, payload...)
+	if _, err := c.Write(data); err != nil {
+		t.Error(err)
+	}
+}
+func sendStatus(t *testing.T, c net.Conn, id, code uint32) {
+	sendSFTP(t, c, sftpStatus, id, putString(putString(put32(nil, code), nil), nil))
+}
+func sftpFixture(t *testing.T, serve func(net.Conn)) *SFTP {
+	t.Helper()
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	go func() {
+		kind, version, _ := readSFTP(t, b)
+		if kind != sftpInit || version != 3 {
+			t.Error("invalid SFTP handshake")
+		}
+		sendSFTP(t, b, sftpVersion, 3, nil)
+		serve(b)
+	}()
+	s, err := NewSFTP(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestSFTPReadFileAndRemoteAttributes(t *testing.T) {
+	content := []byte("guest driver bytes")
+	s := sftpFixture(t, func(c net.Conn) {
+		kind, id, body := readSFTP(t, c)
+		if kind != sftpLstat {
+			t.Error("expected LSTAT")
+		}
+		p := packetReader{data: body}
+		if p.text() != "/mnt1/driver" {
+			t.Error("wrong guest path")
+		}
+		sendSFTP(t, c, sftpAttrs, id, put32(put64(put32(nil, 1|4), uint64(len(content))), 0100644))
+		kind, id, _ = readSFTP(t, c)
+		if kind != sftpOpen {
+			t.Error("expected OPEN")
+		}
+		sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("h")))
+		kind, id, _ = readSFTP(t, c)
+		if kind != sftpRead {
+			t.Error("expected READ")
+		}
+		sendSFTP(t, c, sftpData, id, putString(nil, content))
+		_, id, _ = readSFTP(t, c)
+		sendStatus(t, c, id, sftpEOF)
+		kind, id, _ = readSFTP(t, c)
+		if kind != sftpClose {
+			t.Error("expected CLOSE")
+		}
+		sendStatus(t, c, id, sftpOK)
+	})
+	stat, err := s.Stat(context.Background(), "/mnt1/driver")
+	if err != nil || stat.Size != uint64(len(content)) || stat.Mode != 0100644 {
+		t.Fatalf("stat=%+v %v", stat, err)
+	}
+	var output bytes.Buffer
+	n, err := s.ReadFile(context.Background(), "/mnt1/driver", &output, 100)
+	if err != nil || n != int64(len(content)) || !bytes.Equal(content, output.Bytes()) {
+		t.Fatalf("read=%q %d %v", output.String(), n, err)
+	}
+}
+
+func TestSFTPWriteUsesExclusiveCreateAndExactPayload(t *testing.T) {
+	content := strings.Repeat("payload", 8000)
+	var received bytes.Buffer
+	s := sftpFixture(t, func(c net.Conn) {
+		kind, id, body := readSFTP(t, c)
+		p := packetReader{data: body}
+		name := p.text()
+		flags := p.u32()
+		if kind != sftpOpen || name != "/mnt1/file.new" || flags != 2|8|32 {
+			t.Error("write must exclusively create temporary path")
+		}
+		sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("h")))
+		for received.Len() < len(content) {
+			kind, id, body = readSFTP(t, c)
+			p = packetReader{data: body}
+			_ = p.bytes()
+			offset := p.u64()
+			data := p.bytes()
+			if kind != sftpWrite || offset != uint64(received.Len()) {
+				t.Error("invalid write offset")
+			}
+			received.Write(data)
+			sendStatus(t, c, id, sftpOK)
+		}
+		kind, id, _ = readSFTP(t, c)
+		if kind != sftpSetstat {
+			t.Error("expected permissions")
+		}
+		sendStatus(t, c, id, sftpOK)
+		kind, id, _ = readSFTP(t, c)
+		if kind != sftpClose {
+			t.Error("expected CLOSE")
+		}
+		sendStatus(t, c, id, sftpOK)
+	})
+	if err := s.WriteFile(context.Background(), "/mnt1/file.new", strings.NewReader(content), int64(len(content)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if received.String() != content {
+		t.Fatal("file data changed")
+	}
+}
+
+func TestSFTPRejectsMismatchedResponseAndLimit(t *testing.T) {
+	t.Run("response ID", func(t *testing.T) {
+		s := sftpFixture(t, func(c net.Conn) { _, id, _ := readSFTP(t, c); sendSFTP(t, c, sftpAttrs, id+1, put32(nil, 0)) })
+		if _, err := s.Stat(context.Background(), "/mnt1/file"); err == nil {
+			t.Fatal("mismatched ID accepted")
+		}
+	})
+	t.Run("read limit", func(t *testing.T) {
+		s := sftpFixture(t, func(c net.Conn) {
+			_, id, _ := readSFTP(t, c)
+			sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("h")))
+			_, id, _ = readSFTP(t, c)
+			sendSFTP(t, c, sftpData, id, putString(nil, []byte("too long")))
+			_, id, _ = readSFTP(t, c)
+			sendStatus(t, c, id, sftpOK)
+		})
+		var out bytes.Buffer
+		if _, err := s.ReadFile(context.Background(), "/mnt1/file", &out, 2); err == nil {
+			t.Fatal("read limit ignored")
+		}
+	})
+	t.Run("guest error", func(t *testing.T) {
+		s := sftpFixture(t, func(c net.Conn) { _, id, _ := readSFTP(t, c); sendStatus(t, c, id, 3) })
+		_, err := s.Stat(context.Background(), "/mnt1/file")
+		var status *SFTPError
+		if !errors.As(err, &status) || status.Code != 3 {
+			t.Fatalf("guest error=%v", err)
+		}
+	})
+}
+
+func TestSFTPReadDir(t *testing.T) {
+	s := sftpFixture(t, func(c net.Conn) {
+		_, id, _ := readSFTP(t, c)
+		sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("d")))
+		_, id, _ = readSFTP(t, c)
+		payload := put32(nil, 1)
+		payload = putString(payload, []byte("driver"))
+		payload = putString(payload, []byte("ignored long name"))
+		payload = put32(put64(put32(payload, 1|4), 12), 0100644)
+		sendSFTP(t, c, sftpName, id, payload)
+		_, id, _ = readSFTP(t, c)
+		sendStatus(t, c, id, sftpEOF)
+		_, id, _ = readSFTP(t, c)
+		sendStatus(t, c, id, sftpOK)
+	})
+	entries, err := s.ReadDir(context.Background(), "/mnt1")
+	if err != nil || len(entries) != 1 || entries[0].Name != "driver" {
+		t.Fatalf("directory=%+v %v", entries, err)
+	}
+}
