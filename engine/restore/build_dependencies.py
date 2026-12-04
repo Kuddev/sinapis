@@ -18,8 +18,11 @@ env['PKG_CONFIG_PATH']=str(prefix/'lib/pkgconfig')+os.pathsep+env.get('PKG_CONFI
 env['CFLAGS']='-O2 -fPIC'
 env.setdefault('CMAKE_GENERATOR','Ninja')
 configure_prefix=str(prefix)
+msys_bash=None
 if sys.platform=='win32':
  configure_prefix=subprocess.check_output(['cygpath','-u',str(prefix)],text=True).strip()
+ msys_bash=Path(sys.executable).resolve().parents[2]/'usr/bin/bash.exe'
+ if not msys_bash.is_file():raise SystemExit('MSYS2 bash is required beside the selected CLANG64 Python')
 for name in ['libplist','libimobiledevice-glue','libusbmuxd','libtatsu','libimobiledevice','lzfse']:
  item=entries[name];archive=work/(name+'.tar.gz');source=work/name
  if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest()!=item['sha256']:
@@ -52,7 +55,7 @@ for name in ['libplist','libimobiledevice-glue','libusbmuxd','libtatsu','libimob
   for command in commands:
    # Native Windows Python cannot CreateProcess an extensionless MSYS
    # script such as autoreconf. Let the configured MSYS shell resolve it.
-   invocation = ['bash', '-c', shlex.join(command)] if sys.platform == 'win32' and name != 'lzfse' else command
+   invocation = [str(msys_bash), '-c', shlex.join(command)] if sys.platform == 'win32' and name != 'lzfse' else command
    print('Building '+name+': '+shlex.join(invocation),flush=True)
    result=subprocess.run(invocation,cwd=source,env=env,stdout=output,stderr=subprocess.STDOUT)
    if result.returncode:

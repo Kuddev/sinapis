@@ -1,0 +1,21 @@
+diff --git a/qapi/qom.json b/qapi/qom.json
+index c483fda..0b50979 100644
+--- a/qapi/qom.json
++++ b/qapi/qom.json
+@@ -1186,6 +1186,7 @@
+     { 'name': 'memory-backend-memfd',
+       'if': 'CONFIG_LINUX' },
+     'memory-backend-ram',
++    { 'name': 'memory-backend-sinapis', 'if': 'CONFIG_WIN32' },
+     { 'name': 'memory-backend-shm',
+       'if': 'CONFIG_POSIX' },
+     'pef-guest',
+@@ -1260,6 +1261,8 @@
+       'memory-backend-memfd':       { 'type': 'MemoryBackendMemfdProperties',
+                                       'if': 'CONFIG_LINUX' },
+       'memory-backend-ram':         'MemoryBackendProperties',
++      'memory-backend-sinapis':     { 'type': 'MemoryBackendProperties',
++                                     'if': 'CONFIG_WIN32' },
+       'memory-backend-shm':         { 'type': 'MemoryBackendShmProperties',
+                                       'if': 'CONFIG_POSIX' },
+       'pr-manager-helper':          { 'type': 'PrManagerHelperProperties',
