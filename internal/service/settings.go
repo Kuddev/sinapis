@@ -23,24 +23,36 @@ type settingsFile struct {
 }
 
 type diskSettings struct {
-	Appearance   string `json:"appearance"`
-	Language     string `json:"language"`
-	ReduceMotion bool   `json:"reduce_motion"`
-	DataDir      string `json:"data_dir"`
-	Proxy        string `json:"proxy"`
-	Mirror       string `json:"mirror"`
-	WSLDistro    string `json:"wsl_distro"`
-	WSLHelper    string `json:"wsl_helper"`
-	Onboarded    bool   `json:"onboarded"`
+	Appearance          string `json:"appearance"`
+	Language            string `json:"language"`
+	ReduceMotion        bool   `json:"reduce_motion"`
+	DataDir             string `json:"data_dir"`
+	Proxy               string `json:"proxy"`
+	Mirror              string `json:"mirror"`
+	WSLDistro           string `json:"wsl_distro"`
+	WSLHelper           string `json:"wsl_helper"`
+	Onboarded           bool   `json:"onboarded"`
+	StartAtLogin        bool   `json:"start_at_login"`
+	CheckUpdates        bool   `json:"check_updates"`
+	AutoUpdateEngines   bool   `json:"auto_update_engines"`
+	CrashReports        bool   `json:"crash_reports"`
+	CloseBehavior       string `json:"close_behavior"`
+	ProxyMode           string `json:"proxy_mode"`
+	ProxyHost           string `json:"proxy_host"`
+	ProxyPort           string `json:"proxy_port"`
+	DownloadSource      string `json:"download_source"`
+	DownloadConcurrency int    `json:"download_concurrency"`
+	LimitMBps           int    `json:"limit_mbps"`
+	TranslationThreads  int    `json:"translation_threads"`
+	Trim                bool   `json:"trim"`
+	WindowBounds        [4]int `json:"window_bounds"`
 }
 
 func toDisk(s uiapi.Settings) diskSettings {
-	return diskSettings{s.Appearance, s.Language, s.ReduceMotion, s.DataDir, s.Proxy, s.Mirror, s.WSLDistro, s.WSLHelper, s.Onboarded}
+	return diskSettings{Appearance: s.Appearance, Language: s.Language, ReduceMotion: s.ReduceMotion, DataDir: s.DataDir, Proxy: s.Proxy, Mirror: s.Mirror, WSLDistro: s.WSLDistro, WSLHelper: s.WSLHelper, Onboarded: s.Onboarded, StartAtLogin: s.StartAtLogin, CheckUpdates: s.CheckUpdates, AutoUpdateEngines: s.AutoUpdateEngines, CrashReports: s.CrashReports, CloseBehavior: s.CloseBehavior, ProxyMode: s.ProxyMode, ProxyHost: s.ProxyHost, ProxyPort: s.ProxyPort, DownloadSource: s.DownloadSource, DownloadConcurrency: s.DownloadConcurrency, LimitMBps: s.LimitMBps, TranslationThreads: s.TranslationThreads, Trim: s.Trim, WindowBounds: s.WindowBounds}
 }
-
 func (d diskSettings) ui() uiapi.Settings {
-	return uiapi.Settings{Appearance: d.Appearance, Language: d.Language, ReduceMotion: d.ReduceMotion,
-		DataDir: d.DataDir, Proxy: d.Proxy, Mirror: d.Mirror, WSLDistro: d.WSLDistro, WSLHelper: d.WSLHelper, Onboarded: d.Onboarded}
+	return uiapi.Settings{Appearance: d.Appearance, Language: d.Language, ReduceMotion: d.ReduceMotion, DataDir: d.DataDir, Proxy: d.Proxy, Mirror: d.Mirror, WSLDistro: d.WSLDistro, WSLHelper: d.WSLHelper, Onboarded: d.Onboarded, StartAtLogin: d.StartAtLogin, CheckUpdates: d.CheckUpdates, AutoUpdateEngines: d.AutoUpdateEngines, CrashReports: d.CrashReports, CloseBehavior: d.CloseBehavior, ProxyMode: d.ProxyMode, ProxyHost: d.ProxyHost, ProxyPort: d.ProxyPort, DownloadSource: d.DownloadSource, DownloadConcurrency: d.DownloadConcurrency, LimitMBps: d.LimitMBps, TranslationThreads: d.TranslationThreads, Trim: d.Trim, WindowBounds: d.WindowBounds}
 }
 
 func (s *Service) loadSettings() (uiapi.Settings, error) {
@@ -50,7 +62,7 @@ func (s *Service) loadSettings() (uiapi.Settings, error) {
 	if err != nil {
 		return uiapi.Settings{}, err
 	}
-	defaults := uiapi.Settings{Appearance: "system", Language: "zh-CN", DataDir: filepath.Join(root, "data")}
+	defaults := uiapi.Settings{Appearance: "system", Language: "zh-CN", DataDir: filepath.Join(root, "data"), CheckUpdates: true, CloseBehavior: "exit", ProxyMode: "system", DownloadConcurrency: 4, DownloadSource: "apple"}
 	filename := filepath.Join(root, "settings.json")
 	stat, err := os.Lstat(filename)
 	if errors.Is(err, os.ErrNotExist) {
@@ -135,6 +147,18 @@ func validateSettings(s uiapi.Settings) error {
 	case "system", "light", "dark", "classic-light", "classic-dark":
 	default:
 		return errors.New("外观设置无效")
+	}
+	if s.DownloadConcurrency < 0 || s.DownloadConcurrency > 8 || s.LimitMBps < 0 || s.LimitMBps > 100000 {
+		return errors.New("下载并发数或限速无效")
+	}
+	if s.TranslationThreads != 0 && s.TranslationThreads != 4 && s.TranslationThreads != 8 && s.TranslationThreads != 16 {
+		return errors.New("转译线程数无效")
+	}
+	if s.CloseBehavior != "" && s.CloseBehavior != "exit" && s.CloseBehavior != "tray" {
+		return errors.New("关闭窗口行为无效")
+	}
+	if s.ProxyMode != "" && s.ProxyMode != "none" && s.ProxyMode != "system" && s.ProxyMode != "manual" {
+		return errors.New("代理模式无效")
 	}
 	if s.Language != "zh-CN" && s.Language != "en" {
 		return errors.New("语言必须是 zh-CN 或 en")

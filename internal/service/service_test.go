@@ -37,6 +37,9 @@ func TestLoadCreatesNothingAndSaveRestoresSettings(t *testing.T) {
 	settings := snapshot.Settings
 	settings.DataDir = filepath.Join(t.TempDir(), "chosen-data")
 	settings.Appearance, settings.Language, settings.ReduceMotion, settings.Onboarded = "dark", "en", true, true
+	settings.CheckUpdates, settings.AutoUpdateEngines, settings.Trim = true, true, true
+	settings.DownloadConcurrency, settings.TranslationThreads = 4, 8
+	settings.WindowBounds = [4]int{20, 30, 1280, 820}
 	event, err := s.Run(context.Background(), uiapi.Request{Action: "settings", Settings: &settings}, nil)
 	if err != nil || !event.Finished || event.Snapshot.Settings != settings {
 		t.Fatalf("save: %+v %v", event, err)
