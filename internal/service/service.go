@@ -1,0 +1,223 @@
+// Package service adapts host and guest operations to the UI's snapshot API.
+// All methods run on workers; it has no dependency on the window or renderer.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+
+	"github.com/Kuddev/sinapis/internal/host"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+)
+
+var ErrUnsupported = errors.New("当前运行时尚未实现此操作")
+
+// Service owns launcher preferences and guest operations. Runtime supplies VM
+// lifecycle operations; configure Root and Runtime before calling Load or Run.
+type Service struct {
+	Root    string
+	Runtime uiapi.Backend
+
+	revision   atomic.Uint64
+	mu         sync.Mutex
+	last       uiapi.Snapshot
+	settingsMu sync.Mutex
+}
+
+var _ uiapi.Backend = (*Service)(nil)
+
+// New does not create directories or read files. Load performs initial I/O.
+func New(root string) *Service { return &Service{Root: root} }
+
+func (s *Service) root() (string, error) {
+	if s.Root != "" {
+		return filepath.Abs(s.Root)
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("读取用户配置目录：%w", err)
+	}
+	return filepath.Join(base, "sinapis"), nil
+}
+
+func (s *Service) Load(ctx context.Context) (uiapi.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return uiapi.Snapshot{}, err
+	}
+	settings, err := s.loadSettings()
+	if err != nil {
+		return uiapi.Snapshot{}, err
+	}
+	snapshot := uiapi.Snapshot{
+		Settings: settings, Systems: systems(runtime.GOOS, runtime.GOARCH),
+		Environment: uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()},
+	}
+	if s.Runtime != nil {
+		backend, err := s.Runtime.Load(ctx)
+		if err != nil {
+			return uiapi.Snapshot{}, err
+		}
+		if len(backend.Systems) == 0 {
+			backend.Systems = snapshot.Systems
+		}
+		if backend.Environment.OS == "" {
+			backend.Environment = snapshot.Environment
+		}
+		snapshot = backend
+		snapshot.Settings = settings
+	}
+	if err := ctx.Err(); err != nil {
+		return uiapi.Snapshot{}, err
+	}
+	snapshot.Revision = s.revision.Add(1)
+	s.remember(snapshot)
+	return snapshot, nil
+}
+
+func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiapi.Event)) (uiapi.Event, error) {
+	if err := ctx.Err(); err != nil {
+		return finished(uiapi.Event{}, err)
+	}
+	var event uiapi.Event
+	var err error
+	switch request.Action {
+	case "settings.save", "settings":
+		if request.Settings == nil {
+			err = errors.New("保存设置需要完整的设置值")
+		} else {
+			err = s.saveSettings(ctx, *request.Settings)
+			if err == nil {
+				s.mu.Lock()
+				snapshot := cloneSnapshot(s.last)
+				s.mu.Unlock()
+				snapshot.Settings = *request.Settings
+				snapshot.Revision = s.revision.Add(1)
+				if len(snapshot.Systems) == 0 {
+					snapshot.Systems = systems(runtime.GOOS, runtime.GOARCH)
+				}
+				if snapshot.Environment.OS == "" {
+					snapshot.Environment = uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
+				}
+				s.remember(snapshot)
+				event = uiapi.Event{Snapshot: &snapshot, Stage: "设置已保存"}
+			}
+		}
+	case "doctor":
+		event, err = s.doctor(ctx)
+	case "guest.health", "ipa.inspect", "ipa.install", "app.launch", "connect", "inspect", "install", "launch":
+		event, err = s.guest(ctx, request, emit)
+	case "diagnostics.export", "diagnostics":
+		event, err = s.diagnostics(ctx, request.Path)
+	default:
+		if s.Runtime == nil {
+			err = fmt.Errorf("%w：%s", ErrUnsupported, request.Action)
+		} else {
+			settings, loadErr := s.loadSettings()
+			if loadErr != nil {
+				return finished(uiapi.Event{}, loadErr)
+			}
+			publish := func(e uiapi.Event) {
+				e = s.runtimeEvent(e, settings)
+				if emit != nil {
+					emit(e)
+				}
+			}
+			event, err = s.Runtime.Run(ctx, request, publish)
+			event = s.runtimeEvent(event, settings)
+		}
+	}
+	return finished(event, err)
+}
+
+func (s *Service) runtimeEvent(event uiapi.Event, settings uiapi.Settings) uiapi.Event {
+	if event.Snapshot == nil {
+		return event
+	}
+	snapshot := *event.Snapshot
+	snapshot.Settings = settings
+	snapshot.Revision = s.revision.Add(1)
+	if len(snapshot.Systems) == 0 {
+		snapshot.Systems = systems(runtime.GOOS, runtime.GOARCH)
+	}
+	event.Snapshot = &snapshot
+	s.remember(snapshot)
+	return event
+}
+
+func finished(event uiapi.Event, err error) (uiapi.Event, error) {
+	event.Finished = true
+	if err == nil {
+		err = event.Err
+	}
+	if err != nil {
+		event.Err = err
+		if event.Stage == "" {
+			event.Stage = "操作未完成"
+		}
+	}
+	return event, err
+}
+
+func (s *Service) doctor(ctx context.Context) (uiapi.Event, error) {
+	snapshot, err := s.Load(ctx)
+	if err != nil {
+		return uiapi.Event{}, err
+	}
+	report := host.Inspect()
+	if err := ctx.Err(); err != nil {
+		return uiapi.Event{}, err
+	}
+	environment := uiapi.Environment{OS: report.OS, Arch: report.Arch, CPUs: runtime.NumCPU(), Checked: true}
+	for _, check := range report.Checks {
+		state, fix := "available", ""
+		if !check.Available {
+			state, fix = "missing", report.Next
+		}
+		environment.Checks = append(environment.Checks, uiapi.Check{
+			ID: check.Name, Name: check.Name, State: state, Detail: check.Detail, Fix: fix,
+		})
+	}
+	snapshot.Environment = environment
+	snapshot.Revision = s.revision.Add(1)
+	s.remember(snapshot)
+	return uiapi.Event{Snapshot: &snapshot, Stage: "环境检测完成", Detail: report.Next}, nil
+}
+
+func (s *Service) remember(snapshot uiapi.Snapshot) {
+	s.mu.Lock()
+	s.last = cloneSnapshot(snapshot)
+	s.mu.Unlock()
+}
+
+func cloneSnapshot(s uiapi.Snapshot) uiapi.Snapshot {
+	s.Systems = append([]uiapi.System(nil), s.Systems...)
+	s.Runtimes = append([]uiapi.Runtime(nil), s.Runtimes...)
+	s.Environment.Checks = append([]uiapi.Check(nil), s.Environment.Checks...)
+	s.Devices = append([]uiapi.Device(nil), s.Devices...)
+	for i := range s.Devices {
+		d := &s.Devices[i]
+		if d.Capabilities != nil {
+			capabilities := make(map[string]uiapi.Capability, len(d.Capabilities))
+			for name, capability := range d.Capabilities {
+				capabilities[name] = capability
+			}
+			d.Capabilities = capabilities
+		}
+		d.Metrics = append([]uiapi.Metric(nil), d.Metrics...)
+		for j := range d.Metrics {
+			d.Metrics[j].Samples = append([]float64(nil), d.Metrics[j].Samples...)
+		}
+	}
+	s.Tasks = append([]uiapi.Task(nil), s.Tasks...)
+	for i := range s.Tasks {
+		s.Tasks[i].Steps = append([]uiapi.Step(nil), s.Tasks[i].Steps...)
+		s.Tasks[i].Logs = append([]uiapi.Log(nil), s.Tasks[i].Logs...)
+	}
+	return s
+}
