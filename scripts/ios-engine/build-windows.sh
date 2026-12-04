@@ -10,7 +10,10 @@ work=${SINAPIS_ENGINE_BUILD:-${RUNNER_TEMP:?Set RUNNER_TEMP or SINAPIS_ENGINE_BU
 work=$(cygpath -u "$work")
 [[ "$work" != *' '* ]] || { printf '%s\n' 'QEMU build path must not contain spaces.' >&2; exit 1; }
 mkdir -p "$work"
-python "$repo/scripts/ios-engine/prepare.py" --repo "$repo" --work "$work"
+native_repo=$(cygpath -m "$repo")
+native_work=$(cygpath -m "$work")
+native_prefix=$(cygpath -m "$MINGW_PREFIX")
+python "$native_repo/scripts/ios-engine/prepare.py" --repo "$native_repo" --work "$native_work"
 src="$work/qemu"
 mkdir -p "$work/build"
 export CC=clang CXX=clang++ AR=llvm-ar
@@ -26,5 +29,5 @@ cd "$work/build"
     --without-default-features --enable-tcg --enable-slirp --enable-zstd --enable-pixman --enable-png \
     --enable-tools --enable-lzfse --enable-nettle --disable-pvg --disable-werror
 ninja -j "${SINAPIS_BUILD_JOBS:-4}" qemu-system-aarch64.exe qemu-img.exe
-python "$repo/scripts/ios-engine/smoke.py" --qemu "$work/build/qemu-system-aarch64.exe" --out "$work/smoke.json"
-python "$repo/scripts/ios-engine/package.py" --repo "$repo" --work "$work" --prefix "$MINGW_PREFIX" --out "$repo/build/ios-engine"
+python "$native_repo/scripts/ios-engine/smoke.py" --qemu "$native_work/build/qemu-system-aarch64.exe" --out "$native_work/smoke.json"
+python "$native_repo/scripts/ios-engine/package.py" --repo "$native_repo" --work "$native_work" --prefix "$native_prefix" --out "$native_repo/build/ios-engine"
