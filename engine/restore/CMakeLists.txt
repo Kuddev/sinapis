@@ -27,7 +27,8 @@ if(SINAPIS_RESTORE_SOURCES)
     ${SINAPIS_RESTORE_SOURCES}/glue/src/collection.c ${SINAPIS_RESTORE_SOURCES}/glue/src/thread.c)
   target_include_directories(sinapis_irecovery PUBLIC ${SINAPIS_RESTORE_SOURCES}/libirecovery
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SINAPIS_RESTORE_SOURCES}/glue/include ${SINAPIS_RESTORE_SOURCES}/glue/src)
-  target_compile_definitions(sinapis_irecovery PRIVATE IRECV_STATIC=1 LIBIMOBILEDEVICE_GLUE_STATIC=1 PACKAGE_VERSION="sinapis-native-36bb0e5")
+  target_compile_definitions(sinapis_irecovery PUBLIC IRECV_STATIC=1
+    PRIVATE LIBIMOBILEDEVICE_GLUE_STATIC=1 PACKAGE_VERSION="sinapis-native-36bb0e5")
   target_link_libraries(sinapis_irecovery PUBLIC sinapis_vusb)
   if(WIN32)
     target_link_libraries(sinapis_irecovery PUBLIC setupapi)
