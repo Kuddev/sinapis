@@ -68,27 +68,44 @@ func prepareNative(spec *vm.Spec, qmp string) (*exec.Cmd, *nativeChannels, error
 	go func() { defer s.wg.Done(); _ = s.http.Serve(bridge) }()
 	go func() {
 		defer s.wg.Done()
-		conn, err := l.Accept()
-		if err != nil {
-			return
-		}
-		l.Close()
-		mux, err := nativevsock.New(conn, spec.CID)
-		if err != nil {
-			conn.Close()
-			return
-		}
-		s.mu.Lock()
-		select {
-		case <-s.closed:
+		first := true
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			mux, err := nativevsock.New(conn, spec.CID)
+			if err != nil {
+				conn.Close()
+				continue
+			}
+			s.mu.Lock()
+			select {
+			case <-s.closed:
+				s.mu.Unlock()
+				mux.Close()
+				return
+			default:
+			}
+			s.mux = mux
+			if first {
+				close(s.ready)
+				first = false
+			}
 			s.mu.Unlock()
+			select {
+			case <-s.closed:
+				mux.Close()
+				return
+			case <-mux.Done():
+			}
 			mux.Close()
-			return
-		default:
+			s.mu.Lock()
+			if s.mux == mux {
+				s.mux = nil
+			}
+			s.mu.Unlock()
 		}
-		s.mux = mux
-		close(s.ready)
-		s.mu.Unlock()
 	}()
 	return cmd, s, nil
 }

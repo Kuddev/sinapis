@@ -37,6 +37,8 @@ func New(transport net.Conn, cid uint32) (*Mux, error) {
 
 func (m *Mux) Close() error { m.fail(net.ErrClosed); m.wg.Wait(); return nil }
 
+func (m *Mux) Done() <-chan struct{} { return m.done }
+
 func (m *Mux) fail(err error) {
 	m.mu.Lock()
 	if m.err != nil {

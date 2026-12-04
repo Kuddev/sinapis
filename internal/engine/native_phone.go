@@ -54,7 +54,11 @@ func localChardev(id, address string, server bool) (string, error) {
 	if server {
 		mode = "on"
 	}
-	return fmt.Sprintf("socket,id=%s,host=%s,port=%d,server=%s,wait=off", id, ip.String(), n, mode), nil
+	value := fmt.Sprintf("socket,id=%s,host=%s,port=%d,server=%s,wait=off", id, ip.String(), n, mode)
+	if !server {
+		value += ",reconnect-ms=250"
+	}
+	return value, nil
 }
 
 // NativeCommand uses argv directly and never launches a shell or WSL. Graphic
