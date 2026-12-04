@@ -27,9 +27,17 @@ It does not invoke WSL, a shell or a host APFS mount.
   new local directory with per-file observed hashes; `Rename` replaces a file
   only with an advertised POSIX atomic-rename extension.
 
-The native restore pipeline must still connect the virtual USB transport to the
-libirecovery/usbmux restore backend, port the firmware patch sets, start the SSH
-ramdisk, and apply guest filesystem changes. These helpers do not report those
+- `ConfigureMux` discovers the selected RestoreOS USB interface and its bulk
+  endpoints from descriptors. `NewUSBMux` negotiates Apple USB mux v2 and opens
+  guest TCP streams with bounded receive windows and 32 KiB USB packets.
+  `ServeUSBMux` exposes the standard usbmuxd plist ListDevices / Listen / Connect
+  protocol on a loopback listener for native libusbmuxd clients. The server only
+  presents its selected virtual guest; its owner supplies identity and lifetime.
+
+The native restore pipeline must still port the firmware patch sets, start the
+SSH ramdisk, and apply guest filesystem changes. `engine/restore` supplies the
+libirecovery virtual transport overlay; the RestoreOS connection uses the
+USBMux interface above. These helpers do not report those
 stages as complete. Extracting the GPU driver without a host APFS mount requires
 restoring stock cloudOS, booting an SSH ramdisk over that disk, mounting its System
 volume inside the ramdisk, and copying the driver over SFTP. Stock cloudOS itself
@@ -69,3 +77,16 @@ At vphone-cli commit `36bb0e5`, the C implementation lives under
 
 `reims-go@150269c2` provides reusable Go macOS download/HFS+/XAR/PBZX/CPIO code.
 Those formats do not implement APFS, the iOS IMG4 patch sets or DFU restore.
+
+## USB mux protocol references
+
+The Go mux transport is an independent protocol implementation. Wire layout,
+version negotiation and window scaling were checked against
+`libimobiledevice/usbmuxd@78a75a31a6c016782a7aeb82cc14b331a7adbc83`:
+`src/device.c`, `src/client.c`, and `src/usb.h`. No source from that GPL project is
+compiled or copied into this Go package. Native `libusbmuxd` selects the listener
+through `USBMUXD_SOCKET_ADDRESS=127.0.0.1:PORT` on Windows as on Linux.
+
+The complete chain is: selected QEMU virtual socket → VUSB → ConfigureMux →
+USBMux → loopback usbmuxd plist server → native libimobiledevice restore client.
+The owner must reconnect this chain after the guest changes USB mode.
