@@ -1,0 +1,62 @@
+# 三份计划完成度核对
+三份计划尚未全部完成：现已具备可打包的原生启动器、UI主流程、运行时下载缓存、已有iOS VM管理和IPA安装代码。
+核心缺口是从零置备iOS/macOS、Reims/VZ引擎闭环、完整VM保存状态，以及目标宿主的真实客体和性能验收。
+下一步先在Win11用已有VM验收安装包与IPA链路，再按新计划补齐自动置备和剩余能力。
+核对：2026-12-04，发布包代码 `814e2bb`（UI `17a0459`），Mujica `412bbbb`。`00-send-to-astra.md` 完整包含 `01-plan.md` 与 `02-ui.md`，重复要求仅计一次；原文保持不变。下表“已完成”指该行所列实现和证据范围，“待实机验证”指代码已有但目标运行结果尚缺。
+
+| 来源/计划项 | 状态 | 当前证据与欠缺 |
+| --- | --- | --- |
+| 01§0 仓库/命名/Apache-2.0/NOTICE | 已完成 | Kuddev/sinapis联网核实PRIVATE；module/程序名统一；上游来源和许可齐备 |
+| 01§1 Go+原生Mujica、不带系统镜像 | 已完成 | 无Wails/WebView；启动器/helper与源码vendor，不捆绑guest镜像 |
+| 01§3 GUI/daemon/CLI、每VM进程、IPC | 已完成 | app→uiapi→service/runtimeui→control/daemon/engine/store/guest；有界事件/进度合并、独占锁、关窗VM继续；合成进程与IPC测试通过 |
+| 01§3 全引擎统一能力接口 | 部分完成 | 已有vphone启动/关机/日志与capability；Install/Create/Snapshot/Console/Agent未全部实现 |
+| 01§4 Windows macOS/Reims | 部分完成 | 固定运行时下载/校验；Apple安装器、建VM、启动未接，未达到“安装器开始运行” |
+| 01§4 Windows iOS/WSL2 | 部分完成 | helper/WSL CLI、CID与loopback端点、已有VM登记/启动/关机已接；发行版依赖自动安装、从零固件置备未接 |
+| 01§4 Linux x64 iOS/Reims | 部分完成 | vphone已有VM适配代码完成；Reims/KVM macOS生命周期未接；真实guest未测 |
+| 01§4 Mac ARM iOS/VZ | 部分完成 | vphone-cli外部launch/stop与研究模式指引；VZ macOS置备/启动未接，Mac实机未测 |
+| 01§1 Linux ARM宿主 | 部分完成 | 启动器可构建；当前ARM64 VPS不支持iOS目录/置备，不能等同Apple Silicon专用KVM |
+| 01§3 官方目录/配方/DAG | 部分完成 | iOS固定上游兼容清单+Apple HEAD、运行时TOML有版本/大小/哈希；元数据缺哈希明确标记；下载→补丁→恢复→首启DAG未接 |
+| 01§7 下载续传/代理/镜像/缓存 | 已完成 | SHA-256原子提交、Range/If-Range/区间验证、HTTP(S)/SOCKS5、镜像回退、锁与清理；真实上游包续传通过 |
+| 01§3/7 可恢复任务 | 部分完成 | 下载取消保留part、resume/retry可用；独立pause和持久化DAG检查点未完成，Task仍进程内map |
+| 01§4 Doctor | 部分完成 | 内存/主目录分区磁盘、WHP、KVM、WSL命令、Linux ICD、Mac hypervisor与指引；WSL2版本/完整GPU特性/研究权限验证未齐 |
+| 01§4 CLI | 部分完成 | doctor/runtime fetch/recipe list/vm list/start/stop/log、IPA操作已接；vm create目前登记已有bundle，不创建固件 |
+| 01§7 日志/诊断/引导/i18n | 已完成 | 有界日志、脱敏ZIP、欢迎→检测→目录、中文英文、设置保存与草稿保护 |
+| 01§2/4 IPA与vsock | 待实机验证 | XML/binary检查、流式上传、install/launch/前台确认、回环桥接代码与模拟协议测试通过；真实IPA运行无本机VM证据 |
+| 01§3 首启内存快照/秒开 | 未完成 | 固定QEMU的apple-gfx阻止迁移，详见下方；磁盘快照不能替代完整状态 |
+| 02 B/C 主题/token/按钮/图标 | 已完成 | 指定芥绿/Classic、字号/间距/圆角/阴影/状态层/Motion、Solid/Tonal、75图形+4名称、静态路径和许可 |
+| 02 B/C 全组件token化/字体/数字/showcase | 部分完成 | 主要按钮/浮层/开关已迁移；全旧组件、指定字体链实测、tabular数字/Display tracking、旧Gop展示图未齐 |
+| 02 C 保留动画/性能基元 | 部分完成 | opacity/color/VisualTransform、Stagger helper、弹簧追值和数字过渡，布局/文字排版输入保留；通用骨架shimmer仍未提供 |
+| 02 D 资料库/导航/命令 | 已完成 | 240/64侧栏、Ctrl+K、任务数、AI灰显、筛选/网格/列表、4:3卡片、空状态、1000设备首帧虚拟化 |
+| 02 D 卡片缩略图/悬停菜单 | 部分完成 | 系统图标和查看/启动按钮；真实guest缩略图、仅hover出现操作、更多菜单未接 |
+| 02 D 四步向导 | 部分完成 | iOS目录/大小/推荐、资源、确认/许可UI齐备；macOS目录与自动置备未接，开始置备禁用；资源默认仍为固定值 |
+| 02 D 时间线/日志 | 部分完成 | 实际下载校验、字节/速率/ETA、取消/继续/重试、虚拟日志/跟随已接；完整固件步骤、pause未接；系统通知已调用，宿主投递待验收 |
+| 02 D 详情/运行时/设置 | 部分完成 | 六标签页、IPA面板、配置/缓存/代理/声明齐备；真实资源采样、快照、console重聚焦、运行时自动安装/更新源未接 |
+| 02 E 启动/侧栏/页面 | 部分完成 | 220ms+6px、40ms错峰、Snappy选中条、90ms旧页/180ms新页已接；旧新页可重叠，未严格串行 |
+| 02 E 卡片 | 部分完成 | hover -2px/e1/icon1.02、press.985；press共用Fast非独立Snappy；2.4s运行点呼吸未接 |
+| 02 E 向导 | 部分完成 | 24ms瓷片入场、180ms/16px步骤进入、选中环；选环弹簧和旧步骤退出未接 |
+| 02 E 时间线 | 部分完成 | 240ms对勾、Snappy进度、100ms数字、1.2s未知进度已接；完成整行短暂高亮未接 |
+| 02 E Drawer/Toast/Modal | 部分完成 | Gentle Drawer/Toast、4s暂停计时/退出8px、180ms遮罩/.97面板/140ms退出已接；日志新行120ms未接 |
+| 02 E Doctor/品牌/减少动态 | 部分完成 | 品牌1.1s一次播放，可直接下一步；entrance减少动态120ms纯透明；Doctor逐项/形变、独立跳过、全浮层统一120ms仍缺 |
+| 02 F 可访问性/文案 | 部分完成 | 64组合bounds/主控件Tab、modal焦点/Escape恢复通过；主色对比检查；全错误文案及全状态AA尚未系统验收 |
+| 02 G 截图 | 已完成 | 12场景×2主题×2尺寸共48张原生离屏fixture截图，非guest运行证明 |
+| 01/02 工程验证 | 已完成 | Sinapis全量test/vet、目标race、UI四尺寸主题分组race通过；Lyt/Pura测试构建通过；Mujica11个全量失败在原始基线复现 |
+| 01/02 本机绘制性能 | 已完成 | Linux arm64：1000设备0.533ms/op、时间线0.240ms/op，均0B/op、0allocs/op |
+| 01/02 ≤40MB/三平台CI/发布 | 部分完成 | Windows包8,867,505字节、SHA-256/BUILD核验通过；代码已push sinapis/ui-spec，私有v0.1.0-preview已上传；三平台原生CI正在运行 |
+| 02 G 原生首帧200ms/交互1s/80MB/零帧/120Hz | 待实机验证 | headless停帧通过；尚无Win11/Mac原生启动、内存、GPU、遮挡和帧率测量 |
+| 02 G 缩略图≤1fps/隐藏暂停 | 未完成 | 尚无缩略图采集任务 |
+| 01§6 AI定义文档 | 已完成 | ai-api定义ref/epoch/cursor/diff/flow/预算/授权/接管；MCP服务、语义树与动作执行属于后续，当前未实现 |
+| 01§7 其他宿客与运维能力 | 未完成 | 快照克隆、剪贴板拖放/共享目录、VM网络配置、音频多屏/IME透传、触控传感器摄像头、配额电池、签名更新、插件市场；崩溃上传保持关闭 |
+| 01§7 分发与许可说明 | 部分完成 | 不带guest镜像/不提供IPA解密、外部GPL进程和来源链接已完成；界面采用适用条款提示，未逐字采用原文研究用途文案；private不构成许可结论 |
+
+**计划内后续，不算 v0.1 完成**
+| 版本 | 内容 | 状态 |
+| --- | --- | --- |
+| v0.2 | Android/Google APIs与SDK许可、Windows/Linux六类镜像导入、嵌入画面、AI v1、共享元素/FLIP/手势交接/主题淡化 | 未完成 |
+| v0.3 | Windows原生vphone QEMU、MSYS2构建、用户态vsock、内部USB通道 | 未完成 |
+| v0.4+及低优先级 | Rust ARM64→x86-64系统DBT、软TLB/IBTC/返回栈/PAC/缓存/失效/DBT-in-VM；反向x86→ARM | 未完成；2–3倍/5倍为目标，无引擎基准 |
+
+技术假设核对：vphone-linux `5c4e0ec` 的QEMU `be35519d` 在 [apple-gfx.c:1044](https://github.com/YahiaAngelo/qemu-vphone/blob/be35519d/hw/display/apple-gfx.c#L1044) 调用 `migrate_add_blocker`，完整快照秒开先受此阻塞；NZCV不能整体直接映射EFLAGS，减法C/CF语义就不同；PACGA任意廉价哈希不能保证PAC正确性。TSO仍需验证原子/屏障/设备内存，IC IVAU不能单独覆盖全部代码失效。原文速度数字来自特定上游环境，不能当作Sinapis实测。
+
+原计划“今天不必装完系统”只放宽耗时，未取消“置备开始、可恢复、可观察”的功能要求；因此自动固件置备仍记未完成。操作见 [Windows手册](windows-test.md)，验证范围见 [validation.md](validation.md)。
+
+[Windows 包直链](https://github.com/Kuddev/sinapis/releases/download/v0.1.0-preview/sinapis-0.1.0-preview-windows-amd64.zip) · [预览版 Release](https://github.com/Kuddev/sinapis/releases/tag/v0.1.0-preview) · [当前原生 CI](https://github.com/Kuddev/sinapis/actions/runs/47268608940)
