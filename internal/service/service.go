@@ -80,8 +80,7 @@ func (s *Service) Load(ctx context.Context) (uiapi.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return uiapi.Snapshot{}, err
 	}
-	snapshot.Revision = s.revision.Add(1)
-	s.remember(snapshot)
+	snapshot = s.remember(snapshot)
 	return snapshot, nil
 }
 
@@ -109,14 +108,13 @@ func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 				snapshot := cloneSnapshot(s.last)
 				s.mu.Unlock()
 				snapshot.Settings = publicSettings(*request.Settings)
-				snapshot.Revision = s.revision.Add(1)
 				if len(snapshot.Systems) == 0 {
 					snapshot.Systems = systems(runtime.GOOS, runtime.GOARCH)
 				}
 				if snapshot.Environment.OS == "" {
 					snapshot.Environment = uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
 				}
-				s.remember(snapshot)
+				snapshot = s.remember(snapshot)
 				event = uiapi.Event{Snapshot: &snapshot, Stage: "设置已保存"}
 			}
 		}
@@ -164,12 +162,11 @@ func (s *Service) runtimeEvent(event uiapi.Event, settings uiapi.Settings) uiapi
 	}
 	snapshot := *event.Snapshot
 	snapshot.Settings = publicSettings(settings)
-	snapshot.Revision = s.revision.Add(1)
 	if len(snapshot.Systems) == 0 {
 		snapshot.Systems = systems(runtime.GOOS, runtime.GOARCH)
 	}
+	snapshot = s.remember(snapshot)
 	event.Snapshot = &snapshot
-	s.remember(snapshot)
 	return event
 }
 
@@ -213,16 +210,24 @@ func (s *Service) doctor(ctx context.Context) (uiapi.Event, error) {
 		})
 	}
 	snapshot.Environment = environment
-	snapshot.Revision = s.revision.Add(1)
-	s.remember(snapshot)
+	snapshot = s.remember(snapshot)
 	data, _ := json.Marshal(report)
 	return uiapi.Event{ResultJSON: data, Snapshot: &snapshot, Stage: "环境检测完成", Detail: report.Next}, nil
 }
 
-func (s *Service) remember(snapshot uiapi.Snapshot) {
+func (s *Service) remember(snapshot uiapi.Snapshot) uiapi.Snapshot {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.last.Environment
+	if !snapshot.Environment.Checked && previous.Checked &&
+		(snapshot.Environment.OS == "" || snapshot.Environment.OS == previous.OS) &&
+		(snapshot.Environment.Arch == "" || snapshot.Environment.Arch == previous.Arch) {
+		snapshot.Environment = previous
+		snapshot.Environment.Checks = append([]uiapi.Check(nil), previous.Checks...)
+	}
+	snapshot.Revision = s.revision.Add(1)
 	s.last = cloneSnapshot(snapshot)
-	s.mu.Unlock()
+	return snapshot
 }
 
 func cloneSnapshot(s uiapi.Snapshot) uiapi.Snapshot {

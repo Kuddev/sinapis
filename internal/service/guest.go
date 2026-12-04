@@ -72,8 +72,7 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 		if !found {
 			return uiapi.Event{}, errors.New("应用列表对应的设备已不在资料库中")
 		}
-		snapshot.Revision = s.revision.Add(1)
-		s.remember(snapshot)
+		snapshot = s.remember(snapshot)
 		return uiapi.Event{Snapshot: &snapshot, Stage: "应用列表已更新"}, nil
 	case "guest.health", "connect":
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)

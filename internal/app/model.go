@@ -300,7 +300,7 @@ func (m *Model) accept(msg message) {
 		if m.lastRequest.Action == "settings" {
 			m.settingsSaved = true
 			m.savedAt = m.now
-		} else {
+		} else if m.lastRequest.Action != "refresh" {
 			m.toasts.Show(m.tr(m.status), m.detail, ui.ToastSuccess)
 		}
 		if m.lastRequest.Action == "runtime" || m.lastRequest.Action == "provision" {
