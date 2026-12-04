@@ -18,7 +18,7 @@ def main():
         executable = Path(sys.argv[1])
     exe = str(executable.resolve())
     for args in (("doctor",), ("recipe", "list")):
-        result = subprocess.run([exe, *args], capture_output=True, text=True, timeout=30, check=True)
+        result = subprocess.run([exe, *args], capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
         json.loads(result.stdout)
     with tempfile.TemporaryDirectory(prefix="sinapis-") as data:
         # A foreground daemon is owned by this smoke test and always reaped.
@@ -27,7 +27,7 @@ def main():
         try:
             for attempt in range(50):
                 result = subprocess.run([exe, "vm", "list", "--no-start", "--data-dir", data],
-                                        capture_output=True, text=True, timeout=10)
+                                        capture_output=True, text=True, encoding="utf-8", timeout=10)
                 if result.returncode == 0:
                     assert json.loads(result.stdout) == [], result.stdout
                     break

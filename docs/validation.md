@@ -23,14 +23,16 @@
 - 截图：五个页面 × light/dark × 1280×800 / 960×700，共 20 张实际离屏 PNG。
   已查看浅色设备页、深色运行时页，主要内容和操作可见，超出窗口的区域可滚动。
 - Linux arm64 与 Windows amd64 构建、程序级 CLI / IPC smoke 由当前打包检查记录。
-- Linux arm64 统一程序打包和 CLI / IPC smoke：通过；完整 ZIP 4,461,268 字节。
-- Windows amd64 交叉构建：通过；含 WSL helper 的完整 ZIP 8,507,423 字节。
+- Linux arm64 统一程序打包和 CLI / IPC smoke：通过；完整 ZIP 约 4.5 MB。
+- Windows amd64 交叉构建：通过；含 WSL helper 的完整 ZIP 约 8.5 MB。
   Windows 原生 IPC / CLI 检查以对应 CI runner 的结果为准。
 
 ## CI 与原生平台
 
 上一提交 `8628415` 的 Windows / macOS / Ubuntu 原生测试与打包全部通过。
-当前新增的命名管道、WSL 控制、Doctor 与统一入口需以本阶段 CI 结果为准。
+提交 `227f3f7` 的 Linux / macOS 原生打包、CLI 与本地 IPC 检查通过，
+Windows 编译和单元测试通过；程序级 Python 检查因默认 cp1252 解码中文 JSON 失败。
+脚本已改为明确使用 UTF-8，Windows 程序级检查以修复后的 CI 结果为准。
 macOS GUI 在原生 runner 上启用 CGO 与 Apple SDK，不将 Linux 的 CGO=0
 交叉编译作为可用的 Mac GUI。
 
