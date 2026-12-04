@@ -244,6 +244,37 @@ func TestDeviceViewRetainsLeaseUntilPaintAndStopsSubscription(t *testing.T) {
 	}
 }
 
+func TestCoveredDeviceViewUnsubscribesAndRestores(t *testing.T) {
+	m, b := displayModel()
+	d := driver(t, m, 1280, 800)
+	b.updates <- uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{Frame: displayTestFrame(1)}}
+	pumpDisplay(t, d, func() bool { return m.deviceView.frame != nil })
+	stream := m.deviceView.stream
+	if err := d.SetVisible(false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stream.done:
+	case <-time.After(time.Second):
+		t.Fatal("covered window retained full frame subscription")
+	}
+	if m.deviceView.stream != nil || !m.deviceView.hidden {
+		t.Fatal("coverage did not clear active session")
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.deviceView.stream != nil {
+		t.Fatal("hidden repaint restarted the stream")
+	}
+	if err := d.SetVisible(true); err != nil {
+		t.Fatal(err)
+	}
+	if m.deviceView.stream == nil || m.deviceView.hidden || m.deviceView.frame == nil {
+		t.Fatal("uncover did not resume the retained view")
+	}
+}
+
 func TestDeviceViewStaticFrameAndCapabilityVisibility(t *testing.T) {
 	m, b := displayModel()
 	d := driver(t, m, 1280, 800)

@@ -139,8 +139,11 @@ func nativeWindowConfig(normalized *Config, painter *painter) (platform.Config, 
 	}
 	if waker != nil {
 		waker.SetSpacing(frameInterval)
-		gate = &visibilityGate{waker: waker}
+		gate = &visibilityGate{waker: waker, notify: normalized.OnVisibility}
 		redrawHandler = wakeHandler(waker, gate, normalized.OnWake, painter.repaint)
+	}
+	if gate == nil && normalized.OnVisibility != nil {
+		gate = &visibilityGate{notify: normalized.OnVisibility}
 	}
 	var closeHandler platform.CloseRequestHandler
 	if normalized.OnCloseRequest != nil {

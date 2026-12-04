@@ -3,7 +3,7 @@
 Sinapis 按 [02-ui.md](spec/02-ui.md) 实施，复用 Mujica 原生控件、保留场景、布局、焦点和
 无窗口驱动。公共能力在 Mujica 独立 `sinapis-polish` 分支开发，应用行为留在 Sinapis。
 
-当前固定提交为 `a267b215050c67d78d026f28291e430c208e8afd`，来源信息见
+当前固定提交为 `132ca05d0e4ad068cd186a65d17a8949d657b853`，来源信息见
 [third_party/mujica/source.json](../third_party/mujica/source.json)。构建使用 vendor 源码。
 
 ## 主题与控件
@@ -69,3 +69,5 @@ Mujica 直接相关包测试、图标生成一致性及 `go vet ./...` 通过。
 详见 [验证记录](validation.md)。
 
 UI v3 的 Outline 按钮改为透明底与独立描边，悬停/按下叠加状态色，避免深色卡片上出现黑块。Classic/Vega 原有非 token 预设保持原填充，components/ui 与 Lyt/Pura headless 测试通过。
+
+`Config.OnVisibility` 公开平台可见性事件，订阅者可在隐藏、最小化或平台报告完全遮挡时退订。Windows/macOS使用原生可见性事件；X11当前报告map/unmap。原生驱动提供SetVisible用于生命周期测试。

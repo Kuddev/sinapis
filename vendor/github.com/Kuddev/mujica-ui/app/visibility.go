@@ -12,12 +12,16 @@ type visibilityGate struct {
 	// missed is set when a wake's paint was skipped.
 	missed bool
 	waker  *platform.Waker
+	notify func(bool)
 }
 
 // changed is OnVisibility.
 func (gate *visibilityGate) changed(visible bool) {
 	gate.hidden = !visible
-	if visible && gate.missed {
+	if gate.notify != nil {
+		gate.notify(visible)
+	}
+	if visible && gate.missed && gate.waker != nil {
 		gate.waker.Wake()
 	}
 }

@@ -202,6 +202,7 @@ func (m *Model) Config() native.Config {
 		return key(event)
 	}
 	config.OnMinimize = m.minimizeDevice
+	config.OnVisibility = func(visible bool) { m.minimizeDevice(!visible) }
 	return config
 }
 

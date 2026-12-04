@@ -339,6 +339,21 @@ func (driver *Driver) SetMinimized(minimized bool) error {
 	if driver.config.OnMinimize != nil {
 		driver.config.OnMinimize(minimized)
 	}
+	if driver.config.OnVisibility != nil {
+		driver.config.OnVisibility(!minimized)
+	}
+	return nil
+}
+
+// SetVisible reports native visibility independently of minimize, including a
+// covered window. It lets applications verify subscription lifetime headlessly.
+func (driver *Driver) SetVisible(visible bool) error {
+	if err := driver.Pump(); err != nil {
+		return err
+	}
+	if !driver.closed && driver.config.OnVisibility != nil {
+		driver.config.OnVisibility(visible)
+	}
 	return nil
 }
 
