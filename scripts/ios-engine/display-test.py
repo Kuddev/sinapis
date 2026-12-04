@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Exercise the actual native frame publisher with deterministic QMP/clock seams."""
+import argparse
+import json
+from pathlib import Path
+import shlex
+import subprocess
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--build', type=Path, required=True)
+args = parser.parse_args()
+repo = Path(__file__).resolve().parents[2]
+build = args.build.resolve()
+commands = json.loads((build / 'compile_commands.json').read_text(encoding='utf-8'))
+command = next(c for c in commands if c['file'].replace('\\', '/').endswith('/ui/sinapis-display.c'))
+argv = command.get('arguments') or shlex.split(command['command'])
+flags = []
+i = 1
+while i < len(argv):
+    arg = argv[i]
+    if arg in ('-o', '-MF', '-MQ', '-MT'):
+        i += 2
+    elif arg in ('-MD', '-MMD', '-c'):
+        i += 1
+    elif arg.replace('\\', '/').endswith('/ui/sinapis-display.c'):
+        i += 1
+    else:
+        flags.append(arg)
+        i += 1
+libs = shlex.split(subprocess.check_output(['pkg-config', '--libs', 'glib-2.0'], text=True))
+binary = build / 'sinapis-display-test'
+subprocess.run([argv[0], *flags, str(repo / 'engine/framebus/display_probe.c'),
+                str(repo / 'engine/qemu/ui/sinapis-display.c'), *libs,
+                '-o', str(binary)], cwd=build, check=True)
+if not binary.exists() and binary.with_suffix('.exe').exists():
+    binary = binary.with_suffix('.exe')
+subprocess.run([str(binary)], cwd=build, check=True)

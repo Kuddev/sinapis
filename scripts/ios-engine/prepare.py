@@ -43,6 +43,7 @@ def main():
                 target = src / source.relative_to(overlay)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
+    shutil.copy2(args.repo / 'engine/include/sinapis_frames.h', src / 'include/ui/sinapis_frames.h')
     run('git', 'submodule', 'update', '--init', '--depth', '1', 'util/mlib', cwd=src)
     lzfse = args.work / 'lzfse'
     dependency = sources['lzfse']

@@ -29,6 +29,7 @@ cd "$work/build"
     --without-default-features --enable-tcg --enable-slirp --enable-zstd --enable-pixman --enable-png \
     --enable-tools --enable-lzfse --enable-nettle --disable-pvg --disable-werror
 ninja -j "${SINAPIS_BUILD_JOBS:-4}" qemu-system-aarch64.exe qemu-img.exe
+python "$native_repo/scripts/ios-engine/display-test.py" --build "$native_work/build"
 python "$native_repo/scripts/ios-engine/smoke.py" --qemu "$native_work/build/qemu-system-aarch64.exe" --out "$native_work/smoke.json"
 python "$native_repo/scripts/ios-engine/vsock-smoke.py" --qemu "$native_work/build/qemu-system-aarch64.exe" --out "$native_work/vsock-smoke.json"
 python "$native_repo/scripts/ios-engine/vsock-smoke.py" --qemu "$native_work/build/qemu-system-aarch64.exe" --malformed-rx --out "$native_work/vsock-malformed-rx.json"

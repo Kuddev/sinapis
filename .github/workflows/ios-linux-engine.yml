@@ -7,6 +7,12 @@ on:
       - .github/workflows/ios-linux-engine.yml
       - scripts/ios-engine/build-linux.sh
       - scripts/ios-engine/build-nettle.sh
+      - scripts/ios-engine/prepare.py
+      - scripts/ios-engine/display-test.py
+      - scripts/ios-engine/patches/**
+      - engine/qemu/**
+      - engine/include/sinapis_frames.h
+      - engine/framebus/display_probe.c
   workflow_dispatch:
     inputs:
       renderer_run:

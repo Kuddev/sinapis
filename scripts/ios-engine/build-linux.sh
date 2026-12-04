@@ -29,5 +29,6 @@ cd "$work/build"
     --enable-pixman --enable-png --enable-tools --enable-lzfse --enable-nettle \
     --enable-pvg --disable-werror
 ninja -j "${SINAPIS_BUILD_JOBS:-2}" qemu-system-aarch64 qemu-img
+python3 "$repo/scripts/ios-engine/display-test.py" --build "$work/build"
 python3 "$repo/scripts/ios-engine/smoke.py" --qemu "$work/build/qemu-system-aarch64" --out "$work/smoke.json"
 python3 "$repo/scripts/ios-engine/vsock-smoke.py" --qemu "$work/build/qemu-system-aarch64" --out "$work/vsock-smoke.json"
