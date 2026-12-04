@@ -17,6 +17,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/runtimeui"
 	"github.com/Kuddev/sinapis/internal/scheduler"
 	"github.com/Kuddev/sinapis/internal/service"
+	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -93,6 +94,10 @@ func Serve(ctx context.Context, root string) error {
 }
 
 type controller struct{ manager *daemon.Manager }
+
+func (c controller) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiapi.DisplaySession, error) {
+	return c.manager.OpenDisplay(ctx, r)
+}
 
 func (c controller) List(ctx context.Context) ([]vm.Record, error) {
 	if err := ctx.Err(); err != nil {

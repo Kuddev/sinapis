@@ -23,3 +23,21 @@ func TestCapabilitiesDoNotInventFramesOrSnapshots(t *testing.T) {
 		t.Fatal("unknown engine accepted")
 	}
 }
+
+func TestNativeDisplayCapabilitiesRequireRuntimeManifest(t *testing.T) {
+	root := t.TempDir()
+	for _, input := range []string{
+		`{"schema":1,"capabilities":{"graphics":true}}`,
+		`{"schema":1,"capabilities":{"graphics":false,"frames_shm":true}}`,
+	} {
+		os.WriteFile(filepath.Join(root, "manifest.json"), []byte(input), 0600)
+		if Capabilities("sinapis-ios", root)["console.embed"].Available {
+			t.Fatal("partial runtime advertised an embedded display")
+		}
+	}
+	os.WriteFile(filepath.Join(root, "manifest.json"), []byte(`{"schema":1,"capabilities":{"graphics":true,"frames_shm":true}}`), 0600)
+	caps := Capabilities("sinapis-ios", root)
+	if !caps["console.embed"].Available || caps["input.touch"].Available || caps["input.keyboard"].Available {
+		t.Fatal("display support invented guest input", caps)
+	}
+}

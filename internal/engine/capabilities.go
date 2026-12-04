@@ -33,6 +33,11 @@ func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
 		// The native core has a truthful feature manifest. A frame transport library
 		// alone does not establish that the renderer publishes frames.
 		if manifest, err := ReadManifest(runtimePath); err == nil {
+			if manifest.Capabilities.Graphics && manifest.Capabilities.FrameBus {
+				result["frames.shm"] = uiapi.Capability{Available: true}
+				result["console.embed"] = uiapi.Capability{Available: true}
+				result[uiapi.InputTouch] = uiapi.Capability{Available: manifest.Capabilities.InputTouch, Reason: "此引擎产物尚未验证触摸输入"}
+			}
 			if !manifest.Capabilities.Graphics {
 				result["start"] = uiapi.Capability{Reason: "原生引擎显示组件尚未就绪"}
 			}
@@ -48,6 +53,8 @@ type Manifest struct {
 	Schema       int `json:"schema"`
 	Capabilities struct {
 		Graphics        bool `json:"graphics"`
+		FrameBus        bool `json:"frames_shm"`
+		InputTouch      bool `json:"input_touch"`
 		IOSBootVerified bool `json:"ios_boot_verified"`
 		MemorySnapshot  bool `json:"memory_snapshot"`
 	} `json:"capabilities"`
