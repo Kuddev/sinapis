@@ -42,7 +42,10 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build meson cmake pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev libpng-dev libtasn1-6-dev nettle-dev libzstd-dev libvulkan1 mesa-vulkan-drivers patchelf
+          sudo apt-get install -y ninja-build python3-venv cmake pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev libpng-dev libtasn1-6-dev nettle-dev libzstd-dev libvulkan1 mesa-vulkan-drivers patchelf
+          python3 -m venv "$RUNNER_TEMP/build-tools"
+          "$RUNNER_TEMP/build-tools/bin/pip" install meson==1.9.1
+          echo "$RUNNER_TEMP/build-tools/bin" >> "$GITHUB_PATH"
       - name: Build and exercise Linux engine
         env:
           SINAPIS_ENGINE_BUILD: ${{ runner.temp }}/linux-engine
