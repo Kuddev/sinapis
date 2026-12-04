@@ -13,19 +13,25 @@ index 0f3acb0..0c31301 100644
  workspace = true
  
 diff --git a/crates/reims-graphics/src/device.rs b/crates/reims-graphics/src/device.rs
-index 177715d..08e0017 100644
+index 177715d..e9f08d4 100644
 --- a/crates/reims-graphics/src/device.rs
 +++ b/crates/reims-graphics/src/device.rs
-@@ -150,7 +150,7 @@
+@@ -149,8 +149,8 @@
+ //! commands go unanswered. A completion ring whose guest count is out of reach gets no event
  //! until the reset.
  
++use crate::wake::{OwnedDoorbell, RawDoorbell};
  use std::collections::{HashMap, VecDeque};
 -use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-+use crate::wake::{OwnedDoorbell, RawDoorbell};
  use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
  use std::sync::{Arc, OnceLock, Weak};
  use std::time::Duration;
-@@ -629,7 +629,7 @@ pub(crate) struct Shared {
+@@ -626,10 +626,12 @@ pub(crate) struct Shared {
+     reset_owed: AtomicBool,
+     /// Set at the device's end.
+     ending: AtomicBool,
++    /// The refresh thread, unparked when the device ends.
++    refresh_sleeper: OnceLock<std::thread::Thread>,
      /// The control thread's own wake.
      wake: Wake,
      /// The host's doorbell file for ring 0, once given.
@@ -34,7 +40,15 @@ index 177715d..08e0017 100644
      /// The control submission ring, held while the control thread takes a message.
      submit: Mutex<Submit>,
      /// The display, as the guest has set it.
-@@ -968,7 +968,7 @@ impl Device {
+@@ -900,6 +902,7 @@ impl Device {
+             epoch: AtomicU64::new(0),
+             reset_owed: AtomicBool::new(false),
+             ending: AtomicBool::new(false),
++            refresh_sleeper: OnceLock::new(),
+             wake: Wake::new()?,
+             doorbell: OnceLock::new(),
+             submit: Mutex::new(Submit {
+@@ -968,7 +971,7 @@ impl Device {
      /// stays as it is until the guest acts.
      #[cfg(test)]
      pub(crate) fn parked(&self) -> bool {
@@ -43,7 +57,7 @@ index 177715d..08e0017 100644
          self.shared.wake.parked(doorbell)
              && self.shared.lanes.idle()
              && self
-@@ -1056,7 +1056,7 @@ impl Device {
+@@ -1056,7 +1059,7 @@ impl Device {
      /// Takes a copy of `fd`, the host's doorbell file for ring 0 (its `ioeventfd`'s, readable
      /// once the guest writes 0 to `DOORBELL`), which the control thread then sleeps on too.
      /// False where `fd` is not open, or the device has one already.
@@ -52,7 +66,17 @@ index 177715d..08e0017 100644
          let Some(copy) = wake::duplicate(fd) else {
              return false;
          };
-@@ -1417,7 +1417,7 @@ impl Shared {
+@@ -1291,6 +1294,9 @@ impl Shared {
+     /// The device's end: every thread stops at its next wake.
+     fn end(&self) {
+         self.ending.store(true, Ordering::Release);
++        if let Some(thread) = self.refresh_sleeper.get() {
++            thread.unpark();
++        }
+         self.wake.wake();
+         for queue in self.queues.lock().by_obj.values() {
+             queue.end();
+@@ -1417,7 +1423,7 @@ impl Shared {
              if self.ending() {
                  break;
              }
@@ -61,19 +85,41 @@ index 177715d..08e0017 100644
              // A doorbell may follow the guest's take of completions.
              self.room.wake();
              // A reset while it slept set the ring up anew, its `consumer_idle` 1, so the guest
-@@ -2805,6 +2805,10 @@ fn submit_room() -> Vec<u8> {
+@@ -2543,12 +2549,17 @@ impl Shared {
+     /// The refresh thread (the module doc): a refresh at each tick of its grid
+     /// ([`RefreshGrid`]), stamped with the tick's time however late the thread woke for it.
+     fn refresh_thread(&self) {
++        let _ = self.refresh_sleeper.set(std::thread::current());
+         let mut grid = RefreshGrid::new(now_ns());
+         while !self.ending() {
+             let now = now_ns();
+             let tick = grid.next(self.screen.mode().period_ns(), now);
+-            if tick > now {
+-                std::thread::sleep(Duration::from_nanos(tick - now));
++            while !self.ending() {
++                let now = now_ns();
++                if now >= tick {
++                    break;
++                }
++                std::thread::park_timeout(Duration::from_nanos(tick - now));
+             }
+             if self.ending() {
+                 break;
+@@ -2805,6 +2816,12 @@ fn submit_room() -> Vec<u8> {
  }
  
  /// The host's monotonic clock, in nanoseconds.
 +#[cfg(windows)]
-+fn now_ns() -> u64 { crate::windows::mono_ns() }
++fn now_ns() -> u64 {
++    crate::windows::mono_ns()
++}
 +
 +#[cfg(unix)]
  fn now_ns() -> u64 {
      let mut ts = libc::timespec {
          tv_sec: 0,
 diff --git a/crates/reims-graphics/src/device/tests.rs b/crates/reims-graphics/src/device/tests.rs
-index a425c6b..f1411a2 100644
+index a425c6b..19e50d3 100644
 --- a/crates/reims-graphics/src/device/tests.rs
 +++ b/crates/reims-graphics/src/device/tests.rs
 @@ -1034,7 +1034,7 @@ fn the_host_s_doorbell_file_wakes_the_device() {
@@ -85,16 +131,36 @@ index a425c6b..f1411a2 100644
      rig.start();
      // Let the control thread go to sleep on the empty ring.
      std::thread::sleep(Duration::from_millis(50));
+@@ -4519,3 +4519,17 @@ fn a_reset_drops_what_the_lanes_have_not_begun() {
+     let order: Vec<u32> = seen.order.lock().iter().map(|&(t, _)| t).collect();
+     assert_eq!(order, [RGFX_CMD_BUFFER_CREATE, HELD_ENDED, RESET_TOLD]);
+ }
++
++/// A stopped display releases its BAR even when its next refresh is far in the future.
++#[test]
++fn dropping_a_device_releases_memory_without_waiting_for_the_next_refresh() {
++    let rig = Rig::new();
++    let region = Arc::downgrade(&rig.device.shared.region);
++    std::thread::sleep(Duration::from_millis(50));
++    drop(rig);
++    let deadline = std::time::Instant::now() + Duration::from_secs(2);
++    while region.strong_count() != 0 && std::time::Instant::now() < deadline {
++        std::thread::sleep(Duration::from_millis(1));
++    }
++    assert_eq!(region.strong_count(), 0, "stopped display retained its BAR");
++}
 diff --git a/crates/reims-graphics/src/keep.rs b/crates/reims-graphics/src/keep.rs
-index 920a894..550f623 100644
+index 920a894..b8cbf77 100644
 --- a/crates/reims-graphics/src/keep.rs
 +++ b/crates/reims-graphics/src/keep.rs
-@@ -101,6 +101,10 @@ impl TestClock {
+@@ -101,6 +101,12 @@ impl TestClock {
  }
  
  /// The host's monotonic clock, in nanoseconds.
 +#[cfg(windows)]
-+fn mono_ns() -> u64 { crate::windows::mono_ns() }
++fn mono_ns() -> u64 {
++    crate::windows::mono_ns()
++}
 +
 +#[cfg(unix)]
  fn mono_ns() -> u64 {
@@ -196,16 +262,18 @@ index 9044d59..9d48371 100644
          // SAFETY: getrusage writes the struct it is given.
          let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
 diff --git a/crates/reims-graphics/src/wake.rs b/crates/reims-graphics/src/wake.rs
-index 77fa371..9f7c3a0 100644
+index 77fa371..9a7560e 100644
 --- a/crates/reims-graphics/src/wake.rs
 +++ b/crates/reims-graphics/src/wake.rs
-@@ -4,6 +4,10 @@
+@@ -4,6 +4,12 @@
  //! the host's MMIO path. A read of each after it wakes takes what woke it.
  
  use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 +pub type RawDoorbell = RawFd;
 +pub(crate) type OwnedDoorbell = OwnedFd;
-+pub(crate) fn raw(fd: &OwnedDoorbell) -> RawDoorbell { fd.as_raw_fd() }
++pub(crate) fn raw(fd: &OwnedDoorbell) -> RawDoorbell {
++    fd.as_raw_fd()
++}
 +
  #[cfg(test)]
  use std::sync::atomic::{AtomicBool, Ordering};
