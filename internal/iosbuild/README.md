@@ -21,7 +21,9 @@ It does not invoke WSL, a shell or a host APFS mount.
   channel for `/usr/libexec/sftp-server`. The ramdisk's Dropbear has no SFTP
   subsystem entry. The SSH owner binds the connection to the selected guest/ECID;
   this package handles file reads, exclusive writes, attributes and directory
-  enumeration without sshfs/FUSE.
+  enumeration without sshfs/FUSE. `CopyTree` copies a bounded guest subtree to a
+  new local directory with per-file observed hashes; `Rename` replaces a file
+  only with an advertised POSIX atomic-rename extension.
 
 The native restore pipeline must still connect the virtual USB transport to the
 libirecovery/usbmux restore backend, port the firmware patch sets, start the SSH

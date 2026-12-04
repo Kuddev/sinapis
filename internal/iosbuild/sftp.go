@@ -44,9 +44,10 @@ const (
 // Supplying a net.Conn adapter lets the SSH owner map deadlines and cancellation
 // to its session. No FUSE, sshfs or host APFS driver is used.
 type SFTP struct {
-	conn net.Conn
-	mu   sync.Mutex
-	next uint32
+	conn        net.Conn
+	mu          sync.Mutex
+	next        uint32
+	posixRename bool
 }
 
 type SFTPError struct {
@@ -74,6 +75,21 @@ func NewSFTP(ctx context.Context, conn net.Conn) (*SFTP, error) {
 	if len(body) < 5 || body[0] != sftpVersion || binary.BigEndian.Uint32(body[1:5]) != 3 {
 		conn.Close()
 		return nil, errors.New("客体 SFTP 不是版本 3")
+	}
+	extensions := packetReader{data: body[5:]}
+	for count := 0; len(extensions.data) > 0; count++ {
+		if count >= 64 {
+			conn.Close()
+			return nil, errors.New("SFTP 扩展声明过多")
+		}
+		name, version := extensions.text(), extensions.text()
+		if extensions.err != nil {
+			conn.Close()
+			return nil, extensions.err
+		}
+		if name == "posix-rename@openssh.com" && version == "1" {
+			s.posixRename = true
+		}
 	}
 	return s, nil
 }
@@ -425,4 +441,55 @@ func (s *SFTP) ReadDir(ctx context.Context, name string) ([]RemoteFile, error) {
 			entries = append(entries, file)
 		}
 	}
+}
+
+// Rename replaces a guest file atomically only when the server advertises
+// OpenSSH's POSIX rename extension. Standard SFTP v3 rename is used only when
+// replace is false, so an existing destination is never silently removed.
+func (s *SFTP) Rename(ctx context.Context, from, to string, replace bool) error {
+	for _, name := range []string{from, to} {
+		if err := remotePath(name); err != nil {
+			return err
+		}
+	}
+	payload := putString(putString(nil, []byte(from)), []byte(to))
+	kind := byte(sftpRename)
+	if replace {
+		if !s.posixRename {
+			return errors.New("客体 SFTP 不支持原子替换文件")
+		}
+		kind = 200
+		payload = putString(nil, []byte("posix-rename@openssh.com"))
+		payload = putString(putString(payload, []byte(from)), []byte(to))
+	}
+	reply, _, err := s.call(ctx, kind, payload)
+	if err == nil && reply != sftpStatus {
+		err = errors.New("SFTP 重命名没有确认")
+	}
+	return err
+}
+
+func (s *SFTP) Mkdir(ctx context.Context, name string, mode uint32) error {
+	if err := remotePath(name); err != nil {
+		return err
+	}
+	if mode&^0777 != 0 {
+		return errors.New("客体目录权限无效")
+	}
+	kind, _, err := s.call(ctx, sftpMkdir, put32(put32(putString(nil, []byte(name)), 4), mode))
+	if err == nil && kind != sftpStatus {
+		err = errors.New("SFTP 建目录没有确认")
+	}
+	return err
+}
+
+func (s *SFTP) Remove(ctx context.Context, name string) error {
+	if err := remotePath(name); err != nil {
+		return err
+	}
+	kind, _, err := s.call(ctx, sftpRemove, putString(nil, []byte(name)))
+	if err == nil && kind != sftpStatus {
+		err = errors.New("SFTP 删除没有确认")
+	}
+	return err
 }
