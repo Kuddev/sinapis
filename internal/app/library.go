@@ -11,6 +11,7 @@ import (
 )
 
 func (m *Model) reindex() {
+	m.indexDock()
 	m.refreshPresentation()
 	m.updateTaskCaption()
 	m.visibleDevices = m.visibleDevices[:0]

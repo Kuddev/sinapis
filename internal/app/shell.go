@@ -146,40 +146,7 @@ func (m *Model) sidebar(c ui.C) {
 					c.After(func() { m.navigate(item.id) })
 				}
 			}
-			if !compact {
-				ui.Text(c, m.tr("我的设备")).FontSize(design.FontCaption).Color(m.palette.Tertiary).PadX(design.S12).Height(design.ButtonS).MarginTop(design.S16)
-			}
-			shown := 0
-			for index := range m.state.Devices {
-				if !releasedSystem(m.state.Devices[index].System) {
-					continue
-				}
-				if shown >= design.SidebarLimit {
-					break
-				}
-				device := &m.state.Devices[index]
-				shown++
-				b := ui.ButtonBase(c.Key(device.ID), device.Name).FillWidth().Height(design.SidebarDeviceHeight).PadX(design.S4).Gap(design.S8).Radius(design.RMD).Hover(ui.Look{}.Background(m.palette.Hover)).Children(func() {
-					if compact {
-						ui.Text(c, initials(device.Name)).FontSize(design.FontMicro)
-					} else {
-						m.led(c, device.State, false)
-						ui.Text(c, device.Name).FontSize(design.FontSmall).Grow(1).Ellipsis()
-						ui.Text(c, systemName(device.System)).FontSize(design.FontMicro).Color(m.palette.Tertiary)
-					}
-				})
-				if b.DoubleClicked() && m.canDisplay(device) {
-					c.After(func() { m.openDevice(device.ID) })
-				} else if b.Clicked() {
-					c.After(func() { m.selected = device.ID; m.navigate("detail") })
-				}
-				ui.ContextMenu(c, b, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
-			}
-			if len(m.state.Devices) > design.SidebarLimit && !compact {
-				if ui.Button(c, m.tr("全部设备")).Ghost().Small().Clicked() {
-					c.After(func() { m.navigate("library") })
-				}
-			}
+			m.deviceDock(c, compact)
 		})
 		ui.Spacer(c)
 		ui.Column(c).FillWidth().Pad(design.S12).Gap(design.S8).Children(func() {

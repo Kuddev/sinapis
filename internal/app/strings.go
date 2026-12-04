@@ -12,6 +12,8 @@ func (m *Model) tr(s string) string {
 }
 
 var english = map[string]string{
+	"新建 iPhone": "New iPhone",
+	"全部设备 · %d": "All devices · %d",
 	"剩余约 %d 分钟": "About %d minutes remaining",
 	"剩余不到 1 分钟": "Less than a minute remaining",
 	"iPhone 一键准备：芥子会自动从 Apple 获取系统并完成安装，无需自备镜像。":       "Prepare your iPhone: Sinapis downloads the system from Apple and completes installation.",

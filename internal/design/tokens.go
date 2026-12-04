@@ -41,6 +41,12 @@ const (
 	DeviceDropAlpha       float32 = .45
 )
 
+const (
+	SidebarCompactDeviceHeight float32 = 40
+	SidebarDeviceIcon          float32 = 24
+	SidebarDeviceCompactIcon   float32 = 28
+)
+
 var DeviceCanvas = gfx.RGB24(0x0c0e11)
 var DeviceTools = gfx.RGB24(0x16191d).WithAlpha(.94)
 var DeviceInstallSurface = gfx.RGB24(0x16191d).WithAlpha(.82)
@@ -117,8 +123,8 @@ const (
 	NavHeight                float32 = 36
 	NavIcon                  float32 = 18
 	NavGap                   float32 = 10
-	SidebarDeviceHeight      float32 = 32
-	SidebarLimit                     = 6
+	SidebarDeviceHeight      float32 = 36
+	SidebarLimit                     = 8
 	NavIndicatorWidth        float32 = 3
 	NavIndicatorHeight       float32 = 16
 	NavIndicatorRadius       float32 = 1.5

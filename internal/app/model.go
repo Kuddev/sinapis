@@ -38,6 +38,7 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
+	dockDevices                []int
 	deviceView                 deviceView
 	observing                  bool
 	miniGraphs                 map[badgeKey]*miniGraph
