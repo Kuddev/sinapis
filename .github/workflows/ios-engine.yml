@@ -1,0 +1,51 @@
+name: Native iOS engine
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/ios-engine/**'
+      - 'engine/qemu/**'
+      - '.github/workflows/ios-engine.yml'
+  pull_request:
+    paths:
+      - 'scripts/ios-engine/**'
+      - 'engine/qemu/**'
+      - '.github/workflows/ios-engine.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-core:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            git make diffutils patch tar
+            mingw-w64-clang-x86_64-toolchain
+            mingw-w64-clang-x86_64-python
+            mingw-w64-clang-x86_64-meson
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-glib2
+            mingw-w64-clang-x86_64-pixman
+            mingw-w64-clang-x86_64-libslirp
+            mingw-w64-clang-x86_64-libtasn1
+            mingw-w64-clang-x86_64-zstd
+      - name: Build and exercise native board and QMP
+        shell: msys2 {0}
+        run: bash scripts/ios-engine/build-windows.sh
+      - name: Upload verified native core and exact source
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sinapis-engine-ios-windows-amd64-core
+          path: build/ios-engine/*
+          if-no-files-found: error

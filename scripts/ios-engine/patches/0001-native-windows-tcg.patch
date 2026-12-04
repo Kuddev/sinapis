@@ -1,0 +1,35 @@
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 0e118aa..6e613b8 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -2725,6 +2725,7 @@ static void vphone_asid_trace(CPUARMState *env, uint64_t value)
+  * global totals. Work of every thread of the process, on any vCPU, kernel
+  * work on its behalf included, is counted; other processes are not.
+  */
++#ifdef CONFIG_LINUX
+ #include <linux/perf_event.h>
+ #include <sys/syscall.h>
+ 
+@@ -2900,6 +2901,22 @@ void vphone_mark_op(CPUARMState *env, uint64_t op, uint64_t arg)
+     qemu_mutex_unlock(&vphone_mark_lock);
+ }
+ 
++#else
++/* Linux perf markers are diagnostic only; guest HINT remains a NOP elsewhere. */
++bool vphone_mark_on(void)
++{
++    return false;
++}
++
++void vphone_mark_op(CPUARMState *env, uint64_t op, uint64_t arg)
++{
++}
++
++static void vphone_mark_switch(unsigned asid)
++{
++}
++#endif
++
+ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                             uint64_t value)
+ {

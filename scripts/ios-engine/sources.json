@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "name": "sinapis-engine-ios-native",
+  "platform": "windows-amd64",
+  "qemu": {
+    "url": "https://github.com/YahiaAngelo/qemu-vphone.git",
+    "commit": "74a7cda52b41843da77fc1091c439c03dd56104d",
+    "license": "GPL-2.0-or-later and per-file licenses"
+  },
+  "vphone_linux_reference": "5c4e0ec33c0189ee10d484d965848b3b9d37e39f",
+  "capabilities": {
+    "board": "vresearch101",
+    "cpu": "apple-gxf",
+    "accelerator": "tcg",
+    "qmp": true,
+    "usb_restore_chardev": true,
+    "ios_boot_verified": false,
+    "graphics": false,
+    "memory_snapshot": false
+  }
+}
