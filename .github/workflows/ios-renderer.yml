@@ -1,0 +1,51 @@
+name: Native iOS renderer portability
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [sinapis/native-renderer]
+    paths:
+      - scripts/ios-engine/renderer/**
+      - .github/workflows/ios-renderer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-renderer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: false
+          install: >-
+            git make
+            mingw-w64-clang-x86_64-toolchain
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-python
+      - name: Stage pinned renderer sources
+        shell: pwsh
+        run: |
+          python scripts/ios-engine/renderer/prepare.py "$env:RUNNER_TEMP/renderer"
+          rustup toolchain install nightly-2026-11-03 --profile minimal
+      - name: Check native Windows Vulkan renderer
+        shell: pwsh
+        run: |
+          $env:Path = "${env:RUNNER_TEMP}/msys64/clang64/bin;$env:Path"
+          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/renderer-target"
+          Set-Location "$env:RUNNER_TEMP/renderer/reims-vgpu"
+          cargo +nightly-2026-11-03 check -p reims-vgpu-c --features vulkan --no-default-features --target x86_64-pc-windows-msvc --config 'profile.dev.rustflags=["-Zthreads=2"]' 2>&1 | Tee-Object "$env:RUNNER_TEMP/renderer-check.log"
+          exit $LASTEXITCODE
+      - name: Save portability diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-renderer-diagnostics
+          path: ${{ runner.temp }}/renderer-check.log

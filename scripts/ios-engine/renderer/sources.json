@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "vgpu": {
+    "url": "https://github.com/YahiaAngelo/reims-vgpu.git",
+    "commit": "3b74486dd6dd876625ac8985e7bb866b682f223a"
+  },
+  "metal2vulkan": {
+    "url": "https://github.com/YahiaAngelo/metal2vulkan.git",
+    "commit": "6adfad109541dcfe2a103569eabdfb34bc7c4cf0"
+  },
+  "rust": "nightly-2026-11-03",
+  "graphics_verified": false
+}
