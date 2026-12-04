@@ -41,3 +41,18 @@ s=p.read_text(encoding='utf-8')
 s=s.replace('clock_gettime_nsec_np(CLOCK_MONOTONIC)', 'sinapis_monotonic_ns()')
 s=s.replace('#include "asr.h"', '#include "asr.h"\n#include "sinapis_clock.h"')
 p.write_text(s,encoding='utf-8')
+
+# This module controls macOS launchd's physical-USB claimant. It has no
+# equivalent role for a Windows/Linux virtual USB transport.
+p=out/'Core/deviceinterfaced.c'
+s=p.read_text(encoding='utf-8')
+start=s.index('#include <errno.h>')
+s=s[:start]+'#ifdef __APPLE__\n'+s[start:]+'''
+#else
+#include <errno.h>
+#include "deviceinterfaced.h"
+int deviceinterfaced_control_start(void) { errno = ENOTSUP; return -1; }
+void deviceinterfaced_control_stop(void) {}
+#endif
+'''
+p.write_text(s,encoding='utf-8')

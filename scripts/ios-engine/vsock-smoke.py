@@ -24,6 +24,14 @@ def exact(connection, length):
     return bytes(value)
 
 
+def disconnected(connection, size=1, flags=0):
+    """Windows reports an intentional peer reset as WSAECONNRESET, not EOF."""
+    try:
+        return connection.recv(size, flags)
+    except ConnectionResetError:
+        return b''
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--qemu', type=pathlib.Path, required=True)
@@ -77,7 +85,7 @@ def main():
             # QEMU's initial device reset closes the first connection before the
             # guest owns queues. The private stream reconnects to the same host.
             for attempt in range(3):
-                prefix = connection.recv(HEADER.size, socket.MSG_PEEK)
+                prefix = disconnected(connection, HEADER.size, socket.MSG_PEEK)
                 if prefix:
                     break
                 connection.close()
@@ -91,7 +99,7 @@ def main():
                     raise RuntimeError('Guest TX header or data changed')
                 if args.malformed_rx:
                     connection.sendall(HEADER.pack(2, 3, 50000, 1339, 65537, 1, 5, 0, 1 << 20, 4))
-                    if connection.recv(1) or proc.poll() is not None:
+                    if disconnected(connection) or proc.poll() is not None:
                         raise RuntimeError('Malformed host packet did not disconnect safely')
                     report['checks'].append('MALFORMED_RX_DISCONNECTED_WITH_PROCESS_ALIVE')
                     report['passed'] = True
@@ -109,7 +117,7 @@ def main():
                 line('TX_OK')
                 line('MALFORMED_OK')
                 line('RESET_OK')
-                if connection.recv(1):
+                if disconnected(connection):
                     raise RuntimeError('Guest reset left transport data pending')
             proc.wait(timeout=15)
             if proc.returncode:
