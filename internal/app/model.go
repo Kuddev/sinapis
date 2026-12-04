@@ -38,6 +38,7 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
+	operationStarted           time.Duration
 	dockDevices                []int
 	deviceView                 deviceView
 	observing                  bool
@@ -167,6 +168,8 @@ func New(backend uiapi.Backend) *Model {
 		return ""
 	}
 	m.toasts.Duration = design.ToastLifetime
+	m.toasts.HoverOnly = true
+	m.toasts.PersistentErrors = true
 	m.pageDraw = m.beginPage
 	m.endPageDraw = func(d *ui.DrawContext) { d.Canvas.EndVisualGroup(m.pageGroup) }
 	return m
@@ -255,6 +258,7 @@ func (m *Model) run(request uiapi.Request) {
 	m.operation++
 	op := m.operation
 	m.lastRequest = request
+	m.operationStarted = m.now
 	if request.Action == "install" {
 		m.installation = installFeedback{deviceID: request.ID, path: request.Path, name: dropFilename(request.Path), stage: "检查 IPA", active: true, launch: request.Launch, operation: op}
 	}
@@ -304,6 +308,12 @@ func (m *Model) accept(msg message) {
 		m.acceptInstall(e)
 	}
 	if e.Snapshot != nil && e.Err == nil && (!msg.observation || e.Snapshot.Revision >= m.state.Revision) {
+		if msg.observation {
+			m.notifyStoppedDevices(e.Snapshot)
+			for _, task := range e.Snapshot.Tasks {
+				m.notifyTask(task)
+			}
+		}
 		dirty := m.settings != m.state.Settings
 		m.state = *e.Snapshot
 		m.state.Settings = normalizeUISettings(m.state.Settings)
@@ -325,6 +335,9 @@ func (m *Model) accept(msg message) {
 		}
 	}
 	if e.Task != nil {
+		if msg.observation {
+			m.notifyTask(*e.Task)
+		}
 		m.acceptTask(*e.Task)
 		if m.lastRequest.Action == "logs" {
 			m.selectedTask = e.Task.ID
@@ -357,7 +370,7 @@ func (m *Model) accept(msg message) {
 		if m.lastRequest.Action == "settings" {
 			m.settingsSaved = true
 			m.savedAt = m.now
-		} else if m.lastRequest.Action != "refresh" {
+		} else if m.notifyCompletion() {
 			m.toasts.Show(m.tr(m.status), m.detail, ui.ToastSuccess)
 		}
 		if m.lastRequest.Action == "runtime" || m.lastRequest.Action == "provision" {

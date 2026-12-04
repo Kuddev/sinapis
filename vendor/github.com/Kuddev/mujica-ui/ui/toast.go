@@ -56,6 +56,10 @@ type Toaster struct {
 	Position ToastPosition
 	// Duration is the lifetime of each new non-loading toast. Zero keeps five seconds.
 	Duration time.Duration
+	// HoverOnly lets the pointer, but not keyboard focus, pause expiry.
+	HoverOnly bool
+	// PersistentErrors keeps error toasts until explicitly dismissed.
+	PersistentErrors bool
 
 	queue   components.ToastQueue
 	toasts  []toast // oldest first
@@ -191,7 +195,7 @@ func Toasts(c C, t *Toaster) {
 		if item.shown {
 			continue
 		}
-		evicted, ok := t.queue.Add(t.id(item.n), now, item.kind == ToastLoading)
+		evicted, ok := t.queue.Add(t.id(item.n), now, item.kind == ToastLoading || (t.PersistentErrors && item.kind == ToastError))
 		item.shown = ok
 		if at, inside := evicted.In(t.scope); inside {
 			// The queue was full: the oldest goes, which is ahead of this one.
@@ -204,7 +208,7 @@ func Toasts(c C, t *Toaster) {
 	if at, ok := canvas.Hovered().In(t.scope); ok && at > 0 {
 		held = true
 	}
-	if at, ok := canvas.Focused().In(t.scope); ok && at > 0 {
+	if at, ok := canvas.Focused().In(t.scope); !t.HoverOnly && ok && at > 0 {
 		held = true
 	}
 	t.stack = t.stack[:0]
