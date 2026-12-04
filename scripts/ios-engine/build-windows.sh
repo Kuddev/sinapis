@@ -16,7 +16,7 @@ mkdir -p "$work/build"
 export CC=clang CXX=clang++ AR=llvm-ar
 cd "$work/build"
 "$src/configure" --target-list=aarch64-softmmu --cc=clang --cxx=clang++ \
-    --without-default-features --enable-tcg --enable-slirp --enable-zstd \
+    --without-default-features --enable-tcg --enable-slirp --enable-zstd --enable-pixman --enable-png \
     --enable-tools --disable-pvg --disable-werror
 ninja -j "${SINAPIS_BUILD_JOBS:-4}" qemu-system-aarch64.exe qemu-img.exe
 python "$repo/scripts/ios-engine/smoke.py" --qemu "$work/build/qemu-system-aarch64.exe" --out "$work/smoke.json"

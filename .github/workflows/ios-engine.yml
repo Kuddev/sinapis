@@ -37,6 +37,7 @@ jobs:
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-glib2
             mingw-w64-clang-x86_64-pixman
+            mingw-w64-clang-x86_64-libpng
             mingw-w64-clang-x86_64-libslirp
             mingw-w64-clang-x86_64-libtasn1
             mingw-w64-clang-x86_64-zstd
