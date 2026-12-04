@@ -19,9 +19,10 @@ cmake -S "$work/lzfse" -B "$work/lzfse-build" -G Ninja \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$work/deps"
 cmake --build "$work/lzfse-build" --parallel "${SINAPIS_BUILD_JOBS:-4}"
 cmake --install "$work/lzfse-build"
+native_deps=$(cygpath -m "$work/deps")
 cd "$work/build"
 "$src/configure" --target-list=aarch64-softmmu --cc=clang --cxx=clang++ \
-    --extra-cflags="-I$work/deps/include" --extra-ldflags="-L$work/deps/lib" \
+    --extra-cflags="-I$native_deps/include" --extra-ldflags="-L$native_deps/lib" \
     --without-default-features --enable-tcg --enable-slirp --enable-zstd --enable-pixman --enable-png \
     --enable-tools --enable-lzfse --enable-nettle --disable-pvg --disable-werror
 ninja -j "${SINAPIS_BUILD_JOBS:-4}" qemu-system-aarch64.exe qemu-img.exe
