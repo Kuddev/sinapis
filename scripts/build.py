@@ -72,10 +72,14 @@ def main():
         source = ROOT / name
         if source.is_file():
             files.append((source, name))
-    for module in ("github.com/Kuddev/mujica-ui", "github.com/ebitengine/purego",
-                   "golang.org/x/sys", "howett.net/plist", "github.com/Microsoft/go-winio",
-                   "github.com/pelletier/go-toml/v2"):
-        for name in ("LICENSE", "NOTICE", "PATENTS"):
+    # Every vendored module carries its own notices, including API and keychain
+    # dependencies added after the initial launcher package.
+    modules = []
+    for line in (ROOT / "vendor/modules.txt").read_text(encoding="utf-8").splitlines():
+        if line.startswith("# ") and " => " not in line:
+            modules.append(line.split()[1])
+    for module in modules:
+        for name in ("LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING", "NOTICE", "PATENTS"):
             source = ROOT / "vendor" / module / name
             if source.is_file():
                 files.append((source, f"licenses/{module}/{name}"))
