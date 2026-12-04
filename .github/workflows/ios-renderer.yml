@@ -50,7 +50,7 @@ jobs:
           path: ${{ runner.temp }}/renderer-build.log
   windows-renderer:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       CARGO_BUILD_JOBS: 2
       RUST_BACKTRACE: 1
@@ -85,9 +85,29 @@ jobs:
           Set-Location "$env:RUNNER_TEMP/renderer/reims-vgpu"
           cargo +nightly-2026-11-03 check -p reims-vgpu-c --features vulkan --no-default-features --target x86_64-pc-windows-msvc --config 'profile.dev.rustflags=["-Zthreads=2"]' 2>&1 | Tee-Object "$env:RUNNER_TEMP/renderer-check.log"
           exit $LASTEXITCODE
+      - name: Build and load native Windows Apple-PV renderer
+        shell: pwsh
+        run: |
+          $env:Path = "${env:RUNNER_TEMP}/msys64/clang64/bin;$env:Path"
+          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/renderer-target"
+          Set-Location "$env:RUNNER_TEMP/renderer/reims-vgpu"
+          cargo +nightly-2026-11-03 build -p reims-vgpu-c --release --features vulkan --no-default-features --target x86_64-pc-windows-msvc --config 'profile.release.rustflags=["-Zthreads=2"]' 2>&1 | Tee-Object "$env:RUNNER_TEMP/renderer-release.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$env:GITHUB_WORKSPACE/scripts/ios-engine/renderer/package-windows.py" "$env:RUNNER_TEMP/renderer" "$env:RUNNER_TEMP/renderer-target" "$env:RUNNER_TEMP/renderer-package"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-renderer-windows-amd64
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/renderer-package/*.zip
+            ${{ runner.temp }}/renderer-package/*.tar.gz
+            ${{ runner.temp }}/renderer-package/SHA256SUMS
       - name: Save portability diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: native-ios-renderer-diagnostics
-          path: ${{ runner.temp }}/renderer-check.log
+          path: |
+            ${{ runner.temp }}/renderer-check.log
+            ${{ runner.temp }}/renderer-release.log
