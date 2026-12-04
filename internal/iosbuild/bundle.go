@@ -87,7 +87,7 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 	}
 	config := map[string]any{
 		"schemaVersion": BundleSchema, "platformType": "vresearch101", "cpuCount": o.CPUs, "memorySize": uint64(o.MemoryGiB) << 30,
-		"screenConfig": map[string]any{"width": 1290, "height": 2796, "pixelsPerInch": 460, "scale": float64(3)},
+		"screenConfig": map[string]any{"width": 1179, "height": 2556, "pixelsPerInch": 460, "scale": float64(3)},
 		"romImages":    map[string]any{"avpBooter": "OpenAVB.bin", "avpSEPBooter": "OpenSEP.bin"},
 		"diskImage":    "Disk.img", "nvramStorage": "nvram.bin", "sepStorage": "SEPStorage",
 		"networkConfig": map[string]any{"mode": "nat", "macAddress": ""}, "guestProductType": o.Model, "machineIdentifier": identity,
@@ -98,7 +98,7 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 	}
 	for name, data := range map[string][]byte{
 		"config.plist": data, "ecid": []byte(fmt.Sprintf("0x%x\n", ecid)), "cid": []byte(strconv.FormatUint(uint64(o.CID), 10) + "\n"),
-		"gfx-res": []byte(fmt.Sprintf("%dx%d\n", 430*o.Scale, 932*o.Scale)), "gfx-res.3x": []byte("1290x2796\n"),
+		"gfx-res": []byte(fmt.Sprintf("%dx%d\n", 393*o.Scale, 852*o.Scale)), "gfx-res.3x": []byte("1179x2556\n"),
 	} {
 		if err := os.WriteFile(filepath.Join(staging, name), data, 0600); err != nil {
 			return result, err

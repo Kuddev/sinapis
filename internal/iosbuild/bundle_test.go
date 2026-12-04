@@ -35,7 +35,7 @@ func TestNativeBundleResourcesAndSparseDisk(t *testing.T) {
 	if stat, err := os.Stat(filepath.Join(result.Directory, "Disk.img")); err != nil || stat.Size() != 16<<30 {
 		t.Fatalf("disk=%v %v", stat, err)
 	}
-	if data, err := os.ReadFile(filepath.Join(result.Directory, "gfx-res")); err != nil || string(data) != "860x1864\n" {
+	if data, err := os.ReadFile(filepath.Join(result.Directory, "gfx-res")); err != nil || string(data) != "786x1704\n" {
 		t.Fatalf("resolution=%s %v", data, err)
 	}
 	if _, err := os.Stat(filepath.Join(result.Directory, ".create-state")); !os.IsNotExist(err) {

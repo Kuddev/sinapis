@@ -4,7 +4,7 @@ The package owns host-side primitives that run on Windows, Linux and macOS.
 It does not invoke WSL, a shell or a host APFS mount.
 
 - `CreateBundle` creates schema-2 configuration and sparse disk/NVRAM/SEP storage,
-  with selected CPU/RAM/disk resources and a fresh ECID. The Sinapis receipt
+  with selected CPU/RAM/disk resources, D47AP screen geometry and a fresh ECID. The Sinapis receipt
   records 120 Hz by default; `gfx-res` remains `WxH`, and QEMU receives the
   refresh rate through its separate display-mode argument. It copies ROMs from an
   explicitly supplied runtime and refuses an existing VM directory. It does not
@@ -15,6 +15,12 @@ It does not invoke WSL, a shell or a host APFS mount.
   traversal and Windows reserved paths, and exposes `ObservedSHA256` separately
   from `ChecksumVerified`. Only an explicitly supplied expected hash can set the
   latter. Apple restore-ticket validation still belongs to the restore engine.
+- `GenerateHybridManifests` ports the reference iPhone17,3 branch of the upstream
+  MIT manifest generator. `MergeRestoreTree` combines the selected cloudOS boot
+  components with iPhone userland in a dedicated staging directory, preserves
+  original manifests and splits the guest device tree. It requires production
+  and research identities for both vresearch101ap and vphone600ap. Firmware
+  patching and restore-ticket validation are separate subsequent steps.
 - `NewVUSB(net.Conn)` speaks QEMU's `vresearch-vusb` socket protocol. `Reset`,
   `Control` and `Bulk` provide USB transfers without USB/IP or a kernel USB device.
   Its caller owns the socket and the matching VM. Cancellation closes the stream
