@@ -29,6 +29,7 @@ def main():
     parser.add_argument('--qemu', type=pathlib.Path, required=True)
     parser.add_argument('--clang', default='clang')
     parser.add_argument('--out', type=pathlib.Path, required=True)
+    parser.add_argument('--malformed-rx', action='store_true')
     args = parser.parse_args()
     qemu = str(args.qemu.resolve())
     sources = pathlib.Path(__file__).parent / 'tests'
@@ -88,6 +89,14 @@ def main():
                 first = HEADER.unpack(exact(connection, HEADER.size))
                 if first[:5] != (3, 2, 1339, 50000, 4) or exact(connection, 4) != b'PING':
                     raise RuntimeError('Guest TX header or data changed')
+                if args.malformed_rx:
+                    connection.sendall(HEADER.pack(2, 3, 50000, 1339, 65537, 1, 5, 0, 1 << 20, 4))
+                    if connection.recv(1) or proc.poll() is not None:
+                        raise RuntimeError('Malformed host packet did not disconnect safely')
+                    report['checks'].append('MALFORMED_RX_DISCONNECTED_WITH_PROCESS_ALIVE')
+                    report['passed'] = True
+                    args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+                    return
                 connection.sendall(HEADER.pack(2, 3, 50000, 1339, 8, 1, 5, 0, 1 << 20, 4) + b'RESP1234')
                 line('RX_OK')
                 # Deliberately withhold reads until the guest observes a full host socket.

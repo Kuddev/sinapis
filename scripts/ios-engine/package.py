@@ -27,11 +27,12 @@ def main():
     sources = json.loads((args.repo / 'scripts/ios-engine/sources.json').read_text(encoding='utf-8'))
     smoke = json.loads((args.work / 'smoke.json').read_text(encoding='utf-8'))
     transport = json.loads((args.work / 'vsock-smoke.json').read_text(encoding='utf-8'))
+    malformed_rx = json.loads((args.work / 'vsock-malformed-rx.json').read_text(encoding='utf-8'))
     if not smoke.get('qmp_pause_resume') or not smoke.get('native_process'):
         raise SystemExit('Native QMP smoke gate did not pass.')
     if not smoke.get('windows_section_memory_realized'):
         raise SystemExit('Windows shared section memory gate did not pass.')
-    if not transport.get('passed'):
+    if not transport.get('passed') or not malformed_rx.get('passed'):
         raise SystemExit('Native virtqueue transport gate did not pass.')
     stage = args.work / 'package'
     if stage.exists():
@@ -69,6 +70,7 @@ def main():
     shutil.copy2(args.repo / 'scripts/ios-engine/README.md', stage / 'README.md')
     shutil.copy2(args.work / 'smoke.json', stage / 'smoke.json')
     shutil.copy2(args.work / 'vsock-smoke.json', stage / 'vsock-smoke.json')
+    shutil.copy2(args.work / 'vsock-malformed-rx.json', stage / 'vsock-malformed-rx.json')
     sources['files'] = {p.name: digest(p) for p in stage.iterdir() if p.is_file()}
     sources['patches'] = {p.name: digest(p) for p in (args.repo / 'scripts/ios-engine/patches').glob('*.patch')}
     sources['msys2_packages'] = subprocess.check_output(['pacman', '-Q'], text=True).splitlines()
