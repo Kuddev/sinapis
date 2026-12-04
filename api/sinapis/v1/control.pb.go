@@ -2634,7 +2634,7 @@ var File_api_sinapis_v1_control_proto protoreflect.FileDescriptor
 const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"\x1capi/sinapis/v1/control.proto\x12\n" +
-	"sinapis.v1\"\x1f\n" +
+	"sinapis.v1\x1a\x1capi/sinapis/v1/display.proto\"\x1f\n" +
 	"\aSession\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\"C\n" +
 	"\fGrantRequest\x12\x1b\n" +
@@ -2900,9 +2900,10 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\x05Tasks\x122\n" +
 	"\x03Run\x12\x15.sinapis.v1.Operation\x1a\x12.sinapis.v1.Update0\x012=\n" +
 	"\aEngines\x122\n" +
-	"\x03Run\x12\x15.sinapis.v1.Operation\x1a\x12.sinapis.v1.Update0\x012=\n" +
+	"\x03Run\x12\x15.sinapis.v1.Operation\x1a\x12.sinapis.v1.Update0\x012\x90\x01\n" +
 	"\aDevices\x122\n" +
-	"\x03Run\x12\x15.sinapis.v1.Operation\x1a\x12.sinapis.v1.Update0\x012;\n" +
+	"\x03Run\x12\x15.sinapis.v1.Operation\x1a\x12.sinapis.v1.Update0\x01\x12Q\n" +
+	"\aDisplay\x12 .sinapis.v1.DisplayClientMessage\x1a .sinapis.v1.DisplayServerMessage(\x010\x012;\n" +
 	"\x05Store\x122\n" +
 	"\x03Run\x12\x15.sinapis.v1.Operation\x1a\x12.sinapis.v1.Update0\x012>\n" +
 	"\bSettings\x122\n" +
@@ -2931,36 +2932,38 @@ func file_api_sinapis_v1_control_proto_rawDescGZIP() []byte {
 
 var file_api_sinapis_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_api_sinapis_v1_control_proto_goTypes = []any{
-	(*Session)(nil),       // 0: sinapis.v1.Session
-	(*GrantRequest)(nil),  // 1: sinapis.v1.GrantRequest
-	(*Empty)(nil),         // 2: sinapis.v1.Empty
-	(*Query)(nil),         // 3: sinapis.v1.Query
-	(*Capability)(nil),    // 4: sinapis.v1.Capability
-	(*Resources)(nil),     // 5: sinapis.v1.Resources
-	(*OS)(nil),            // 6: sinapis.v1.OS
-	(*VM)(nil),            // 7: sinapis.v1.VM
-	(*Metric)(nil),        // 8: sinapis.v1.Metric
-	(*Application)(nil),   // 9: sinapis.v1.Application
-	(*Guide)(nil),         // 10: sinapis.v1.Guide
-	(*Step)(nil),          // 11: sinapis.v1.Step
-	(*Log)(nil),           // 12: sinapis.v1.Log
-	(*Task)(nil),          // 13: sinapis.v1.Task
-	(*Engine)(nil),        // 14: sinapis.v1.Engine
-	(*Check)(nil),         // 15: sinapis.v1.Check
-	(*Environment)(nil),   // 16: sinapis.v1.Environment
-	(*Preferences)(nil),   // 17: sinapis.v1.Preferences
-	(*System)(nil),        // 18: sinapis.v1.System
-	(*Version)(nil),       // 19: sinapis.v1.Version
-	(*Snapshot)(nil),      // 20: sinapis.v1.Snapshot
-	(*Operation)(nil),     // 21: sinapis.v1.Operation
-	(*Update)(nil),        // 22: sinapis.v1.Update
-	(*Event)(nil),         // 23: sinapis.v1.Event
-	(*Subscription)(nil),  // 24: sinapis.v1.Subscription
-	(*LeaseRequest)(nil),  // 25: sinapis.v1.LeaseRequest
-	(*LeaseReply)(nil),    // 26: sinapis.v1.LeaseReply
-	(*ReturnRequest)(nil), // 27: sinapis.v1.ReturnRequest
-	nil,                   // 28: sinapis.v1.VM.CapabilitiesEntry
-	nil,                   // 29: sinapis.v1.Engine.CapabilitiesEntry
+	(*Session)(nil),              // 0: sinapis.v1.Session
+	(*GrantRequest)(nil),         // 1: sinapis.v1.GrantRequest
+	(*Empty)(nil),                // 2: sinapis.v1.Empty
+	(*Query)(nil),                // 3: sinapis.v1.Query
+	(*Capability)(nil),           // 4: sinapis.v1.Capability
+	(*Resources)(nil),            // 5: sinapis.v1.Resources
+	(*OS)(nil),                   // 6: sinapis.v1.OS
+	(*VM)(nil),                   // 7: sinapis.v1.VM
+	(*Metric)(nil),               // 8: sinapis.v1.Metric
+	(*Application)(nil),          // 9: sinapis.v1.Application
+	(*Guide)(nil),                // 10: sinapis.v1.Guide
+	(*Step)(nil),                 // 11: sinapis.v1.Step
+	(*Log)(nil),                  // 12: sinapis.v1.Log
+	(*Task)(nil),                 // 13: sinapis.v1.Task
+	(*Engine)(nil),               // 14: sinapis.v1.Engine
+	(*Check)(nil),                // 15: sinapis.v1.Check
+	(*Environment)(nil),          // 16: sinapis.v1.Environment
+	(*Preferences)(nil),          // 17: sinapis.v1.Preferences
+	(*System)(nil),               // 18: sinapis.v1.System
+	(*Version)(nil),              // 19: sinapis.v1.Version
+	(*Snapshot)(nil),             // 20: sinapis.v1.Snapshot
+	(*Operation)(nil),            // 21: sinapis.v1.Operation
+	(*Update)(nil),               // 22: sinapis.v1.Update
+	(*Event)(nil),                // 23: sinapis.v1.Event
+	(*Subscription)(nil),         // 24: sinapis.v1.Subscription
+	(*LeaseRequest)(nil),         // 25: sinapis.v1.LeaseRequest
+	(*LeaseReply)(nil),           // 26: sinapis.v1.LeaseReply
+	(*ReturnRequest)(nil),        // 27: sinapis.v1.ReturnRequest
+	nil,                          // 28: sinapis.v1.VM.CapabilitiesEntry
+	nil,                          // 29: sinapis.v1.Engine.CapabilitiesEntry
+	(*DisplayClientMessage)(nil), // 30: sinapis.v1.DisplayClientMessage
+	(*DisplayServerMessage)(nil), // 31: sinapis.v1.DisplayServerMessage
 }
 var file_api_sinapis_v1_control_proto_depIdxs = []int32{
 	6,  // 0: sinapis.v1.VM.os:type_name -> sinapis.v1.OS
@@ -2993,29 +2996,31 @@ var file_api_sinapis_v1_control_proto_depIdxs = []int32{
 	21, // 27: sinapis.v1.Tasks.Run:input_type -> sinapis.v1.Operation
 	21, // 28: sinapis.v1.Engines.Run:input_type -> sinapis.v1.Operation
 	21, // 29: sinapis.v1.Devices.Run:input_type -> sinapis.v1.Operation
-	21, // 30: sinapis.v1.Store.Run:input_type -> sinapis.v1.Operation
-	21, // 31: sinapis.v1.Settings.Run:input_type -> sinapis.v1.Operation
-	24, // 32: sinapis.v1.Events.Subscribe:input_type -> sinapis.v1.Subscription
-	2,  // 33: sinapis.v1.Access.LocalSession:input_type -> sinapis.v1.Empty
-	1,  // 34: sinapis.v1.Access.Grant:input_type -> sinapis.v1.GrantRequest
-	0,  // 35: sinapis.v1.Access.Revoke:input_type -> sinapis.v1.Session
-	25, // 36: sinapis.v1.Pool.Lease:input_type -> sinapis.v1.LeaseRequest
-	27, // 37: sinapis.v1.Pool.Return:input_type -> sinapis.v1.ReturnRequest
-	20, // 38: sinapis.v1.Vms.List:output_type -> sinapis.v1.Snapshot
-	22, // 39: sinapis.v1.Vms.Run:output_type -> sinapis.v1.Update
-	22, // 40: sinapis.v1.Tasks.Run:output_type -> sinapis.v1.Update
-	22, // 41: sinapis.v1.Engines.Run:output_type -> sinapis.v1.Update
-	22, // 42: sinapis.v1.Devices.Run:output_type -> sinapis.v1.Update
-	22, // 43: sinapis.v1.Store.Run:output_type -> sinapis.v1.Update
-	22, // 44: sinapis.v1.Settings.Run:output_type -> sinapis.v1.Update
-	23, // 45: sinapis.v1.Events.Subscribe:output_type -> sinapis.v1.Event
-	0,  // 46: sinapis.v1.Access.LocalSession:output_type -> sinapis.v1.Session
-	0,  // 47: sinapis.v1.Access.Grant:output_type -> sinapis.v1.Session
-	2,  // 48: sinapis.v1.Access.Revoke:output_type -> sinapis.v1.Empty
-	26, // 49: sinapis.v1.Pool.Lease:output_type -> sinapis.v1.LeaseReply
-	2,  // 50: sinapis.v1.Pool.Return:output_type -> sinapis.v1.Empty
-	38, // [38:51] is the sub-list for method output_type
-	25, // [25:38] is the sub-list for method input_type
+	30, // 30: sinapis.v1.Devices.Display:input_type -> sinapis.v1.DisplayClientMessage
+	21, // 31: sinapis.v1.Store.Run:input_type -> sinapis.v1.Operation
+	21, // 32: sinapis.v1.Settings.Run:input_type -> sinapis.v1.Operation
+	24, // 33: sinapis.v1.Events.Subscribe:input_type -> sinapis.v1.Subscription
+	2,  // 34: sinapis.v1.Access.LocalSession:input_type -> sinapis.v1.Empty
+	1,  // 35: sinapis.v1.Access.Grant:input_type -> sinapis.v1.GrantRequest
+	0,  // 36: sinapis.v1.Access.Revoke:input_type -> sinapis.v1.Session
+	25, // 37: sinapis.v1.Pool.Lease:input_type -> sinapis.v1.LeaseRequest
+	27, // 38: sinapis.v1.Pool.Return:input_type -> sinapis.v1.ReturnRequest
+	20, // 39: sinapis.v1.Vms.List:output_type -> sinapis.v1.Snapshot
+	22, // 40: sinapis.v1.Vms.Run:output_type -> sinapis.v1.Update
+	22, // 41: sinapis.v1.Tasks.Run:output_type -> sinapis.v1.Update
+	22, // 42: sinapis.v1.Engines.Run:output_type -> sinapis.v1.Update
+	22, // 43: sinapis.v1.Devices.Run:output_type -> sinapis.v1.Update
+	31, // 44: sinapis.v1.Devices.Display:output_type -> sinapis.v1.DisplayServerMessage
+	22, // 45: sinapis.v1.Store.Run:output_type -> sinapis.v1.Update
+	22, // 46: sinapis.v1.Settings.Run:output_type -> sinapis.v1.Update
+	23, // 47: sinapis.v1.Events.Subscribe:output_type -> sinapis.v1.Event
+	0,  // 48: sinapis.v1.Access.LocalSession:output_type -> sinapis.v1.Session
+	0,  // 49: sinapis.v1.Access.Grant:output_type -> sinapis.v1.Session
+	2,  // 50: sinapis.v1.Access.Revoke:output_type -> sinapis.v1.Empty
+	26, // 51: sinapis.v1.Pool.Lease:output_type -> sinapis.v1.LeaseReply
+	2,  // 52: sinapis.v1.Pool.Return:output_type -> sinapis.v1.Empty
+	39, // [39:53] is the sub-list for method output_type
+	25, // [25:39] is the sub-list for method input_type
 	25, // [25:25] is the sub-list for extension type_name
 	25, // [25:25] is the sub-list for extension extendee
 	0,  // [0:25] is the sub-list for field type_name
@@ -3026,6 +3031,7 @@ func file_api_sinapis_v1_control_proto_init() {
 	if File_api_sinapis_v1_control_proto != nil {
 		return
 	}
+	file_api_sinapis_v1_display_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

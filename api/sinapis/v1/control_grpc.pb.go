@@ -379,7 +379,8 @@ var Engines_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Devices_Run_FullMethodName = "/sinapis.v1.Devices/Run"
+	Devices_Run_FullMethodName     = "/sinapis.v1.Devices/Run"
+	Devices_Display_FullMethodName = "/sinapis.v1.Devices/Display"
 )
 
 // DevicesClient is the client API for Devices service.
@@ -387,6 +388,7 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type DevicesClient interface {
 	Run(ctx context.Context, in *Operation, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Update], error)
+	Display(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[DisplayClientMessage, DisplayServerMessage], error)
 }
 
 type devicesClient struct {
@@ -416,11 +418,25 @@ func (c *devicesClient) Run(ctx context.Context, in *Operation, opts ...grpc.Cal
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Devices_RunClient = grpc.ServerStreamingClient[Update]
 
+func (c *devicesClient) Display(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[DisplayClientMessage, DisplayServerMessage], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Devices_ServiceDesc.Streams[1], Devices_Display_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[DisplayClientMessage, DisplayServerMessage]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Devices_DisplayClient = grpc.BidiStreamingClient[DisplayClientMessage, DisplayServerMessage]
+
 // DevicesServer is the server API for Devices service.
 // All implementations must embed UnimplementedDevicesServer
 // for forward compatibility.
 type DevicesServer interface {
 	Run(*Operation, grpc.ServerStreamingServer[Update]) error
+	Display(grpc.BidiStreamingServer[DisplayClientMessage, DisplayServerMessage]) error
 	mustEmbedUnimplementedDevicesServer()
 }
 
@@ -433,6 +449,9 @@ type UnimplementedDevicesServer struct{}
 
 func (UnimplementedDevicesServer) Run(*Operation, grpc.ServerStreamingServer[Update]) error {
 	return status.Errorf(codes.Unimplemented, "method Run not implemented")
+}
+func (UnimplementedDevicesServer) Display(grpc.BidiStreamingServer[DisplayClientMessage, DisplayServerMessage]) error {
+	return status.Errorf(codes.Unimplemented, "method Display not implemented")
 }
 func (UnimplementedDevicesServer) mustEmbedUnimplementedDevicesServer() {}
 func (UnimplementedDevicesServer) testEmbeddedByValue()                 {}
@@ -466,6 +485,13 @@ func _Devices_Run_Handler(srv interface{}, stream grpc.ServerStream) error {
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Devices_RunServer = grpc.ServerStreamingServer[Update]
 
+func _Devices_Display_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(DevicesServer).Display(&grpc.GenericServerStream[DisplayClientMessage, DisplayServerMessage]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Devices_DisplayServer = grpc.BidiStreamingServer[DisplayClientMessage, DisplayServerMessage]
+
 // Devices_ServiceDesc is the grpc.ServiceDesc for Devices service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -478,6 +504,12 @@ var Devices_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "Run",
 			Handler:       _Devices_Run_Handler,
 			ServerStreams: true,
+		},
+		{
+			StreamName:    "Display",
+			Handler:       _Devices_Display_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
 		},
 	},
 	Metadata: "api/sinapis/v1/control.proto",

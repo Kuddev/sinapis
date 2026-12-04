@@ -32,9 +32,30 @@ type DisplayRequest struct {
 // until Release; Release is nonblocking, safe on any thread and called once.
 // A nil Release denotes an owned immutable snapshot.
 type DisplayFrame struct {
-	Frame   *Frame
-	Release func()
+	Frame *Frame
+	// Descriptor names the shared frame held by Release. Local backends may
+	// also supply Frame; gRPC transmits Descriptor only and maps it client-side.
+	Descriptor *FrameDescriptor
+	Release    func()
 }
+
+// FrameDescriptor identifies an exact immutable F7 slot by its sequence, even
+// after the producer has published a newer slot. Generation changes with the
+// mapping; Revision increases across generations within this display session.
+type FrameDescriptor struct {
+	Path                           string
+	Generation, Sequence, Revision uint64
+	Width, Height, Stride          uint32
+	TimestampNS                    uint64
+	ABIVersion, Format             uint32
+}
+
+const (
+	FrameABIVersion      uint32 = 1
+	FrameBGRA8           uint32 = 1
+	DisplayMaxInFlight          = 2
+	DisplayMaxInputBatch        = 256
+)
 
 type DisplayUpdate struct {
 	Frame          *DisplayFrame
@@ -42,6 +63,9 @@ type DisplayUpdate struct {
 	HealthKnown    bool
 	Healthy        bool
 	Err            error
+	// Non-nil replaces the session's input capabilities; never infer these
+	// from a client's mapping code. Backends still enforce capabilities in Send.
+	Capabilities map[string]Capability
 }
 
 // DisplayInput is ordered within a session. Exactly one of Events and Button
@@ -56,7 +80,9 @@ type DisplayInput struct {
 // disconnect. Send honors cancellation; Close unsubscribes and releases every
 // pressed key and touch owned by this session, including after a failed Send.
 // These operations run off the window thread. Outstanding frame leases survive
-// Close and keep their mapping valid until Release.
+// Close and keep their mapping valid until Release. Remote Close acknowledges
+// unsubscribe before returning but keeps its release channel alive until the
+// caller releases all delivered frames. It must not wait for those releases.
 type DisplaySession interface {
 	Updates() <-chan DisplayUpdate
 	Send(context.Context, DisplayInput) error

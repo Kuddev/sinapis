@@ -1,6 +1,7 @@
 syntax = "proto3";
 package sinapis.v1;
 option go_package = "github.com/Kuddev/sinapis/api/sinapis/v1;sinapisv1";
+import "api/sinapis/v1/display.proto";
 
 // Every client uses the same versioned control surface. Operations are routed
 // and authorized by service before the backend sees them.
@@ -10,7 +11,10 @@ service Vms {
 }
 service Tasks { rpc Run(Operation) returns (stream Update); }
 service Engines { rpc Run(Operation) returns (stream Update); }
-service Devices { rpc Run(Operation) returns (stream Update); }
+service Devices {
+  rpc Run(Operation) returns (stream Update);
+  rpc Display(stream DisplayClientMessage) returns (stream DisplayServerMessage);
+}
 service Store { rpc Run(Operation) returns (stream Update); }
 service Settings { rpc Run(Operation) returns (stream Update); }
 service Events { rpc Subscribe(Subscription) returns (stream Event); }

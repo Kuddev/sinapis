@@ -1,0 +1,51 @@
+syntax = "proto3";
+package sinapis.v1;
+option go_package = "github.com/Kuddev/sinapis/api/sinapis/v1;sinapisv1";
+
+import "api/sinapis/agent/v1/agent.proto";
+
+// Local shared-memory metadata only. No guest pixels travel through gRPC.
+message FrameDescriptor {
+  string path = 1;
+  uint64 generation = 2;
+  uint64 sequence = 3;
+  uint64 revision = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+  uint32 stride = 7;
+  uint64 timestamp_ns = 8;
+  uint32 abi_version = 9;
+  uint32 format = 10;
+}
+message DisplayOpen { string id = 1; uint32 display = 2; uint32 fps = 3; uint32 scale = 4; }
+message DisplayRelease { uint64 lease_id = 1; }
+message DisplayInput {
+  uint64 request_id = 1;
+  repeated sinapis.agent.v1.InputEvent events = 2;
+  string button = 3;
+}
+message DisplayClose {}
+message DisplayClientMessage {
+  oneof message {
+    DisplayOpen open = 1;
+    DisplayRelease release = 2;
+    DisplayInput input = 3;
+    DisplayClose close = 4;
+  }
+}
+message DisplayOpened { uint32 max_in_flight = 1; bool input_allowed = 2; }
+message DisplayFrame { uint64 lease_id = 1; FrameDescriptor descriptor = 2; }
+message DisplayHealth { bool known = 1; bool healthy = 2; float pixels_per_point = 3; }
+message DisplayInputResult { uint64 request_id = 1; }
+// Closed acknowledges unsubscribe and input cleanup. The stream still accepts
+// Release until all previously delivered lease IDs have been returned.
+message DisplayClosed { string error = 1; }
+message DisplayServerMessage {
+  oneof message {
+    DisplayOpened opened = 1;
+    DisplayFrame frame = 2;
+    DisplayHealth health = 3;
+    DisplayInputResult input_result = 4;
+    DisplayClosed closed = 5;
+  }
+}
