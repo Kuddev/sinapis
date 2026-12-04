@@ -5,7 +5,7 @@ Run inside MSYS2 clang64 or Linux with autotools, C/C++, CMake, pkg-config,
 OpenSSL, libcurl and zlib development packages. Never installs system packages.
 """
 from pathlib import Path
-import hashlib,json,os,re,subprocess,sys,tarfile,urllib.request
+import hashlib,json,os,re,shlex,subprocess,sys,tarfile,urllib.request
 
 root=Path(__file__).resolve().parent
 work=Path(sys.argv[1]).resolve();prefix=Path(sys.argv[2]).resolve()
@@ -50,7 +50,11 @@ for name in ['libplist','libimobiledevice-glue','libusbmuxd','libtatsu','libimob
  log=work/(name+'.build.log')
  with log.open('w') as output:
   for command in commands:
-   result=subprocess.run(command,cwd=source,env=env,stdout=output,stderr=subprocess.STDOUT)
+   # Native Windows Python cannot CreateProcess an extensionless MSYS
+   # script such as autoreconf. Let the configured MSYS shell resolve it.
+   invocation = ['bash', '-c', shlex.join(command)] if sys.platform == 'win32' and name != 'lzfse' else command
+   print('Building '+name+': '+shlex.join(invocation),flush=True)
+   result=subprocess.run(invocation,cwd=source,env=env,stdout=output,stderr=subprocess.STDOUT)
    if result.returncode:
     output.flush();print('\n'.join(log.read_text(errors='replace').splitlines()[-40:]));raise SystemExit(name+' build failed')
  marker.write_text(str(prefix))
