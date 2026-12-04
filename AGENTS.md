@@ -4,8 +4,10 @@ Independent project: `github.com/Kuddev/sinapis`. Keep the repository private un
 the user explicitly changes its visibility.
 
 - Read `docs/architecture.md` and `docs/ui-spec.md` before changing UI boundaries.
-  `docs/spec/02-ui.md` is the authoritative UI specification; the other two
-  handoff documents are preserved beside it. Implement the specified design.
+  `docs/spec/03-ui-v2.md` is the authoritative UI specification; it supersedes
+  conflicting values in `02-ui.md`. `04-plan-v2.md` defines delivery order and
+  `05-send-to-astra-v2.md` preserves the combined handoff. Implement the specified
+  design; all visual tokens belong in `internal/design/tokens.go`.
 - Use Go and native Mujica controls. Keep guest OS images and runtime binaries
   out of Git. Keep credentials, real settings and guest data outside the repository.
 - `internal/app` owns the window model and views. UI state is written on the
