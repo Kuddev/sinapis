@@ -45,3 +45,19 @@ pub(crate) fn mono_ns() -> u64 {
         u128::from(u64::try_from(ticks).unwrap_or(0)) * 1_000_000_000 / u128::from(frequency);
     u64::try_from(nanos).unwrap_or(u64::MAX)
 }
+
+#[cfg(test)]
+pub(crate) fn peak_resident() -> u64 {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: a live counters structure with its exact size, for the current process.
+    assert_ne!(
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) },
+        0
+    );
+    counters.PeakWorkingSetSize as u64
+}
