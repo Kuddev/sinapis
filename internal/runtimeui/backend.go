@@ -1,0 +1,175 @@
+// Package runtimeui exposes the implemented daemon and download operations to UI.
+package runtimeui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/Kuddev/sinapis/internal/control"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/vm"
+	"github.com/Kuddev/sinapis/recipes"
+)
+
+var ErrUnsupported = errors.New("运行时尚未实现此操作")
+
+type Controller interface {
+	List(context.Context) ([]vm.Record, error)
+	Create(context.Context, vm.Spec) (vm.Spec, error)
+	Action(context.Context, string, string) (vm.Record, error)
+	Log(context.Context, string) (string, error)
+}
+
+// Configure fields before use. Configure updates settings under a lock; Controller
+// and Catalog can be supplied before use for integration tests or another daemon.
+type Backend struct {
+	Options                 control.Options
+	CacheDir, Proxy, Mirror string
+	Controller              Controller
+	Catalog                 func() ([]recipes.Recipe, error)
+	CheckUpdate             func(context.Context) (string, error)
+
+	mu        sync.Mutex
+	records   []vm.Record
+	confirmed bool
+	tasks     map[string]uiapi.Task
+	revision  uint64
+}
+
+var _ uiapi.Backend = (*Backend)(nil)
+
+func New(options control.Options, cacheDir, proxy string) *Backend {
+	return &Backend{Options: options, CacheDir: cacheDir, Proxy: proxy, tasks: make(map[string]uiapi.Task)}
+}
+
+// Windows' DataDir in control.Options is a path inside WSL. Keep it separate from
+// the launcher's host data directory; the latter holds the host download cache.
+func (b *Backend) Configure(settings uiapi.Settings) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	before := b.Options
+	if runtime.GOOS != "windows" {
+		b.Options.DataDir = settings.DataDir
+	}
+	b.Options.WSLDistro, b.Options.WSLHelper = settings.WSLDistro, settings.WSLHelper
+	b.Proxy, b.Mirror = settings.Proxy, settings.Mirror
+	if settings.DataDir != "" {
+		b.CacheDir = filepath.Join(settings.DataDir, "downloads")
+	}
+	// A changed library or WSL target needs an explicit refresh before its state is known.
+	if before != b.Options {
+		b.confirmed, b.records = false, nil
+	}
+}
+
+func (b *Backend) config() (control.Options, string, string, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Options, b.CacheDir, b.Proxy, b.Mirror
+}
+
+func (b *Backend) controller(options control.Options) Controller {
+	if b.Controller != nil {
+		return b.Controller
+	}
+	return options
+}
+
+func (b *Backend) catalog() ([]recipes.Recipe, error) {
+	if b.Catalog != nil {
+		return b.Catalog()
+	}
+	return recipes.List()
+}
+
+func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiapi.Event)) (uiapi.Event, error) {
+	if err := ctx.Err(); err != nil {
+		return finish(uiapi.Event{}, err)
+	}
+	options, _, _, _ := b.config()
+	controller := b.controller(options)
+	var event uiapi.Event
+	var err error
+	switch request.Action {
+	case "refresh":
+		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var records []vm.Record
+		records, err = controller.List(bounded)
+		if err == nil {
+			b.setRecords(records)
+			event, err = b.snapshotEvent(ctx, "资料库已更新")
+		} else {
+			event.Stage = "资料库刷新失败"
+		}
+	case "register":
+		event, err = b.register(ctx, controller, request)
+	case "start", "stop":
+		bounded, cancel := context.WithTimeout(ctx, 70*time.Second)
+		defer cancel()
+		var record vm.Record
+		record, err = controller.Action(bounded, request.Action, request.ID)
+		if err == nil {
+			b.upsert(record)
+			stage := "引擎启动请求已接受"
+			if request.Action == "stop" {
+				stage = "关机请求已处理"
+			}
+			event, err = b.snapshotEvent(ctx, stage)
+			event.Detail = record.Detail
+		}
+	case "logs":
+		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var content string
+		content, err = controller.Log(bounded, request.ID)
+		if err == nil {
+			logs := boundedLogs(content)
+			task := uiapi.Task{ID: "logs:" + request.ID, DeviceID: request.ID, Name: "设备日志", State: "completed", Logs: logs}
+			event = uiapi.Event{Stage: "设备日志已读取", Task: &task}
+		}
+	case "runtime", "runtime.fetch":
+		event, err = b.download(ctx, request, emit)
+	case "cache.clean":
+		event, err = b.cleanCache(ctx, request.ID)
+	case "notices":
+		event = uiapi.Event{Stage: "第三方许可", Detail: projectNotice}
+	case "update.check":
+		if b.CheckUpdate == nil {
+			err = fmt.Errorf("%w：尚未配置预览版更新源", ErrUnsupported)
+		} else {
+			bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			event.Detail, err = b.CheckUpdate(bounded)
+			if err == nil {
+				event.Stage = "更新检查完成"
+			}
+		}
+	case "catalog", "provision":
+		err = fmt.Errorf("%w：%s", ErrUnsupported, provisionReason(request.System))
+	default:
+		err = fmt.Errorf("%w：%s", ErrUnsupported, request.Action)
+	}
+	return finish(event, err)
+}
+
+func finish(event uiapi.Event, err error) (uiapi.Event, error) {
+	event.Finished, event.Err = true, err
+	if err != nil && event.Stage == "" {
+		event.Stage = "操作未完成"
+	}
+	return event, err
+}
+
+func (b *Backend) snapshotEvent(ctx context.Context, stage string) (uiapi.Event, error) {
+	snapshot, err := b.Load(ctx)
+	if err != nil {
+		return uiapi.Event{}, err
+	}
+	return uiapi.Event{Stage: stage, Snapshot: &snapshot}, nil
+}
