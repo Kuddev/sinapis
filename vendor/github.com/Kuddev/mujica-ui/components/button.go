@@ -401,7 +401,12 @@ func (button Button) paint(label string, variant ButtonVariant) ButtonResult {
 		background: look.Background, foreground: look.Foreground, border: look.Border,
 		filled: look.Filled, bordered: look.Bordered, underlined: look.Underlined,
 	}
-	if style.bordered && style.filled {
+	if style.bordered && button.theme.StateLayers != (gfx.StateLayerTokens{}) && (variant == ButtonOutline || variant == ButtonDestructiveOutline) {
+		if style.background.Alpha > 0 {
+			button.canvas.Rounded(button.bounds, radius, style.background)
+		}
+		button.canvas.RoundedOutline(button.bounds, radius, 1, style.border)
+	} else if style.bordered && style.filled {
 		paintBordered(button.canvas, button.theme, button.bounds, radius, style.border, style.background)
 	} else if style.filled {
 		button.canvas.Rounded(button.bounds, radius, style.background)
@@ -778,7 +783,8 @@ func tokenButtonStyle(theme *gfx.Theme, variant ButtonVariant, hovered, pressed 
 	case ButtonSecondary:
 		style.background, style.foreground = theme.Secondary, theme.SecondaryForeground
 	case ButtonOutline:
-		style.background, style.foreground, style.bordered = theme.Background, theme.Foreground, true
+		style.background, style.foreground, style.bordered = gfx.Color{}, theme.Foreground, true
+		style.border = theme.Input
 	case ButtonGhost:
 		style.background, style.foreground, style.filled = theme.Background, theme.Foreground, hovered || pressed
 	case ButtonLink:
@@ -786,7 +792,8 @@ func tokenButtonStyle(theme *gfx.Theme, variant ButtonVariant, hovered, pressed 
 	case ButtonDestructive:
 		style.background, style.foreground = theme.Danger, theme.DangerForeground
 	case ButtonDestructiveOutline:
-		style.background, style.foreground, style.bordered = theme.Background, theme.Danger, true
+		style.background, style.foreground, style.bordered = gfx.Color{}, theme.Danger, true
+		style.border = theme.Input
 	}
 	if style.filled {
 		overlay := theme.StateLayers.Color(theme.Foreground, theme.Primary, hovered, pressed, false)
