@@ -10,6 +10,15 @@ the user explicitly changes its visibility.
   design; all visual tokens belong in `internal/design/tokens.go`.
 - Use Go and native Mujica controls. Keep guest OS images and runtime binaries
   out of Git. Keep credentials, real settings and guest data outside the repository.
+- Prioritize native Windows iOS creation and app execution. WSL is an explicit
+  legacy adapter, not the default route or a substitute for native support.
+- Keep UI, daemon, CLI, provisioning and host APIs in Go. CPU translation belongs
+  in Rust; reuse QEMU C device models and Rust GPU components behind a separate
+  engine process. Do not cgo-link the engine into Go or allocate guest RAM on the
+  Go heap. IPC carries control; frame transport uses shared memory.
+- Daily launcher builds reuse a pinned engine artifact. Build the engine only
+  when its source or build inputs change, in its own workflow. Preserve upstream
+  licenses, attribution and source provenance when adapting reims code.
 - `internal/app` owns the window model and views. UI state is written on the
   window thread. Workers publish immutable snapshots through the bounded mailbox;
   progress coalesces, final results are retained, and idle UI never polls.
