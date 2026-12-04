@@ -123,8 +123,8 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 			if surface.State().Hovered || surface.State().FocusVisible {
 				ui.Row(c).Absolute().Bottom(design.S12).Self(ui.Center).Height(design.ToolHeight).Pad(design.S4).Gap(design.S2).Radius(design.ToolRadius).Background(m.palette.Toolbar).Border(design.Hairline, m.palette.Hairline).Children(func() {
 					m.powerButton(c, device)
-					if ui.Button(c, m.tr("打开控制台")).Icon(lucide.Monitor).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Clicked() {
-						m.call(c, "console", device.ID)
+					if m.canDisplay(device) && ui.Button(c, m.tr("打开")).Icon(lucide.Monitor).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr("打开")).Clicked() {
+						c.After(func() { m.openDevice(device.ID) })
 					}
 					more := ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS)
 					if more.Clicked() {
@@ -157,11 +157,11 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 	})
 	if surface.DoubleClicked() {
 		c.After(func() {
-			action := "start"
 			if device.State == "running" {
-				action = "console"
+				m.openDevice(device.ID)
+			} else if device.Capabilities["start"].Available {
+				m.run(uiapi.Request{Action: "start", ID: device.ID})
 			}
-			m.run(uiapi.Request{Action: action, ID: device.ID})
 		})
 	} else if surface.Clicked() {
 		c.After(func() {
@@ -207,6 +207,9 @@ func (m *Model) powerButton(c ui.C, device *uiapi.Device) {
 	}
 }
 func (m *Model) deviceMenu(c ui.C, menu *ui.MenuItems, device *uiapi.Device) {
+	if m.canDisplay(device) && menu.Item(m.tr("打开画面")).Clicked() {
+		c.After(func() { m.openDevice(device.ID) })
+	}
 	if menu.Item(m.tr("打开详情")).Clicked() {
 		c.After(func() { m.selected = device.ID; m.navigate("detail") })
 	}
@@ -218,7 +221,10 @@ func (m *Model) deviceMenu(c ui.C, menu *ui.MenuItems, device *uiapi.Device) {
 func (m *Model) deviceAction(c ui.C, device *uiapi.Device, quiet bool) {
 	action, label, icon := "start", "启动", lucide.Play
 	if device.State == "running" {
-		action, label, icon = "console", "打开控制台", lucide.Monitor
+		if !m.canDisplay(device) {
+			return
+		}
+		action, label, icon = "console.embed", "打开", lucide.Monitor
 	}
 	b := ui.Button(c, m.tr(label)).Icon(icon).Disabled(!device.Capabilities[action].Available || m.busy)
 	if quiet {
@@ -227,7 +233,11 @@ func (m *Model) deviceAction(c ui.C, device *uiapi.Device, quiet bool) {
 		b.Solid().Large()
 	}
 	if b.Clicked() {
-		m.call(c, action, device.ID)
+		if action == "console.embed" {
+			c.After(func() { m.openDevice(device.ID) })
+		} else {
+			m.call(c, action, device.ID)
+		}
 	}
 }
 func (m *Model) hostStrip(c ui.C) {

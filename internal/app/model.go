@@ -38,6 +38,7 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
+	deviceView                                           deviceView
 	observing                                            bool
 	miniGraphs                                           map[badgeKey]*miniGraph
 	developer                                            bool
@@ -150,6 +151,7 @@ func New(backend uiapi.Backend) *Model {
 	m.settings = uiapi.Settings{Appearance: "system", Language: "zh-CN"}
 	m.form.CPU.Value, m.form.Memory.Value, m.form.Disk.Value = 4, 8, 64
 	m.applyTheme()
+	m.deviceView.init(m)
 	m.deviceList.Label = func(i int) string {
 		if i < len(m.deviceRows) {
 			return m.deviceRows[i]
@@ -169,6 +171,29 @@ func (m *Model) Config() native.Config {
 	config.WindowControls = func() native.WindowControlsStyle {
 		return native.WindowControlsStyle{Foreground: m.palette.Text, Hover: m.palette.Hover, Pressed: m.palette.Pressed, Close: m.palette.Error, CloseForeground: design.White, Minimize: m.tr("最小化"), Maximize: m.tr("最大化"), Restore: m.tr("还原"), CloseName: m.tr("关闭")}
 	}
+	paint := config.Paint
+	config.Paint = func(canvas *gfx.Canvas, size gfx.Size) {
+		paint(canvas, size)
+		m.deviceView.releaseRetired()
+	}
+	pointer := config.OnPointer
+	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
+		if m.page == "device" && event.Kind == gfx.PointerDown {
+			if _, inside := normalizedPoint(m.deviceView.geometry.screen, event.X, event.Y); !inside {
+				m.deviceView.focused = false
+				m.deviceView.input.reset()
+			}
+		}
+		return pointer(event)
+	}
+	key := config.OnKey
+	config.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
+		if result := m.deviceShortcut(event); result.Handled {
+			return result
+		}
+		return key(event)
+	}
+	config.OnMinimize = m.minimizeDevice
 	return config
 }
 
@@ -185,6 +210,9 @@ func (m *Model) Start() {
 
 func (m *Model) Close() {
 	m.closed.Do(func() {
+		m.stopDisplay()
+		m.deviceView.retireFrame()
+		m.deviceView.releaseRetired()
 		m.close()
 		if m.stopAppearance != nil {
 			m.stopAppearance()
@@ -218,6 +246,10 @@ func (m *Model) run(request uiapi.Request) {
 	m.operation++
 	op := m.operation
 	m.lastRequest = request
+	if request.Action == "start" {
+		m.deviceView.autoOpen = request.ID
+		m.deviceView.err = ""
+	}
 	m.busy, m.failed, m.detail, m.bytes, m.total = true, false, "", 0, 0
 	m.status = actionLabel(request.Action)
 	ctx, cancel := context.WithCancel(m.ctx)
@@ -232,6 +264,7 @@ func (m *Model) run(request uiapi.Request) {
 
 func (m *Model) drain() {
 	m.wakeQueued.Store(false)
+	m.drainDisplay()
 	if p := m.progress.Swap(nil); p != nil {
 		m.accept(*p)
 	}
@@ -292,6 +325,9 @@ func (m *Model) accept(msg message) {
 		m.status = "就绪"
 	}
 	if e.Err != nil {
+		if m.lastRequest.Action == "start" {
+			m.deviceView.autoOpen = ""
+		}
 		m.status, m.detail = "需要处理", e.Err.Error()
 		if errors.Is(e.Err, context.Canceled) {
 			m.status = "任务已取消"

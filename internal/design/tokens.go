@@ -8,12 +8,40 @@ import (
 
 // Native device-view input timing and guest-point wheel mapping (UI v3 §4.5).
 const (
-	DeviceInputInterval         = time.Second / 120
-	DeviceWheelMerge            = 120 * time.Millisecond
-	DeviceWheelEnd              = 60 * time.Millisecond
-	DeviceWheelPoints   float32 = 56
-	DeviceWheelNotch    float32 = 48
+	DeviceInputInterval           = time.Second / 120
+	DeviceWheelMerge              = 120 * time.Millisecond
+	DeviceWheelEnd                = 60 * time.Millisecond
+	DeviceWheelPoints     float32 = 56
+	DeviceWheelNotch      float32 = 48
+	DeviceCollapseWidth   float32 = 1400
+	DeviceToolbarWidth    float32 = 48
+	DeviceToolSize        float32 = 36
+	DeviceOverlayWidth    float32 = 280
+	DeviceCursorSize      float32 = 28
+	DeviceCursorPressed   float32 = .86
+	DeviceCursorFill      float32 = .22
+	DeviceCursorDownFill  float32 = .35
+	DeviceCursorStroke    float32 = .55
+	DeviceGlowAlpha       float32 = .03
+	DeviceGlowRadius      float32 = .6
+	DeviceOverlayAlpha    float32 = .55
+	DeviceMutedAlpha      float32 = .6
+	DeviceStoppedDim      float32 = .6
+	DevicePausedDim       float32 = .25
+	DeviceUnresponsiveDim float32 = .5
+	DevicePixelSnapMin    float32 = .97
+	DevicePixelSnapMax    float32 = 1.03
+	DeviceCornerControl   float32 = .44771525
+	DeviceReveal                  = 400 * time.Millisecond
+	DeviceFocusHint               = 2500 * time.Millisecond
+	DeviceUnresponsive            = 5 * time.Second
+	DeviceHomeDouble              = 400 * time.Millisecond
 )
+
+var DeviceCanvas = gfx.RGB24(0x0c0e11)
+var DeviceTools = gfx.RGB24(0x16191d).WithAlpha(.94)
+var DeviceToolBorder = gfx.RGBA(255, 255, 255, .08)
+var DeviceToolText = gfx.RGBA(255, 255, 255, .80)
 
 const (
 	Zero                     float32 = 0

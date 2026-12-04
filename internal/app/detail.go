@@ -39,7 +39,13 @@ func (m *Model) deviceDetail(c ui.C) {
 	})
 	ui.Scroll(c).FillWidth().Grow(1).Gap(design.S24).Children(func() {
 		ui.Row(c).FillWidth().Pad(design.S20).Gap(design.S24).Radius(design.RDetail).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Draw(shadowOne).Children(func() {
-			m.stage(c, device.ID+"-detail", device, design.DetailStageHeight, design.DetailPhoneHeight, design.DetailLaptopWidth).Width(design.DetailStageWidth)
+			stage := m.stage(c, device.ID+"-detail", device, design.DetailStageHeight, design.DetailPhoneHeight, design.DetailLaptopWidth).Width(design.DetailStageWidth)
+			if m.canDisplay(device) {
+				stage.Hit(ui.ID(c.Part("open-screen")), m.tr("打开画面"))
+				if stage.Clicked() {
+					c.After(func() { m.openDevice(device.ID) })
+				}
+			}
 			ui.Column(c).Grow(1).Gap(design.S8).Children(func() {
 				ui.Text(c, device.Name).FontSize(design.FontName).LineHeight(design.LineName).Bold()
 				ui.Flow(c).FillWidth().Gap(design.S6).Children(func() {

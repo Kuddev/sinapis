@@ -4,7 +4,7 @@ Sinapis 是 Go + Mujica 原生启动器，提供窗口、CLI 和独立 daemon。
 运行时通过外部进程接入。当前主线为完整 iOS VM 的登记、启动、关机，以及 IPA 安装与启动。
 
 产品范围见 [01-plan.md](spec/01-plan.md)，UI 的唯一设计标准为
-[03-ui-v2.md](spec/03-ui-v2.md)，冲突数值替代 [02-ui.md](spec/02-ui.md)。
+[07-ui-v3.md](spec/07-ui-v3.md)，未覆盖项沿用 [03-ui-v2.md](spec/03-ui-v2.md)。
 [04-plan-v2.md](spec/04-plan-v2.md) 记录新版交付计划。
 实现状态与性能证据分别记录在 [UI 实施表](ui-spec.md) 和 [验证记录](validation.md)。
 
@@ -62,6 +62,11 @@ Windows UI 管理 vphone-linux 时，`control` 以参数数组调用 WSL 内的 
 
 无输入、无任务变化、动效结束时不请求刷新。设备列表按可见行生成，首帧使用卡片高度提示，
 实测行高随后接管。命令搜索最多展示 30 台匹配设备。日志使用虚拟列表，后台保留最多 500 行。
+
+嵌入设备视图使用可选的 `uiapi.DisplayBackend`。独立工作线程管理帧订阅和顺序输入，
+窗口通过单槽邮箱接收最新帧，和任务进度分开。被替换的未读帧立即归还租约；当前帧保持
+共享内存租约，直到窗口完成替换对应绘制命令。离开视图、最小化或关闭窗口取消订阅，
+会话关闭释放它持有的客体按键和触点。接口与接入条件见 [设备视图](arch/UI-device-view.md)。
 
 Mujica 的 `sinapis-polish` 分支提供主题 token、Classic、静态 Lucide 图标、物理弹簧和
 绘制层变换；当前依赖固定为 `412bbbb5ba39b33dbe4237688885842cdaa37eaa`。

@@ -1,0 +1,579 @@
+package app
+
+import (
+	"math"
+	"strings"
+	"time"
+
+	native "github.com/Kuddev/mujica-ui/app"
+	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/mujica-ui/icons/lucide"
+	"github.com/Kuddev/mujica-ui/ui"
+	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
+	"github.com/Kuddev/sinapis/internal/design"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+)
+
+type deviceView struct {
+	model                                             *Model
+	stream                                            *displayStream
+	frame                                             *uiapi.DisplayFrame
+	retired                                           []*uiapi.DisplayFrame
+	sequence                                          uint64
+	version                                           uint32
+	input                                             deviceInput
+	handlers                                          ui.Handlers
+	textInput                                         native.TextInput
+	draw                                              func(*ui.DrawContext)
+	screenID                                          gfx.ID
+	geometry                                          deviceGeometry
+	area                                              gfx.Rect
+	pixelScale, pixelsPerPoint                        float32
+	focused, hidden, healthKnown, healthy, freshFrame bool
+	focusHintShown, systemCursor, pointerInside       bool
+	cursor                                            gfx.Point
+	lastFrame, revealAt, focusAt, homeAt              time.Duration
+	autoOpen, returnPage, frameID, err                string
+	menuOpen                                          bool
+}
+
+type deviceGeometry struct {
+	body, screen, tools gfx.Rect
+	radius, border      float32
+}
+
+func fitDevice(area gfx.Rect, width, height int, scale float32, toolbar bool) deviceGeometry {
+	ratio := design.PhoneWidthRatio
+	if width > 0 && height > 0 {
+		ratio = float32(width) / float32(height)
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	toolWidth := design.Zero
+	if toolbar {
+		toolWidth = design.DeviceToolbarWidth + design.S16
+	}
+	maxH := max(design.Zero, area.Height-design.S24*design.Two)
+	maxW := max(design.Zero, area.Width-design.S24*design.Two-toolWidth)
+	w := maxH * ratio / (design.One - design.Two*design.PhoneBorderRatio*(design.One-ratio))
+	w = min(w, maxW)
+	b := max(design.S2, w*design.PhoneBorderRatio)
+	sw := max(design.Zero, w-b*design.Two)
+	sh := sw / ratio
+	if width > 0 && height > 0 {
+		s := sw * scale / float32(width)
+		if s >= design.DevicePixelSnapMin && s <= design.DevicePixelSnapMax || s > design.One {
+			sw, sh = float32(width)/scale, float32(height)/scale
+		}
+	}
+	b = max(design.S2, sw*design.PhoneBorderRatio/(design.One-design.Two*design.PhoneBorderRatio))
+	w, h := sw+b*design.Two, sh+b*design.Two
+	x, y := area.X+(area.Width-w-toolWidth)*design.Half, area.Y+(area.Height-h)*design.Half
+	sx := float32(math.Round(float64((x+b)*scale))) / scale
+	sy := float32(math.Round(float64((y+b)*scale))) / scale
+	return deviceGeometry{body: gfx.Rect{X: sx - b, Y: sy - b, Width: w, Height: h}, screen: gfx.Rect{X: sx, Y: sy, Width: sw, Height: sh}, tools: gfx.Rect{X: sx - b + w + design.S16, Width: design.DeviceToolbarWidth}, radius: w * design.PhoneRadiusRatio, border: b}
+}
+
+func (v *deviceView) init(m *Model) {
+	v.model = m
+	v.pixelScale = 1
+	v.input.send = func(events []*agentv1.InputEvent) { m.enqueueDeviceInput(uiapi.DisplayInput{Events: events}) }
+	v.textInput = native.TextInput{KeyReleases: true, DisableIME: true, HideNativeOverlays: true}
+	v.handlers = ui.Handlers{Role: gfx.RoleTerminal, Pointer: v.pointer, Key: v.key, Scroll: v.scroll, Text: func(native.TextInputContext) *native.TextInput {
+		if !v.focused || !v.canInput("input.keyboard") {
+			return nil
+		}
+		return &v.textInput
+	}}
+	v.draw = v.paint
+}
+
+func (v *deviceView) retireFrame() {
+	if v.frame != nil {
+		v.retired = append(v.retired, v.frame)
+		v.frame = nil
+	}
+}
+
+// Called after the page has replaced its retained bitmap commands, before the
+// host uploads the new commands. The current lease remains pinned.
+func (v *deviceView) releaseRetired() {
+	for _, frame := range v.retired {
+		releaseDisplayFrame(frame)
+	}
+	v.retired = v.retired[:0]
+}
+
+func (v *deviceView) canInput(capability string) bool {
+	d := v.model.currentDevice()
+	return v.stream != nil && v.frame != nil && v.err == "" && d != nil && (d.State == "running" || d.State == "starting") && d.Capabilities[capability].Available
+}
+
+func (m *Model) openDevice(id string) {
+	var device *uiapi.Device
+	for index := range m.state.Devices {
+		if m.state.Devices[index].ID == id {
+			device = &m.state.Devices[index]
+			break
+		}
+	}
+	if !m.canDisplay(device) {
+		return
+	}
+	v := &m.deviceView
+	if m.page != "device" && m.nextPage != "device" {
+		v.returnPage = m.page
+	}
+	if m.selected != id && (v.stream == nil || v.stream.id != id) {
+		m.stopDisplay()
+	}
+	if v.frameID != id {
+		v.retireFrame()
+		v.err = ""
+		v.healthKnown = false
+	}
+	m.selected = id
+	m.navigate("device")
+	m.syncDisplay()
+}
+
+func (m *Model) leaveDevice() {
+	page := m.deviceView.returnPage
+	if page == "" || page == "device" {
+		page = "library"
+	}
+	m.navigate(page)
+}
+
+func (m *Model) compactSidebar(width float32) bool {
+	return m.collapsed || width < design.CompactWidth || (m.page == "device" && width < design.DeviceCollapseWidth)
+}
+
+func (m *Model) devicePage(c ui.C) {
+	v := &m.deviceView
+	d := m.currentDevice()
+	if d == nil {
+		m.title(c, "设备不存在", "")
+		return
+	}
+	if v.freshFrame {
+		v.lastFrame = m.now
+		if v.revealAt < 0 {
+			v.revealAt = m.now
+		}
+		v.freshFrame = false
+	}
+	m.syncDisplay()
+	if v.healthKnown && !v.healthy && v.frame != nil && m.now-v.lastFrame < design.DeviceUnresponsive {
+		c.Canvas().RequestFrameIn(design.DeviceUnresponsive - (m.now - v.lastFrame))
+	}
+	if v.input.tick(m.now) {
+		c.Canvas().RequestFrameIn(design.DeviceInputInterval)
+	}
+	width, height := 0, 0
+	if v.frame != nil {
+		width, height = v.frame.Frame.Width, v.frame.Frame.Height
+	}
+	sidebar := design.SidebarWidth
+	if m.compactSidebar(c.Bounds().Width) {
+		sidebar = design.SidebarCompact
+	}
+	v.area = gfx.Rect{X: sidebar, Y: design.TitlebarHeight, Width: c.Bounds().Width - sidebar, Height: c.Bounds().Height - design.TitlebarHeight}
+	v.pixelScale = c.Canvas().PixelScale()
+	v.geometry = fitDevice(v.area, width, height, v.pixelScale, m.deviceToolCount(d) > 0)
+	ui.Stack(c.Part("device-canvas")).FillWidth().Grow(1).Clip().Background(design.DeviceCanvas).Children(func() {
+		r := v.geometry.screen
+		v.screenID = ui.ID(c.Part("guest-screen"))
+		cursor := gfx.PointerCursorDefault
+		if !v.systemCursor && v.canInput("input.touch") {
+			cursor = gfx.PointerCursorHidden
+		}
+		screen := ui.Control(c.Part("guest-screen"), m.tr("设备画面"), &v.handlers).Absolute().Left(r.X-v.area.X).Top(r.Y-v.area.Y).Size(r.Width, r.Height).HitWith(v.screenID, m.tr("设备画面"), gfx.HitOptions{Role: gfx.RoleTerminal, Cursor: cursor}).Draw(v.draw)
+		if v.focused && !screen.State().Focused && c.Canvas().Focused() != v.screenID {
+			c.After(func() { v.focused = false; v.input.reset() })
+		}
+		ui.ContextMenu(c, screen, func(menu *ui.MenuItems) {
+			if d.Capabilities["button.home"].Available && menu.Item(m.tr("主屏幕")).Clicked() {
+				c.After(func() { m.deviceButton("home") })
+			}
+			if d.Capabilities["button.rotate_right"].Available && menu.Item(m.tr("旋转")).Clicked() {
+				c.After(func() { m.deviceButton("rotate_right") })
+			}
+		})
+		m.deviceTools(c, d)
+		m.deviceOverlay(c, d)
+		if v.focused && m.now-v.focusAt < design.DeviceFocusHint {
+			ui.Text(c, m.tr("键盘输入已进入设备 · 点击画面外退出")).Absolute().Top(design.S16).Self(ui.Center).FontSize(design.FontCaption).Color(design.White).PadX(design.S12).PadY(design.S6).Radius(design.RGroup).Background(design.Black.WithAlpha(design.DeviceOverlayAlpha))
+			c.Canvas().RequestFrameIn(design.DeviceFocusHint - (m.now - v.focusAt))
+		}
+	})
+}
+
+func (v *deviceView) paint(d *ui.DrawContext) {
+	c, g := d.Canvas, v.geometry
+	p := design.Colors(design.Dark, v.model.settings.ReduceMotion)
+	radial(c, gfx.Rect{X: v.area.X + v.area.Width*(design.One-design.DeviceGlowRadius)*design.Half, Y: v.area.Y + v.area.Height*(design.One-design.DeviceGlowRadius)*design.Half, Width: v.area.Width * design.DeviceGlowRadius, Height: v.area.Height * design.DeviceGlowRadius}, design.White.WithAlpha(design.DeviceGlowAlpha))
+	for _, s := range design.Shadow(3, true) {
+		c.Shadow(g.body, g.radius, s.Style, s.Color)
+	}
+	c.RoundedBorder(g.body, g.radius, design.Hairline, p.BodyBorder, p.Body)
+	c.RoundedOutline(insetRect(g.body, design.Hairline), g.radius-design.Hairline, design.Hairline, p.BodyHighlight)
+	c.Fill(g.screen, design.Black)
+	if v.frame != nil {
+		f := v.frame.Frame
+		c.DrawBitmap(gfx.Bitmap{Pix: f.BGRA, Width: f.Width, Height: f.Height, Stride: f.Stride, ID: uint64(v.screenID.Scope())<<32 | uint64(v.screenID.Name()), Version: v.version}, g.screen)
+		if v.revealAt >= 0 {
+			duration := design.DeviceReveal
+			if v.model.settings.ReduceMotion {
+				duration = design.Fast
+			}
+			progress := min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
+			if progress < design.One {
+				c.Fill(g.screen, design.Black.WithAlpha(design.One-progress))
+				c.RequestFrameIn(design.FrameInterval)
+			}
+		}
+	}
+	device := v.model.currentDevice()
+	if device != nil {
+		dim := design.Zero
+		switch device.State {
+		case "paused":
+			dim = design.DevicePausedDim
+		case "stopped", "crashed", "failed":
+			dim = design.DeviceStoppedDim
+		}
+		if v.unresponsive() {
+			dim = design.DeviceUnresponsiveDim
+		}
+		if dim > 0 {
+			c.Fill(g.screen, design.Black.WithAlpha(dim))
+		}
+	}
+	maskScreenCorners(c, g.screen, max(design.Zero, g.radius-g.border), p.Body)
+	maskScreenCorners(c, g.body, g.radius, design.DeviceCanvas)
+	if v.pointerInside && !v.systemCursor && v.canInput("input.touch") {
+		size, alpha := design.DeviceCursorSize, design.DeviceCursorFill
+		if v.input.touch {
+			size *= design.DeviceCursorPressed
+			alpha = design.DeviceCursorDownFill
+		}
+		c.Clip(g.screen)
+		c.RoundedBorder(gfx.Rect{X: v.cursor.X - size*design.Half, Y: v.cursor.Y - size*design.Half, Width: size, Height: size}, size*design.Half, design.Stroke, design.White.WithAlpha(design.DeviceCursorStroke), design.White.WithAlpha(alpha))
+		c.Unclip()
+	}
+	if d.State.FocusVisible {
+		c.RoundedOutline(g.body, g.radius, design.FocusWidth, v.model.palette.Accent)
+	}
+}
+
+// The bitmap API clips rectangles. Opaque inverse corner paths keep BGRA pixels
+// inside the phone screen without copying or resampling them on the CPU.
+func maskScreenCorners(c *gfx.Canvas, r gfx.Rect, radius float32, color gfx.Color) {
+	for corner := 0; corner < 4; corner++ {
+		x, y, sx, sy := r.X, r.Y, design.One, design.One
+		if corner&1 != 0 {
+			x = r.X + r.Width
+			sx = -design.One
+		}
+		if corner&2 != 0 {
+			y = r.Y + r.Height
+			sy = -design.One
+		}
+		b := c.PathBuilder()
+		b.MoveTo(x, y)
+		b.LineTo(x+sx*radius, y)
+		b.CubicTo(x+sx*radius*design.DeviceCornerControl, y, x, y+sy*radius*design.DeviceCornerControl, x, y+sy*radius)
+		b.Close()
+		c.DrawPath(b.Path(r.X+r.Width, r.Y+r.Height), gfx.Rect{Width: r.X + r.Width, Height: r.Y + r.Height}, gfx.PathStyle{Fill: color})
+	}
+}
+
+func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
+	_, inside := normalizedPoint(v.geometry.screen, e.X, e.Y)
+	if e.Kind == gfx.PointerExit {
+		inside = false
+	}
+	v.pointerInside = inside
+	v.cursor = gfx.Point{X: e.X, Y: e.Y}
+	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary {
+		if !inside {
+			v.focused = false
+			v.input.reset()
+			return gfx.EventResult{Handled: true, Repaint: true, Blur: true}
+		}
+		v.focused = v.canInput("input.keyboard")
+		if v.focused && !v.focusHintShown {
+			v.focusAt = v.model.now
+			v.focusHintShown = true
+		}
+	}
+	handled := false
+	if v.canInput("input.touch") {
+		handled = v.input.pointer(e, v.geometry.screen)
+	}
+	result := gfx.EventResult{Handled: handled, Repaint: true}
+	if inside && e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary {
+		result.Focus = v.screenID
+		result.Handled = true
+	}
+	return result
+}
+
+func (v *deviceView) key(e gfx.KeyEvent) gfx.EventResult {
+	if result := v.model.deviceShortcut(e); result.Handled {
+		return result
+	}
+	if !v.focused || !v.canInput("input.keyboard") {
+		return gfx.EventResult{}
+	}
+	return gfx.EventResult{Handled: v.input.key(e)}
+}
+
+func (v *deviceView) scroll(e gfx.ScrollEvent) gfx.EventResult {
+	if !v.canInput("input.touch") {
+		return gfx.EventResult{}
+	}
+	f := v.frame.Frame
+	handled := v.input.scroll(e, v.geometry.screen, f.Width, f.Height, v.pixelsPerPoint, v.model.now)
+	return gfx.EventResult{Handled: handled, Repaint: handled}
+}
+
+func (v *deviceView) unresponsive() bool {
+	return v.healthKnown && !v.healthy && v.frame != nil && v.model.now-v.lastFrame >= design.DeviceUnresponsive
+}
+
+func (m *Model) deviceOverlay(c ui.C, d *uiapi.Device) {
+	v := &m.deviceView
+	label := ""
+	switch d.State {
+	case "starting":
+		if v.frame == nil {
+			label = "正在启动"
+		}
+	case "paused":
+		label = "已暂停 · 点击继续"
+	case "stopped":
+		label = "设备已停止"
+	case "crashed", "failed":
+		label = "设备意外停止"
+	}
+	if v.unresponsive() {
+		label = "设备没有响应"
+	}
+	if v.err != "" {
+		label = "画面连接已断开"
+	} else if label == "" && v.frame == nil {
+		label = "正在连接画面"
+	}
+	if label == "" {
+		return
+	}
+	r := v.geometry.screen
+	ui.Column(c).Absolute().Left(r.X - v.area.X + design.S12).Top(r.Y - v.area.Y).Width(max(design.Zero, r.Width-design.S24)).Height(r.Height).Center().Gap(design.S8).Children(func() {
+		if (d.State == "starting" || d.State == "running") && v.frame == nil && v.err == "" {
+			ui.Spinner(c).Size(design.Icon20, design.Icon20).Color(design.White.WithAlpha(design.DeviceMutedAlpha))
+		}
+		ui.Wrap(c, m.tr(label)).FillWidth().FontSize(design.FontBody).Bold().Color(design.White).TextCenter()
+		if v.err != "" {
+			ui.Wrap(c, v.err).FillWidth().MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
+		}
+		if (d.State == "crashed" || d.State == "failed") && d.Detail != "" {
+			ui.Wrap(c, d.Detail).FillWidth().MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
+		}
+		if v.err != "" && ui.Button(c, m.tr("重新连接")).Solid().Small().Clicked() {
+			c.After(func() { v.err = ""; m.syncDisplay() })
+		}
+		if (d.State == "stopped" || d.State == "crashed" || d.State == "failed") && d.Capabilities["start"].Available {
+			if ui.Button(c, m.tr("启动")).Solid().Clicked() {
+				m.call(c, "start", d.ID)
+			}
+		}
+		if d.State == "paused" && d.Capabilities["resume"].Available && ui.Button(c, m.tr("继续")).Solid().Clicked() {
+			m.call(c, "resume", d.ID)
+		}
+		if v.unresponsive() {
+			if ui.Button(c, m.tr("继续等待")).Ghost().Color(design.White).Clicked() {
+				c.After(func() { v.healthKnown = false })
+			}
+			if d.Capabilities["restart"].Available && ui.Button(c, m.tr("重启设备")).Outline().Color(design.White).Clicked() {
+				m.call(c, "restart", d.ID)
+			}
+		}
+		if v.err != "" || d.State == "stopped" || d.State == "crashed" || d.State == "failed" {
+			if ui.Button(c, m.tr("查看日志")).Ghost().Color(design.White).Clicked() {
+				m.call(c, "logs", d.ID)
+				c.After(func() { m.logsOpen = true })
+			}
+			if v.err != "" && ui.Button(c, m.tr("导出诊断包")).Ghost().Color(design.White).Clicked() {
+				m.call(c, "diagnostics", d.ID)
+			}
+		}
+	})
+}
+
+var deviceButtons = []struct {
+	name, label, tooltip string
+	icon                 gfx.Icon
+	group                int
+}{
+	{"home", "主屏幕", "主屏幕  Ctrl+Shift+H", lucide.Circle, 0}, {"multitask", "多任务", "多任务", lucide.Copy, 0},
+	{"lock", "锁定或唤醒", "锁定或唤醒  Ctrl+L", lucide.Lock, 1}, {"volume_up", "音量 +", "音量 +  Ctrl+↑", lucide.ArrowUp, 1}, {"volume_down", "音量 −", "音量 −  Ctrl+↓", lucide.ArrowDown, 1},
+	{"rotate_right", "旋转", "旋转  Ctrl+→", lucide.RotateCw, 2},
+}
+
+func (m *Model) deviceToolCount(d *uiapi.Device) int {
+	n := 0
+	for _, button := range deviceButtons {
+		if d.Capabilities["button."+button.name].Available {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Model) deviceTools(c ui.C, d *uiapi.Device) {
+	if m.deviceToolCount(d) == 0 {
+		return
+	}
+	v := &m.deviceView
+	groups, last, height := 0, -1, design.S12
+	for _, button := range deviceButtons {
+		if d.Capabilities["button."+button.name].Available {
+			height += design.DeviceToolSize
+			if button.group != last {
+				groups++
+				last = button.group
+			}
+		}
+	}
+	height += float32(groups-1) * (design.Hairline + design.S12)
+	ui.Column(c).Absolute().Left(v.geometry.tools.X-v.area.X).Top((v.area.Height-height)*design.Half).Width(design.DeviceToolbarWidth).Pad(design.S6).Radius(design.RGroup).Background(design.DeviceTools).Border(design.Hairline, design.DeviceToolBorder).Children(func() {
+		last := -1
+		for _, button := range deviceButtons {
+			button := button
+			if !d.Capabilities["button."+button.name].Available {
+				continue
+			}
+			if last >= 0 && last != button.group {
+				ui.Slot(c).FillWidth().Height(design.Hairline).Background(design.DeviceToolBorder).MarginTop(design.S6).MarginBottom(design.S6)
+			}
+			last = button.group
+			b := ui.ButtonBase(c, m.tr(button.label)).Size(design.DeviceToolSize, design.DeviceToolSize).Radius(design.RNav).Center().Disabled(v.stream == nil).Hover(ui.Look{}.Background(design.DeviceToolBorder)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Tooltip(m.tr(button.tooltip)).Children(func() { ui.Icon(c, button.icon).Size(design.Icon18, design.Icon18).Color(design.DeviceToolText) })
+			if b.Clicked() {
+				c.After(func() { m.deviceButton(button.name) })
+			}
+		}
+	})
+}
+
+func (m *Model) deviceButton(name string) {
+	d := m.currentDevice()
+	if m.page != "device" || d == nil || !d.Capabilities["button."+name].Available {
+		return
+	}
+	m.enqueueDeviceInput(uiapi.DisplayInput{Button: name})
+}
+
+func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
+	if m.page != "device" || m.form.Open || m.logsOpen || m.doctorOpen || m.commandOpen {
+		return gfx.EventResult{}
+	}
+	v := &m.deviceView
+	if e.Key == gfx.KeyEscape && !v.focused {
+		if !e.Release {
+			m.leaveDevice()
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	button := ""
+	if e.Modifiers == gfx.ModifierControl|gfx.ModifierShift && strings.EqualFold(e.Text, "h") {
+		button = "home"
+		if v.homeAt > 0 && m.now-v.homeAt <= design.DeviceHomeDouble {
+			button = "multitask"
+		}
+	} else if e.Modifiers == gfx.ModifierControl {
+		switch e.Key {
+		case gfx.KeyUp:
+			button = "volume_up"
+		case gfx.KeyDown:
+			button = "volume_down"
+		case gfx.KeyLeft:
+			button = "rotate_left"
+		case gfx.KeyRight:
+			button = "rotate_right"
+		}
+		if strings.EqualFold(e.Text, "l") {
+			button = "lock"
+		}
+	}
+	d := m.currentDevice()
+	if button != "" && d != nil && d.Capabilities["button."+button].Available {
+		if !e.Release && !e.Repeat {
+			m.deviceButton(button)
+			if button == "home" {
+				v.homeAt = m.now
+			}
+		}
+		return gfx.EventResult{Handled: true}
+	}
+	return gfx.EventResult{}
+}
+
+func (m *Model) deviceToolbar(c ui.C) {
+	d := m.currentDevice()
+	if d == nil {
+		return
+	}
+	v := &m.deviceView
+	ui.Row(c.Part("toolbar")).FillWidth().Height(design.TitlebarHeight).PadX(design.S20).Gap(design.S8).Items(ui.Center).MovesWindow().Children(func() {
+		if ui.Button(c, m.tr("返回")).Icon(lucide.ChevronLeft).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Clicked() {
+			c.After(m.leaveDevice)
+		}
+		m.led(c, d.State, false)
+		ui.Text(c, d.Name).FontSize(design.FontH3).Bold().Ellipsis().Shrink(1)
+		ui.Text(c, m.tr(stateLabel(d.State))).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+		if v.focused {
+			ui.Row(c).Height(design.EngineBadgeHeight).PadX(design.S6).Gap(design.S4).Radius(design.RSM).Background(m.palette.Tonal).Children(func() {
+				ui.Icon(c, lucide.Keyboard).Size(design.IconTiny, design.IconTiny).Color(m.palette.TonalText)
+				ui.Text(c, m.tr("键盘已进入设备")).FontSize(design.FontMicro).Bold().Color(m.palette.TonalText)
+			})
+		}
+		ui.Spacer(c)
+		if d.Capabilities["app.install"].Available && ui.Button(c, m.tr("安装应用")).Icon(lucide.Upload).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Tooltip(m.tr("安装应用")).Clicked() {
+			c.After(func() { m.chooseDeviceIPA(d) })
+		}
+		more := ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM)
+		if more.Clicked() {
+			c.After(func() { v.menuOpen = true; v.focused = false; v.input.reset() })
+		}
+		ui.Menu(c, more, &v.menuOpen, func(menu *ui.MenuItems) {
+			for _, action := range []struct{ id, label string }{{"restart", "重启设备"}, {"stop", "关机"}, {"force-stop", "强制关机"}} {
+				action := action
+				if d.Capabilities[action.id].Available && menu.Item(m.tr(action.label)).Clicked() {
+					m.call(c, action.id, d.ID)
+				}
+			}
+			if menu.Item(m.tr("使用系统光标")).Clicked() {
+				c.After(func() { v.systemCursor = !v.systemCursor })
+			}
+			if menu.Item(m.tr("查看日志")).Clicked() {
+				m.call(c, "logs", d.ID)
+				c.After(func() { m.logsOpen = true })
+			}
+			if menu.Item(m.tr("查看设备详情")).Clicked() {
+				c.After(func() { m.navigate("detail") })
+			}
+		})
+		ui.Slot(c).Width(design.ToolbarCaptionWidth).Height(design.TitlebarHeight)
+	})
+}
+
+func (m *Model) chooseDeviceIPA(d *uiapi.Device) {
+	m.ipaPath = ""
+	m.chooseIPA()
+	if m.ipaPath != "" {
+		m.run(uiapi.Request{Action: "install", ID: d.ID, Endpoint: d.Endpoint, Path: m.ipaPath, Launch: m.launchAfter})
+	}
+}

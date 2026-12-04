@@ -45,11 +45,16 @@ func (m *Model) view(c ui.C) {
 		return
 	}
 	m.advanceNavigation(c)
+	m.syncDisplay()
 	m.pageID = ui.ID(c.Key(pageMotionKey(m.page)))
 	ui.Row(c.Part("shell")).Fill().Children(func() {
 		m.sidebar(c)
 		ui.Column(c.Part("workspace")).Grow(1).FillHeight().Background(m.palette.Canvas).Children(func() {
 			m.toolbar(c)
+			if m.page == "device" {
+				m.devicePage(c)
+				return
+			}
 			pad := design.S32
 			if c.Bounds().Width < design.ContentWide {
 				pad = design.S24
@@ -84,15 +89,15 @@ func (m *Model) view(c ui.C) {
 	m.engineDrawer(c)
 	m.doctorDrawer(c)
 	ui.Toasts(c, &m.toasts)
-	if ui.Shortcut(c, ui.Primary, "k") {
+	if m.page != "device" && ui.Shortcut(c, ui.Primary, "k") {
 		c.After(func() { m.commandOpen = true })
 	}
-	if ui.Shortcut(c, ui.Primary, "n") {
+	if m.page != "device" && ui.Shortcut(c, ui.Primary, "n") {
 		c.After(func() { m.openWizard("") })
 	}
 }
 func (m *Model) sidebar(c ui.C) {
-	compact := m.collapsed || c.Bounds().Width < design.CompactWidth
+	compact := m.compactSidebar(c.Bounds().Width)
 	width := design.SidebarWidth
 	if compact {
 		width = design.SidebarCompact
@@ -162,9 +167,12 @@ func (m *Model) sidebar(c ui.C) {
 						ui.Text(c, systemName(device.System)).FontSize(design.FontMicro).Color(m.palette.Tertiary)
 					}
 				})
-				if b.Clicked() {
+				if b.DoubleClicked() && m.canDisplay(device) {
+					c.After(func() { m.openDevice(device.ID) })
+				} else if b.Clicked() {
 					c.After(func() { m.selected = device.ID; m.navigate("detail") })
 				}
+				ui.ContextMenu(c, b, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
 			}
 			if len(m.state.Devices) > design.SidebarLimit && !compact {
 				if ui.Button(c, m.tr("全部设备")).Ghost().Small().Clicked() {
@@ -219,6 +227,10 @@ func (m *Model) sidebar(c ui.C) {
 	})
 }
 func (m *Model) toolbar(c ui.C) {
+	if m.page == "device" {
+		m.deviceToolbar(c)
+		return
+	}
 	ui.Row(c.Part("toolbar")).FillWidth().Height(design.TitlebarHeight).PadX(design.S20).Gap(design.S12).Items(ui.Center).MovesWindow().Children(func() {
 		if m.collapsed || c.Bounds().Width < design.CompactWidth {
 			if ui.Button(c, m.tr("展开侧栏")).Icon(lucide.PanelLeftOpen).IconOnly().Ghost().Clicked() {
@@ -346,6 +358,10 @@ func (m *Model) navigate(page string) {
 	if page == m.page {
 		return
 	}
+	if page != "device" {
+		m.deviceView.autoOpen = ""
+		m.stopDisplay()
+	}
 	m.nextPage = page
 	m.navigationAt = -time.Second
 }
@@ -362,6 +378,12 @@ func (m *Model) advanceNavigation(c ui.C) {
 		duration = design.Fast
 	}
 	if now-m.navigationAt >= duration {
+		if m.page == "device" && m.nextPage != "device" {
+			m.stopDisplay()
+			m.deviceView.retireFrame()
+			m.deviceView.err = ""
+			m.deviceView.healthKnown = false
+		}
 		m.page = m.nextPage
 		m.nextPage = ""
 		m.pageEnterAt = now
