@@ -1,16 +1,21 @@
 name: Native Linux iOS engine with graphics
 
 on:
+  push:
+    branches: [sinapis/native-renderer]
+    paths:
+      - .github/workflows/ios-linux-engine.yml
+      - scripts/ios-engine/build-linux.sh
   workflow_dispatch:
     inputs:
       renderer_run:
         description: Verified Linux renderer artifact run
         required: true
-        default: '47323915274'
+        default: '47329240581'
       renderer_sha256:
         description: Verified SHA256 of the renderer runtime archive
         required: true
-        default: edbf92ea5883a5c5c36eab7a5713f44af78c778137fa48d46f8ad7fc34556c73
+        default: 0fdf65b92f5cd01c035302d24c45b765379126be6c9d27d001257a01d5a4d1cf
 
 permissions:
   contents: read
@@ -25,8 +30,8 @@ jobs:
       - name: Fetch verified renderer
         env:
           GH_TOKEN: ${{ github.token }}
-          RENDERER_RUN: ${{ inputs.renderer_run }}
-          RENDERER_SHA256: ${{ inputs.renderer_sha256 }}
+          RENDERER_RUN: ${{ inputs.renderer_run || '47329240581' }}
+          RENDERER_SHA256: ${{ inputs.renderer_sha256 || '0fdf65b92f5cd01c035302d24c45b765379126be6c9d27d001257a01d5a4d1cf' }}
         run: |
           gh run download "$RENDERER_RUN" --repo "$GITHUB_REPOSITORY" --name native-ios-renderer-linux-amd64 --dir "$RUNNER_TEMP/renderer-artifact"
           cd "$RUNNER_TEMP/renderer-artifact"
