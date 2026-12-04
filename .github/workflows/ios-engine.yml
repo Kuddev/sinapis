@@ -54,6 +54,11 @@ jobs:
           if ((Get-FileHash "$env:RUNNER_TEMP/mesa.7z" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins.test_driver.sha256) { throw 'Mesa test driver hash mismatch' }
           7z x "$env:RUNNER_TEMP/mesa.7z" "-o$env:RUNNER_TEMP/mesa" -y | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Elevated Windows runners ignore VK_DRIVER_FILES. Register only the
+          # pinned test ICD in this disposable runner and remove it on exit.
+          $icd = (Resolve-Path "$env:RUNNER_TEMP/mesa/$($pins.test_driver.icd)").Path
+          New-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Force | Out-Null
+          New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $icd -PropertyType DWord -Value 0 -Force | Out-Null
           "SINAPIS_RENDERER_PREFIX=$env:RUNNER_TEMP/renderer-runtime" >> $env:GITHUB_ENV
           "SINAPIS_RENDERER_ARTIFACT=$artifact" >> $env:GITHUB_ENV
           "VK_DRIVER_FILES=$env:RUNNER_TEMP/mesa/$($pins.test_driver.icd)" >> $env:GITHUB_ENV
@@ -79,6 +84,10 @@ jobs:
             mingw-w64-clang-x86_64-gmp
             mingw-w64-clang-x86_64-zstd
             mingw-w64-clang-x86_64-vulkan-loader
+      - name: Verify Vulkan driver before compiling the engine
+        timeout-minutes: 2
+        shell: msys2 {0}
+        run: python scripts/ios-engine/vulkan-probe.py --loader "$(cygpath -m "$MINGW_PREFIX/bin/vulkan-1.dll")" --out "$(cygpath -m "$RUNNER_TEMP/vulkan-smoke.json")"
       - name: Build and exercise native Apple-PV engine
         shell: msys2 {0}
         run: |
@@ -90,3 +99,10 @@ jobs:
           name: sinapis-engine-ios-windows-amd64-graphics
           path: build/ios-engine/*
           if-no-files-found: error
+      - name: Remove the CI Vulkan driver registration
+        if: always()
+        shell: pwsh
+        run: |
+          $pins = Get-Content scripts/ios-engine/windows-graphics.json -Raw | ConvertFrom-Json
+          $icd = [System.IO.Path]::GetFullPath("$env:RUNNER_TEMP/mesa/$($pins.test_driver.icd)")
+          Remove-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $icd -ErrorAction SilentlyContinue
