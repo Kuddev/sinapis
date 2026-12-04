@@ -39,6 +39,7 @@ github.com/Kuddev/mujica-ui/leaks
 github.com/Kuddev/mujica-ui/markdown
 github.com/Kuddev/mujica-ui/text
 github.com/Kuddev/mujica-ui/ui
+github.com/Kuddev/mujica-ui/tools/winres
 # github.com/Microsoft/go-winio v0.6.4
 ## explicit; go 1.26.0
 github.com/Microsoft/go-winio

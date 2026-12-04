@@ -12,7 +12,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.0-preview"
+VERSION = "0.1.1-preview"
 
 
 def run(argv, env=None):
@@ -40,19 +40,27 @@ def main():
     flags = "-s -w" + (" -H=windowsgui" if osname == "windows" else "")
     run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=" + flags,
          "-o", str(gui), "./cmd/sinapis"], env)
+    if osname == "windows":
+        host_env = dict(os.environ, GOWORK="off")
+        run([go, "run", "-mod=vendor", "scripts/iconpack.go", "--exe", str(gui),
+             "--version", VERSION.split("-")[0]], host_env)
     files = []
     extra = []
     if osname == "darwin":
         files.append((gui, "Sinapis.app/Contents/MacOS/Sinapis"))
+        files.append((ROOT / "assets/icons/icon.icns", "Sinapis.app/Contents/Resources/icon.icns"))
         files.append((gui, "sinapis"))
         extra.append(("Sinapis.app/Contents/Info.plist", plistlib.dumps({
             "CFBundleIdentifier": "dev.sinapis.launcher", "CFBundleName": "Sinapis",
             "CFBundleDisplayName": "Sinapis · 芥子", "CFBundleExecutable": "Sinapis",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.1.0",
+            "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns",
+            "CFBundleShortVersionString": VERSION.split("-")[0],
             "CFBundleVersion": "1", "NSHighResolutionCapable": True,
         })))
     else:
         files.append((gui, gui.name))
+    if osname == "linux":
+        files.append((ROOT / "assets/icons/icon.png", "icons/sinapis.png"))
     if osname == "windows":
         helper = output / "wsl" / "sinapis"
         helper.parent.mkdir(exist_ok=True)
