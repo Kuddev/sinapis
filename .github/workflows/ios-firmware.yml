@@ -1,0 +1,33 @@
+name: Native iOS firmware helper
+
+on:
+  push:
+    branches: [sinapis/native-renderer]
+    paths:
+      - engine/firmware/**
+      - .github/workflows/ios-firmware.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-helper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld cmake ninja-build pkg-config autoconf automake libtool make libssl-dev libcurl4-openssl-dev libusb-1.0-0-dev libarchive-dev liblzma-dev zlib1g-dev libicu-dev libxml2-dev libsqlite3-dev libncurses-dev
+      - name: Install pinned Swift toolchain
+        run: |
+          curl --fail --location --retry 3 https://download.swift.org/swift-6.4.1-release/ubuntu2404/swift-6.4.1-RELEASE/swift-6.4.1-RELEASE-ubuntu24.04.tar.gz -o "$RUNNER_TEMP/swift.tar.gz"
+          mkdir "$RUNNER_TEMP/swift"
+          tar -xzf "$RUNNER_TEMP/swift.tar.gz" -C "$RUNNER_TEMP/swift" --strip-components=1
+          echo "$RUNNER_TEMP/swift/usr/bin" >> "$GITHUB_PATH"
+      - name: Build native firmware patcher and validate CLI
+        env:
+          SINAPIS_FIRMWARE_BUILD: ${{ runner.temp }}/firmware-native
+        run: bash engine/firmware/build-linux.sh

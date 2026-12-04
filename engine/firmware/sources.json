@@ -1,0 +1,12 @@
+{
+  "vphone-linux": {
+    "url": "https://codeload.github.com/YahiaAngelo/vphone-linux/tar.gz/5c4e0ec33c0189ee10d484d965848b3b9d37e39f",
+    "commit": "5c4e0ec33c0189ee10d484d965848b3b9d37e39f",
+    "sha256": "4ef72c6406e6c6fe58cf9eb4f386e33a7231bade41026e8898473c84d05e03fe"
+  },
+  "vphone-cli": {
+    "url": "https://codeload.github.com/Lakr233/vphone-cli/tar.gz/36bb0e562c0468aca98451c118eef86b2b7084ea",
+    "commit": "36bb0e562c0468aca98451c118eef86b2b7084ea",
+    "sha256": "1cd2fc098053b79790ee1f45a675897642f1a67ea78ba113b7c4f3ec4a2af40b"
+  }
+}
