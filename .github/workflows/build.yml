@@ -41,6 +41,8 @@ jobs:
         run: go test -mod=vendor ./...
       - name: Build portable package
         run: python scripts/build.py
+      - name: Exercise packaged CLI and IPC
+        run: python scripts/smoke.py --host
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: sinapis-${{ runner.os }}-${{ runner.arch }}

@@ -50,9 +50,10 @@ func Inspect() Report {
 	case "windows":
 		path, err := exec.LookPath("wsl.exe")
 		r.Checks = append(r.Checks, Check{Name: "WSL", Available: err == nil, Detail: path})
-		r.Next = "先在 WSL2 中运行 vphone-linux，再在 WSL 内执行 sinapisctl ios bridge；启用 WSL localhost 转发后，Windows 界面连接 http://127.0.0.1:1339。"
+		r.Next = "先在 WSL2 中运行 vphone-linux，再在 WSL 内执行 sinapis ios bridge；启用 WSL localhost 转发后，Windows 界面连接 http://127.0.0.1:1339。"
 	default:
 		r.Next = "当前平台尚未提供完整 iOS VM 适配。"
 	}
+	r.Checks = append(r.Checks, platformChecks()...)
 	return r
 }

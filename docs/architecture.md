@@ -6,18 +6,19 @@ Sinapis（芥子）是独立的 Go + Mujica 应用，仓库为 `Kuddev/sinapis`�
 先完成 UI 架构与可交互外壳，再接入完整 iOS 虚拟机中的 IPA 安装与启动。
 不采用重新实现 iOS 框架、在 x86 上直接装载 iOS 二进制的路线。
 
-本次可以读取用户贴出的方案摘要。`/home/ubuntu/.pebrel-drop-ff96c162a3debbfce11d02582341640e/`
-下的三份原文对当前 dev 账号没有读取权限；其中未出现在摘要中的数值与细节，
-不视为已经确认。`ui-spec.md` 中的新增参数是本项目可调整的初始实现。
+完整交接原文现已读取，并保存到 `docs/spec/`。当前实现沿用 Go + Mujica、
+独立 daemon、外部引擎 IPC、TOML 配方与内容寻址缓存的约束。
+完整 v0.1 范围仍以原文为准，尚未实现的部分不会因文档存在而视作交付。
 
 ## 页面结构
 
-桌面窗口采用左侧导航、右侧工作区、底部任务反馈的结构。初始尺寸 1120 × 760，
+桌面窗口采用 240 px 左侧导航、右侧工作区、底部任务反馈的结构。初始尺寸 1120 × 760，
 最小设计宽度 900。内容超出窗口时滚动，不截断关键操作。
 
 | 页面 | 主要任务 | 必须呈现的状态 |
 | --- | --- | --- |
-| 设备 | 连接现有 iOS 虚拟机的客体代理，查看连接结果 | 未连接、连接中、可达、失败 |
+| 设备 | 资料库、登记已有 VM、启动、正常关机、日志、连接客体代理 | 已停止、引擎启动中、关机中、需要处理；客体可达单独检查 |
+| 引擎与运行时 | 下载带固定校验值的运行时、代理与缓存目录、WSL 设置 | 下载阶段、字节数、校验、完成、可恢复错误 |
 | 应用 | 检查 IPA、上传、安装、选择是否启动 | 未选文件、检查结果、忙碌、成功、失败 |
 | 环境 | 检查系统架构、WSL、工具和虚拟化设备 | 实际检测值、缺少项、下一步 |
 | 设置 | 芥绿浅色 / 深色 / Classic，减少动态效果 | 当前选择、设置作用范围 |
@@ -29,8 +30,8 @@ v0.1 的设备页首先接入用户已经启动的 VM。不能把“客体代理
 ## 依赖方向
 
 ```text
-cmd/sinapis                 原生桌面入口、退出与资源释放
-cmd/sinapisctl              CLI：doctor / ipa inspect / ios install / ios launch
+cmd/sinapis                 原生桌面 / daemon / CLI 统一入口
+cmd/sinapisctl              WSL helper 的精简 CLI 构建入口
           │
 internal/desktop           页面、UI 状态、后台任务投递与结果接收
 internal/design            芥绿 / Classic、阶梯参数、动效、矢量图标
@@ -38,6 +39,12 @@ internal/design            芥绿 / Classic、阶梯参数、动效、矢量图�
 internal/ipa               IPA 检查；只读 ZIP，读取 XML / binary plist
 internal/guest             vphoned HTTP 协议；流式上传、RPC、可取消请求
 internal/host              OS / 架构 / 依赖能力检查
+internal/daemon            本地 API、外部引擎进程与日志
+internal/vm                持久化设备定义、可观察生命周期
+internal/engine            vphone-linux / vphone-cli / QMP
+internal/control           原生 IPC 与 Windows → WSL CLI 适配
+internal/store             SHA-256 下载缓存与续传状态
+recipes                    内置 TOML 下载配方
 ```
 
 应用层不依赖具体绘制细节；IPA 与 guest 包不依赖 Mujica。
@@ -90,7 +97,7 @@ HTTP 非成功状态、格式损坏、RPC error、取消和超时都必须中止
   使用受限超时和可取消的连接，配置发送缓冲区以避免大 IPA 的 credit 阻塞。
 - 本地转发 / 测试：显式 `http://127.0.0.1:<port>`。默认只允许回环地址，
   不把客体文件上传暴露给网络上的任意服务。
-- Windows：v0.1 的直接 vsock 客户端在 WSL2 中运行。`sinapisctl ios bridge`
+- Windows：v0.1 的直接 vsock 客户端在 WSL2 中运行。`sinapis ios bridge`
   在 WSL 内将回环 HTTP 请求转给 vsock。启用 WSL localhost 转发后，Windows UI
   可以连接该回环端口；桥接未启动或转发不可达时给出实际连接错误。
   桥接只暴露当前使用的 health / RPC / 上传路由，并拒绝浏览器 Origin。
@@ -115,6 +122,17 @@ Windows 的 WSL2 路径和 Linux x86 路径仍须遵循上游实际支持的仿�
 
 同一可写磁盘只能由一个 VM 进程持有。上线 VM 启动前必须实现跨进程所有权与退出恢复，
 避免上游明确提示的重复启动造成数据损坏。
+
+当前登记已有 bundle 时规范化真实路径，并检查 CID 和目录重复。daemon 使用
+进程级独占锁；Linux / macOS 子进程继承该描述符，因此 supervisor 端关闭描述符时
+不会提前释放锁。此行为通过真实子进程测试；上游 QEMU 的完整运行仍待宿主实测。
+锁只对通过 Sinapis 启动的实例有效。daemon 重启后遇到锁仍被占用时标为需要处理，
+拒绝重新启动，不凭旧 PID 文件发送信号。正常停止先请求客体，再使用 QMP 的正常断电请求。
+
+下载缓存实现独立跨进程锁、Range / If-Range、Content-Range 检查、镜像和代理。
+`.part` 与元信息保存未完成进度；完成后流式计算 SHA-256，校验通过才 rename 提交。
+已有已完成缓存每次重新核对哈希。已从真实上游包中验证中断与续传。
+配方执行 DAG、自动解包安装和固件创建仍属于下一阶段。
 
 磁盘快照与包含 CPU / 内存 / 设备状态的保存状态是不同能力。
 “第一次启动后保存快照，之后秒开”必须经运行时支持和实测确认，

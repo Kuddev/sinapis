@@ -24,6 +24,8 @@ func (m *Model) view(c ui.C) {
 					m.environment(c)
 				case "settings":
 					m.settings(c)
+				case "runtimes":
+					m.runtimes(c)
 				default:
 					m.devices(c)
 				}
@@ -58,7 +60,7 @@ func (m *Model) view(c ui.C) {
 }
 
 func (m *Model) sidebar(c ui.C) {
-	ui.Column(c).Width(design.SidebarWidth).FillHeight().Pad(20).Gap(12).Background(c.Theme().Card).Children(func() {
+	ui.Column(c).Width(design.SidebarWidth).FillHeight().Pad(20).Gap(12).Background(design.Colors(m.appearance, m.reduced).Sidebar).Children(func() {
 		ui.Row(c).Gap(10).Items(ui.Center).PadY(12).Children(func() {
 			ui.Icon(c, icons.Leaf).Width(26).Height(26).Color(c.Theme().Primary)
 			ui.Column(c).Gap(2).Children(func() { ui.Text(c, "Sinapis").FontSize(20).Bold(); ui.Text(c, "芥子纳须弥").FontSize(11).Muted() })
@@ -68,6 +70,7 @@ func (m *Model) sidebar(c ui.C) {
 			icon      gfx.Icon
 		}{
 			{"devices", "设备", icons.Smartphone}, {"apps", "应用", icons.Package},
+			{"runtimes", "引擎与运行时", icons.FolderOpen},
 			{"environment", "环境", icons.ScanLine}, {"settings", "设置", icons.Settings2},
 		} {
 			b := ui.Button(c.Key(item.id), item.label).Icon(item.icon).FillWidth()
@@ -96,17 +99,18 @@ func heading(c ui.C, eyebrow, title, description string) {
 }
 
 func (m *Model) card(c ui.C, children func()) {
-	ui.Column(c).FillWidth().Pad(24).Gap(14).Radius(14).Background(c.Theme().Card).Children(children)
+	ui.Column(c).FillWidth().Pad(24).Gap(14).Radius(12).Background(c.Theme().Card).Children(children)
 }
 
 func (m *Model) devices(c ui.C) {
 	heading(c, "你的工作空间", "连接完整的 iOS 虚拟机", "接入已经启动的 iOS 客体，随后安装并运行自己的 IPA 应用。")
+	m.library(c)
 	m.card(c, func() {
 		ui.Icon(c, icons.Smartphone).Width(36).Height(36).Color(c.Theme().Primary)
 		ui.Text(c, "连接你的 iOS 设备").FontSize(20).Bold()
 		ui.Wrap(c, "填写 vphoned 的 vsock 地址或显式建立的本地 HTTP 转发地址。").FillWidth().Muted()
 		if runtime.GOOS == "windows" {
-			ui.Wrap(c, "WSL 中启动 VM 后，执行 sinapisctl ios bridge，保持桥接运行。").FillWidth().FontSize(12).Muted()
+			ui.Wrap(c, "WSL 中启动 VM 后，执行 sinapis ios bridge，保持桥接运行。").FillWidth().FontSize(12).Muted()
 		}
 		ui.TextField(c, &m.endpoint, "客体代理地址", "vsock://3:1339").FillWidth().Disabled(m.busy)
 		if ui.Button(c, "连接检查").Icon(icons.RefreshCw).Disabled(m.busy).Clicked() {
@@ -236,6 +240,9 @@ func (m *Model) settings(c ui.C) {
 
 func (m *Model) footer(c ui.C) {
 	ui.Column(c).FillWidth().PadSides(12, 24, 12, 24).Gap(8).Background(c.Theme().Card).Children(func() {
+		if m.busy && m.download != nil {
+			ui.Text(c, fmt.Sprintf("%s / %s", sizeLabel(m.download.Bytes), sizeLabel(m.download.Total))).FontSize(11).Muted()
+		}
 		if m.busy && m.progress >= 0 {
 			ui.Progress(c, m.progress).FillWidth()
 		}

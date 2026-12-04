@@ -1,0 +1,14 @@
+id = "macos-reims-windows"
+name = "macOS · Reims Windows x64 runtime"
+kind = "macos"
+host = "windows"
+arch = "amd64"
+note = "只下载并校验 GPL / LGPL 外部运行时；不包含 Apple 安装器。解包、macOS 创建与启动尚需适配。"
+
+[[artifacts]]
+id = "reims-runtime"
+name = "reims-runtime-win-x64-2df30ff.tar.zst"
+version = "runtime-2df30ff"
+urls = ["https://github.com/reims-go/reims-vgpu/releases/download/runtime-2df30ff/reims-runtime-win-x64-2df30ff.tar.zst"]
+sha256 = "cd155c15b83de6d3d4534b882016c8a1d1fb7cb01cabd515f3a4902fefc180cd"
+size = 50610180
