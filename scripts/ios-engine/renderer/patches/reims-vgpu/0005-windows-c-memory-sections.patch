@@ -141,6 +141,25 @@ index 879bd05..d60d202 100644
 +fn duplicate(_fd: i32) -> std::io::Result<OwnedFd> {
 +    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "use the Sinapis Windows section API"))
 +}
+diff --git a/crates/reims-vgpu-c/src/ffi/catch.rs b/crates/reims-vgpu-c/src/ffi/catch.rs
+index 599c7a0..a444df6 100644
+--- a/crates/reims-vgpu-c/src/ffi/catch.rs
++++ b/crates/reims-vgpu-c/src/ffi/catch.rs
+@@ -1,12 +1,12 @@
+ //! The catch around a call of a host function ([`super::host_call`]), in one file per OS with the
+ //! same function: `catch(f)` runs `f` and answers its value, or `Err(())` for what the host threw.
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", windows))]
+ mod linux;
+ #[cfg(target_os = "macos")]
+ mod macos;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", windows))]
+ pub(super) use linux::catch;
+ #[cfg(target_os = "macos")]
+ pub(super) use macos::catch;
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
 index a63ab48..d2d8e0a 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
