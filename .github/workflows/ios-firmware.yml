@@ -20,7 +20,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld cmake ninja-build pkg-config autoconf automake libtool make libssl-dev libcurl4-openssl-dev libusb-1.0-0-dev libarchive-dev liblzma-dev zlib1g-dev libicu-dev libxml2-dev libsqlite3-dev libncurses-dev
+          sudo apt-get install -y clang lld cmake ninja-build pkg-config autoconf automake libtool make libssl-dev libcurl4-openssl-dev libusb-1.0-0-dev libarchive-dev liblzma-dev zlib1g-dev libicu-dev libxml2-dev libsqlite3-dev libncurses-dev patchelf
       - name: Install pinned Swift toolchain
         run: |
           curl --fail --location --retry 3 https://download.swift.org/swift-6.4.1-release/ubuntu2404/swift-6.4.1-RELEASE/swift-6.4.1-RELEASE-ubuntu24.04.tar.gz -o "$RUNNER_TEMP/swift.tar.gz"
@@ -31,3 +31,12 @@ jobs:
         env:
           SINAPIS_FIRMWARE_BUILD: ${{ runner.temp }}/firmware-native
         run: bash engine/firmware/build-linux.sh
+      - name: Package and verify relocated native helper
+        run: python3 engine/firmware/package-linux.py "$RUNNER_TEMP/firmware-native" "$RUNNER_TEMP/firmware-package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-firmware-linux-amd64
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/firmware-package/*.tar.gz
+            ${{ runner.temp }}/firmware-package/SHA256SUMS
