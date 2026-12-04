@@ -56,3 +56,8 @@ void deviceinterfaced_control_stop(void) {}
 #endif
 '''
 p.write_text(s,encoding='utf-8')
+p=out/'Transfer/asr.c'
+s=p.read_text(encoding='utf-8')
+s=s.replace('#include <poll.h>', '#include "sinapis_poll.h"')
+s=s.replace('struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };\n\t\tpoll(&pfd, 1, 100);', 'sinapis_wait_writable(fd);')
+p.write_text(s,encoding='utf-8')
