@@ -130,14 +130,41 @@ type Runtime struct {
 
 type Check struct {
 	ID, Name, State, Detail, Fix string
+	// Engines is empty for host-wide checks. Otherwise the row applies only to
+	// those engine IDs; native iOS reports must not require a legacy WSL check.
+	Engines []string
+	// Blocking marks a failed precondition that prevents device creation.
+	Blocking bool
+	Repair   *CheckRepair
+}
+
+type CheckRepair struct {
+	Steps []string
+	// Commands are display/copy text, never instructions for automatic execution.
+	Commands []string
+	Action   *CheckAction
+}
+
+// CheckAction names a backend-implemented native settings page. The UI sends
+// Request{Action:"doctor.action", ID:ID, Engine:<native engine>} only on a click.
+// Available must remain false until the backend implements and validates ID.
+type CheckAction struct {
+	ID        string
+	Available bool
 }
 
 type Environment struct {
-	OS, Arch                        string
-	CPUs                            int
-	MemoryGiB, FreeDiskGiB          uint64
-	Checks                          []Check
-	Checked                         bool
+	OS, Arch               string
+	CPUs                   int
+	MemoryGiB, FreeDiskGiB uint64
+	Checks                 []Check
+	Checked                bool
+	// These are the daemon report's measurements, not window-open timestamps.
+	CheckedAt time.Time
+	Elapsed   time.Duration
+	// Engines lists the installed or selected native engines covered by this report.
+	// An empty list is interpreted by the iOS UI as sinapis-ios.
+	Engines                         []string
 	CPUPercent                      float64
 	MemoryUsedBytes, DiskTotalBytes uint64
 	Acceleration                    string

@@ -6,6 +6,14 @@ import (
 	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
 )
 
+// Input capability names describe operations verified by the backend. Mapping
+// code in a client does not grant an engine or guest these capabilities.
+const (
+	InputTouch      = "input.touch"
+	InputMultitouch = "input.multitouch"
+	InputKeyboard   = "input.keyboard"
+)
+
 // DisplayBackend is the optional native display boundary. OpenDisplay runs off
 // the window thread. Implementations subscribe to the shared frame bus through
 // the daemon and route human input through the same agent v1 contract as AI.
