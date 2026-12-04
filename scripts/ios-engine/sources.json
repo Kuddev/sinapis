@@ -13,6 +13,15 @@
     "license": "BSD-3-Clause"
   },
   "vphone_linux_reference": "5c4e0ec33c0189ee10d484d965848b3b9d37e39f",
+  "display_target_hz": 120,
+  "capability_status": {
+    "native_board": {"state": "implemented", "verification": "synthetic A64 board/QMP gate"},
+    "guest_transport": {"state": "implemented", "verification": "synthetic A64 virtqueue gate"},
+    "pause_resume": {"state": "implemented", "verification": "QMP query-status confirms stop/cont"},
+    "ios_boot": {"state": "waiting", "reason": "Native firmware restore and iOS end-to-end validation are pending."},
+    "graphics": {"state": "waiting", "reason": "Apple PV protocol renderer requires Windows host-memory and presentation adapters."},
+    "save_restore": {"state": "waiting", "reason": "apple-gfx and the userspace guest transport do not serialize device state; stop/cont keeps one live process."}
+  },
   "capabilities": {
     "board": "vresearch101",
     "cpu": "apple-gxf",
