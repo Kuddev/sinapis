@@ -88,6 +88,7 @@ func Read(reader io.ReaderAt, size int64) (Info, error) {
 		MinimumOS   string   `plist:"MinimumOSVersion"`
 		Platforms   []string `plist:"CFBundleSupportedPlatforms"`
 		Platform    string   `plist:"DTPlatformName"`
+		Executable  string   `plist:"CFBundleExecutable"`
 	}
 	if _, err := plist.Unmarshal(data, &metadata); err != nil {
 		return result, fmt.Errorf("解析 Info.plist：%w", err)
@@ -120,6 +121,9 @@ func Read(reader io.ReaderAt, size int64) (Info, error) {
 	result.Version = metadata.Version
 	result.Build = metadata.Build
 	result.MinimumOS = metadata.MinimumOS
+	if err := inspectExecutable(z, strings.TrimSuffix(candidate.Name, "Info.plist"), metadata.Executable); err != nil {
+		return result, err
+	}
 	return result, nil
 }
 

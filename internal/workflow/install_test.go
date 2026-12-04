@@ -14,9 +14,21 @@ import (
 	"testing"
 
 	"github.com/Kuddev/sinapis/internal/guest"
+	"github.com/Kuddev/sinapis/internal/ipa"
 	"github.com/Kuddev/sinapis/internal/testfixture"
 	"howett.net/plist"
 )
+
+func TestEncryptedIPARejectedBeforeAnyGuestCall(t *testing.T) {
+	data := testfixture.Archive(t,
+		testfixture.Entry{Name: "Payload/Example.app/Info.plist", Data: testfixture.Plist(t, testfixture.Metadata(), plist.BinaryFormat)},
+		testfixture.Entry{Name: "Payload/Example.app/Example", Data: testfixture.MachO(true)})
+	// A nil client makes any accidental upload or RPC fail the test immediately.
+	result, err := Install(context.Background(), nil, testfixture.File(t, data), true, nil)
+	if !errors.Is(err, ipa.ErrEncrypted) || result.Installed || result.Launched {
+		t.Fatalf("encrypted archive: %+v, %v", result, err)
+	}
+}
 
 func TestInstallProtocolAndFailures(t *testing.T) {
 	for _, tc := range []struct {

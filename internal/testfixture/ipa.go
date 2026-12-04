@@ -4,6 +4,7 @@ package testfixture
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,7 +37,7 @@ func Archive(t testing.TB, entries ...Entry) []byte {
 }
 
 func Metadata() map[string]any {
-	return map[string]any{"CFBundleIdentifier": "dev.sinapis.example", "CFBundleName": "Example", "CFBundleDisplayName": "Example App", "CFBundleVersion": "7", "CFBundleShortVersionString": "1.2", "MinimumOSVersion": "17.0", "CFBundleSupportedPlatforms": []string{"iPhoneOS"}}
+	return map[string]any{"CFBundleIdentifier": "dev.sinapis.example", "CFBundleExecutable": "Example", "CFBundleName": "Example", "CFBundleDisplayName": "Example App", "CFBundleVersion": "7", "CFBundleShortVersionString": "1.2", "MinimumOSVersion": "17.0", "CFBundleSupportedPlatforms": []string{"iPhoneOS"}}
 }
 
 func Plist(t testing.TB, metadata map[string]any, format int) []byte {
@@ -50,7 +51,20 @@ func Plist(t testing.TB, metadata map[string]any, format int) []byte {
 
 func IPA(t testing.TB, format int) []byte {
 	t.Helper()
-	return Archive(t, Entry{"Payload/Example.app/Info.plist", Plist(t, Metadata(), format)}, Entry{"Payload/Example.app/Example", bytes.Repeat([]byte("synthetic-test-only"), 8192)})
+	return Archive(t, Entry{"Payload/Example.app/Info.plist", Plist(t, Metadata(), format)}, Entry{"Payload/Example.app/Example", MachO(false)})
+}
+
+// MachO is a synthetic header and encryption load command, with no guest code.
+func MachO(encrypted bool) []byte {
+	data := make([]byte, 32+24+128*1024)
+	for i, value := range []uint32{0xfeedfacf, 0x100000c, 0, 2, 1, 24, 0, 0, 0x2c, 24, 56, 128 * 1024, 0, 0} {
+		binary.LittleEndian.PutUint32(data[i*4:], value)
+	}
+	if encrypted {
+		binary.LittleEndian.PutUint32(data[48:], 1)
+	}
+	copy(data[56:], bytes.Repeat([]byte("synthetic-test-only"), 1024))
+	return data
 }
 
 func File(t testing.TB, data []byte) string {
