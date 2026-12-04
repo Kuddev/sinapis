@@ -4,7 +4,7 @@ A Windows engine receives a restricted primary token before process creation:
 maximum privileges are removed and the Administrators group is deny-only. The
 daemon binds the process to a kill-on-close Job Object. The launcher window may
 close while its daemon keeps running; a lost daemon owner terminates the engine.
-The native Windows test starts a real child and checks IsTokenRestricted.
+The native Windows test starts a real child and verifies its privilege list and deny-only group.
 
 Network credentials are stored through go-keyring v0.2.6: Windows Credential
 Manager (OS-protected storage), macOS Keychain and Linux Secret Service. The Go
