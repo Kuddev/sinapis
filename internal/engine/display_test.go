@@ -1,0 +1,197 @@
+package engine
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
+	"github.com/Kuddev/sinapis/internal/framebus"
+)
+
+type displayFixture struct {
+	mu             sync.Mutex
+	encoder        *json.Encoder
+	width, height  int
+	inputs         [][]qmpInput
+	binds, unbinds int
+	connected      chan struct{}
+	endpoint       string
+}
+
+func newDisplayFixture(t *testing.T) *displayFixture {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &displayFixture{width: 7, height: 5, connected: make(chan struct{}), endpoint: "tcp://" + l.Addr().String()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		f.mu.Lock()
+		f.encoder = json.NewEncoder(conn)
+		f.encoder.Encode(map[string]any{"QMP": map[string]any{}})
+		f.mu.Unlock()
+		close(f.connected)
+		decoder := json.NewDecoder(conn)
+		for {
+			var request struct {
+				Execute   string
+				Arguments json.RawMessage
+				ID        uint64
+			}
+			if decoder.Decode(&request) != nil {
+				return
+			}
+			f.mu.Lock()
+			result := map[string]any{}
+			switch request.Execute {
+			case "x-sinapis-display-info":
+				result = map[string]any{"width": f.width, "height": f.height}
+			case "x-sinapis-display-bind":
+				var bind struct {
+					Path  string
+					Scale int
+				}
+				json.Unmarshal(request.Arguments, &bind)
+				f.binds++
+				if err := publishFixtureFrame(bind.Path, (f.width+bind.Scale-1)/bind.Scale, (f.height+bind.Scale-1)/bind.Scale, byte(f.binds)); err != nil {
+					t.Error(err)
+				}
+				f.encoder.Encode(map[string]any{"event": "SINAPIS_FRAME", "data": map[string]any{"display": 0, "seq": 1}})
+			case "x-sinapis-display-unbind":
+				f.unbinds++
+			case "input-send-event":
+				var input struct{ Events []qmpInput }
+				json.Unmarshal(request.Arguments, &input)
+				f.inputs = append(f.inputs, input.Events)
+			}
+			f.encoder.Encode(map[string]any{"id": request.ID, "return": result})
+			f.mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		l.Close()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("display fixture did not stop")
+		}
+	})
+	return f
+}
+
+// This producer is a protocol fixture. The C publisher has separate native tests.
+func publishFixtureFrame(path string, width, height int, value byte) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	stride, _, _ := framebus.Layout(width, height)
+	pixels := make([]byte, stride*height)
+	for i := range pixels {
+		pixels[i] = value
+	}
+	if _, err = f.WriteAt(pixels, framebus.HeaderBytes); err != nil {
+		return err
+	}
+	var slot [320]byte
+	binary.LittleEndian.PutUint64(slot[8:], 1)
+	binary.LittleEndian.PutUint64(slot[16:], 123)
+	if _, err = f.WriteAt(slot[:], 128); err != nil {
+		return err
+	}
+	var sequence [8]byte
+	binary.LittleEndian.PutUint64(sequence[:], 1)
+	_, err = f.WriteAt(sequence[:], 16)
+	return err
+}
+
+func receiveNativeFrame(t *testing.T, s *NativeDisplay) NativeDisplayUpdate {
+	t.Helper()
+	select {
+	case update, ok := <-s.Updates():
+		if !ok || update.Err != nil || update.Frame == nil {
+			t.Fatalf("display update: %+v", update)
+		}
+		return update
+	case <-time.After(time.Second):
+		t.Fatal("frame missing")
+	}
+	return NativeDisplayUpdate{}
+}
+
+func TestNativeDisplayRebindKeepsOldFrameAndReleasesTouch(t *testing.T) {
+	f := newDisplayFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	s, err := OpenNativeDisplay(ctx, f.endpoint, dir, 0, 120, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	first := receiveNativeFrame(t, s)
+	defer first.Frame.Release()
+	if first.Frame.Width != 7 || first.Frame.Pixels[0] != 1 {
+		t.Fatal(first)
+	}
+	if _, err := OpenNativeDisplay(ctx, f.endpoint, dir, 0, 120, 1); err == nil {
+		t.Fatal("allowed competing producer binding")
+	}
+	f.mu.Lock()
+	f.width, f.height = 5, 7
+	f.encoder.Encode(map[string]any{"event": "SINAPIS_DISPLAY_MODE", "data": map[string]any{"display": 0, "width": 5, "height": 7}})
+	f.mu.Unlock()
+	second := receiveNativeFrame(t, s)
+	defer second.Frame.Release()
+	if second.Frame.Width != 5 || second.Generation != 2 || second.Revision <= first.Revision || first.Frame.Pixels[0] != 1 || second.Frame.Pixels[0] != 2 {
+		t.Fatal("mode/lease mismatch", second)
+	}
+	event := func(seq uint64, phase agentv1.Touch_Phase, id uint32) *agentv1.InputEvent {
+		return &agentv1.InputEvent{Sequence: seq, Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{Id: id, Phase: phase, X: 0.5, Y: 1}}}
+	}
+	if err := s.SendInput(ctx, []*agentv1.InputEvent{event(1, agentv1.Touch_BEGIN, 0), event(2, agentv1.Touch_BEGIN, 1)}); err == nil {
+		t.Fatal("accepted unsupported second touch")
+	}
+	f.mu.Lock()
+	count := len(f.inputs)
+	f.mu.Unlock()
+	if count != 0 {
+		t.Fatal("malformed batch partially transmitted")
+	}
+	if err := s.SendInput(ctx, []*agentv1.InputEvent{event(1, agentv1.Touch_BEGIN, 0), event(2, agentv1.Touch_MOVE, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if first.Frame.Pixels[0] != 1 || second.Frame.Pixels[0] != 2 {
+		t.Fatal("close unmapped an active lease")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unbinds != 1 || len(f.inputs) != 3 {
+		t.Fatalf("cleanup: %d unbinds, %d inputs", f.unbinds, len(f.inputs))
+	}
+	last := f.inputs[2]
+	if fmt.Sprint(last[len(last)-1].Data.(map[string]any)["down"]) != "false" {
+		t.Fatal("touch left pressed", last)
+	}
+	if got := f.inputs[0][0].Data.(map[string]any)["value"]; got != float64(16384) {
+		t.Fatal("incorrect normalized input", got)
+	}
+}
