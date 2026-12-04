@@ -11,6 +11,12 @@ verifies `query-status`, `cont`, `stop`, and `quit`. The gate contains no Apple
 firmware, IPSW, kernel, or guest disk. Passing it proves that the native CPU/board
 and QMP core run; it does not mark iOS boot or graphics as verified.
 
+An additional authored bare-metal A64 guest exercises the userspace virtio-vsock
+device on `virt`: CID/configuration, three queues with 256 entries, bidirectional
+packets, a split receive buffer, 16 MiB of backpressured data, malformed transmit
+rejection, device reset and invalid CID rejection. Both smoke reports are required
+for packaging and are included in the artifact. These tests use no iOS software.
+
 ## Build
 
 Run `.github/workflows/ios-engine.yml`, or install its MSYS2 CLANG64 packages and
