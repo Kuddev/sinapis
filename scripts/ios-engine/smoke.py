@@ -16,6 +16,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--qemu', type=pathlib.Path, required=True)
     parser.add_argument('--out', type=pathlib.Path, required=True)
+    parser.add_argument('--graphics', action='store_true', help='Initialize the real Apple-PV device on host Vulkan')
     args = parser.parse_args()
     qemu = str(args.qemu.resolve())
     shared = subprocess.run([qemu, '-object', 'help'], check=True, capture_output=True, text=True)
@@ -59,7 +60,13 @@ def main():
         if has_shared_memory:
             argv += ['-object', 'memory-backend-sinapis,id=sinapisram,size=256M',
                      '-machine', 'memory-backend=sinapisram']
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if args.graphics:
+            if not has_shared_memory:
+                argv += ['-object', 'memory-backend-memfd,id=sinapisram,size=256M,share=on',
+                         '-machine', 'memory-backend=sinapisram']
+            argv += ['-machine', 'gfx-device=apple-gfx-mmio,gfx-modes=320x480@120']
+        env = dict(os.environ, REIMS_VGPU_WINDOW='0')
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         stream_connection = None
         try:
             if has_vsock:
@@ -72,10 +79,13 @@ def main():
                     raise RuntimeError('QMP greeting missing')
                 sequence = 0
 
-                def call(name):
+                def call(name, arguments=None):
                     nonlocal sequence
                     sequence += 1
-                    channel.write(json.dumps({'execute': name, 'id': sequence}).encode() + b'\n')
+                    request = {'execute': name, 'id': sequence}
+                    if arguments is not None:
+                        request['arguments'] = arguments
+                    channel.write(json.dumps(request).encode() + b'\n')
                     for _ in range(128):
                         try:
                             raw = channel.readline()
@@ -94,6 +104,9 @@ def main():
                     raise RuntimeError('QMP event limit exceeded')
 
                 call('qmp_capabilities')
+                display_info = None
+                if args.graphics:
+                    display_info = call('x-sinapis-display-info', {'display': 0})
                 before = call('query-status')
                 call('cont')
                 time.sleep(.05)
@@ -111,6 +124,9 @@ def main():
                       'userspace_vsock_pci_realized': has_vsock,
                       'windows_section_memory_realized': has_shared_memory,
                       'ios_boot_verified': False, 'graphics_verified': False}
+            if args.graphics:
+                report['apple_pv_device_realized'] = True
+                report['display_info_before_guest_mode'] = display_info
             args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         finally:
             listener.close()
