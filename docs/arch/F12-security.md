@@ -11,7 +11,8 @@ Manager (OS-protected storage), macOS Keychain and Linux Secret Service. The Go
 Secret Service client uses the same D-Bus service as libsecret without linking
 C into the launcher. macOS writes the secret through stdin to security's
 interactive mode; it is not placed in process arguments. Secrets are bounded to
-2048 bytes so all three platform interfaces accept the same contract.
+2048 bytes so all three platform interfaces accept the same contract. Proxy
+connectivity tests resolve a saved credential for the matching redacted endpoint.
 
 Settings contain opaque random references and endpoint URLs with credentials
 removed. Backend calls resolve credentials only when needed. UI/API snapshots

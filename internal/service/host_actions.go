@@ -49,6 +49,13 @@ func (s *Service) testProxy(ctx context.Context, settings *uiapi.Settings) (uiap
 	if err := validateSettings(*settings); err != nil {
 		return uiapi.Event{}, err
 	}
+	effective := *settings
+	if saved, err := s.loadSettings(); err == nil {
+		if publicURL(saved.Proxy) == effective.Proxy {
+			effective.Proxy = saved.Proxy
+		}
+	}
+	settings = &effective
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
 	if settings.ProxyMode == "none" {
