@@ -297,34 +297,6 @@ func runtimeLabel(state string) string {
 	}
 	return "需要准备"
 }
-func (m *Model) doctor(c ui.C) {
-	ui.Scroll(c).Fill().Gap(design.S12).Children(func() {
-		for _, check := range m.state.Environment.Checks {
-			m.checkRow(c, check)
-		}
-		if ui.Button(c, m.tr("重新检测")).Outline().Small().Disabled(m.busy).Clicked() {
-			m.call(c, "doctor", "")
-		}
-	})
-}
-func (m *Model) checkRow(c ui.C, check uiapi.Check) {
-	ui.Row(c.Key(check.ID)).FillWidth().MinHeight(design.TimelineRowHeight).Gap(design.S12).Items(ui.Center).Children(func() {
-		icon, color := lucide.CircleAlert, m.palette.Paused
-		if check.State == "available" || check.State == "ok" {
-			icon, color = lucide.CircleCheck, m.palette.Running
-		}
-		ui.Icon(c, icon).Size(design.Icon18, design.Icon18).Color(color)
-		ui.Column(c).Grow(1).Gap(design.S2).Children(func() {
-			ui.Text(c, m.tr(checkName(check.Name))).FontSize(design.FontLabel).Weight(gfx.WeightMedium)
-			ui.Wrap(c, m.tr(publicDetail(check.Detail))).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
-		})
-		if check.Fix != "" {
-			if ui.Button(c, m.tr("如何启用")).Outline().Small().Clicked() {
-				c.After(func() { m.detail = check.Fix; m.logsOpen = true })
-			}
-		}
-	})
-}
 func checkName(name string) string {
 	lower := strings.ToLower(name)
 	switch {

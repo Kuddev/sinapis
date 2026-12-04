@@ -38,6 +38,7 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
+	doctorUI                   doctorViewState
 	canvas                     *gfx.Canvas
 	operationStarted           time.Duration
 	dockDevices                []int
@@ -140,6 +141,7 @@ func New(backend uiapi.Backend) *Model {
 	m.developer = os.Getenv("SINAPIS_DEV") == "1"
 	m.settingsSection = "通用"
 	m.settingsFields = make(map[string]*settingsField)
+	m.doctorUI.expanded = make(map[string]bool)
 	m.taskVisuals = make(map[string]*taskHeaderVisual)
 	m.deviceLabels = make(map[string]deviceLabels)
 	m.badgeLabels = make(map[badgeKey]string)
@@ -258,6 +260,10 @@ func (m *Model) run(request uiapi.Request) {
 		return
 	}
 	m.sampleEventTime()
+	if request.Action == "doctor" || request.Action == "doctor.action" {
+		request.Engine = uiapi.NativeIOSEngine
+		m.doctorUI.err = ""
+	}
 	m.operation++
 	op := m.operation
 	m.lastRequest = request
@@ -327,7 +333,9 @@ func (m *Model) accept(msg message) {
 			}
 		}
 		dirty := m.settings != m.state.Settings
+		environment := retainEnvironmentReport(m.state.Environment, e.Snapshot.Environment)
 		m.state = *e.Snapshot
+		m.state.Environment = environment
 		m.state.Settings = normalizeUISettings(m.state.Settings)
 		if (!msg.observation && msg.operation == 0) || !dirty || (!msg.observation && m.lastRequest.Action == "settings") {
 			m.settings = m.state.Settings
@@ -367,6 +375,14 @@ func (m *Model) accept(msg message) {
 	}
 	m.loading, m.busy, m.cancelTask = false, false, nil
 	m.failed, m.detail = e.Err != nil, e.Detail
+	if (m.lastRequest.Action == "doctor" || m.lastRequest.Action == "doctor.action") && msg.operation != 0 {
+		if m.lastRequest.Action == "doctor" {
+			m.doctorUI.revealedAt = m.now
+		}
+		if e.Err != nil {
+			m.doctorUI.err = e.Err.Error()
+		}
+	}
 	if msg.operation == 0 && e.Err == nil {
 		m.status = "就绪"
 	}
@@ -398,6 +414,9 @@ func (m *Model) accept(msg message) {
 		next := m.pendingSettings
 		m.pendingSettings = nil
 		m.run(uiapi.Request{Action: "settings", Settings: next})
+	}
+	if msg.operation == 0 && e.Err == nil && m.state.Settings.Onboarded {
+		m.checkEnvironmentIfStale()
 	}
 }
 

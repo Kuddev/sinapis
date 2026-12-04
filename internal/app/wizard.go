@@ -95,7 +95,7 @@ func (m *Model) newDevice(c ui.C) {
 					}
 				})
 			}
-		} else if ui.Button(c, m.tr("创建设备")).Solid().Disabled(!m.form.Accepted || m.form.Name == "" || m.form.Version == "" || m.busy).Clicked() {
+		} else if ui.Button(c, m.tr("创建设备")).Solid().Disabled(!m.form.Accepted || m.form.Name == "" || m.form.Version == "" || m.busy || m.blockingEnvironmentCheck() != nil).Clicked() {
 			c.After(func() {
 				request := uiapi.Request{Action: "provision", System: m.form.System, Name: m.form.Name, Version: m.form.Version, Model: m.form.Model, Directory: m.form.Directory, Resources: uiapi.Resources{CPUs: int(m.form.CPU.Value), MemoryGiB: int(m.form.Memory.Value), DiskGiB: int(m.form.Disk.Value)}}
 				m.run(request)
@@ -265,6 +265,12 @@ func (m *Model) resourcePicker(c ui.C) {
 	ui.TextField(c, &m.form.Directory, m.tr("存储位置"), m.settings.DataDir).FillWidth().Mono()
 }
 func (m *Model) confirmProvision(c ui.C) {
+	if check := m.blockingEnvironmentCheck(); check != nil {
+		ui.Wrap(c, check.Detail).FillWidth().FontSize(design.FontSmall).Color(m.palette.ErrorText)
+		if ui.Button(c, m.tr("查看环境检测")).Outline().Small().Clicked() {
+			c.After(m.openDoctor)
+		}
+	}
 	ui.Column(c).FillWidth().Pad(design.S16).Radius(design.RLG).Background(m.palette.Surface2).Children(func() {
 		m.property(c, "设备", m.form.Name)
 		m.property(c, "系统", m.form.Version)

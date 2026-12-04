@@ -59,9 +59,6 @@ func (m *Model) engineDrawer(c ui.C) {
 		ui.Wrap(c, m.tr("组件版本与第三方许可")).FillWidth()
 	}, nil)
 }
-func (m *Model) doctorDrawer(c ui.C) {
-	ui.Drawer(c, &m.doctorOpen, m.tr("环境检测"), ui.DrawerSpec{Size: design.SheetWidth, TopInset: design.TitlebarHeight}, func() { m.doctor(c) }, nil)
-}
 func (m *Model) helpPage(c ui.C) {
 	m.title(c, "帮助与关于", "")
 	ui.Scroll(c).Fill().Gap(design.S20).Children(func() {

@@ -47,6 +47,13 @@ const (
 	SidebarDeviceCompactIcon   float32 = 28
 )
 
+const (
+	DoctorHeaderHeight   float32 = 56
+	DoctorSummaryHeight  float32 = 72
+	DoctorRepairIndent   float32 = 30
+	DoctorReportLifetime         = 10 * time.Minute
+)
+
 var DeviceCanvas = gfx.RGB24(0x0c0e11)
 var DeviceTools = gfx.RGB24(0x16191d).WithAlpha(.94)
 var DeviceInstallSurface = gfx.RGB24(0x16191d).WithAlpha(.82)

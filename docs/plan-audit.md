@@ -5,6 +5,7 @@
 
 - `be872fb`：环境报告时间/耗时/适用引擎/修复说明接口，新增明确的多指能力名。uiapi/apiv1/service/runtimeui 测试通过；RPC字段由vm2接入。
 - 输入映射按单指、多指、键盘实际 capability 分别启用，撤销能力时释放按键/触点。`iPhone17,3` 显示为 iPhone 16，固件请求仍保留 ProductType。app/design/uiapi测试通过。
+- 环境抽屉代码接入报告保留、原生引擎过滤、时间/耗时、原地重检、修复步骤和命令复制；Blocking失败阻止创建。app/design/uiapi回归及环境/能力专项race通过，16张环境fixture截图可导出；真实检测由vm2接入元数据后实测。
 - C1–C8 与 G1–G7 仍待真实 Windows/Linux 客体验证；以下旧核对保留历史时间和证据范围。
 
 ---

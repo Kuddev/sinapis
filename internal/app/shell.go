@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -159,7 +158,7 @@ func (m *Model) sidebar(c ui.C) {
 				}
 			})
 			if b.Clicked() {
-				c.After(func() { m.doctorOpen = true })
+				c.After(m.openDoctor)
 			}
 			ui.Column(c).FillWidth().Gap(design.S2).Children(func() {
 				for _, item := range []struct {
@@ -286,21 +285,6 @@ func pageMotionKey(page string) string {
 	default:
 		return "page-other"
 	}
-}
-func (m *Model) environmentLabel() string {
-	n := 0
-	for _, check := range m.state.Environment.Checks {
-		if check.State != "ok" && check.State != "available" {
-			n++
-		}
-	}
-	if n > 0 {
-		return fmt.Sprintf("%d 项需要处理", n)
-	}
-	if !m.state.Environment.Checked {
-		return "检查环境"
-	}
-	return "环境良好"
 }
 func (m *Model) navigate(page string) {
 	if page == m.page {
