@@ -2,6 +2,7 @@
 """Native engine gate using authored test firmware, never Apple assets."""
 import argparse
 import json
+import os
 import pathlib
 import socket
 import struct
@@ -17,6 +18,10 @@ def main():
     parser.add_argument('--out', type=pathlib.Path, required=True)
     args = parser.parse_args()
     qemu = str(args.qemu.resolve())
+    shared = subprocess.run([qemu, '-object', 'help'], check=True, capture_output=True, text=True)
+    has_shared_memory = 'memory-backend-sinapis' in shared.stdout + shared.stderr
+    if os.name == 'nt' and not has_shared_memory:
+        raise SystemExit('Native Windows shared guest-memory backend is missing')
     has_vsock = False
     for flag, expected in [('-machine', 'vresearch101'), ('-cpu', 'apple-gxf'), ('-device', 'vresearch-vusb')]:
         result = subprocess.run([qemu, flag, 'help'], check=True, capture_output=True, text=True)
@@ -49,6 +54,9 @@ def main():
         if has_vsock:
             argv += ['-chardev', f'socket,id=vsock,host=127.0.0.1,port={stream.getsockname()[1]},server=off',
                      '-device', 'sinapis-vsock-pci,chardev=vsock,guest-cid=3']
+        if has_shared_memory:
+            argv += ['-object', 'memory-backend-sinapis,id=sinapisram,size=256M',
+                     '-machine', 'memory-backend=sinapisram']
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         stream_connection = None
         try:
@@ -99,6 +107,7 @@ def main():
             report = {'schema': 1, 'board': 'vresearch101', 'native_process': True,
                       'firmware': 'authored-a64-infinite-branch', 'qmp_pause_resume': True,
                       'userspace_vsock_pci_realized': has_vsock,
+                      'windows_section_memory_realized': has_shared_memory,
                       'ios_boot_verified': False, 'graphics_verified': False}
             args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         finally:

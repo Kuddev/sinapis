@@ -29,6 +29,8 @@ def main():
     transport = json.loads((args.work / 'vsock-smoke.json').read_text(encoding='utf-8'))
     if not smoke.get('qmp_pause_resume') or not smoke.get('native_process'):
         raise SystemExit('Native QMP smoke gate did not pass.')
+    if not smoke.get('windows_section_memory_realized'):
+        raise SystemExit('Windows shared section memory gate did not pass.')
     if not transport.get('passed'):
         raise SystemExit('Native virtqueue transport gate did not pass.')
     stage = args.work / 'package'

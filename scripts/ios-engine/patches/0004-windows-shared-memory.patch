@@ -1,0 +1,8 @@
+diff --git a/backends/meson.build b/backends/meson.build
+--- a/backends/meson.build
++++ b/backends/meson.build
+@@ -12,0 +13,4 @@ system_ss.add([files(
++if host_os == 'windows'
++  system_ss.add(files('hostmem-sinapis-windows.c'))
++endif
++

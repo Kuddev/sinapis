@@ -33,6 +33,13 @@ and GPU subprocess resource ownership need a Windows transport before graphics
 can be enabled. The Windows reims graphics library uses a newer C API and cannot
 be linked into this adapter without checking and adapting those interfaces.
 
+Windows guest RAM can use `-object memory-backend-sinapis,id=ram0,size=8G`
+and `-machine memory-backend=ram0`. This backend owns an unnamed pagefile section,
+maps it once into QEMU and exposes a borrowed section handle to a renderer that
+retains the MemoryRegion and explicitly duplicates the handle. It does not change
+the allocator of unrelated QEMU machines. The native board gate uses this backend;
+Apple PV command decoding and Windows presentation remain separate work.
+
 The `vhost-vsock-pci` device requires a Linux kernel. A userspace virtio-vsock
 transport and native firmware preparation/restore are separate engine components.
 The virtual USB controller already supports a QEMU socket chardev, so host-side
