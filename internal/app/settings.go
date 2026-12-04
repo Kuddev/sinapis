@@ -228,6 +228,7 @@ func (m *Model) settingsNetwork(c ui.C) {
 	})
 }
 func (m *Model) settingsEngine(c ui.C) {
+	m.engineCard(c, "ios")
 	m.settingsGroup(c, "引擎", func() {
 		m.settingSwitch(c, "自动更新引擎", "", &m.settings.AutoUpdateEngines)
 		m.settingRow(c, "转译线程", "仅影响需要 ARM64 转译的设备", func() {
@@ -334,7 +335,7 @@ func (m *Model) onboard(c ui.C) {
 			case 0:
 				ui.Slot(c).Size(design.OnboardBrandSize, design.OnboardBrandSize).Self(ui.Center).Draw(m.brandDraw)
 				ui.Text(c, m.tr("芥子纳须弥")).FontSize(design.FontDisplay).LineHeight(design.LineDisplay).Bold().TextCenter().FillWidth()
-				ui.Wrap(c, m.tr("一个轻巧的安装包，装下完整的 iPhone 与 Mac。系统由芥子自动获取。")).FillWidth().FontSize(design.FontH3).LineHeight(design.LineLead).Color(m.palette.Secondary).TextCenter()
+				ui.Wrap(c, m.tr("一个轻巧的安装包，准备你的 iPhone。系统由芥子自动获取。")).FillWidth().FontSize(design.FontH3).LineHeight(design.LineLead).Color(m.palette.Secondary).TextCenter()
 				if ui.Button(c, m.tr("开始")).Solid().Large().Width(design.OnboardButtonWidth).Self(ui.Center).Clicked() {
 					c.After(func() { m.onboarding = 1; m.run(uiapi.Request{Action: "doctor"}) })
 				}

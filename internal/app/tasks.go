@@ -231,6 +231,9 @@ func (m *Model) runtimes(c ui.C) {
 	})
 }
 func (m *Model) engineCard(c ui.C, system string) {
+	if !releasedSystem(system) {
+		return
+	}
 	name, description := "iOS 引擎", "运行真实 iOS 的虚拟化与 ARM64 转译组件。"
 	if system == "macos" {
 		name, description = "macOS 引擎", "在本机运行 macOS 的硬件虚拟化与显卡加速组件。"

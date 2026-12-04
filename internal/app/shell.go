@@ -15,7 +15,7 @@ import (
 var navigation = []struct {
 	id, label string
 	icon      gfx.Icon
-}{{"library", "设备", design.DevicesIcon}, {"tasks", "任务", lucide.Download}, {"runtimes", "引擎", lucide.Cpu}}
+}{{"library", "设备", design.DevicesIcon}, {"tasks", "任务", lucide.Download}}
 
 func pageIndex(page string) int {
 	for i, n := range navigation {
@@ -83,15 +83,11 @@ func (m *Model) view(c ui.C) {
 		})
 	})
 	m.newDevice(c)
-	m.commandPalette(c)
 	m.logDrawer(c)
 	m.registerDialog(c)
 	m.engineDrawer(c)
 	m.doctorDrawer(c)
 	ui.Toasts(c, &m.toasts)
-	if m.page != "device" && ui.Shortcut(c, ui.Primary, "k") {
-		c.After(func() { m.commandOpen = true })
-	}
 	if m.page != "device" && ui.Shortcut(c, ui.Primary, "n") {
 		c.After(func() { m.openWizard("") })
 	}
@@ -153,11 +149,16 @@ func (m *Model) sidebar(c ui.C) {
 			if !compact {
 				ui.Text(c, m.tr("我的设备")).FontSize(design.FontCaption).Color(m.palette.Tertiary).PadX(design.S12).Height(design.ButtonS).MarginTop(design.S16)
 			}
+			shown := 0
 			for index := range m.state.Devices {
-				if index >= design.SidebarLimit {
+				if !releasedSystem(m.state.Devices[index].System) {
+					continue
+				}
+				if shown >= design.SidebarLimit {
 					break
 				}
 				device := &m.state.Devices[index]
+				shown++
 				b := ui.ButtonBase(c.Key(device.ID), device.Name).FillWidth().Height(design.SidebarDeviceHeight).PadX(design.S4).Gap(design.S8).Radius(design.RMD).Hover(ui.Look{}.Background(m.palette.Hover)).Children(func() {
 					if compact {
 						ui.Text(c, initials(device.Name)).FontSize(design.FontMicro)
@@ -184,7 +185,7 @@ func (m *Model) sidebar(c ui.C) {
 		ui.Column(c).FillWidth().Pad(design.S12).Gap(design.S8).Children(func() {
 			label := m.environmentLabel()
 			b := ui.ButtonBase(c, m.tr(label)).Height(design.SidebarEnvironmentHeight).FillWidth().PadX(design.S12).Gap(design.S8).Radius(design.RNav).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Children(func() {
-				m.led(c, "running", false)
+				m.led(c, m.environmentState(), false)
 				if !compact {
 					ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Grow(1)
 					ui.Icon(c, lucide.ChevronRight).Size(design.Icon14, design.Icon14)
@@ -193,34 +194,24 @@ func (m *Model) sidebar(c ui.C) {
 			if b.Clicked() {
 				c.After(func() { m.doctorOpen = true })
 			}
-			ui.Row(c).FillWidth().Gap(design.S2).Children(func() {
+			ui.Column(c).FillWidth().Gap(design.S2).Children(func() {
 				for _, item := range []struct {
 					label, page string
 					icon        gfx.Icon
-				}{{"设置", "settings", lucide.Settings}, {"帮助与关于", "help", lucide.CircleQuestionMark}, {"切换主题", "theme", lucide.Moon}} {
+				}{{"设置", "settings", lucide.Settings}, {"帮助与关于", "help", lucide.CircleQuestionMark}} {
 					item := item
-					if compact && item.page != "settings" {
-						continue
+					b := ui.ButtonBase(c, m.tr(item.label)).FillWidth().Height(design.NavHeight).PadX(design.S12).Gap(design.NavGap).Radius(design.RNav).Items(ui.Center).Hover(ui.Look{}.Background(m.palette.Hover)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Tooltip(m.tr(item.label)).Children(func() {
+						ui.Icon(c, item.icon).Size(design.NavIcon, design.NavIcon).Color(m.palette.Secondary)
+						if !compact {
+							ui.Text(c, m.tr(item.label)).FontSize(design.FontSmall).Color(m.palette.Secondary)
+						}
+					})
+					if m.page == item.page {
+						b.Background(m.palette.Selected)
 					}
-					if ui.Button(c, m.tr(item.label)).Icon(item.icon).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Tooltip(m.tr(item.label)).Clicked() {
-						c.After(func() {
-							if item.page == "theme" {
-								if m.settings.Appearance == "dark" {
-									m.settings.Appearance = "light"
-								} else {
-									m.settings.Appearance = "dark"
-								}
-								m.applyTheme()
-								m.saveSettings()
-							} else {
-								m.navigate(item.page)
-							}
-						})
+					if b.Clicked() {
+						c.After(func() { m.navigate(item.page) })
 					}
-				}
-				if !compact {
-					ui.Spacer(c)
-					ui.Text(c, "v0.1").FontSize(design.FontMicro).Color(m.palette.Tertiary)
 				}
 			})
 		})
@@ -236,16 +227,6 @@ func (m *Model) toolbar(c ui.C) {
 			if ui.Button(c, m.tr("展开侧栏")).Icon(lucide.PanelLeftOpen).IconOnly().Ghost().Clicked() {
 				c.After(func() { m.collapsed = false })
 			}
-		}
-		ui.Spacer(c)
-		width := min(design.SearchMax, max(design.SearchMin, (c.Bounds().Width-design.SidebarWidth)*design.SearchFraction))
-		b := ui.ButtonBase(c, m.tr("搜索设备、操作或设置")).Width(width).Height(design.SearchHeight).PadX(design.ButtonPadS).Gap(design.S8).Radius(design.RMD).Background(m.palette.Chip).Hover(ui.Look{}.Background(m.palette.Hover)).Children(func() {
-			ui.Icon(c, lucide.Search).Size(design.FontH3, design.FontH3).Color(m.palette.Tertiary)
-			ui.Text(c, m.tr("搜索设备、操作或设置")).FontSize(design.FontSmall).Color(m.palette.Tertiary).Grow(1)
-			ui.Text(c, "Ctrl K").FontSize(design.FontMicro).Color(m.palette.Secondary).PadX(design.S6).Radius(design.RBadge).Background(m.palette.Surface)
-		})
-		if b.Clicked() {
-			c.After(func() { m.commandOpen = true })
 		}
 		ui.Spacer(c)
 		if ui.Button(c, m.tr("新建设备")).Icon(lucide.Plus).Solid().Clicked() {

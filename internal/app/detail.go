@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-var detailTabs = []struct{ id, label string }{{"overview", "概览"}, {"apps", "应用"}, {"hardware", "硬件"}, {"storage", "存储"}, {"network", "网络"}, {"snapshots", "快照"}, {"advanced", "高级"}}
+var detailTabs = []struct{ id, label string }{{"overview", "概览"}, {"apps", "应用"}, {"hardware", "硬件"}, {"storage", "存储"}, {"network", "网络"}, {"advanced", "高级"}}
 
 func (m *Model) currentDevice() *uiapi.Device {
 	for i := range m.state.Devices {
@@ -84,9 +84,7 @@ func (m *Model) deviceDetail(c ui.C) {
 				}
 				ui.Column(c).Gap(design.S6).Children(func() {
 					label := m.tr(tab.label)
-					if tab.id == "snapshots" {
-						label += " · " + m.tr("即将推出")
-					}
+
 					b := ui.Button(c, label).Ghost()
 					if b.Clicked() {
 						c.After(func() {
@@ -134,8 +132,6 @@ func (m *Model) deviceDetail(c ui.C) {
 			})
 		case "network":
 			m.panel(c, func() { m.property(c, "网络", known(device.Network)); m.property(c, "IP 地址", known(device.IP)) })
-		case "snapshots":
-			m.callout(c, "快照 · 即将推出")
 		case "advanced":
 			m.panel(c, func() {
 				m.property(c, "引擎", engineLabel(device))

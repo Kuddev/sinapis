@@ -12,6 +12,9 @@ import (
 var wizardSteps = []string{"选择设备", "配置", "确认"}
 
 func (m *Model) openWizard(system string) {
+	if system != "" && !releasedSystem(system) {
+		return
+	}
 	m.form = wizard{Open: true, System: system, Preset: "均衡"}
 	m.wizardPaintStep = -1
 	for _, e := range m.tileEntrances {
@@ -131,25 +134,14 @@ func (m *Model) stepper(c ui.C) {
 }
 func (m *Model) canAdvance() bool {
 	if m.form.Step == 0 {
-		return m.form.System == "ios" || m.form.System == "macos"
+		return releasedSystem(m.form.System)
 	}
 	return m.form.Version != "" && m.form.CPU.Value >= 1 && m.form.Memory.Value >= 1
 }
 func (m *Model) systemGallery(c ui.C) {
 	ui.Text(c, m.tr("系统")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
-	ui.Row(c).FillWidth().Gap(design.S16).Children(func() {
-		m.selectTile(c, "ios", m.form.System == "ios", false)
-		m.selectTile(c, "macos", m.form.System == "macos", false)
-	})
-	ui.Text(c, m.tr("即将推出")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
-	ui.Row(c).FillWidth().Gap(design.S12).Children(func() {
-		for _, label := range []string{"Android 手机", "导入 Windows / Linux"} {
-			ui.Row(c).Grow(1).Height(design.SidebarEnvironmentHeight).PadX(design.S12).Gap(design.S8).Items(ui.Center).Radius(design.RNav).Border(design.Hairline, m.palette.Hairline).Opacity(design.MutedAlpha).Children(func() {
-				ui.Icon(c, lucide.Smartphone).Size(design.Icon16, design.Icon16)
-				ui.Text(c, m.tr(label)).FontSize(design.FontSmall)
-			})
-		}
-	})
+	ui.Row(c).FillWidth().Gap(design.S16).Children(func() { m.selectTile(c, "ios", m.form.System == "ios", false) })
+	ui.Wrap(c, m.tr("需要 Windows 11 或 Linux · 16 GB 内存 · 剩余磁盘 80 GB 以上")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
 }
 func (m *Model) selectTile(c ui.C, system string, selected, advance bool) {
 	name, description, download, estimate := "iPhone", "真实 iOS 26 · 可安装 .ipa 应用", "约 9 GB", "首次约 60 分钟"

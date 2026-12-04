@@ -71,18 +71,17 @@ func TestAccessibilityMajorControlsAtSpecificationSizes(t *testing.T) {
 		controls []string
 	}{
 		{"library", []string{"新建设备", "网格视图", "列表视图"}},
-		{"empty", []string{"新建设备", "iPhone", "Mac", "已有虚拟机？导入设备"}},
+		{"empty", []string{"新建设备", "iPhone", "已有虚拟机？导入设备"}},
 		{"tasks", []string{"日志", "暂停", "取消"}},
 		{"detail", []string{"设备", "概览", "硬件", "应用", "存储", "网络", "高级", "启动"}},
 		{"detail-apps", []string{"或 选择文件…", "安装后打开"}},
 		{"runtimes", []string{"详细信息", "重新检测"}},
 		{"settings-appearance", []string{"浅色", "深色", "跟随系统", "减少动态效果", "语言"}},
 		{"settings-about", []string{"检查更新", "查看许可", "常见问题"}},
-		{"wizard-system", []string{"iPhone", "Mac", "下一步", "取消"}},
+		{"wizard-system", []string{"iPhone", "下一步", "取消"}},
 		{"wizard-config", []string{"系统版本", "机型", "流畅", "均衡", "节省", "下一步"}},
 		{"wizard-confirm", []string{"我已了解", "创建设备"}},
 		{"register", []string{"设备名称", "设备目录", "引擎目录", "连接地址"}},
-		{"command", []string{"搜索"}},
 		{"onboarding-welcome", []string{"开始", "跳过"}},
 		{"onboarding-check", []string{"继续", "跳过"}},
 		{"onboarding-storage", []string{"更改…", "完成", "跳过"}},
@@ -263,34 +262,20 @@ func TestAccessibilityWizardTrapsAndRestoresKeyboardFocus(t *testing.T) {
 	}
 }
 
-func TestAccessibilityCommandResultsStayBoundedForThousandDevices(t *testing.T) {
-	for _, size := range [][2]int{{1024, 680}, {1280, 800}} {
-		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			m := configured(1000)
-			m.commandOpen = true
-			d := driver(t, m, size[0], size[1])
-			if err := d.Advance(time.Second); err != nil {
-				t.Fatal(err)
-			}
-			a11yCheckHitBounds(t, d.Snapshot())
-			results := 0
-			for _, text := range d.Snapshot().Texts {
-				if strings.HasPrefix(text.Value, "iPhone ") {
-					results++
-				}
-			}
-			if results > 50 {
-				t.Fatalf("command palette renders %d device labels for an empty query", results)
-			}
-			m.commandQuery = "iPhone 1000"
-			if err := d.Paint(); err != nil {
-				t.Fatal(err)
-			}
-			h, ok := a11yHighestHit(d.Snapshot(), "iPhone 1000")
-			if !ok || !h.Focusable || h.Disabled {
-				t.Fatal("query cannot reach a device beyond the first result limit")
-			}
-		})
+func TestUnfinishedCommandPaletteAndShortcutAreHidden(t *testing.T) {
+	m := configured(1000)
+	d := driver(t, m, 1280, 800)
+	d.Advance(time.Second)
+	for _, h := range d.Snapshot().Hits {
+		if h.Label == "搜索设备、操作或设置" {
+			t.Fatal("unfinished search is visible")
+		}
+	}
+	if _, err := d.ShortcutChord(gfx.ModifierControl, 'k'); err != nil {
+		t.Fatal(err)
+	}
+	if m.commandOpen {
+		t.Fatal("hidden command palette opened through Ctrl+K")
 	}
 }
 

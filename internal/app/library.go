@@ -17,6 +17,9 @@ func (m *Model) reindex() {
 	m.deviceRows = m.deviceRows[:0]
 	query := strings.ToLower(strings.TrimSpace(m.query))
 	for i, d := range m.state.Devices {
+		if !releasedSystem(d.System) {
+			continue
+		}
 		if m.filter == "running" && d.State != "running" {
 			continue
 		}
@@ -40,7 +43,7 @@ func (m *Model) library(c ui.C) {
 	m.hostStrip(c)
 	ui.Row(c).FillWidth().Height(design.ButtonM).Gap(design.S8).Children(func() {
 		ui.Row(c).Height(design.ButtonM).Pad(design.S2).Gap(design.S2).Radius(design.RSegment).Background(m.palette.Chip).Children(func() {
-			for _, item := range []struct{ id, label string }{{"all", "全部"}, {"ios", "iOS"}, {"macos", "macOS"}, {"running", "运行中"}} {
+			for _, item := range []struct{ id, label string }{{"all", "全部"}, {"ios", "iOS"}, {"running", "运行中"}} {
 				item := item
 				b := ui.Button(c, m.tr(item.label)).Small().Ghost()
 				if m.filter == item.id {
@@ -100,14 +103,14 @@ func (m *Model) emptyLibrary(c ui.C) {
 	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
 		ui.Column(c).FillWidth().MaxWidth(design.EmptyWidth).Self(ui.Center).Items(ui.Center).PadTop(design.EmptyTop).Children(func() {
 			ui.Row(c).Width(design.EmptyArtworkWidth).Height(design.EmptyArtworkHeight).Children(func() {
-				for _, system := range []string{"ios", "macos", "ios"} {
+				for _, system := range []string{"ios"} {
 					device := uiapi.Device{System: system}
 					m.stage(c, system+"-empty", &device, design.EmptyArtworkHeight, design.CardPhoneHeight, design.TileLaptopWidth).Grow(1)
 				}
 			})
 			ui.Text(c, m.tr("创建你的第一台设备")).FontSize(design.FontName).LineHeight(design.LineName).Bold().MarginTop(design.EmptyTitleGap)
-			ui.Wrap(c, m.tr("iPhone 与 Mac 一键准备：芥子会自动从 Apple 获取系统并完成安装，无需自备镜像。")).FillWidth().FontSize(design.FontBody).LineHeight(design.LineBody).Color(m.palette.Secondary).TextCenter().MarginTop(design.S8)
-			ui.Row(c).FillWidth().Gap(design.S16).MarginTop(design.EmptyTitleGap).Children(func() { m.selectTile(c, "ios", false, true); m.selectTile(c, "macos", false, true) })
+			ui.Wrap(c, m.tr("iPhone 一键准备：芥子会自动从 Apple 获取系统并完成安装，无需自备镜像。")).FillWidth().FontSize(design.FontBody).LineHeight(design.LineBody).Color(m.palette.Secondary).TextCenter().MarginTop(design.S8)
+			ui.Row(c).FillWidth().Gap(design.S16).MarginTop(design.EmptyTitleGap).Children(func() { m.selectTile(c, "ios", false, true) })
 			if ui.Button(c, m.tr("已有虚拟机？导入设备")).Link().MarginTop(design.S20).Clicked() {
 				c.After(func() { m.registrationOpen = true })
 			}
