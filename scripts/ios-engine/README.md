@@ -1,9 +1,9 @@
-# Sinapis native iOS engine core
+# Sinapis native iOS engine
 
 This package builds `qemu-system-aarch64.exe` directly for Windows x86-64 with
 MSYS2 CLANG64. It contains the `vresearch101` board, Apple GXF/SPRR CPU model,
-virtual USB restore transport, and a loopback QMP control channel. No WSL
-distribution is used. Source revisions are fixed in `sources.json`; each package
+virtual USB restore transport, Apple-PV renderer and a loopback QMP control channel.
+Source revisions are fixed in `sources.json`; each package
 contains a manifest and accompanies the exact patched QEMU source archive.
 
 The current build gate runs an authored four-byte A64 loop on `vresearch101` and
@@ -17,28 +17,44 @@ packets, a split receive buffer, 16 MiB of backpressured data, malformed transmi
 rejection, device reset and invalid CID rejection. Both smoke reports are required
 for packaging and are included in the artifact. These tests use no iOS software.
 
+The native frame publisher gate exercises the production C publisher with real
+shared mappings: scaling, opaque alpha, pinned slots, frame-rate limits, idle
+subscriptions and mode changes. Its clock and QMP notifications use test fixtures.
+`display-smoke.json` records the host platform and hashes of the tested source;
+Windows packaging requires a passing Windows report matching the current source.
+Changes to the frame ABI or publisher probe also trigger the native engine workflow.
+
+The Apple-PV gate creates the real graphics and IOSurface devices over Windows
+section-backed RAM, queries the display through QMP and exercises pause/resume.
+CI uses the pinned Mesa lavapipe CPU driver in `windows-graphics.json`. Packaging
+repeats board and graphics initialization from the relocated directory with the
+build-tool paths removed. The package includes both reports, renderer provenance,
+its exact source archive and the Vulkan loader. Users supply their host Vulkan
+driver; the CI driver is not part of the engine package.
+
 ## Build
 
 Run `.github/workflows/ios-engine.yml`, or install its MSYS2 CLANG64 packages and
 execute `scripts/ios-engine/build-windows.sh` with `SINAPIS_ENGINE_BUILD` pointing
-to a new directory without spaces. Artifacts contain native DLL dependencies,
+to a new directory without spaces. Set `SINAPIS_RENDERER_ARTIFACT` to the verified
+download from the pinned run and `SINAPIS_RENDERER_PREFIX` to its extracted runtime.
+The engine links its MinGW import library and reuses the separately built DLL.
+Artifacts contain native DLL dependencies,
 their license files, the QEMU source, build inputs and SHA-256 sums. The workflow
 uploads CI artifacts and does not create a public release.
 
 ## Remaining integration
 
-The current core is configured with `--disable-pvg`. The pinned iOS graphics
-adapter loads `reims-vgpu` only on Linux/macOS; its Linux guest-RAM file mappings
-and GPU subprocess resource ownership need a Windows transport before graphics
-can be enabled. The Windows reims graphics library uses a newer C API and cannot
-be linked into this adapter without checking and adapting those interfaces.
+The Windows build enables Apple-PV under TCG and retains the iOS board's pinned
+C API. Device initialization is recorded as `apple_pv_device_verified`; full guest
+graphics and iOS boot remain pending until real firmware produces visible frames.
 
 Windows guest RAM can use `-object memory-backend-sinapis,id=ram0,size=8G`
 and `-machine memory-backend=ram0`. This backend owns an unnamed pagefile section,
 maps it once into QEMU and exposes a borrowed section handle to a renderer that
 retains the MemoryRegion and explicitly duplicates the handle. It does not change
-the allocator of unrelated QEMU machines. The native board gate uses this backend;
-Apple PV command decoding and Windows presentation remain separate work.
+the allocator of unrelated QEMU machines. Both board and Apple-PV gates use this
+backend; visible iOS frames and input still require guest validation.
 
 The `vhost-vsock-pci` device requires a Linux kernel. A userspace virtio-vsock
 transport and native firmware preparation/restore are separate engine components.

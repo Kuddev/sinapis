@@ -9,6 +9,7 @@
 #include "qapi/qapi-events-ui.h"
 #include "ui/sinapis-display.h"
 #include "ui/sinapis_frames.h"
+#include <glib/gstdio.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
@@ -98,7 +99,8 @@ static Mapping create_mapping(unsigned width, unsigned height)
     m.frames = mmap(NULL, m.bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     g_assert_true(m.frames != MAP_FAILED);
 #endif
-    close(fd);
+    /* GLib created a file descriptor, not a QEMU socket descriptor. */
+    g_assert_true(g_close(fd, NULL));
     g_assert_nonnull(m.frames);
     memset(m.frames, 0, m.bytes);
     *m.frames = (struct sinapis_frames) {

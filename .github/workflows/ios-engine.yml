@@ -7,29 +7,57 @@ on:
       - 'scripts/ios-engine/**'
       - '!scripts/ios-engine/renderer/**'
       - 'engine/qemu/**'
+      - 'engine/framebus/display_probe.c'
+      - 'engine/include/sinapis_frames.h'
       - '.github/workflows/ios-engine.yml'
   pull_request:
     paths:
       - 'scripts/ios-engine/**'
       - '!scripts/ios-engine/renderer/**'
       - 'engine/qemu/**'
+      - 'engine/framebus/display_probe.c'
+      - 'engine/include/sinapis_frames.h'
       - '.github/workflows/ios-engine.yml'
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: native-ios-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  windows-core:
+  windows-graphics:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch pinned Apple-PV renderer and test Vulkan driver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $pins = Get-Content scripts/ios-engine/windows-graphics.json -Raw | ConvertFrom-Json
+          $artifact = "$env:RUNNER_TEMP/renderer-artifact"
+          gh run download $pins.renderer.run --repo $env:GITHUB_REPOSITORY --name $pins.renderer.artifact --dir $artifact
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($kind in @('runtime', 'source')) {
+            $archive = Join-Path $artifact $pins.renderer.$kind
+            $expected = $pins.renderer."${kind}_sha256"
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw "Renderer $kind hash mismatch" }
+          }
+          Expand-Archive (Join-Path $artifact $pins.renderer.runtime) "$env:RUNNER_TEMP/renderer-runtime"
+          Invoke-WebRequest $pins.test_driver.url -OutFile "$env:RUNNER_TEMP/mesa.7z"
+          if ((Get-FileHash "$env:RUNNER_TEMP/mesa.7z" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins.test_driver.sha256) { throw 'Mesa test driver hash mismatch' }
+          7z x "$env:RUNNER_TEMP/mesa.7z" "-o$env:RUNNER_TEMP/mesa" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "SINAPIS_RENDERER_PREFIX=$env:RUNNER_TEMP/renderer-runtime" >> $env:GITHUB_ENV
+          "SINAPIS_RENDERER_ARTIFACT=$artifact" >> $env:GITHUB_ENV
+          "VK_DRIVER_FILES=$env:RUNNER_TEMP/mesa/$($pins.test_driver.icd)" >> $env:GITHUB_ENV
+          "VK_ICD_FILENAMES=$env:RUNNER_TEMP/mesa/$($pins.test_driver.icd)" >> $env:GITHUB_ENV
       - uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
@@ -50,12 +78,15 @@ jobs:
             mingw-w64-clang-x86_64-nettle
             mingw-w64-clang-x86_64-gmp
             mingw-w64-clang-x86_64-zstd
-      - name: Build and exercise native board and QMP
+            mingw-w64-clang-x86_64-vulkan-loader
+      - name: Build and exercise native Apple-PV engine
         shell: msys2 {0}
-        run: bash scripts/ios-engine/build-windows.sh
-      - name: Upload verified native core and exact source
+        run: |
+          python scripts/ios-engine/test_display_gate.py
+          bash scripts/ios-engine/build-windows.sh
+      - name: Upload verified native engine and exact source
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: sinapis-engine-ios-windows-amd64-core
+          name: sinapis-engine-ios-windows-amd64-graphics
           path: build/ios-engine/*
           if-no-files-found: error

@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Exercise the actual native frame publisher with deterministic QMP/clock seams."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--build', type=Path, required=True)
+parser.add_argument('--out', type=Path, required=True)
 args = parser.parse_args()
+report = args.out.resolve()
+# A failed rerun must not leave an earlier success available to the packager.
+report.unlink(missing_ok=True)
 repo = Path(__file__).resolve().parents[2]
 build = args.build.resolve()
 commands = json.loads((build / 'compile_commands.json').read_text(encoding='utf-8'))
@@ -35,3 +41,14 @@ subprocess.run([argv[0], *flags, str(repo / 'engine/framebus/display_probe.c'),
 if not binary.exists() and binary.with_suffix('.exe').exists():
     binary = binary.with_suffix('.exe')
 subprocess.run([str(binary)], cwd=build, check=True)
+sources = ['engine/framebus/display_probe.c', 'engine/qemu/ui/sinapis-display.c',
+           'engine/qemu/include/ui/sinapis-display.h', 'engine/include/sinapis_frames.h',
+           'scripts/ios-engine/display-test.py']
+result = {
+    'schema': 1,
+    'test': 'synthetic-native-frame-publisher',
+    'platform': sys.platform,
+    'passed': True,
+    'sources': {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in sources},
+}
+report.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')

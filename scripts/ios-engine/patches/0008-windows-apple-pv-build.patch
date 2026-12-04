@@ -1,0 +1,8 @@
+--- a/meson.build
++++ b/meson.build
+@@ -736 +736 @@
+-if host_os in ['darwin', 'linux']
++if host_os in ['darwin', 'linux', 'windows']
+@@ -3196 +3196 @@
+-                        (host_os == 'linux' and target == 'aarch64-softmmu'))
++                        (host_os in ['linux', 'windows'] and target == 'aarch64-softmmu'))
