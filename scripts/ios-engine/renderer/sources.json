@@ -15,5 +15,9 @@
     "files": "crates/reims-vgpu-vulkan/src/os/{files.rs,windows.rs,windows/*.rs}",
     "license": "GPL-2.0-or-later OR LGPL-3.0-or-later"
   },
+  "windows_shader_runtime_donors": [
+    "steelbrain/metal2vulkan@4c6a29c40926a1a2bb6cdfa5d76c3bd37329d982",
+    "steelbrain/metal2vulkan@b8bb06bcacbe9c6fa6da6d598d198054a2464584"
+  ],
   "graphics_verified": false
 }

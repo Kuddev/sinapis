@@ -1,0 +1,728 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index ae81aba..5087ff9 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -26,6 +26,7 @@ repository = "https://github.com/steelbrain/metal2vulkan"
+ # by path and version: the translator pins the AIR front end exactly (`=0.x.y`), and its build
+ # script reads that path from its own manifest.
+ [workspace.dependencies]
++windows-sys = "0.61.2"
+ # Never the loader at build time: a crate that opens it adds `loaded`.
+ ash = { version = "0.38", default-features = false }
+ libc = "0.2"
+diff --git a/crates/metal2vulkan-devtools/Cargo.toml b/crates/metal2vulkan-devtools/Cargo.toml
+index cfb7d48..a8a20b6 100644
+--- a/crates/metal2vulkan-devtools/Cargo.toml
++++ b/crates/metal2vulkan-devtools/Cargo.toml
+@@ -13,3 +13,7 @@ publish = false
+ [dependencies]
+ # The synthetic metallib writer's function hashes (`metallib`).
+ sha2.workspace = true
++
++# The scratch locks' file identity on Windows (`scratch.rs`'s `same_file`).
++[target.'cfg(windows)'.dependencies]
++windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+diff --git a/crates/metal2vulkan-devtools/src/scratch.rs b/crates/metal2vulkan-devtools/src/scratch.rs
+index c5d17e2..20bbc96 100644
+--- a/crates/metal2vulkan-devtools/src/scratch.rs
++++ b/crates/metal2vulkan-devtools/src/scratch.rs
+@@ -166,6 +166,7 @@ impl Owned {
+ /// Whether the open file `held` is still the file `path` names, by the one identity a file system
+ /// gives a file: its device and inode. A rename or an unlink of `path` makes this false, and
+ /// `held` keeps working on a file with no name.
++#[cfg(unix)]
+ fn same_file(held: &File, path: &Path) -> io::Result<bool> {
+     use std::os::unix::fs::MetadataExt;
+     let held = held.metadata()?;
+@@ -176,6 +177,37 @@ fn same_file(held: &File, path: &Path) -> io::Result<bool> {
+     }
+ }
+ 
++/// [`same_file`] on Windows, by the identity NTFS gives a file: its volume's serial number and
++/// its file index (`GetFileInformationByHandle`), of `held` and of `path` opened again.
++#[cfg(windows)]
++fn same_file(held: &File, path: &Path) -> io::Result<bool> {
++    match File::open(path) {
++        Ok(named) => Ok(file_identity(held)? == file_identity(&named)?),
++        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
++        Err(error) => Err(error),
++    }
++}
++
++/// An open file's volume serial number and file index.
++#[cfg(windows)]
++fn file_identity(file: &File) -> io::Result<(u32, u32, u32)> {
++    use std::os::windows::io::AsRawHandle;
++    use windows_sys::Win32::Storage::FileSystem::{
++        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
++    };
++    // SAFETY: an all-zero `BY_HANDLE_FILE_INFORMATION` is a valid value of the plain struct.
++    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
++    // SAFETY: the handle is open for the call, and `info` is a valid struct for it to fill.
++    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok((
++        info.dwVolumeSerialNumber,
++        info.nFileIndexHigh,
++        info.nFileIndexLow,
++    ))
++}
++
+ /// Whether [`Owned`] creates its directory or leaves it to whatever writes there.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum Make {
+diff --git a/crates/metal2vulkan-runtime/Cargo.toml b/crates/metal2vulkan-runtime/Cargo.toml
+index 4c1ca49..1d0c4ba 100644
+--- a/crates/metal2vulkan-runtime/Cargo.toml
++++ b/crates/metal2vulkan-runtime/Cargo.toml
+@@ -107,3 +107,6 @@ objc2-metal = "0.3"
+ [lints.rust]
+ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(m2v_gpu)", "cfg(m2v_cpu_icd)", "cfg(m2v_gpu_hazards)", "cfg(m2v_no_recycle)"] }
+ 
++
++[target.'cfg(windows)'.dependencies]
++windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+diff --git a/crates/metal2vulkan-runtime/src/buffer.rs b/crates/metal2vulkan-runtime/src/buffer.rs
+index 61b2cb4..0143b7f 100644
+--- a/crates/metal2vulkan-runtime/src/buffer.rs
++++ b/crates/metal2vulkan-runtime/src/buffer.rs
+@@ -868,7 +868,6 @@ impl HostPages {
+             return None;
+         }
+         let pages = import.pages(ReadApart::VkBuffer);
+-        #[cfg(unix)]
+         if matches!(pages, ImportPages::StandIn(_)) {
+             return None;
+         }
+@@ -1163,7 +1162,6 @@ enum Objects {
+     /// Imported until the import goes.
+     Fixed(Imported),
+     /// Released while idle, and imported again at the next read (`host_residency.rs`).
+-    #[cfg(unix)]
+     Releasable(Residency),
+ }
+ 
+@@ -1171,11 +1169,9 @@ enum Objects {
+ /// keeps them, or held, from one that may release them, for as long as the read lasts.
+ pub(super) enum ImportPages<'a> {
+     Fixed(&'a Pages),
+-    #[cfg(unix)]
+     Held(Arc<Imported>),
+     /// The device's stand-in, which a read of a released import takes where the device cannot
+     /// import it again ([`HostImport::pages`]).
+-    #[cfg(unix)]
+     StandIn(Arc<FixedPages>),
+ }
+ 
+@@ -1185,9 +1181,7 @@ impl std::ops::Deref for ImportPages<'_> {
+     fn deref(&self) -> &Pages {
+         match self {
+             ImportPages::Fixed(pages) => pages,
+-            #[cfg(unix)]
+             ImportPages::Held(imported) => &imported.pages,
+-            #[cfg(unix)]
+             ImportPages::StandIn(stand_in) => &stand_in.pages,
+         }
+     }
+@@ -1222,7 +1216,6 @@ impl HostImport {
+ 
+     /// The import of `pages`, no pages lying in it yet, which the device releases while idle and
+     /// `again` imports again (`host_residency.rs`).
+-    #[cfg(unix)]
+     fn releasable(
+         device: &Device,
+         pages: Pages,
+@@ -1297,7 +1290,6 @@ impl HostImport {
+     }
+ 
+     /// Its residency, where the device may release it while idle.
+-    #[cfg(unix)]
+     pub(super) fn residency(&self) -> Option<&Residency> {
+         match &*self.objects {
+             Objects::Fixed(_) => None,
+@@ -1313,7 +1305,6 @@ impl HostImport {
+         self.note_read_apart(reason);
+         match &*self.objects {
+             Objects::Fixed(imported) => ImportPages::Fixed(&imported.pages),
+-            #[cfg(unix)]
+             Objects::Releasable(residency) => match residency.exposed() {
+                 Some(held) => ImportPages::Held(held),
+                 None => {
+@@ -1332,7 +1323,6 @@ impl HostImport {
+     pub(super) fn blit_pages(&self) -> Result<(ImportPages<'_>, Option<ImportHold>), Error> {
+         match &*self.objects {
+             Objects::Fixed(imported) => Ok((ImportPages::Fixed(&imported.pages), None)),
+-            #[cfg(unix)]
+             Objects::Releasable(residency) => {
+                 let held = residency.for_blit()?;
+                 let hold = ImportHold::Held(Arc::clone(&held));
+@@ -1346,7 +1336,6 @@ impl HostImport {
+     fn listing(&self) -> Option<ImportPages<'_>> {
+         match &*self.objects {
+             Objects::Fixed(imported) => Some(ImportPages::Fixed(&imported.pages)),
+-            #[cfg(unix)]
+             Objects::Releasable(residency) => residency.listing().map(ImportPages::Held),
+         }
+     }
+@@ -1357,7 +1346,6 @@ impl HostImport {
+         self.note_read_apart(reason);
+         match &*self.objects {
+             Objects::Fixed(_) => false,
+-            #[cfg(unix)]
+             Objects::Releasable(residency) => residency.expose(),
+         }
+     }
+@@ -2623,7 +2611,6 @@ impl Device {
+                     (false, true) => None,
+                     (false, false) => Some(KeptBecause::Pointer),
+                 };
+-                #[cfg(unix)]
+                 let import = self.host_import(pages, again, kept);
+                 #[cfg(not(unix))]
+                 let import = Arc::new(HostImport::new(self, pages, kept));
+@@ -2649,7 +2636,6 @@ impl Device {
+     /// The import of a no-copy buffer's `pages`: one the device releases while idle where
+     /// `again` imports them again and the device keeps a stand-in for it and a thread to release
+     /// it (`host_residency.rs`), else one it keeps, for `kept` where nothing imports it again.
+-    #[cfg(unix)]
+     fn host_import(
+         &self,
+         pages: Pages,
+diff --git a/crates/metal2vulkan-runtime/src/buffer_descriptor.rs b/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
+index 815919a..1b8c0f7 100644
+--- a/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
++++ b/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
+@@ -657,7 +657,6 @@ impl Device {
+                     match unsafe { self.import_by_pointer(importer, pointer, length, host, class) }
+                     {
+                         Ok(Ok((buffer, memory))) => {
+-                            #[cfg(unix)]
+                             let again = (!of_heap && !drops_writes)
+                                 .then(|| Again::pointer(self, pointer, (length, window, class)))
+                                 .flatten();
+@@ -1354,7 +1353,6 @@ impl Device {
+     /// as the first was, over an import of the pages mapped at the pointer now, which the kept
+     /// import would read too. Refused as the first import may be, typed as the import answers
+     /// (out of memory among them), or with the device lost.
+-    #[cfg(unix)]
+     pub(super) fn import_pointer_again(
+         &self,
+         pointer: NonNull<u8>,
+diff --git a/crates/metal2vulkan-runtime/src/dma_buf.rs b/crates/metal2vulkan-runtime/src/dma_buf.rs
+index 8ee3a56..8592dcb 100644
+--- a/crates/metal2vulkan-runtime/src/dma_buf.rs
++++ b/crates/metal2vulkan-runtime/src/dma_buf.rs
+@@ -92,6 +92,7 @@ use ash::vk;
+ use metal2vulkan::error::RuntimeDriverDefect;
+ use metal2vulkan::vk::{Format, FormatFeatureFlags2, ImageCreateFlags, SampleCountFlags};
+ use std::ops::Range;
++#[cfg(unix)]
+ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+ use std::ptr::NonNull;
+ use std::sync::{Arc, Mutex, PoisonError};
+@@ -115,6 +116,7 @@ use std::time::Duration;
+ /// texture a shadow of the bytes instead (announced `shadowed-texture`); chunks that break these
+ /// rules or the request's, or a descriptor that is no dma-buf, are refused as misuse (`Invalid`,
+ /// `Problem::DmaBuf`).
++#[cfg(unix)]
+ pub type DmaBufSource =
+     Arc<dyn Fn(DmaBufRequest) -> std::io::Result<Vec<DmaBufChunk>> + Send + Sync + 'static>;
+ 
+@@ -134,6 +136,7 @@ pub type DmaBufSource =
+ /// memory. Chunks that total otherwise are refused (`Invalid`, `Problem::DmaBuf`).
+ #[non_exhaustive]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[cfg(unix)]
+ pub struct DmaBufRequest {
+     /// The first byte of the first page.
+     pub start: NonNull<u8>,
+@@ -148,13 +151,16 @@ pub struct DmaBufRequest {
+ 
+ // SAFETY: a request is an address and two lengths, plain data: nothing is reached through the
+ // address by having the request.
++#[cfg(unix)]
+ unsafe impl Send for DmaBufRequest {}
+ // SAFETY: as above.
++#[cfg(unix)]
+ unsafe impl Sync for DmaBufRequest {}
+ 
+ /// One chunk of a [`DmaBufSource`]'s answer: a dma-buf whose bytes `0..length` are the requested
+ /// pages from where the chunks before it end.
+ #[derive(Debug)]
++#[cfg(unix)]
+ pub struct DmaBufChunk {
+     /// The dma-buf.
+     pub fd: OwnedFd,
+@@ -171,6 +177,7 @@ pub struct DmaBufChunk {
+ /// buffer): the imports are freed inside a section of the exit guard, as every Vulkan call there
+ /// is, and the source, the program's code, is dropped after it as the program's
+ /// (`exit_guard::program`), its panic caught. While the process exits both are left to its end.
++#[cfg(unix)]
+ pub(super) struct DmaBufPages {
+     device: Device,
+     memories: Vec<vk::DeviceMemory>,
+@@ -196,6 +203,7 @@ pub(super) struct DmaBufPages {
+     after_free: Mutex<Vec<Box<dyn Send>>>,
+ }
+ 
++#[cfg(unix)]
+ impl Drop for DmaBufPages {
+     fn drop(&mut self) {
+         // The Vulkan teardown is a section of the exit guard.
+@@ -244,6 +252,7 @@ impl Drop for DmaBufPages {
+     }
+ }
+ 
++#[cfg(unix)]
+ impl DmaBufPages {
+     /// The imports `source` made of the pages `request` asked for, none imported yet: an image's
+     /// dedicated one where `of_image`, else a buffer's chunks.
+@@ -312,6 +321,7 @@ impl DmaBufPages {
+     }
+ }
+ 
++#[cfg(unix)]
+ impl std::fmt::Debug for DmaBufPages {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         f.debug_struct("DmaBufPages")
+@@ -324,6 +334,7 @@ impl std::fmt::Debug for DmaBufPages {
+ /// allows on a host of `page`-byte pages: at least one, each a positive multiple of the page;
+ /// every boundary between two a multiple of the granule from the request's start; together the
+ /// request's length rounded up to the granule, or, one chunk, the length itself.
++#[cfg(unix)]
+ pub(super) fn chunks_cover(lengths: &[u64], request: &DmaBufRequest, page: u64) -> bool {
+     let page = page.max(1);
+     let granule = request.granule.max(1);
+@@ -349,6 +360,7 @@ pub(super) fn chunks_cover(lengths: &[u64], request: &DmaBufRequest, page: u64)
+ 
+ /// Whether `chunks` answer `request` as the [`DmaBufSource`] contract allows on a host of
+ /// `page`-byte pages ([`chunks_cover`]), each a dma-buf of at least its length.
++#[cfg(unix)]
+ fn answers(chunks: &[DmaBufChunk], request: &DmaBufRequest, page: u64) -> bool {
+     let lengths: Vec<u64> = chunks.iter().map(|chunk| chunk.length).collect();
+     let held = |chunk: &DmaBufChunk| {
+@@ -382,17 +394,20 @@ fn dma_buf_length(fd: BorrowedFd<'_>) -> Option<u64> {
+ }
+ 
+ /// No file is a dma-buf on this system.
+-#[cfg(not(target_os = "linux"))]
++#[cfg(all(unix, not(target_os = "linux")))]
+ fn dma_buf_length(_fd: BorrowedFd<'_>) -> Option<u64> {
+     None
+ }
+ 
+ /// How long one wait for the sparse binding lasts before it is asked again.
++#[cfg(unix)]
+ const WAIT_SLICE: Duration = Duration::from_millis(100);
+ 
+ /// The handle type of every import of a dma-buf, and of every buffer and image made for one.
+ const DMA_BUF: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+ 
++#[cfg(unix)]
++#[cfg(unix)]
+ impl Device {
+     /// The `VkBuffer` of a no-copy buffer of `length` bytes at `pointer`, made for dma-bufs and
+     /// bound in the imports of the chunks `source` makes of `window`'s pages, as memory of
+@@ -797,6 +812,7 @@ pub(super) const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+ 
+ /// Where a texture's texels lie in dma-buf pages, for its image over them
+ /// ([`Device::dma_buf_image`]).
++#[cfg(unix)]
+ pub(super) struct DmaBufTexels<'a> {
+     /// The imports of the pages (a no-copy heap's), with the caller's source.
+     pub(super) pages: &'a DmaBufPages,
+@@ -812,6 +828,7 @@ pub(super) struct DmaBufTexels<'a> {
+ 
+ /// A texture's image over dma-buf pages, made and bound ([`Device::dma_buf_image`]): its
+ /// `VkImage`, which the caller destroys, and the import of its pages, which it drops after.
++#[cfg(unix)]
+ pub(super) struct DmaBufImage {
+     pub(super) raw: vk::Image,
+     pub(super) import: Arc<DmaBufPages>,
+@@ -884,6 +901,7 @@ impl Device {
+     /// source fails or answers against its contract; the driver refuses the import. Everything
+     /// made is released then. The source is called at most once, once the image is made and
+     /// checked, with no lock of the runtime's held (the caller holds none).
++    #[cfg(unix)]
+     pub(super) fn dma_buf_image(
+         &self,
+         plan: &ImagePlan,
+@@ -896,6 +914,7 @@ impl Device {
+ 
+     /// [`Device::dma_buf_image`], with the kind of each refusal ([`DmaBufRefusal`]), which a
+     /// texture in place over a buffer's dma-buf pages is counted by (`in_place.rs`).
++    #[cfg(unix)]
+     pub(super) fn dma_buf_image_or_why(
+         &self,
+         plan: &ImagePlan,
+@@ -1506,6 +1525,7 @@ impl ModifierMemory {
+ /// An allocation of the device's own, host-visible and exported as a dma-buf, mapped: the pages of
+ /// the device's check of textures over dma-buf pages (`in_place_check.rs`), which the runtime
+ /// runs no `udmabuf` code to make. Freed (and so unmapped) as it drops.
++#[cfg(unix)]
+ pub(super) struct ExportedPages {
+     device: Device,
+     memory: vk::DeviceMemory,
+@@ -1516,8 +1536,10 @@ pub(super) struct ExportedPages {
+ 
+ // SAFETY: the allocation's handle and mapping are the device's, used by one holder at a time; the
+ // mapping's address is plain data.
++#[cfg(unix)]
+ unsafe impl Send for ExportedPages {}
+ 
++#[cfg(unix)]
+ impl ExportedPages {
+     /// `length` bytes of host-visible, host-coherent memory, exported as a dma-buf and mapped, of
+     /// the first such type that is host-cached and not device-local where one is (system memory as
+@@ -1639,6 +1661,7 @@ impl ExportedPages {
+     }
+ }
+ 
++#[cfg(unix)]
+ impl Drop for ExportedPages {
+     fn drop(&mut self) {
+         let raw_device = self.device.shared().vk();
+diff --git a/crates/metal2vulkan-runtime/src/host_memory.rs b/crates/metal2vulkan-runtime/src/host_memory.rs
+index 3d230e8..a091208 100644
+--- a/crates/metal2vulkan-runtime/src/host_memory.rs
++++ b/crates/metal2vulkan-runtime/src/host_memory.rs
+@@ -616,10 +616,15 @@ pub(super) fn host_page() -> Option<u64> {
+     u64::try_from(page).ok().filter(|&page| page > 0)
+ }
+ 
+-/// The host's page size, where the runtime knows how to ask for it: not on this system.
+-#[cfg(not(unix))]
++/// The host's page size on Windows (`GetSystemInfo`'s `dwPageSize`).
++#[cfg(windows)]
+ pub(super) fn host_page() -> Option<u64> {
+-    None
++    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
++    // SAFETY: an all-zero `SYSTEM_INFO` is a valid value of the plain struct for the call to fill.
++    let mut info: SYSTEM_INFO = unsafe { std::mem::zeroed() };
++    // SAFETY: `info` is a valid struct to write.
++    unsafe { GetSystemInfo(&mut info) };
++    Some(u64::from(info.dwPageSize)).filter(|&page| page > 0)
+ }
+ 
+ /// The refusal of host memory this device cannot import exactly.
+@@ -729,8 +734,15 @@ pub(super) fn mapped_readable(start: u64, end: u64) -> bool {
+     mappings_permitted(start, end, Access::Read, &mut 0) == Some(true)
+ }
+ 
++/// [`mapped_readable`] on Windows: the regions over `[start, end)` ([`regions_allow`]), each
++/// committed with a protection that reads.
++#[cfg(windows)]
++pub(super) fn mapped_readable(start: u64, end: u64) -> bool {
++    regions_allow(start, end, |info| protection_allows(info, false), &mut 0)
++}
++
+ /// [`mapped_readable`] where the runtime does not ask the system for its mappings: `false`.
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", windows)))]
+ pub(super) fn mapped_readable(_start: u64, _end: u64) -> bool {
+     false
+ }
+@@ -797,9 +809,82 @@ pub(super) fn mapped_writable(start: u64, end: u64) -> bool {
+     true
+ }
+ 
++/// [`mapped_writable`] on Windows: the regions over `[start, end)` ([`regions_allow`]), each
++/// committed with a protection that writes.
++#[cfg(windows)]
++pub(super) fn mapped_writable(start: u64, end: u64) -> bool {
++    regions_allow(start, end, |info| protection_allows(info, true), &mut 0)
++}
++
++/// Whether the regions of this process's address space over `[start, end)` cover it without a
++/// gap, each committed and taken by `allows` (`VirtualQuery`, one call per region, each added
++/// to `asked`); `false` where the system answers no region.
++#[cfg(windows)]
++pub(super) fn regions_allow(
++    start: u64,
++    end: u64,
++    allows: impl Fn(&windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION) -> bool,
++    asked: &mut u64,
++) -> bool {
++    use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT};
++    let mut covered = start;
++    while covered < end {
++        let mut info = MEMORY_BASIC_INFORMATION::default();
++        let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
++        // SAFETY: a query of this process's own address space, written into `info`.
++        let written = unsafe { VirtualQuery(covered as *const c_void, &mut info, size) };
++        *asked += 1;
++        if written == 0 || info.State != MEM_COMMIT || !allows(&info) {
++            return false;
++        }
++        let region_end = (info.BaseAddress as u64).saturating_add(info.RegionSize as u64);
++        if region_end <= covered {
++            return false;
++        }
++        covered = region_end;
++    }
++    true
++}
++
++/// Whether a committed region's protection reads its pages (`write`: and writes them), as the
++/// CPU's loads (and stores) would: no guard page, no access only to the CPU's execution. A
++/// copy-on-write view's pages write, into private copies, as a private writable mapping's do on
++/// Linux.
++#[cfg(windows)]
++fn protection_allows(
++    info: &windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION,
++    write: bool,
++) -> bool {
++    use windows_sys::Win32::System::Memory::{
++        PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
++        PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
++    };
++    if info.Protect & PAGE_GUARD != 0 {
++        return false;
++    }
++    // The access in the low byte; caching modifiers above it.
++    match info.Protect & 0xff {
++        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY => true,
++        PAGE_READONLY | PAGE_EXECUTE_READ => !write,
++        _ => false,
++    }
++}
++
++/// Whether every region over `[start, end)` is a view of a section (`MEM_MAPPED`: a file's or the
++/// paging file's mapping, as a VMM's guest RAM made by `CreateFileMapping` is), committed and
++/// readable, as the system answers now ([`regions_allow`]).
++#[cfg(windows)]
++pub(super) fn section_pages(start: u64, end: u64) -> bool {
++    use windows_sys::Win32::System::Memory::MEM_MAPPED;
++    let shared = |info: &windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION| {
++        info.Type == MEM_MAPPED && protection_allows(info, false)
++    };
++    regions_allow(start, end, shared, &mut 0)
++}
++
+ /// [`mapped_writable`] where the runtime does not ask the system for its mappings: `false` (and no
+ /// copy is made here: the runtime reads no caller's page, [`mapped_readable`]).
+-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
++#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+ pub(super) fn mapped_writable(_start: u64, _end: u64) -> bool {
+     false
+ }
+@@ -978,9 +1063,32 @@ pub(super) fn queried_permitted(
+     Some(true)
+ }
+ 
+-/// Refuse the window's pages unless the process can write them: no check off Linux (MoltenVK
++/// Refuse the window's pages, typed, unless the process maps every one of them writable, on
++/// Windows: the regions over the window, each committed with a protection that writes
++/// ([`regions_allow`], one `VirtualQuery` per region at each call, each counted in `counts`,
++/// `WorkCounts::host_mappings_queried`). Metal drops the GPU's writes to pages the process cannot
++/// write, which an import would let through: refused, such pages are a copy whose GPU writes are
++/// dropped (`copied.rs`), as on Linux.
++#[cfg(windows)]
++pub(super) fn refuse_unwritable(window: &ImportWindow, counts: &Counters) -> Result<(), Error> {
++    let mut asked = 0;
++    let end = window.start.saturating_add(window.size);
++    let writable = regions_allow(
++        window.start,
++        end,
++        |info| protection_allows(info, true),
++        &mut asked,
++    );
++    counts.host_mappings_queried(asked);
++    match writable {
++        true => Ok(()),
++        false => Err(not_importable()),
++    }
++}
++
++/// Refuse the window's pages unless the process can write them: no check on macOS (MoltenVK
+ /// hands the range to Metal, which reads read-only pages).
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", windows)))]
+ pub(super) fn refuse_unwritable(_window: &ImportWindow, _counts: &Counters) -> Result<(), Error> {
+     Ok(())
+ }
+diff --git a/crates/metal2vulkan-runtime/src/host_residency.rs b/crates/metal2vulkan-runtime/src/host_residency.rs
+index a9e8240..2c8c760 100644
+--- a/crates/metal2vulkan-runtime/src/host_residency.rs
++++ b/crates/metal2vulkan-runtime/src/host_residency.rs
+@@ -89,6 +89,7 @@
+ 
+ use super::buffer::{FixedPages, HostImport, Imported, Pages, Shape};
+ use super::device::lock;
++#[cfg(unix)]
+ use super::dma_buf::{DmaBufRequest, DmaBufSource};
+ use super::error::{internal, Error};
+ use super::exit_guard;
+@@ -96,6 +97,7 @@ use super::host_memory::ImportWindow;
+ use super::host_ram::RunAgain;
+ use super::memory::MemoryClass;
+ use super::Device;
++#[cfg(unix)]
+ use std::os::fd::OwnedFd;
+ use std::ptr::NonNull;
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+@@ -114,10 +116,12 @@ pub(super) const TICK: Duration = Duration::from_millis(500);
+ 
+ /// The share of the process's descriptor limit (`RLIMIT_NOFILE`'s soft limit) the device's kept
+ /// dma-bufs take at most: the rest stays the program's.
++#[cfg(unix)]
+ const FD_SHARE: u64 = 4;
+ 
+ /// The descriptors of dma-bufs the process's devices keep at most for imports they may release
+ /// ([`FD_SHARE`] of the process's soft limit): an import past them stays imported.
++#[cfg(unix)]
+ pub(super) fn kept_fds_limit() -> u64 {
+     static LIMIT: OnceLock<u64> = OnceLock::new();
+     *LIMIT.get_or_init(|| {
+@@ -134,10 +138,12 @@ pub(super) fn kept_fds_limit() -> u64 {
+ }
+ 
+ /// The descriptors the process's devices keep now, within [`kept_fds_limit`].
++#[cfg(unix)]
+ static KEPT_FDS: AtomicU64 = AtomicU64::new(0);
+ 
+ /// Keep `count` more descriptors within the process's [`kept_fds_limit`]: whether they fit
+ /// (counted then).
++#[cfg(unix)]
+ fn keep_fds(count: u64) -> bool {
+     let limit = kept_fds_limit();
+     let fits = |held: u64| held.checked_add(count).filter(|after| *after <= limit);
+@@ -167,6 +173,7 @@ pub(super) enum AgainFrom {
+     /// A descriptor of each dma-buf its source made, in order, with their lengths: duplicates of
+     /// those the device imported. The source stays for the textures over its bytes, which ask it
+     /// for dma-bufs of their own (`Device::dma_buf_image`), never for the import's again.
++    #[cfg(unix)]
+     DmaBufs {
+         chunks: Vec<(OwnedFd, u64)>,
+         source: DmaBufSource,
+@@ -192,6 +199,7 @@ impl Again {
+     /// `chunks` kept, counted against the process's [`kept_fds_limit`] and the device's cap
+     /// (only the crate's device tests cap it): `None`, the descriptors closed, where they do not
+     /// fit, so that the import stays imported.
++    #[cfg(unix)]
+     pub(super) fn dma_bufs(
+         device: &Device,
+         chunks: Vec<(OwnedFd, u64)>,
+@@ -261,6 +269,7 @@ impl Again {
+     }
+ }
+ 
++#[cfg(unix)]
+ impl Drop for Again {
+     fn drop(&mut self) {
+         let AgainFrom::DmaBufs { chunks, .. } = &self.from else {
+@@ -420,6 +429,7 @@ impl Residency {
+             .ok_or_else(|| internal("an import released without what imports it again"))?;
+         let device = &self.device;
+         let held = match &again.from {
++            #[cfg(unix)]
+             AgainFrom::DmaBufs {
+                 chunks,
+                 source,
+diff --git a/crates/metal2vulkan-runtime/src/in_place_check.rs b/crates/metal2vulkan-runtime/src/in_place_check.rs
+index cc24c2b..8b14996 100644
+--- a/crates/metal2vulkan-runtime/src/in_place_check.rs
++++ b/crates/metal2vulkan-runtime/src/in_place_check.rs
+@@ -650,7 +650,6 @@ fn pointer_pages(device: &Device, length: u64) -> Option<ClassPages> {
+ /// keep-alive, not a deallocator, so the buffer's release runs at Metal's moment and waits for no
+ /// batch submitted before it (`HostPages`'s release), and `pages` goes once the import is freed
+ /// (`KeepAlive`). `None` where the device refuses the buffer, `pages` dropped with the refusal.
+-#[cfg(unix)]
+ fn no_copy_kept(
+     device: &Device,
+     memory: HostMemory,
+@@ -668,17 +667,14 @@ fn no_copy_kept(
+ }
+ 
+ /// Anonymous pages [`map_anonymous`] mapped, unmapped as this goes: a check buffer's keep-alive.
+-#[cfg(unix)]
+ struct Anonymous {
+     start: NonNull<u8>,
+     length: u64,
+ }
+ 
+ // SAFETY: the mapping is this value's alone to unmap, from any thread, once nothing uses it.
+-#[cfg(unix)]
+ unsafe impl Send for Anonymous {}
+ 
+-#[cfg(unix)]
+ impl Drop for Anonymous {
+     fn drop(&mut self) {
+         unmap(self.start, self.length);
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+index 24e013d..5b123c9 100644
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -78,7 +78,6 @@ mod derived;
+ mod descriptor_arena;
+ mod detach;
+ mod device;
+-#[cfg(unix)]
+ mod dirty_pages;
+ mod dispatch_execute;
+ mod dma_buf;
+@@ -132,7 +131,6 @@ mod host_backing;
+ mod host_bytes;
+ mod host_memory;
+ mod host_ram;
+-#[cfg(unix)]
+ mod host_residency;
+ #[cfg(unix)]
+ mod host_shared_pointers;
+diff --git a/crates/metal2vulkan-runtime/src/rebind.rs b/crates/metal2vulkan-runtime/src/rebind.rs
+index 9505520..652dd3d 100644
+--- a/crates/metal2vulkan-runtime/src/rebind.rs
++++ b/crates/metal2vulkan-runtime/src/rebind.rs
+@@ -780,9 +780,7 @@ pub(super) struct Taken {
+ /// nothing of a command buffer not yet submitted: their free, and the deallocator after it, run
+ /// in that call, and the recording that named them never runs (its pin of the pages moved).
+ pub(super) enum ImportHold {
+-    #[cfg(unix)]
+     Held(Arc<Imported>),
+-    #[cfg(unix)]
+     Waiting(Weak<Imported>),
+ }
+ 
+@@ -790,9 +788,7 @@ impl ImportHold {
+     /// Held weakly from now on.
+     fn wait(&mut self) {
+         match self {
+-            #[cfg(unix)]
+             ImportHold::Held(held) => *self = ImportHold::Waiting(Arc::downgrade(held)),
+-            #[cfg(unix)]
+             ImportHold::Waiting(_) => {}
+         }
+     }
+@@ -802,7 +798,6 @@ impl ImportHold {
+         match self {
+             #[cfg(unix)]
+             ImportHold::Held(held) => Some(Box::new(held)),
+-            #[cfg(unix)]
+             ImportHold::Waiting(held) => held
+                 .upgrade()
+                 .map(|held| Box::new(held) as Box<dyn Any + Send + Sync>),
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 6ff3b4b..a1073a3 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -167,7 +167,6 @@ pub(crate) mod host_shadow;
+ mod in_place_image;
+ pub(super) mod kept_image;
+ pub(super) mod requirements;
+-#[cfg(unix)]
+ mod rotation;
+ mod shared;
+ mod staging_copy;
+diff --git a/crates/metal2vulkan-runtime/src/work_counts.rs b/crates/metal2vulkan-runtime/src/work_counts.rs
+index daef77a..798f9b8 100644
+--- a/crates/metal2vulkan-runtime/src/work_counts.rs
++++ b/crates/metal2vulkan-runtime/src/work_counts.rs
+@@ -2914,7 +2914,6 @@ impl Counters {
+ 
+     /// The driver was asked a format's `DRM_FORMAT_MOD_LINEAR` tiling features (`dma_buf.rs`'s
+     /// `modifier_features`).
+-    #[cfg(unix)]
+     pub(crate) fn modifier_features_asked(&self) {
+         self.modifier_feature_queries
+             .fetch_add(1, Ordering::Relaxed);

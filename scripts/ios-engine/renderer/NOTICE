@@ -11,5 +11,10 @@ The Windows IOSurface adapter derives from the pinned YahiaAngelo Linux surface
 implementation. Sinapis changes retain the Apple-PV interface and adapt these
 platform services without replacing the device implementation.
 
+The metal2vulkan Windows host-page and Unix-API guards adapt the changes at
+steelbrain/metal2vulkan commits 4c6a29c40926a1a2bb6cdfa5d76c3bd37329d982
+and b8bb06bcacbe9c6fa6da6d598d198054a2464584 to the pinned iOS runtime.
+Their original GPL-2.0-or-later OR LGPL-3.0-or-later license applies.
+
 Distributions must include the applicable licenses, these notices, the pinned
 source, the patch files and the overlay corresponding to the binary.
