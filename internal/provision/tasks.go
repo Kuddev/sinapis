@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -22,9 +23,11 @@ import (
 var ErrWaiting = errors.New("preparation is waiting for a required capability")
 
 type Record struct {
-	Schema  int           `json:"schema"`
-	Request uiapi.Request `json:"request"`
-	Task    uiapi.Task    `json:"task"`
+	Recipe       *Definition   `json:"recipe,omitempty"`
+	RecipeSHA256 string        `json:"recipe_sha256,omitempty"`
+	Schema       int           `json:"schema"`
+	Request      uiapi.Request `json:"request"`
+	Task         uiapi.Task    `json:"task"`
 }
 
 type Store struct{ Root string }
@@ -73,6 +76,21 @@ func recipe(system string) []uiapi.Step {
 }
 
 func (s Store) Create(ctx context.Context, r uiapi.Request) (Record, error) {
+	return s.CreateRecipe(ctx, r, builtinDefinition(r.System))
+}
+func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Definition) (Record, error) {
+	ordered, err := definition.Ordered()
+	if err != nil {
+		return Record{}, err
+	}
+	if !definition.Compatible(runtime.GOOS, runtime.GOARCH, r.Resources) {
+		return Record{}, errors.New("recipe does not match host or resources")
+	}
+	digest, err := definition.Digest()
+	if err != nil {
+		return Record{}, err
+	}
+
 	if r.System != "ios" && r.System != "macos" {
 		return Record{}, errors.New("此系统还没有准备配方")
 	}
@@ -104,7 +122,11 @@ func (s Store) Create(ctx context.Context, r uiapi.Request) (Record, error) {
 	now := time.Now().UTC()
 	r.Action = "provision"
 	r.Settings = nil
-	record := Record{Schema: 1, Request: r, Task: uiapi.Task{ID: id, Name: r.Name + " · 首次准备", DeviceID: id, System: r.System, Version: r.Version, Model: r.Model, State: "waiting", Started: now, Updated: now, CanResume: true, CanCancel: true, Steps: recipe(r.System)}}
+	record := Record{Recipe: &definition, RecipeSHA256: digest, Schema: 1, Request: r, Task: uiapi.Task{ID: id, Name: r.Name + " · 首次准备", DeviceID: id, System: r.System, Version: r.Version, Model: r.Model, State: "waiting", Started: now, Updated: now, CanResume: true, CanCancel: true, Steps: recipe(r.System)}}
+	record.Task.Steps = nil
+	for _, step := range ordered {
+		record.Task.Steps = append(record.Task.Steps, uiapi.Step{ID: step.ID, Name: step.Name, State: "waiting"})
+	}
 	return record, s.save(ctx, record)
 }
 
@@ -134,14 +156,46 @@ func (s Store) Read(id string) (Record, error) {
 	if decoder.Decode(new(any)) != io.EOF {
 		return record, errors.New("extra task checkpoint content")
 	}
-	if record.Schema != 1 || record.Task.ID != id || len(record.Task.Steps) != len(recipe(record.Request.System)) {
+	if record.Schema != 1 || record.Task.ID != id {
 		return record, errors.New("task checkpoint schema mismatch")
 	}
-	for i, step := range recipe(record.Request.System) {
-		if record.Task.Steps[i].ID != step.ID {
+	if record.Recipe == nil {
+		d := builtinDefinition(record.Request.System)
+		record.Recipe = &d
+		record.RecipeSHA256, _ = d.Digest()
+	}
+	digest, err := record.Recipe.Digest()
+	if err != nil || digest != record.RecipeSHA256 {
+		return record, errors.New("task recipe digest mismatch")
+	}
+	ordered, err := record.Recipe.Ordered()
+	if err != nil {
+		return record, err
+	}
+	if len(record.Task.Steps) != len(ordered) {
+		return record, errors.New("task recipe changed")
+	}
+	states := map[string]string{}
+	for i, step := range ordered {
+		actual := record.Task.Steps[i]
+		if actual.ID != step.ID {
 			return record, errors.New("task recipe changed")
 		}
+		switch actual.State {
+		case "waiting", "running", "completed", "skipped", "failed":
+		default:
+			return record, errors.New("unknown task step state")
+		}
+		if actual.State == "completed" || actual.State == "skipped" {
+			for _, need := range step.Needs {
+				if states[need] != "completed" && states[need] != "skipped" {
+					return record, errors.New("checkpoint violates recipe dependencies")
+				}
+			}
+		}
+		states[step.ID] = actual.State
 	}
+
 	return record, nil
 }
 
