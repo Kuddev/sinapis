@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -88,6 +89,8 @@ func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 	var event uiapi.Event
 	var err error
 	switch request.Action {
+	case "recipe.list", "cache.list", "cache.remove":
+		event, err = s.catalog(ctx, request)
 	case "settings.save", "settings":
 		if request.Settings == nil {
 			err = errors.New("保存设置需要完整的设置值")
@@ -205,7 +208,8 @@ func (s *Service) doctor(ctx context.Context) (uiapi.Event, error) {
 	snapshot.Environment = environment
 	snapshot.Revision = s.revision.Add(1)
 	s.remember(snapshot)
-	return uiapi.Event{Snapshot: &snapshot, Stage: "环境检测完成", Detail: report.Next}, nil
+	data, _ := json.Marshal(report)
+	return uiapi.Event{ResultJSON: data, Snapshot: &snapshot, Stage: "环境检测完成", Detail: report.Next}, nil
 }
 
 func (s *Service) remember(snapshot uiapi.Snapshot) {

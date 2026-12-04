@@ -166,6 +166,8 @@ type Snapshot struct {
 }
 
 type Request struct {
+	CacheDir, Proxy, Mirror                                              string
+	Engine                                                               string
 	GuestCID                                                             uint32
 	Action                                                               string
 	ID, System, Name, Version, Model, Directory, Runtime, Endpoint, Path string
@@ -175,6 +177,7 @@ type Request struct {
 }
 
 type Event struct {
+	ResultJSON                     []byte
 	Snapshot                       *Snapshot
 	Versions                       []Version
 	Task                           *Task

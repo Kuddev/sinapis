@@ -10,9 +10,8 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/guest"
-	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/ipa"
-	"github.com/Kuddev/sinapis/internal/workflow"
+	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
 const Help = `Sinapis / 芥子 v0.1 开发预览
@@ -42,6 +41,15 @@ func encode(out io.Writer, value any) error {
 }
 
 func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--json" {
+			ctx = context.WithValue(ctx, jsonKey{}, true)
+		} else {
+			filtered = append(filtered, arg)
+		}
+	}
+	args = filtered
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
 		_, err := io.WriteString(out, Help)
 		return err
@@ -56,17 +64,13 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return runVM(ctx, args[1:], out, errOut)
 	}
 	if args[0] == "cache" {
-		return runCache(args[1:], out, errOut)
+		return runCache(ctx, args[1:], out, errOut)
 	}
 	if len(args) == 1 && args[0] == "doctor" {
-		return encode(out, host.Inspect())
+		return apiRun(ctx, "", uiapi.Request{Action: "doctor"}, out, errOut)
 	}
 	if len(args) == 3 && args[0] == "ipa" && args[1] == "inspect" {
-		info, err := ipa.Inspect(args[2])
-		if err != nil {
-			return err
-		}
-		return encode(out, info)
+		return apiRun(ctx, "", uiapi.Request{Action: "ipa.inspect", Path: args[2]}, out, errOut)
 	}
 	if len(args) < 2 || args[0] != "ios" {
 		return errors.New("未知命令；运行 sinapis help 查看用法")
@@ -111,35 +115,8 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if command == "launch" && !ipa.ValidBundleID(flags.Arg(0)) {
 		return errors.New("无效的 bundle ID")
 	}
-	client, err := guest.New(*endpoint)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	switch command {
-	case "health":
-		reply, err := client.Health(ctx)
-		if err != nil {
-			return err
-		}
-		return encode(out, reply)
-	case "launch":
-		reply, err := client.RPC(ctx, "apps.launch", map[string]string{"bundle_id": flags.Arg(0)})
-		if err != nil {
-			return err
-		}
-		return encode(out, reply)
-	default:
-		result, err := workflow.Install(ctx, client, flags.Arg(0), launch, func(stage string, progress float32) {
-			if progress < 0 {
-				fmt.Fprintln(errOut, stage)
-			}
-		})
-		if writeErr := encode(out, result); writeErr != nil {
-			return writeErr
-		}
-		return err
-	}
+	action := map[string]string{"health": "guest.health", "install": "ipa.install", "launch": "app.launch"}[command]
+	return apiRun(ctx, "", uiapi.Request{Action: action, Endpoint: *endpoint, ID: flags.Arg(0), Path: flags.Arg(0), Launch: launch}, out, errOut)
 }

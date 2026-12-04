@@ -18,8 +18,9 @@ import (
 )
 
 type message struct {
-	operation uint64
-	event     uiapi.Event
+	observation bool
+	operation   uint64
+	event       uiapi.Event
 }
 
 type wizard struct {
@@ -37,6 +38,7 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
+	observing                                            bool
 	miniGraphs                                           map[badgeKey]*miniGraph
 	developer                                            bool
 	settingsSaved                                        bool
@@ -248,10 +250,10 @@ func (m *Model) accept(msg message) {
 		return
 	}
 	e := msg.event
-	if e.Snapshot != nil && e.Err == nil {
+	if e.Snapshot != nil && e.Err == nil && (!msg.observation || e.Snapshot.Revision >= m.state.Revision) {
 		dirty := m.settings != m.state.Settings
 		m.state = *e.Snapshot
-		if msg.operation == 0 || !dirty || m.lastRequest.Action == "settings" {
+		if (!msg.observation && msg.operation == 0) || !dirty || (!msg.observation && m.lastRequest.Action == "settings") {
 			m.settings = m.state.Settings
 		}
 		m.applyTheme()
@@ -273,6 +275,9 @@ func (m *Model) accept(msg message) {
 		if m.lastRequest.Action == "logs" {
 			m.selectedTask = e.Task.ID
 		}
+	}
+	if msg.observation {
+		return
 	}
 	if e.Stage != "" {
 		m.status = e.Stage
@@ -422,4 +427,20 @@ func (m *Model) uniqueName(name string) string {
 		}
 		candidate = fmt.Sprintf("%s %d", name, n)
 	}
+}
+
+func (m *Model) observe() {
+	if m.observing {
+		return
+	}
+	watcher, ok := m.backend.(interface {
+		Watch(context.Context, func(uiapi.Event)) error
+	})
+	if !ok {
+		return
+	}
+	m.observing = true
+	go func() {
+		_ = watcher.Watch(m.ctx, func(e uiapi.Event) { m.publish(message{observation: true, event: e}, true) })
+	}()
 }

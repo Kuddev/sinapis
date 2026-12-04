@@ -23,6 +23,13 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 		return uiapi.Snapshot{}, err
 	}
 	options, cacheDir, proxy, _ := b.config()
+	if b.ControllerFor != nil {
+		records, err := b.controller(options).List(ctx)
+		if err != nil {
+			return uiapi.Snapshot{}, err
+		}
+		b.setRecords(records)
+	}
 	b.mu.Lock()
 	records, confirmed := append([]vm.Record(nil), b.records...), b.confirmed
 	tasks := make([]uiapi.Task, 0, len(b.tasks))
@@ -200,6 +207,9 @@ func (b *Backend) register(ctx context.Context, controller Controller, request u
 	engine := "vphone-linux"
 	if runtime.GOOS == "darwin" {
 		engine = "vphone-cli"
+	}
+	if request.Engine != "" {
+		engine = request.Engine
 	}
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

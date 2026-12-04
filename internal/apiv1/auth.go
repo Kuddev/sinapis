@@ -1,0 +1,127 @@
+// Package apiv1 implements the shared sinapis.v1 daemon API.
+package apiv1
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+type Principal struct {
+	ID      string
+	Scopes  []string
+	Expires time.Time
+}
+type Tokens struct {
+	mu      sync.RWMutex
+	entries map[[32]byte]Principal
+}
+type principalKey struct{}
+type methodKey struct{}
+
+func (t *Tokens) Issue(id string, scopes ...string) (string, error) {
+	if id == "" {
+		return "", errors.New("client identity is required")
+	}
+	for _, scope := range scopes {
+		switch scope {
+		case "read", "operate", "install", "files", "shell", "admin", "ai":
+		default:
+			return "", errors.New("unknown permission scope")
+		}
+	}
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	token := base64.RawURLEncoding.EncodeToString(random[:])
+	sum := sha256.Sum256([]byte(token))
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.entries == nil {
+		t.entries = make(map[[32]byte]Principal)
+	}
+	for key, entry := range t.entries {
+		if time.Now().After(entry.Expires) {
+			delete(t.entries, key)
+		}
+	}
+	if len(t.entries) >= 4096 {
+		return "", errors.New("too many active client sessions")
+	}
+	t.entries[sum] = Principal{ID: id, Scopes: append([]string(nil), scopes...), Expires: time.Now().Add(24 * time.Hour)}
+	return token, nil
+}
+
+func (t *Tokens) Revoke(token string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.entries, sha256.Sum256([]byte(token)))
+}
+
+func (t *Tokens) authenticate(ctx context.Context, method string) (context.Context, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	values := md.Get("authorization")
+	if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") {
+		return nil, status.Error(codes.Unauthenticated, "client token required")
+	}
+	token := strings.TrimPrefix(values[0], "Bearer ")
+	if len(token) > 256 {
+		return nil, status.Error(codes.Unauthenticated, "invalid client token")
+	}
+	t.mu.RLock()
+	principal, ok := t.entries[sha256.Sum256([]byte(token))]
+	t.mu.RUnlock()
+	if !ok || time.Now().After(principal.Expires) {
+		return nil, status.Error(codes.Unauthenticated, "invalid client token")
+	}
+	return context.WithValue(context.WithValue(ctx, principalKey{}, principal), methodKey{}, method), nil
+}
+
+func require(ctx context.Context, scope string) error {
+	p, ok := ctx.Value(principalKey{}).(Principal)
+	if !ok {
+		return status.Error(codes.Unauthenticated, "client identity missing")
+	}
+	for _, value := range p.Scopes {
+		if value == "admin" || value == scope {
+			return nil
+		}
+	}
+	return status.Errorf(codes.PermissionDenied, "scope %s required", scope)
+}
+
+func (t *Tokens) Unary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	if info.FullMethod == "/sinapis.v1.Access/LocalSession" {
+		return handler(ctx, req)
+	}
+	ctx, err := t.authenticate(ctx, info.FullMethod)
+	if err != nil {
+		return nil, err
+	}
+	return handler(ctx, req)
+}
+
+type authorizedStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s authorizedStream) Context() context.Context { return s.ctx }
+func (t *Tokens) Stream(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	ctx, err := t.authenticate(stream.Context(), info.FullMethod)
+	if err != nil {
+		return err
+	}
+	return handler(srv, authorizedStream{stream, ctx})
+}

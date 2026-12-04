@@ -1,0 +1,116 @@
+// Package hostapp assembles daemon services; clients depend only on apiv1.
+package hostapp
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/Kuddev/sinapis/internal/apiv1"
+	"github.com/Kuddev/sinapis/internal/audit"
+	"github.com/Kuddev/sinapis/internal/control"
+	"github.com/Kuddev/sinapis/internal/daemon"
+	"github.com/Kuddev/sinapis/internal/eventbus"
+	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/runtimeui"
+	"github.com/Kuddev/sinapis/internal/service"
+	"github.com/Kuddev/sinapis/internal/vm"
+)
+
+func Serve(ctx context.Context, root string) error {
+	var err error
+	if root == "" {
+		root, err = vm.DefaultRoot()
+		if err != nil {
+			return err
+		}
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	owner, err := filelock.Acquire(filepath.Join(root, "daemon.lock"))
+	if err != nil {
+		return err
+	}
+	defer owner.Close()
+	if err = (vm.Library{Root: root}).Migrate(); err != nil {
+		return err
+	}
+	bus, err := eventbus.Open(filepath.Join(root, "events"))
+	if err != nil {
+		return err
+	}
+	defer bus.Close()
+	writer, err := audit.Open(filepath.Join(root, "audit"))
+	if err != nil {
+		return err
+	}
+	defer writer.Close()
+	backend := service.New(root)
+	runtime := runtimeui.New(control.Options{DataDir: root}, filepath.Join(root, "downloads"), "")
+	var managersMu sync.Mutex
+	managers := make(map[string]*daemon.Manager)
+	runtime.ControllerFor = func(options control.Options) runtimeui.Controller {
+		if options.WSLDistro != "" {
+			return options
+		}
+		managersMu.Lock()
+		defer managersMu.Unlock()
+		manager := managers[options.DataDir]
+		if manager == nil {
+			manager = daemon.NewManager(options.DataDir)
+			manager.OnState = func(record vm.Record) { bus.Publish(eventbus.Event{Type: "engine.state", VMID: record.ID}) }
+			managers[options.DataDir] = manager
+		}
+		return controller{manager}
+	}
+	backend.Runtime = runtime
+	listener, err := apiv1.Listen(root)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	return apiv1.Serve(ctx, listener, &apiv1.Server{Backend: backend, Tokens: &apiv1.Tokens{}, Bus: bus, Audit: writer})
+}
+
+type controller struct{ manager *daemon.Manager }
+
+func (c controller) List(ctx context.Context) ([]vm.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.manager.List()
+}
+func (c controller) Create(ctx context.Context, s vm.Spec) (vm.Spec, error) {
+	if err := ctx.Err(); err != nil {
+		return vm.Spec{}, err
+	}
+	return c.manager.Create(s)
+}
+func (c controller) Action(ctx context.Context, action, id string) (vm.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return vm.Record{}, err
+	}
+	switch action {
+	case "start":
+		return c.manager.Start(id)
+	case "stop":
+		return c.manager.Stop(ctx, id)
+	case "pause", "resume":
+		return c.manager.SetPaused(ctx, id, action == "pause")
+	}
+	return vm.Record{}, errors.New("unknown VM action")
+}
+func (c controller) Log(ctx context.Context, id string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	data, err := c.manager.Log(id)
+	return string(data), err
+}

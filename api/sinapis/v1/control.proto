@@ -1,0 +1,124 @@
+syntax = "proto3";
+package sinapis.v1;
+option go_package = "github.com/Kuddev/sinapis/api/sinapis/v1;sinapisv1";
+
+// Every client uses the same versioned control surface. Operations are routed
+// and authorized by service before the backend sees them.
+service Vms {
+  rpc List(Query) returns (Snapshot);
+  rpc Run(Operation) returns (stream Update);
+}
+service Tasks { rpc Run(Operation) returns (stream Update); }
+service Engines { rpc Run(Operation) returns (stream Update); }
+service Devices { rpc Run(Operation) returns (stream Update); }
+service Store { rpc Run(Operation) returns (stream Update); }
+service Settings { rpc Run(Operation) returns (stream Update); }
+service Events { rpc Subscribe(Subscription) returns (stream Event); }
+// LocalSession is available only on the OS-protected local transport. Tokens
+// live in daemon/client memory; delegated clients receive narrower tokens.
+service Access {
+  rpc LocalSession(Empty) returns (Session);
+  rpc Grant(GrantRequest) returns (Session);
+  rpc Revoke(Session) returns (Empty);
+}
+message Session { string token = 1; }
+message GrantRequest { string client_id = 1; repeated string scopes = 2; }
+service Pool {
+  rpc Lease(LeaseRequest) returns (LeaseReply);
+  rpc Return(ReturnRequest) returns (Empty);
+}
+
+message Empty {}
+message Query {}
+message Capability { bool available = 1; string reason = 2; }
+message Resources { int32 cpu = 1; int64 ram_mb = 2; int64 disk_gb = 3; }
+message OS { string family = 1; string version = 2; string build = 3; }
+message VM {
+  string id = 1; string name = 2; string engine = 3; OS os = 4;
+  string model = 5; Resources resources = 6; string state = 7;
+  string directory = 8; string endpoint = 9; string accelerator = 10;
+  string detail = 11; map<string, Capability> capabilities = 12;
+  repeated Metric metrics = 13; repeated Application apps = 14;
+  int64 started_unix_ns = 15; float progress = 16; string display = 17;
+  string network = 18; int64 disk_used_bytes = 19; string log_path = 20;
+  int64 last_used_unix_ns = 21;
+}
+message Metric { string name = 1; string unit = 2; double value = 3; bool known = 4; repeated double samples = 5; }
+message Application { string bundle_id = 1; string name = 2; string version = 3; string state = 4; float progress = 5; string icon_path = 6; }
+message Guide { string title = 1; repeated string steps = 2; string action = 3; }
+message Step {
+  string id = 1; string name = 2; string state = 3; string detail = 4;
+  int64 bytes = 5; int64 total = 6; double bytes_per_second = 7; int64 eta_ns = 8;
+}
+message Log { uint64 sequence = 1; int64 time_unix_ns = 2; string text = 3; }
+message Task {
+  string id = 1; string name = 2; string vm_id = 3; string state = 4;
+  string system = 5; string version = 6; string model = 7;
+  int64 started_unix_ns = 8; int64 updated_unix_ns = 9;
+  float progress = 10; int64 eta_ns = 11; Guide action_required = 12;
+  repeated Step steps = 13; repeated Log logs = 14;
+  bool can_pause = 15; bool can_resume = 16; bool can_retry = 17; bool can_cancel = 18;
+  string error = 19;
+}
+message Engine {
+  string id = 1; string name = 2; string version = 3; string platform = 4;
+  string state = 5; string detail = 6; string path = 7; int64 bytes = 8;
+  bool can_install = 9; bool can_update = 10; bool can_download = 11;
+  map<string, Capability> capabilities = 12;
+}
+message Check { string id = 1; string name = 2; string state = 3; string detail = 4; string fix = 5; }
+message Environment {
+  string os = 1; string arch = 2; int32 cpus = 3;
+  uint64 memory_gib = 4; uint64 free_disk_gib = 5;
+  repeated Check checks = 6; bool checked = 7; double cpu_percent = 8;
+  uint64 memory_used_bytes = 9; uint64 disk_total_bytes = 10; string acceleration = 11;
+}
+message Preferences {
+  string appearance = 1; string language = 2; bool reduce_motion = 3;
+  string data_dir = 4; string proxy = 5; string mirror = 6;
+  bool onboarded = 7; bool start_at_login = 8; bool check_updates = 9;
+  bool auto_update_engines = 10; bool crash_reports = 11;
+  string close_behavior = 12; string proxy_mode = 13; string proxy_host = 14;
+  string proxy_port = 15; string download_source = 16;
+  int32 download_concurrency = 17; int32 limit_mbps = 18; int32 translation_threads = 19;
+  bool trim = 20; repeated int32 window_bounds = 21;
+  string legacy_wsl_distro = 22; string legacy_wsl_helper = 23;
+}
+message System {
+  string id = 1; string name = 2; string engine = 3; string method = 4;
+  string detail = 5; bool available = 6; Resources resources = 7;
+}
+message Version {
+  string id = 1; string name = 2; string model = 3; string url = 4;
+  string sha256 = 5; int64 bytes = 6; bool recommended = 7;
+}
+message Snapshot {
+  uint64 revision = 1; Preferences settings = 2; repeated System systems = 3;
+  repeated VM vms = 4; repeated Task tasks = 5; repeated Engine engines = 6;
+  Environment environment = 7; int64 cache_bytes = 8;
+  uint64 event_cursor = 9;
+}
+message Operation {
+  string action = 1; string id = 2; string system = 3; string name = 4;
+  string version = 5; string model = 6; string directory = 7;
+  string runtime = 8; string endpoint = 9; string path = 10;
+  Resources resources = 11; bool launch = 12; Preferences settings = 13;
+  uint32 guest_cid = 14; string idempotency_key = 15; bool force = 16;
+  string engine = 17;
+  string cache_dir = 18; string proxy = 19; string mirror = 20;
+}
+message Update {
+  Snapshot snapshot = 1; repeated Version versions = 2; Task task = 3;
+  string stage = 4; string detail = 5; int64 bytes = 6; int64 total = 7;
+  bool installed = 8; bool launched = 9; bool frontmost = 10;
+  string bundle_id = 11; bool finished = 12; string error = 13;
+  bytes result_json = 14;
+}
+message Event {
+  uint64 seq = 1; int64 time_unix_ns = 2; string vm_id = 3;
+  string task_id = 4; string type = 5; bytes payload = 6;
+}
+message Subscription { uint64 since = 1; repeated string types = 2; repeated string vm_ids = 3; repeated string task_ids = 4; }
+message LeaseRequest { string template = 1; uint32 n = 2; }
+message LeaseReply { repeated VM vms = 1; }
+message ReturnRequest { string id = 1; }

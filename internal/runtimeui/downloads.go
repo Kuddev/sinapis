@@ -2,6 +2,7 @@ package runtimeui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -27,8 +28,15 @@ func (b *Backend) download(ctx context.Context, request uiapi.Request, emit func
 		id = request.Runtime
 	}
 	var selected *recipes.Recipe
+	if request.Path != "" {
+		r, readErr := recipes.ReadFile(request.Path)
+		if readErr != nil {
+			return uiapi.Event{}, readErr
+		}
+		selected = &r
+	}
 	for i := range list {
-		if list[i].ID == id {
+		if selected == nil && list[i].ID == id {
 			selected = &list[i]
 			break
 		}
@@ -39,6 +47,15 @@ func (b *Backend) download(ctx context.Context, request uiapi.Request, emit func
 	recipe := *selected
 	recipe.Artifacts = append([]store.Artifact(nil), recipe.Artifacts...)
 	_, cacheDir, proxy, mirror := b.config()
+	if request.CacheDir != "" {
+		cacheDir = request.CacheDir
+	}
+	if request.Proxy != "" {
+		proxy = request.Proxy
+	}
+	if request.Mirror != "" {
+		mirror = request.Mirror
+	}
 	if mirror != "" {
 		if len(recipe.Artifacts) != 1 {
 			return uiapi.Event{}, errors.New("自定义镜像源只适用于单文件配方")
@@ -76,6 +93,7 @@ func (b *Backend) download(ctx context.Context, request uiapi.Request, emit func
 	}
 	publish("准备下载运行时", 0, 0)
 	var paths []string
+	var results []store.Result
 	for i, artifact := range recipe.Artifacts {
 		current, previousStage := i*2, ""
 		var previousBytes int64
@@ -139,11 +157,13 @@ func (b *Backend) download(ctx context.Context, request uiapi.Request, emit func
 			return uiapi.Event{Task: &copy, Stage: "运行时下载未完成", Detail: task.Steps[current].Detail}, fetchErr
 		}
 		paths = append(paths, result.Path)
+		results = append(results, result)
 	}
 	task.State, task.CanCancel = "completed", false
 	appendLog(&task, "运行时文件已下载并校验")
 	publish("运行时文件已下载并校验", 0, 0)
 	event, err := b.snapshotEvent(ctx, "运行时文件已下载并校验")
+	event.ResultJSON, _ = json.Marshal(results)
 	copy := cloneTask(task)
 	event.Task = &copy
 	event.Detail = strings.Join(paths, "\n")

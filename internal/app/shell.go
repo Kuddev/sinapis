@@ -35,6 +35,9 @@ func (m *Model) view(c ui.C) {
 		ui.Effect(c, m.initial, 0)
 		if snapshot, err, ok := m.initial.Take(); ok {
 			m.accept(message{event: uiapi.Event{Snapshot: &snapshot, Finished: true, Err: err}})
+			if err == nil {
+				m.observe()
+			}
 		}
 	}
 	if !m.loading && !m.settings.Onboarded {

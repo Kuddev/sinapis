@@ -279,3 +279,20 @@ func BenchmarkTaskTimelinePaint(b *testing.B) {
 		}
 	}
 }
+
+func TestObservedUpdatePreservesActiveOperationAndSettingsDraft(t *testing.T) {
+	m := New(nil)
+	defer m.Close()
+	m.state = fixture(1)
+	m.settings = m.state.Settings
+	m.settings.Language = "draft"
+	m.busy = true
+	m.operation = 8
+	m.status = "installing"
+	snap := fixture(1)
+	snap.Revision = m.state.Revision + 1
+	m.accept(message{observation: true, event: uiapi.Event{Snapshot: &snap, Finished: true, Stage: "background"}})
+	if !m.busy || m.settings.Language != "draft" || m.status != "installing" {
+		t.Fatal("observation changed active operation or draft")
+	}
+}

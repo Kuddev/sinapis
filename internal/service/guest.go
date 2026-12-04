@@ -23,7 +23,7 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 			return uiapi.Event{}, err
 		}
 		data, _ := json.Marshal(info)
-		return uiapi.Event{Stage: "IPA 检查通过", Detail: string(data), BundleID: info.BundleID, Total: info.Bytes}, nil
+		return uiapi.Event{ResultJSON: data, Stage: "IPA 检查通过", Detail: string(data), BundleID: info.BundleID, Total: info.Bytes}, nil
 	}
 	endpoint, err := s.endpoint(ctx, request)
 	if err != nil {
@@ -82,7 +82,7 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 		if err != nil {
 			return uiapi.Event{}, err
 		}
-		return uiapi.Event{Stage: "客体代理已连接", Detail: string(reply)}, nil
+		return uiapi.Event{ResultJSON: reply, Stage: "客体代理已连接", Detail: string(reply)}, nil
 	case "ipa.install", "install":
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()

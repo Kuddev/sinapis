@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"github.com/Kuddev/sinapis/internal/apiv1"
+	"github.com/Kuddev/sinapis/internal/uiapi"
 	"io"
 	"path/filepath"
 	"runtime"
 
-	"github.com/Kuddev/sinapis/internal/daemon"
-	"github.com/Kuddev/sinapis/internal/vm"
+	"github.com/Kuddev/sinapis/internal/hostapp"
 )
 
 func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
@@ -25,6 +27,9 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	directory := flags.String("directory", "", "已有完整 iOS VM bundle 的目录")
 	runtimePath := flags.String("runtime", "", "已构建 vphone-linux 的目录或 vphone-cli 可执行文件")
 	defaultEngine := "vphone-linux"
+	if runtime.GOOS == "windows" {
+		defaultEngine = "sinapis-ios"
+	}
 	if runtime.GOOS == "darwin" {
 		defaultEngine = "vphone-cli"
 	}
@@ -37,7 +42,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		}
 		return err
 	}
-	if command != "create" && command != "list" && command != "start" && command != "stop" && command != "log" {
+	if command != "create" && command != "list" && command != "start" && command != "stop" && command != "log" && command != "pause" && command != "resume" {
 		return errors.New("未知 VM 操作")
 	}
 	if (command == "create" || command == "list") && flags.NArg() != 0 {
@@ -49,59 +54,63 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if command == "create" && (*directory == "" || *runtimePath == "" || uint64(*cid) >= 1<<32) {
 		return errors.New("vm create 需要 --directory、--runtime 和有效 CID；只登记已有 VM，不创建固件")
 	}
-	client, err := daemon.NewClient(*root)
+	request := uiapi.Request{Action: command, ID: flags.Arg(0), Engine: *engine, Name: *name, GuestCID: uint32(*cid), Endpoint: *endpoint}
+	if command == "create" {
+		var err error
+		request.Action = "register"
+		request.Directory, err = filepath.Abs(*directory)
+		if err != nil {
+			return err
+		}
+		request.Runtime, err = filepath.Abs(*runtimePath)
+		if err != nil {
+			return err
+		}
+	}
+	if command == "list" {
+		request.Action = "refresh"
+	}
+	if command == "log" {
+		request.Action = "logs"
+	}
+	client := apiv1.NewClient(*root)
+	client.NoStart = *noStart
+	defer client.Close()
+	if wantsJSON(ctx) {
+		return apiClientRun(ctx, client, request, out, errOut)
+	}
+	result, err := client.Run(ctx, request, nil)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-	if *noStart {
-		if err := client.Health(ctx); err != nil {
-			return err
+	if command == "list" {
+		if result.Snapshot == nil {
+			return errors.New("daemon did not return a VM snapshot")
 		}
-	} else if err := client.Ensure(ctx); err != nil {
-		return err
+		if result.Snapshot.Devices == nil {
+			result.Snapshot.Devices = []uiapi.Device{}
+		}
+		return encode(out, result.Snapshot.Devices)
 	}
-	switch command {
-	case "list":
-		result, err := client.List(ctx)
-		if err != nil {
-			return err
+	if command == "log" {
+		if result.Task != nil {
+			for _, line := range result.Task.Logs {
+				if _, err = fmt.Fprintln(out, line.Text); err != nil {
+					return err
+				}
+			}
 		}
-		return encode(out, result)
-	case "create":
-		dir, err := filepath.Abs(*directory)
-		if err != nil {
-			return err
-		}
-		path, err := filepath.Abs(*runtimePath)
-		if err != nil {
-			return err
-		}
-		result, err := client.Create(ctx, vm.Spec{Name: *name, Directory: dir, Runtime: path, Engine: *engine, CID: uint32(*cid), Endpoint: *endpoint})
-		if err != nil {
-			return err
-		}
-		return encode(out, result)
-	case "start":
-		result, err := client.Start(ctx, flags.Arg(0))
-		if err != nil {
-			return err
-		}
-		return encode(out, result)
-	case "stop":
-		result, err := client.Stop(ctx, flags.Arg(0))
-		if err != nil {
-			return err
-		}
-		return encode(out, result)
-	default:
-		result, err := client.Log(ctx, flags.Arg(0))
-		if err != nil {
-			return err
-		}
-		_, err = io.WriteString(out, result)
-		return err
+		return nil
 	}
+	if result.Snapshot != nil {
+		for _, device := range result.Snapshot.Devices {
+			if device.ID == request.ID || (command == "create" && device.Name == request.Name) {
+				return encode(out, device)
+			}
+		}
+	}
+	return errors.New("daemon returned no matching VM")
+
 }
 
 func runDaemon(ctx context.Context, args []string, errOut io.Writer) error {
@@ -117,5 +126,5 @@ func runDaemon(ctx context.Context, args []string, errOut io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("daemon 不接受位置参数")
 	}
-	return daemon.Serve(ctx, *root)
+	return hostapp.Serve(ctx, *root)
 }

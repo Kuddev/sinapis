@@ -34,6 +34,7 @@ type Backend struct {
 	Options                 control.Options
 	CacheDir, Proxy, Mirror string
 	Controller              Controller
+	ControllerFor           func(control.Options) Controller
 	Catalog                 func() ([]recipes.Recipe, error)
 	CheckUpdate             func(context.Context) (string, error)
 	Provisioner             provision.Driver
@@ -78,6 +79,9 @@ func (b *Backend) config() (control.Options, string, string, string) {
 }
 
 func (b *Backend) controller(options control.Options) Controller {
+	if b.ControllerFor != nil {
+		return b.ControllerFor(options)
+	}
 	if b.Controller != nil {
 		return b.Controller
 	}

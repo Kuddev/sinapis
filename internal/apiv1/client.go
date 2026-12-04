@@ -1,0 +1,212 @@
+package apiv1
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
+	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/vm"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+)
+
+type Client struct {
+	Root    string
+	NoStart bool
+	mu      sync.Mutex
+	conn    *grpc.ClientConn
+	token   string
+	closed  bool
+	cursor  uint64
+}
+
+func NewClient(root string) *Client {
+	if root == "" {
+		root = os.Getenv("SINAPIS_DATA_DIR")
+	}
+	return &Client{Root: root}
+}
+func (c *Client) root() (string, error) {
+	if c.Root == "" {
+		return vm.DefaultRoot()
+	}
+	return filepath.Abs(c.Root)
+}
+func (c *Client) connect(ctx context.Context) (*grpc.ClientConn, string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, "", errors.New("API client closed")
+	}
+	if c.conn != nil {
+		return c.conn, c.token, nil
+	}
+	root, err := c.root()
+	if err != nil {
+		return nil, "", err
+	}
+	conn, err := grpc.NewClient("passthrough:///sinapis", grpc.WithTransportCredentials(localCredentials{}), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return dial(ctx, root) }), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(16<<20)))
+	if err != nil {
+		return nil, "", err
+	}
+	open := func(timeout time.Duration) (*pb.Session, error) {
+		p, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return pb.NewAccessClient(conn).LocalSession(p, &pb.Empty{}, grpc.WaitForReady(true))
+	}
+	session, err := open(300 * time.Millisecond)
+	if err != nil && !c.NoStart && ctx.Err() == nil {
+		if err = startDaemon(root); err == nil {
+			session, err = open(8 * time.Second)
+		}
+	}
+	if err != nil {
+		conn.Close()
+		return nil, "", err
+	}
+	c.conn, c.token = conn, session.Token
+	return c.conn, c.token, nil
+}
+func startDaemon(root string) error {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	lock, err := filelock.Acquire(filepath.Join(root, "startup.lock"))
+	if errors.Is(err, filelock.ErrBusy) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	log, err := os.OpenFile(filepath.Join(root, "daemon.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	cmd := exec.Command(executable, "daemon", "--data-dir", root)
+	cmd.Stdout, cmd.Stderr = log, log
+	detach(cmd)
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait()
+	return nil
+}
+func bearer(ctx context.Context, token string) context.Context {
+	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+}
+func (c *Client) Load(ctx context.Context) (uiapi.Snapshot, error) {
+	conn, token, err := c.connect(ctx)
+	if err != nil {
+		return uiapi.Snapshot{}, err
+	}
+	snap, err := pb.NewVmsClient(conn).List(bearer(ctx, token), &pb.Query{})
+	if err != nil {
+		return uiapi.Snapshot{}, err
+	}
+	c.mu.Lock()
+	c.cursor = snap.EventCursor
+	c.mu.Unlock()
+	return snapshotUI(snap), nil
+}
+func (c *Client) Execute(ctx context.Context, op *pb.Operation, emit func(*pb.Update)) (*pb.Update, error) {
+	p, ok := route(op.GetAction())
+	if !ok {
+		return nil, errors.New("unknown API action")
+	}
+	conn, token, err := c.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ctx = bearer(ctx, token)
+	var stream grpc.ServerStreamingClient[pb.Update]
+	switch p.service {
+	case "Vms":
+		stream, err = pb.NewVmsClient(conn).Run(ctx, op)
+	case "Tasks":
+		stream, err = pb.NewTasksClient(conn).Run(ctx, op)
+	case "Engines":
+		stream, err = pb.NewEnginesClient(conn).Run(ctx, op)
+	case "Devices":
+		stream, err = pb.NewDevicesClient(conn).Run(ctx, op)
+	case "Store":
+		stream, err = pb.NewStoreClient(conn).Run(ctx, op)
+	case "Settings":
+		stream, err = pb.NewSettingsClient(conn).Run(ctx, op)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for {
+		value, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return nil, errors.New("API stream ended before a final result")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if value.Finished {
+			if value.Error != "" {
+				return value, errors.New(value.Error)
+			}
+			return value, nil
+		}
+		if emit != nil {
+			emit(value)
+		}
+	}
+}
+func (c *Client) Run(ctx context.Context, r uiapi.Request, emit func(uiapi.Event)) (uiapi.Event, error) {
+	result, err := c.Execute(ctx, operation(r), func(v *pb.Update) {
+		if emit != nil {
+			emit(updateUI(v))
+		}
+	})
+	if result == nil {
+		return uiapi.Event{}, err
+	}
+	return updateUI(result), err
+}
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	if c.conn != nil {
+		return c.conn.Close()
+	}
+	return nil
+}
+
+// Serve runs only on an OS-protected local listener supplied by the owner.
+func Serve(ctx context.Context, l net.Listener, s *Server) error {
+	g := grpc.NewServer(grpc.Creds(localCredentials{}), grpc.UnaryInterceptor(s.Tokens.Unary), grpc.StreamInterceptor(s.Tokens.Stream), grpc.MaxRecvMsgSize(4<<20), grpc.MaxSendMsgSize(16<<20), grpc.MaxConcurrentStreams(64))
+	s.Register(g)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			g.Stop()
+		case <-done:
+		}
+	}()
+	err := g.Serve(l)
+	close(done)
+	if ctx.Err() != nil || errors.Is(err, grpc.ErrServerStopped) {
+		return nil
+	}
+	return err
+}

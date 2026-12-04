@@ -24,6 +24,7 @@ type process struct {
 	channels *nativeChannels
 }
 type Manager struct {
+	OnState func(vm.Record)
 	mu      sync.Mutex
 	library vm.Library
 	active  map[string]*process
@@ -157,6 +158,9 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 	}
 	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: "引擎进程已创建；客体就绪须另行检查"}, command: cmd, done: make(chan struct{}), qmp: qmp, channels: channels}
 	m.active[id] = p
+	if m.OnState != nil {
+		m.OnState(p.record)
+	}
 	keepPackage = true
 	go func() {
 		err := cmd.Wait()
@@ -172,6 +176,9 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 		if err != nil {
 			p.record.State = "failed"
 			p.record.Detail = err.Error()
+		}
+		if m.OnState != nil {
+			m.OnState(p.record)
 		}
 		close(p.done)
 	}()
@@ -213,6 +220,9 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 	}
 	p.record.State = state.Status
 	p.record.Detail = "引擎已确认运行状态：" + state.Status
+	if m.OnState != nil {
+		m.OnState(p.record)
+	}
 	return p.record, nil
 }
 

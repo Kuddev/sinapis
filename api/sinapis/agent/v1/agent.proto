@@ -1,0 +1,42 @@
+syntax = "proto3";
+package sinapis.agent.v1;
+option go_package = "github.com/Kuddev/sinapis/api/sinapis/agent/v1;agentv1";
+
+// Each protobuf envelope is preceded by a four-byte little-endian length.
+// Primary vsock port is 6201; vphoned's 1339 is a compatibility adapter.
+message Handshake { string agent_version = 1; string os = 2; repeated string capabilities = 3; }
+message Request { uint64 id = 1; string method = 2; bytes payload = 3; string token = 4; }
+message Response { uint64 id = 1; bytes payload = 2; string error = 3; }
+message Notification { uint64 seq = 1; string type = 2; bytes payload = 3; }
+message Envelope {
+  oneof message {
+    Handshake handshake = 1;
+    Request request = 2;
+    Response response = 3;
+    Notification notification = 4;
+  }
+}
+
+message InputEvent {
+  uint64 sequence = 1;
+  uint32 display = 2;
+  oneof event {
+    Touch touch = 3;
+    Key key = 4;
+    Text text = 5;
+    Pointer pointer = 6;
+    Scroll scroll = 7;
+    Gamepad gamepad = 8;
+    Sensor sensor = 9;
+  }
+}
+message Touch {
+  uint32 id = 1; Phase phase = 2; double x = 3; double y = 4; double pressure = 5;
+  enum Phase { PHASE_UNSPECIFIED = 0; BEGIN = 1; MOVE = 2; END = 3; CANCEL = 4; }
+}
+message Key { uint32 usage_page = 1; uint32 code = 2; uint32 modifiers = 3; bool pressed = 4; }
+message Text { string utf8 = 1; }
+message Pointer { double x = 1; double y = 2; uint32 buttons = 3; }
+message Scroll { double dx = 1; double dy = 2; }
+message Gamepad { uint32 id = 1; repeated double axes = 2; uint64 buttons = 3; }
+message Sensor { string type = 1; repeated double values = 2; }

@@ -10,11 +10,9 @@ import (
 
 	"github.com/Kuddev/mujica-ui/app"
 	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/sinapis/internal/apiv1"
 	desktop "github.com/Kuddev/sinapis/internal/app"
 	"github.com/Kuddev/sinapis/internal/cli"
-	"github.com/Kuddev/sinapis/internal/control"
-	"github.com/Kuddev/sinapis/internal/runtimeui"
-	"github.com/Kuddev/sinapis/internal/service"
 )
 
 func main() {
@@ -36,8 +34,8 @@ func main() {
 	case "darwin":
 		app.SetInterfaceFontFamily("")
 	}
-	backend := service.New("")
-	backend.Runtime = runtimeui.New(control.Options{}, "", "")
+	backend := apiv1.NewClient("")
+	defer backend.Close()
 	m := desktop.New(backend)
 	defer m.Close()
 	var canvas gfx.Canvas

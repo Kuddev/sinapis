@@ -4,20 +4,14 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 
-	"github.com/Kuddev/sinapis/internal/store"
-	"github.com/Kuddev/sinapis/recipes"
+	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
 func runRuntime(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 2 && args[0] == "recipe" && args[1] == "list" {
-		list, err := recipes.List()
-		if err != nil {
-			return err
-		}
-		return encode(out, list)
+		return apiRun(ctx, "", uiapi.Request{Action: "recipe.list"}, out, errOut)
 	}
 	if len(args) < 2 || args[0] != "runtime" || args[1] != "fetch" {
 		return errors.New("用法：sinapis runtime fetch [--recipe FILE | 内置配方名] [--cache DIR] [--proxy URL] [--mirror URL]")
@@ -34,40 +28,11 @@ func runRuntime(ctx context.Context, args []string, out, errOut io.Writer) error
 		}
 		return err
 	}
-	var recipe recipes.Recipe
-	var err error
-	if *file != "" {
-		if flags.NArg() != 0 {
-			return errors.New("--recipe 不能同时使用内置配方名")
-		}
-		recipe, err = recipes.ReadFile(*file)
-	} else {
-		if flags.NArg() != 1 {
-			return errors.New("需要一个内置配方名或 --recipe FILE")
-		}
-		recipe, err = recipes.Get(flags.Arg(0))
+	if *file != "" && flags.NArg() != 0 {
+		return errors.New("--recipe 不能同时使用内置配方名")
 	}
-	if err != nil {
-		return err
+	if *file == "" && flags.NArg() != 1 {
+		return errors.New("需要一个内置配方名或 --recipe FILE")
 	}
-	if *mirror != "" {
-		if len(recipe.Artifacts) != 1 {
-			return errors.New("--mirror 仅适用于单文件配方")
-		}
-		recipe.Artifacts[0].URLs = append([]string{*mirror}, recipe.Artifacts[0].URLs...)
-	}
-	cache, err := store.New(*root, *proxy)
-	if err != nil {
-		return err
-	}
-	defer cache.Close()
-	var results []store.Result
-	for _, a := range recipe.Artifacts {
-		result, err := cache.Fetch(ctx, a, func(p store.Progress) { fmt.Fprintf(errOut, "%s %s %d/%d\n", p.ID, p.Stage, p.Bytes, p.Total) })
-		if err != nil {
-			return err
-		}
-		results = append(results, result)
-	}
-	return encode(out, results)
+	return apiRun(ctx, "", uiapi.Request{Action: "runtime.fetch", ID: flags.Arg(0), Path: *file, CacheDir: *root, Proxy: *proxy, Mirror: *mirror}, out, errOut)
 }

@@ -4,13 +4,47 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/Kuddev/sinapis/internal/apiv1"
+	"github.com/Kuddev/sinapis/internal/hostapp"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Kuddev/sinapis/internal/testfixture"
 	"howett.net/plist"
 )
 
 func TestInspectAndInvalidArguments(t *testing.T) {
+	root, err := os.MkdirTemp("", "sp-cli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	t.Setenv("SINAPIS_DATA_DIR", filepath.Join(root, "data"))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- hostapp.Serve(ctx, filepath.Join(root, "data")) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	client := apiv1.NewClient(filepath.Join(root, "data"))
+	client.NoStart = true
+	defer client.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := client.Load(ctx); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("daemon not ready")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	var out, stderr bytes.Buffer
 	path := testfixture.File(t, testfixture.IPA(t, plist.XMLFormat))
 	if err := Run(context.Background(), []string{"ipa", "inspect", path}, &out, &stderr); err != nil {
