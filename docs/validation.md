@@ -105,3 +105,34 @@ Race 按四组主题/尺寸覆盖全部 64 个 UI 场景，另运行其余全部
 预热绘制（本 Linux arm64 主机）：1000 设备资料库 0.534 ms/帧，任务时间线 0.240 ms/帧，
 两项均为 0 B/0 alloc；这是启动器无窗口绘制结果。
 客体健康检查要求明确的 `status=ok` 或 `ok=true`；普通 JSON 对象不能表示健康。
+
+## 2026-12-04 基础协议与原生恢复集成
+
+代码提交 `6e68edb92cd228e70b6acd975f5bd0d1416e5206`，开发工具链 Go 1.27.4。
+本轮更新已取代上文涉及旧接口和旧目录的状态；逐项能力见 [基础实现表](arch/README.md)。
+
+- 本机全量 `go test -mod=vendor ./...`（26 个有测试的包）与 `go vet` 通过。
+  API、事件、审计、VM 迁移、CAS、配方、代理、帧传输、服务和生命周期的直接相关 race 检查通过。
+- [三平台原生 CI](https://github.com/Kuddev/sinapis/actions/runs/47318921598) 通过：
+  Linux/macOS/Windows 原生测试、打包和程序级 CLI/IPC 检查。Windows 子进程验证了
+  Administrators deny-only 和特权移除；测试检查实际权限内容。
+- [Windows 原生引擎](https://github.com/Kuddev/sinapis/actions/runs/47314179709) 通过：
+  vresearch101、共享节内存、QMP 暂停/继续、三个 virtqueue、双向传输、16 MiB 背压、
+  非法包断开、复位和 CID 拒绝。测试使用自编 A64 小客体。
+- [Windows 完整恢复核心及打包](https://github.com/Kuddev/sinapis/actions/runs/47318921406) 通过。
+  Linux arm64 同一核心编译/链接通过；7 项参数/源验证、7 项虚拟 USB 协议检查和
+  3 项下载成功/HTTP 错误/响应截断检查通过。产物包含 DLL、校验清单及对应源码。
+- 帧通道使用独立 C 写进程与 Go mmap 读进程验证三缓冲、读取期间不覆写、无订阅不工作、
+  释放复用和关闭时的租约检查；这些像素为协议 fixture。
+- 真实 IPA 归档检查：iSH 494（`app.ish.iSH`，1.3.2）与 UTM Remote 5.0.9
+  （`com.utmapp.UTM-Remote`）通过。尚未在 iOS 客体内安装或运行。
+- Windows 启动器预览包 14,059,582 字节；内含文件逐项核对 BUILD.json 的大小及 SHA-256。
+  ZIP SHA-256 为 `5c951264c78a80963e4a325f5fc6da022ee3efd4b89be690345b70a71e574571`。
+  [v0.1.1-preview](https://github.com/Kuddev/sinapis/releases/tag/v0.1.1-preview) 已在私有仓库上传，
+  GitHub 返回的文件大小与 digest 和本地产物一致。
+
+iOS 主屏仍未跑通。完整固件补丁/客体安装与 Windows PV 图形适配尚待完成。
+Windows 渲染器独立分支 `sinapis/native-renderer` 的
+[移植检查](https://github.com/Kuddev/sinapis/actions/runs/47318191294) 失败于 POSIX
+内存/通知与窗口接口，已记录具体移植缺口；运行时 `graphics=false`、`ios_boot_verified=false`。
+本机 Rust 编译被终止后，受控构建调度器报告共享内存池没有可分配余量；磁盘剩余约 13 GB。
