@@ -50,7 +50,7 @@ func (m *Manager) List() ([]vm.Record, error) {
 	result := []vm.Record{}
 	for _, spec := range specs {
 		dir, _ := m.library.Directory(spec.ID)
-		r := vm.Record{Spec: spec, State: "stopped", Log: filepath.Join(dir, "engine.log")}
+		r := vm.Record{Spec: spec, State: "stopped", Log: filepath.Join(dir, "logs", "engine.log")}
 		if p, ok := m.active[spec.ID]; ok {
 			r = p.record
 		} else {
@@ -69,19 +69,30 @@ func (m *Manager) List() ([]vm.Record, error) {
 }
 
 func (m *Manager) Start(id string) (vm.Record, error) {
+	spec, err := m.library.Read(id)
+	if err != nil {
+		return vm.Record{}, err
+	}
+	id = spec.ID
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if p, ok := m.active[id]; ok && p.record.State != "stopped" && p.record.State != "failed" {
 		return p.record, errors.New("这台设备的引擎已经启动")
 	}
-	spec, err := m.library.Read(id)
-	if err != nil {
-		return vm.Record{}, err
-	}
 	if err := engine.Validate(spec); err != nil {
 		return vm.Record{}, err
 	}
 	dir, _ := m.library.Directory(id)
+	packageLock, err := filelock.Acquire(filepath.Join(dir, ".lock"))
+	if err != nil {
+		return vm.Record{}, err
+	}
+	keepPackage := false
+	defer func() {
+		if !keepPackage {
+			packageLock.Close()
+		}
+	}()
 	lock, err := filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
 	if err != nil {
 		return vm.Record{}, err
@@ -119,7 +130,7 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 		lock.Close()
 		return vm.Record{}, err
 	}
-	log, err := os.OpenFile(filepath.Join(dir, "engine.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	log, err := os.OpenFile(filepath.Join(dir, "logs", "engine.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		channels.Close()
 		lock.Close()
@@ -128,6 +139,7 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 	fmt.Fprintf(log, "\n[%s] start %s\n", time.Now().UTC().Format(time.RFC3339), spec.Name)
 	cmd.Stdout, cmd.Stderr = log, log
 	inheritOwnership(cmd, lock)
+	inheritOwnership(cmd, packageLock)
 	if err := cmd.Start(); err != nil {
 		channels.Close()
 		log.Close()
@@ -145,12 +157,14 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 	}
 	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: "引擎进程已创建；客体就绪须另行检查"}, command: cmd, done: make(chan struct{}), qmp: qmp, channels: channels}
 	m.active[id] = p
+	keepPackage = true
 	go func() {
 		err := cmd.Wait()
 		channels.Close()
 		releaseOwner()
 		log.Close()
 		lock.Close()
+		packageLock.Close()
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		p.record.State = "stopped"
@@ -165,6 +179,11 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 }
 
 func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Record, error) {
+	spec, readErr := m.library.Read(id)
+	if readErr != nil {
+		return vm.Record{}, readErr
+	}
+	id = spec.ID
 	m.mu.Lock()
 	p, ok := m.active[id]
 	if !ok || p.qmp == "" || (p.record.State != "starting" && p.record.State != "running" && p.record.State != "paused") {
@@ -198,6 +217,11 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 }
 
 func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
+	resolved, readErr := m.library.Read(id)
+	if readErr != nil {
+		return vm.Record{}, readErr
+	}
+	id = resolved.ID
 	m.mu.Lock()
 	p, ok := m.active[id]
 	if !ok || p.record.State == "stopped" || p.record.State == "failed" {
@@ -238,7 +262,7 @@ func (m *Manager) Log(id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(filepath.Join(dir, "engine.log"))
+	f, err := os.Open(filepath.Join(dir, "logs", "engine.log"))
 	if err != nil {
 		return nil, err
 	}

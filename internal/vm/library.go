@@ -1,146 +1,131 @@
-// Package vm stores VM definitions and explicit lifecycle states.
 package vm
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/filelock"
-	"github.com/Kuddev/sinapis/internal/guest"
+	"github.com/pelletier/go-toml/v2"
 )
-
-type Spec struct {
-	System    string    `json:"system,omitempty"`
-	Version   string    `json:"version,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	CPUs      int       `json:"cpus,omitempty"`
-	MemoryGiB int       `json:"memory_gib,omitempty"`
-	DiskGiB   int       `json:"disk_gib,omitempty"`
-	DisplayHz int       `json:"display_hz,omitempty"`
-	Endpoint  string    `json:"endpoint,omitempty"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Engine    string    `json:"engine"`
-	Directory string    `json:"directory"`
-	Runtime   string    `json:"runtime"`
-	CID       uint32    `json:"cid"`
-	Created   time.Time `json:"created"`
-}
-
-type Record struct {
-	Spec
-	State  string `json:"state"`
-	Detail string `json:"detail,omitempty"`
-	Log    string `json:"log"`
-}
-
-var validID = regexp.MustCompile(`^[a-f0-9]{32}$`)
-
-func DefaultRoot() (string, error) {
-	root, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(root, "sinapis"), nil
-}
-
-func (s Spec) Validate() error {
-	if s.Endpoint != "" {
-		client, err := guest.New(s.Endpoint)
-		if err != nil {
-			return err
-		}
-		client.Close()
-	}
-	if s.ID != "" && !validID.MatchString(s.ID) {
-		return errors.New("无效的 VM id")
-	}
-	if strings.TrimSpace(s.Name) == "" || len(s.Name) > 128 || strings.ContainsAny(s.Name, "\r\n\x00") {
-		return errors.New("设备名称应为 1 至 128 字符")
-	}
-	if s.Engine != "sinapis-ios" && s.Engine != "vphone-linux" && s.Engine != "vphone-cli" {
-		return errors.New("当前只实现 vphone-linux 与 vphone-cli 引擎")
-	}
-	if s.System != "" && s.System != "ios" && s.System != "macos" && s.System != "android" && s.System != "windows" && s.System != "linux" {
-		return errors.New("未知客体系统")
-	}
-	if s.CPUs < 0 || s.CPUs > 64 || s.MemoryGiB < 0 || s.MemoryGiB > 128 || s.DiskGiB < 0 || s.DiskGiB > 2048 || s.DisplayHz < 0 || s.DisplayHz > 240 {
-		return errors.New("设备资源参数超出范围")
-	}
-	if !filepath.IsAbs(s.Directory) || !filepath.IsAbs(s.Runtime) {
-		return errors.New("VM 与运行时必须使用绝对路径")
-	}
-	if strings.ContainsAny(s.Directory+s.Runtime, ",\r\n\x00") {
-		return errors.New("上游 QEMU 参数不支持路径中的逗号或控制字符")
-	}
-	if s.CID < 3 || s.CID == ^uint32(0) {
-		return errors.New("VM CID 必须介于 3 和 4294967294")
-	}
-	return nil
-}
 
 type Library struct{ Root string }
 
-func (l Library) Directory(id string) (string, error) {
-	if !validID.MatchString(id) {
-		return "", errors.New("无效的 VM id")
+func DefaultRoot() (string, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
 	}
-	return filepath.Join(l.Root, "machines", id), nil
+	return filepath.Join(base, "sinapis"), nil
 }
-func (l Library) Read(id string) (Spec, error) {
-	var spec Spec
+func (l Library) Directory(id string) (string, error) {
+	if ValidID(id) {
+		return filepath.Join(l.Root, "vms", id), nil
+	}
+	if legacyID.MatchString(id) {
+		if l.Root == "" {
+			return filepath.Join("machines", id), nil
+		}
+		mapped, err := l.resolveLegacy(id)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(l.Root, "vms", mapped), nil
+	}
+	return "", errors.New("无效的 VM id")
+}
+func (l Library) LogPath(id string) (string, error) {
 	dir, err := l.Directory(id)
 	if err != nil {
-		return spec, err
+		return "", err
 	}
-	f, err := os.Open(filepath.Join(dir, "vm.json"))
+	return filepath.Join(dir, "logs", "engine.log"), nil
+}
+func (l Library) LockPath(id string) (string, error) {
+	dir, err := l.Directory(id)
 	if err != nil {
-		return spec, err
+		return "", err
 	}
-	defer f.Close()
-	err = json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&spec)
+	return filepath.Join(dir, ".lock"), nil
+}
+func (l Library) Read(id string) (Spec, error) {
+	if legacyID.MatchString(id) {
+		mapped, err := l.resolveLegacy(id)
+		if err != nil {
+			return Spec{}, err
+		}
+		id = mapped
+	}
+	return l.readV1(id)
+}
+func (l Library) readV1(id string) (Spec, error) {
+	if !ValidID(id) {
+		return Spec{}, errors.New("invalid UUIDv7")
+	}
+	dir := filepath.Join(l.Root, "vms", id)
+	if err := plainDirectory(filepath.Join(l.Root, "vms"), false); err != nil {
+		return Spec{}, err
+	}
+	if err := plainDirectory(dir, false); err != nil {
+		return Spec{}, err
+	}
+	data, err := regularRead(filepath.Join(dir, "vm.toml"), maxMetadataBytes)
 	if err != nil {
-		return spec, err
+		return Spec{}, err
 	}
-	if spec.ID != id {
-		return spec, errors.New("设备定义中的 id 与目录不一致")
-	}
-	return spec, spec.Validate()
+	return decodeDocument(data, id)
 }
 func (l Library) List() ([]Spec, error) {
-	entries, err := os.ReadDir(filepath.Join(l.Root, "machines"))
-	if errors.Is(err, os.ErrNotExist) {
-		return []Spec{}, nil
+	if err := l.Migrate(); err != nil {
+		return nil, err
 	}
+	return l.listV1()
+}
+func (l Library) listV1() ([]Spec, error) {
+	root := filepath.Join(l.Root, "vms")
+	if err := plainDirectory(root, false); errors.Is(err, os.ErrNotExist) {
+		return []Spec{}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
 	}
-	result := []Spec{}
-	for _, e := range entries {
-		if !e.IsDir() || !validID.MatchString(e.Name()) {
+	out := []Spec{}
+	for _, entry := range entries {
+		if !ValidID(entry.Name()) {
 			continue
 		}
-		spec, err := l.Read(e.Name())
+		if !entry.IsDir() {
+			return nil, fmt.Errorf("VM package is not an ordinary directory: %s", entry.Name())
+		}
+		spec, err := l.readV1(entry.Name())
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, spec)
+		out = append(out, spec)
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Created.Before(result[j].Created) })
-	return result, nil
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Created.Equal(out[j].Created) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Created.Before(out[j].Created)
+	})
+	return out, nil
+}
+func (l Library) lock() (*filelock.Lock, error) {
+	if err := plainDirectory(l.Root, true); err != nil {
+		return nil, err
+	}
+	return filelock.Acquire(filepath.Join(l.Root, "library.lock"))
 }
 
-// Create registers an already provisioned bundle; it never creates firmware or a disk.
+// Create registers an external bundle without moving or rewriting its disks.
 func (l Library) Create(spec Spec) (Spec, error) {
 	if spec.CID == 0 {
 		spec.CID = 3
@@ -148,14 +133,14 @@ func (l Library) Create(spec Spec) (Spec, error) {
 	if err := spec.Validate(); err != nil {
 		return spec, err
 	}
-	if err := os.MkdirAll(l.Root, 0700); err != nil {
-		return spec, err
-	}
-	lock, err := filelock.Acquire(filepath.Join(l.Root, "library.lock"))
+	lock, err := l.lock()
 	if err != nil {
 		return spec, err
 	}
 	defer lock.Close()
+	if err = l.migrateLocked(); err != nil {
+		return spec, err
+	}
 	for _, field := range []*string{&spec.Directory, &spec.Runtime} {
 		canonical, err := filepath.EvalSymlinks(*field)
 		if err != nil {
@@ -163,40 +148,208 @@ func (l Library) Create(spec Spec) (Spec, error) {
 		}
 		*field = canonical
 	}
-	if err := spec.Validate(); err != nil {
+	if err = spec.Validate(); err != nil {
 		return spec, err
 	}
-	list, err := l.List()
+	list, err := l.listV1()
 	if err != nil {
 		return spec, err
 	}
-	for _, existing := range list {
-		if existing.Name == spec.Name {
-			return spec, errors.New("设备名称已存在，请使用另一个名称")
-		}
-		if existing.Directory == spec.Directory {
-			return spec, errors.New("此 VM 目录已在资料库中")
-		}
-		if existing.CID == spec.CID {
-			return spec, fmt.Errorf("CID %d 已用于 %s；请指定不同的 --cid", spec.CID, existing.Name)
-		}
-	}
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
+	if err = uniqueSpec(spec, list, ""); err != nil {
 		return spec, err
 	}
-	spec.ID = hex.EncodeToString(id[:])
+	spec.ID, err = NewID()
+	if err != nil {
+		return spec, err
+	}
 	spec.Created = time.Now().UTC()
-	dir, _ := l.Directory(spec.ID)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return spec, err
+	spec.Updated = spec.Created
+	if spec.System == "" {
+		spec.System = "ios"
 	}
-	data, err := json.MarshalIndent(spec, "", "  ")
-	if err != nil {
-		return spec, err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "vm.json"), data, 0600); err != nil {
-		return spec, err
+	if err = l.writeNew(spec); err != nil {
+		return Spec{}, err
 	}
 	return spec, nil
+}
+func uniqueSpec(spec Spec, list []Spec, except string) error {
+	for _, existing := range list {
+		if existing.ID == except {
+			continue
+		}
+		if existing.Name == spec.Name {
+			return errors.New("设备名称已存在，请使用另一个名称")
+		}
+		if existing.Directory == spec.Directory {
+			return errors.New("此 VM 目录已在资料库中")
+		}
+		if existing.CID == spec.CID {
+			return fmt.Errorf("CID %d 已用于 %s", spec.CID, existing.Name)
+		}
+	}
+	return nil
+}
+func (l Library) writeNew(spec Spec) error {
+	if !ValidID(spec.ID) {
+		return errors.New("new package requires UUIDv7")
+	}
+	root := filepath.Join(l.Root, "vms")
+	if err := plainDirectory(root, true); err != nil {
+		return err
+	}
+	destination := filepath.Join(root, spec.ID)
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("VM package already exists")
+	}
+	stage, err := os.MkdirTemp(root, ".creating-"+spec.ID+"-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	for _, name := range []string{"disks", "nvram", "snapshots", "thumbs", "logs"} {
+		if err = os.Mkdir(filepath.Join(stage, name), 0700); err != nil {
+			return err
+		}
+	}
+	data, err := toml.Marshal(document(spec))
+	if err != nil {
+		return err
+	}
+	if _, err = decodeDocument(data, spec.ID); err != nil {
+		return err
+	}
+	for name, content := range map[string][]byte{"vm.toml": data, "apps.json": []byte("{\"schema_version\":1,\"apps\":[]}\n"), "snapshots/tree.json": []byte("{\"schema_version\":1,\"nodes\":[]}\n"), ".lock": {}} {
+		if err = atomicWrite(filepath.Join(stage, name), content); err != nil {
+			return err
+		}
+	}
+	if err = syncDirectory(stage); err != nil {
+		return err
+	}
+	if err = os.Rename(stage, destination); err != nil {
+		return err
+	}
+	return syncDirectory(root)
+}
+
+// Update replaces only metadata and keeps a verified pre-write backup.
+func (l Library) Update(spec Spec) (Spec, error) {
+	if !ValidID(spec.ID) {
+		return Spec{}, errors.New("update requires a canonical UUIDv7")
+	}
+	if err := spec.Validate(); err != nil {
+		return Spec{}, err
+	}
+	lock, err := l.lock()
+	if err != nil {
+		return Spec{}, err
+	}
+	defer lock.Close()
+	old, err := l.readV1(spec.ID)
+	if err != nil {
+		return Spec{}, err
+	}
+	list, err := l.listV1()
+	if err != nil {
+		return Spec{}, err
+	}
+	if err = uniqueSpec(spec, list, spec.ID); err != nil {
+		return Spec{}, err
+	}
+	if old.Directory != spec.Directory || old.Runtime != spec.Runtime || old.CID != spec.CID {
+		return Spec{}, errors.New("runtime/bundle/CID changes require an explicit engine reconfiguration")
+	}
+	dir, _ := l.Directory(spec.ID)
+	operation, err := filelock.Acquire(filepath.Join(dir, ".lock"))
+	if err != nil {
+		return Spec{}, err
+	}
+	defer operation.Close()
+	spec.Created = old.Created
+	spec.Updated = time.Now().UTC()
+	spec.LegacyID, spec.LegacySHA256 = old.LegacyID, old.LegacySHA256
+	original, err := regularRead(filepath.Join(dir, "vm.toml"), maxMetadataBytes)
+	if err != nil {
+		return Spec{}, err
+	}
+	data, err := toml.Marshal(document(spec))
+	if err != nil {
+		return Spec{}, err
+	}
+	if _, err = decodeDocument(data, spec.ID); err != nil {
+		return Spec{}, err
+	}
+	if err = atomicWrite(filepath.Join(dir, "vm.toml.bak"), original); err != nil {
+		return Spec{}, err
+	}
+	if err = atomicWrite(filepath.Join(dir, "vm.toml"), data); err != nil {
+		return Spec{}, err
+	}
+	return spec, nil
+}
+func (l Library) RestoreBackup(id string) (Spec, error) {
+	if !ValidID(id) {
+		return Spec{}, errors.New("restore requires UUIDv7")
+	}
+	lock, err := l.lock()
+	if err != nil {
+		return Spec{}, err
+	}
+	defer lock.Close()
+	dir, _ := l.Directory(id)
+	if err = plainDirectory(dir, false); err != nil {
+		return Spec{}, err
+	}
+	operation, err := filelock.Acquire(filepath.Join(dir, ".lock"))
+	if err != nil {
+		return Spec{}, err
+	}
+	defer operation.Close()
+	data, err := regularRead(filepath.Join(dir, "vm.toml.bak"), maxMetadataBytes)
+	if err != nil {
+		return Spec{}, err
+	}
+	spec, err := decodeDocument(data, id)
+	if err != nil {
+		return Spec{}, err
+	}
+	list, err := l.listV1Except(id)
+	if err != nil {
+		return Spec{}, err
+	}
+	if err = uniqueSpec(spec, list, id); err != nil {
+		return Spec{}, err
+	}
+	if err = atomicWrite(filepath.Join(dir, "vm.toml"), data); err != nil {
+		return Spec{}, err
+	}
+	return spec, nil
+}
+
+func (l Library) listV1Except(except string) ([]Spec, error) {
+	entries, err := os.ReadDir(filepath.Join(l.Root, "vms"))
+	if err != nil {
+		return nil, err
+	}
+	var list []Spec
+	for _, entry := range entries {
+		if !ValidID(entry.Name()) || entry.Name() == except {
+			continue
+		}
+		spec, err := l.readV1(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, spec)
+	}
+	return list, nil
+}
+
+// ExportMetadata returns the versioned document, independent of display names.
+func (l Library) ExportMetadata(id string) ([]byte, error) {
+	spec, err := l.Read(id)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(document(spec))
 }
