@@ -6,6 +6,7 @@ import pathlib
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -16,10 +17,13 @@ def main():
     parser.add_argument('--out', type=pathlib.Path, required=True)
     args = parser.parse_args()
     qemu = str(args.qemu.resolve())
+    has_vsock = False
     for flag, expected in [('-machine', 'vresearch101'), ('-cpu', 'apple-gxf'), ('-device', 'vresearch-vusb')]:
         result = subprocess.run([qemu, flag, 'help'], check=True, capture_output=True, text=True)
         if expected not in result.stdout + result.stderr:
             raise SystemExit(f'{expected} missing from {flag} help')
+        if flag == '-device':
+            has_vsock = 'sinapis-vsock-pci' in result.stdout + result.stderr
     with tempfile.TemporaryDirectory(prefix='sinapis-qmp-') as directory:
         directory = pathlib.Path(directory)
         # A64 `b .` is enough to exercise TCG stop/cont on an owned test board.
@@ -32,14 +36,24 @@ def main():
         listener.listen(1)
         listener.settimeout(30)
         port = listener.getsockname()[1]
+        stream = socket.socket()
+        stream.bind(('127.0.0.1', 0))
+        stream.listen(1)
+        stream.settimeout(30)
         argv = [qemu, '-M', 'vresearch101,ecid=1', '-accel', 'tcg,thread=multi,tb-size=64',
                 '-m', '256M', '-smp', '1,maxcpus=2', '-bios', str(directory / 'test-rom.bin'),
                 '-drive', f'file={directory / "aux.img"},if=pflash,format=raw',
                 '-drive', f'file={directory / "root.img"},if=pflash,format=raw',
                 '-display', 'none', '-serial', 'none', '-monitor', 'none', '-S',
                 '-qmp', f'tcp:127.0.0.1:{port},server=off']
+        if has_vsock:
+            argv += ['-chardev', f'socket,id=vsock,host=127.0.0.1,port={stream.getsockname()[1]},server=off',
+                     '-device', 'sinapis-vsock-pci,chardev=vsock,guest-cid=3']
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stream_connection = None
         try:
+            if has_vsock:
+                stream_connection, _ = stream.accept()
             connection, _ = listener.accept()
             connection.settimeout(10)
             with connection, connection.makefile('rwb', buffering=0) as channel:
@@ -53,7 +67,15 @@ def main():
                     sequence += 1
                     channel.write(json.dumps({'execute': name, 'id': sequence}).encode() + b'\n')
                     for _ in range(128):
-                        reply = json.loads(channel.readline())
+                        try:
+                            raw = channel.readline()
+                        except ConnectionResetError:
+                            if name == 'quit':
+                                return None
+                            raise
+                        if not raw and name == 'quit':
+                            return None
+                        reply = json.loads(raw)
                         if 'event' in reply:
                             continue
                         if reply.get('id') != sequence or 'error' in reply or 'return' not in reply:
@@ -76,10 +98,14 @@ def main():
                 raise RuntimeError(proc.stderr.read().decode(errors='replace'))
             report = {'schema': 1, 'board': 'vresearch101', 'native_process': True,
                       'firmware': 'authored-a64-infinite-branch', 'qmp_pause_resume': True,
+                      'userspace_vsock_pci_realized': has_vsock,
                       'ios_boot_verified': False, 'graphics_verified': False}
             args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         finally:
             listener.close()
+            stream.close()
+            if stream_connection is not None:
+                stream_connection.close()
             if proc.poll() is None:
                 proc.terminate()
                 try:
@@ -87,6 +113,8 @@ def main():
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+            if proc.returncode:
+                sys.stderr.write(proc.stderr.read().decode(errors='replace')[-8000:])
 
 
 if __name__ == '__main__':
