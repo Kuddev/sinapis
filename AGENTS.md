@@ -4,8 +4,8 @@ Independent project: `github.com/Kuddev/sinapis`. Keep the repository private un
 the user explicitly changes its visibility.
 
 - Read `docs/architecture.md` and `docs/ui-spec.md` before changing UI boundaries.
-  `docs/spec/03-ui-v2.md` is the authoritative UI specification; it supersedes
-  conflicting values in `02-ui.md`. `04-plan-v2.md` defines delivery order and
+  `docs/spec/07-ui-v3.md` is the current UI and release specification; it supersedes
+  conflicting values in `03-ui-v2.md`, which supersedes `02-ui.md`. `04-plan-v2.md` defines delivery order and
   `05-send-to-astra-v2.md` preserves the combined handoff. Implement the specified
   design; all visual tokens belong in `internal/design/tokens.go`.
 - `docs/spec/06-foundations.md` fixes the P0 foundation formats and interfaces.
