@@ -226,6 +226,7 @@ func TestGuestEndpointByDeviceID(t *testing.T) {
 
 func TestDiagnosticExportRedactsPrivateValues(t *testing.T) {
 	s := New(t.TempDir())
+	s.Secrets = &memorySecrets{values: map[string]string{}}
 	snapshot, err := s.Load(context.Background())
 	if err != nil {
 		t.Fatal(err)

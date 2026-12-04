@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Kuddev/sinapis/internal/host"
+	"github.com/Kuddev/sinapis/internal/secrets"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
@@ -22,6 +23,7 @@ var ErrUnsupported = errors.New("当前运行时尚未实现此操作")
 // Service owns launcher preferences and guest operations. Runtime supplies VM
 // lifecycle operations; configure Root and Runtime before calling Load or Run.
 type Service struct {
+	Secrets secrets.Store
 	Root    string
 	Runtime uiapi.Backend
 
@@ -56,7 +58,7 @@ func (s *Service) Load(ctx context.Context) (uiapi.Snapshot, error) {
 		return uiapi.Snapshot{}, err
 	}
 	snapshot := uiapi.Snapshot{
-		Settings: settings, Systems: systems(runtime.GOOS, runtime.GOARCH),
+		Settings: publicSettings(settings), Systems: systems(runtime.GOOS, runtime.GOARCH),
 		Environment: uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()},
 	}
 	if s.Runtime != nil {
@@ -72,7 +74,7 @@ func (s *Service) Load(ctx context.Context) (uiapi.Snapshot, error) {
 			backend.Environment = snapshot.Environment
 		}
 		snapshot = backend
-		snapshot.Settings = settings
+		snapshot.Settings = publicSettings(settings)
 	}
 	if err := ctx.Err(); err != nil {
 		return uiapi.Snapshot{}, err
@@ -97,11 +99,15 @@ func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		} else {
 			err = s.saveSettings(ctx, *request.Settings)
 			if err == nil {
-				s.configureRuntime(*request.Settings)
+				if resolved, loadErr := s.loadSettings(); loadErr == nil {
+					s.configureRuntime(resolved)
+				} else {
+					return finished(uiapi.Event{}, loadErr)
+				}
 				s.mu.Lock()
 				snapshot := cloneSnapshot(s.last)
 				s.mu.Unlock()
-				snapshot.Settings = *request.Settings
+				snapshot.Settings = publicSettings(*request.Settings)
 				snapshot.Revision = s.revision.Add(1)
 				if len(snapshot.Systems) == 0 {
 					snapshot.Systems = systems(runtime.GOOS, runtime.GOARCH)
@@ -156,7 +162,7 @@ func (s *Service) runtimeEvent(event uiapi.Event, settings uiapi.Settings) uiapi
 		return event
 	}
 	snapshot := *event.Snapshot
-	snapshot.Settings = settings
+	snapshot.Settings = publicSettings(settings)
 	snapshot.Revision = s.revision.Add(1)
 	if len(snapshot.Systems) == 0 {
 		snapshot.Systems = systems(runtime.GOOS, runtime.GOARCH)

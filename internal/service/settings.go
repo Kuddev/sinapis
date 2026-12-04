@@ -23,6 +23,8 @@ type settingsFile struct {
 }
 
 type diskSettings struct {
+	ProxySecret         string `json:"proxy_secret,omitempty"`
+	MirrorSecret        string `json:"mirror_secret,omitempty"`
 	Appearance          string `json:"appearance"`
 	Language            string `json:"language"`
 	ReduceMotion        bool   `json:"reduce_motion"`
@@ -105,7 +107,21 @@ func (s *Service) loadSettings() (uiapi.Settings, error) {
 	if stored.Version != 1 || stored.Settings == nil {
 		return uiapi.Settings{}, errors.New("设置版本未知或缺少 settings")
 	}
+	if publicURL(stored.Settings.Proxy) != stored.Settings.Proxy || publicURL(stored.Settings.Mirror) != stored.Settings.Mirror {
+		if err := s.prepareSecrets(stored.Settings, diskSettings{}); err != nil {
+			return uiapi.Settings{}, err
+		}
+		if err := s.writeSettings(context.Background(), root, *stored.Settings); err != nil {
+			return uiapi.Settings{}, err
+		}
+	}
 	settings := stored.Settings.ui()
+	if err := s.reveal(&settings.Proxy, stored.Settings.ProxySecret); err != nil {
+		return uiapi.Settings{}, err
+	}
+	if err := s.reveal(&settings.Mirror, stored.Settings.MirrorSecret); err != nil {
+		return uiapi.Settings{}, err
+	}
 	if err := validateSettings(settings); err != nil {
 		return uiapi.Settings{}, fmt.Errorf("设置内容无效：%w", err)
 	}
@@ -115,14 +131,6 @@ func (s *Service) loadSettings() (uiapi.Settings, error) {
 func (s *Service) saveSettings(ctx context.Context, settings uiapi.Settings) error {
 	if err := validateSettings(settings); err != nil {
 		return err
-	}
-	stored := toDisk(settings)
-	data, err := json.MarshalIndent(settingsFile{Version: 1, Settings: &stored}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if len(data) > maxSettingsBytes {
-		return errors.New("设置超过 1 MiB 上限")
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
@@ -139,7 +147,28 @@ func (s *Service) saveSettings(ctx context.Context, settings uiapi.Settings) err
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return fmt.Errorf("创建设置目录：%w", err)
 	}
-	return atomicWrite(ctx, filepath.Join(root, "settings.json"), append(data, '\n'))
+	previous, err := previousSettings(root)
+	if err != nil {
+		return err
+	}
+	stored := toDisk(settings)
+	if err = s.prepareSecrets(&stored, previous); err != nil {
+		return err
+	}
+	if err = s.writeSettings(ctx, root, stored); err != nil {
+		for _, pair := range [][2]string{{stored.ProxySecret, previous.ProxySecret}, {stored.MirrorSecret, previous.MirrorSecret}} {
+			if pair[0] != "" && pair[0] != pair[1] {
+				s.secretStore().Delete(pair[0])
+			}
+		}
+		return err
+	}
+	for _, pair := range [][2]string{{previous.ProxySecret, stored.ProxySecret}, {previous.MirrorSecret, stored.MirrorSecret}} {
+		if pair[0] != "" && pair[0] != pair[1] {
+			s.secretStore().Delete(pair[0])
+		}
+	}
+	return nil
 }
 
 func validateSettings(s uiapi.Settings) error {

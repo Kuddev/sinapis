@@ -159,6 +159,15 @@ func (m *Manager) StartWithOptions(id string, force bool) (vm.Record, error) {
 	cmd.Stdout, cmd.Stderr = log, log
 	inheritOwnership(cmd, lock)
 	inheritOwnership(cmd, packageLock)
+	releaseToken, err := restrictEngine(cmd)
+	if err != nil {
+		channels.Close()
+		log.Close()
+		lock.Close()
+		return vm.Record{}, err
+	}
+	defer releaseToken()
+
 	if err := cmd.Start(); err != nil {
 		channels.Close()
 		log.Close()

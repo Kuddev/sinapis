@@ -17,7 +17,11 @@ require (
 )
 
 require (
+	al.essio.dev/pkg/shellescape v1.5.1
 	github.com/Microsoft/go-winio v0.6.4
+	github.com/danieljoos/wincred v1.2.2
 	github.com/ebitengine/purego v0.11.1 // indirect
+	github.com/godbus/dbus/v5 v5.1.0
 	github.com/pelletier/go-toml/v2 v2.4.3
+	github.com/zalando/go-keyring v0.2.6
 )
