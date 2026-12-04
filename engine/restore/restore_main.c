@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <errno.h>
 #include "vphone_restore_bridge.h"
 static int loopback_endpoint(const char *value){
  if(!value||strncmp(value,"127.0.0.1:",10)!=0||strspn(value+10,"0123456789")!=strlen(value+10))return 0;
@@ -31,7 +32,7 @@ int main(int argc,char **argv){
   else if(strcmp(name,"--ticket")==0)options.ticket_path=value;
   else if(strcmp(name,"--vusb")==0)vusb=value;
   else if(strcmp(name,"--usbmux")==0)mux=value;
-  else if(strcmp(name,"--ecid")==0){char *end=NULL;options.ecid=strtoull(value,&end,16);if(!end||*end||!options.ecid||strspn(value,"0123456789abcdefABCDEFxX")!=strlen(value))return 2;}
+  else if(strcmp(name,"--ecid")==0){char *end=NULL;errno=0;options.ecid=strtoull(value,&end,16);if(errno==ERANGE||!end||end==value||*end||!options.ecid||strspn(value,"0123456789abcdefABCDEFxX")!=strlen(value))return 2;}
   else{fprintf(stderr,"unknown argument: %s\n",name);return 2;}
  }
  if(!options.restore_dir||!options.cache_dir||!options.ecid||!loopback_endpoint(vusb)||!loopback_endpoint(mux)||!absolute_path(options.restore_dir)||!absolute_path(options.cache_dir)||(options.ticket_path&&!absolute_path(options.ticket_path))){fprintf(stderr,"explicit restore paths, virtual transports and ECID are required\n");return 2;}

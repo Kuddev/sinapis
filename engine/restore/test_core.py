@@ -11,4 +11,9 @@ with tempfile.TemporaryDirectory() as directory:
  result=subprocess.run([str(binary),'--restore-dir',directory+'/not-present','--cache-dir',directory,
    '--ecid','123456789','--vusb','127.0.0.1:1','--usbmux','127.0.0.1:2'],capture_output=True,text=True,timeout=10)
  assert result.returncode==1 and 'restore result' in result.stderr,result
-print('3 native restore-core validation cases passed')
+with tempfile.TemporaryDirectory() as directory:
+ for ecid in ['10000000000000000', '-1', 'garbage', '0']:
+  result=subprocess.run([str(binary),'--restore-dir',directory,'--cache-dir',directory,
+    '--ecid',ecid,'--vusb','127.0.0.1:1','--usbmux','127.0.0.1:2'],capture_output=True,text=True,timeout=10)
+  assert result.returncode==2,result
+print('7 native restore-core validation cases passed')
