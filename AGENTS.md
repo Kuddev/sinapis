@@ -8,6 +8,9 @@ the user explicitly changes its visibility.
   conflicting values in `02-ui.md`. `04-plan-v2.md` defines delivery order and
   `05-send-to-astra-v2.md` preserves the combined handoff. Implement the specified
   design; all visual tokens belong in `internal/design/tokens.go`.
+- `docs/spec/06-foundations.md` fixes the P0 foundation formats and interfaces.
+  Freeze `sinapis.v1` gRPC, cursor events, UUIDv7 VM packages, shared frame/input
+  and `sinapis.agent.v1` contracts before adding client-specific paths.
 - Use Go and native Mujica controls. Keep guest OS images and runtime binaries
   out of Git. Keep credentials, real settings and guest data outside the repository.
 - Prioritize native Windows iOS creation and app execution. WSL is an explicit
