@@ -26,6 +26,26 @@ type Device struct {
 	Detail                                                string
 	Capabilities                                          map[string]Capability
 	Metrics                                               []Metric
+	Progress                                              float32
+	LastUsed                                              time.Time
+	Display, Network                                      string
+	DiskUsedBytes                                         int64
+	Apps                                                  []App
+	Thumbnail                                             *Frame
+}
+
+// Frame is decoded off the window thread. Pixels are immutable after publication.
+type Frame struct {
+	Revision              uint64
+	Width, Height, Stride int
+	BGRA                  []byte
+	Captured              time.Time
+}
+
+type App struct {
+	BundleID, Name, Version, State string
+	Icon                           *Frame
+	Progress                       float32
 }
 
 type Metric struct {
@@ -62,10 +82,42 @@ type Log struct {
 
 type Task struct {
 	ID, Name, DeviceID, State                string
+	System, Version, Model                   string
+	Started, Updated                         time.Time
+	Progress                                 float32
+	ETA                                      time.Duration
+	ActionRequired                           *Guide
 	Steps                                    []Step
 	Logs                                     []Log
 	CanPause, CanResume, CanRetry, CanCancel bool
 	Error                                    string
+}
+
+type Guide struct {
+	Title  string
+	Steps  []string
+	Action string
+}
+
+// Clone gives a consumer ownership of the task's mutable collections.
+func (t Task) Clone() Task {
+	t.Steps = append([]Step(nil), t.Steps...)
+	t.Logs = append([]Log(nil), t.Logs...)
+	if t.ActionRequired != nil {
+		guide := *t.ActionRequired
+		guide.Steps = append([]string(nil), guide.Steps...)
+		t.ActionRequired = &guide
+	}
+	return t
+}
+
+func (f *Frame) Clone() *Frame {
+	if f == nil {
+		return nil
+	}
+	copy := *f
+	copy.BGRA = append([]byte(nil), f.BGRA...)
+	return &copy
 }
 
 type Runtime struct {
@@ -79,19 +131,27 @@ type Check struct {
 }
 
 type Environment struct {
-	OS, Arch               string
-	CPUs                   int
-	MemoryGiB, FreeDiskGiB uint64
-	Checks                 []Check
-	Checked                bool
+	OS, Arch                        string
+	CPUs                            int
+	MemoryGiB, FreeDiskGiB          uint64
+	Checks                          []Check
+	Checked                         bool
+	CPUPercent                      float64
+	MemoryUsedBytes, DiskTotalBytes uint64
+	Acceleration                    string
 }
 
 type Settings struct {
-	Appearance                                   string `json:"appearance"`
-	Language                                     string `json:"language"`
-	ReduceMotion                                 bool   `json:"reduce_motion"`
-	DataDir, Proxy, Mirror, WSLDistro, WSLHelper string
-	Onboarded                                    bool `json:"onboarded"`
+	Appearance                                                     string `json:"appearance"`
+	Language                                                       string `json:"language"`
+	ReduceMotion                                                   bool   `json:"reduce_motion"`
+	DataDir, Proxy, Mirror, WSLDistro, WSLHelper                   string
+	Onboarded                                                      bool `json:"onboarded"`
+	StartAtLogin, CheckUpdates, AutoUpdateEngines, CrashReports    bool
+	CloseBehavior, ProxyMode, ProxyHost, ProxyPort, DownloadSource string
+	DownloadConcurrency, LimitMBps, TranslationThreads             int
+	Trim                                                           bool
+	WindowBounds                                                   [4]int
 }
 
 type Snapshot struct {

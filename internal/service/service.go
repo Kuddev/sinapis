@@ -217,6 +217,11 @@ func cloneSnapshot(s uiapi.Snapshot) uiapi.Snapshot {
 	s.Devices = append([]uiapi.Device(nil), s.Devices...)
 	for i := range s.Devices {
 		d := &s.Devices[i]
+		d.Thumbnail = d.Thumbnail.Clone()
+		d.Apps = append([]uiapi.App(nil), d.Apps...)
+		for j := range d.Apps {
+			d.Apps[j].Icon = d.Apps[j].Icon.Clone()
+		}
 		if d.Capabilities != nil {
 			capabilities := make(map[string]uiapi.Capability, len(d.Capabilities))
 			for name, capability := range d.Capabilities {
@@ -231,8 +236,7 @@ func cloneSnapshot(s uiapi.Snapshot) uiapi.Snapshot {
 	}
 	s.Tasks = append([]uiapi.Task(nil), s.Tasks...)
 	for i := range s.Tasks {
-		s.Tasks[i].Steps = append([]uiapi.Step(nil), s.Tasks[i].Steps...)
-		s.Tasks[i].Logs = append([]uiapi.Log(nil), s.Tasks[i].Logs...)
+		s.Tasks[i] = s.Tasks[i].Clone()
 	}
 	return s
 }

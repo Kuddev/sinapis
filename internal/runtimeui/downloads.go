@@ -191,9 +191,7 @@ func (b *Backend) cleanCache(ctx context.Context, hash string) (uiapi.Event, err
 }
 
 func cloneTask(task uiapi.Task) uiapi.Task {
-	task.Steps = append([]uiapi.Step(nil), task.Steps...)
-	task.Logs = append([]uiapi.Log(nil), task.Logs...)
-	return task
+	return task.Clone()
 }
 
 func appendLog(task *uiapi.Task, text string) {
