@@ -11,6 +11,7 @@ import (
 )
 
 func (m *Model) reindex() {
+	m.refreshPresentation()
 	m.updateTaskCaption()
 	m.visibleDevices = m.visibleDevices[:0]
 	m.deviceRows = m.deviceRows[:0]
@@ -30,17 +31,7 @@ func (m *Model) reindex() {
 	}
 }
 func (m *Model) library(c ui.C) {
-	running := 0
-	for _, d := range m.state.Devices {
-		if d.State == "running" {
-			running++
-		}
-	}
-	subtitle := fmt.Sprintf("共 %d 台", len(m.state.Devices))
-	if running > 0 {
-		subtitle = fmt.Sprintf("%d 台运行中 · 共 %d 台", running, len(m.state.Devices))
-	}
-	m.title(c, "设备", subtitle)
+	m.title(c, "设备", m.librarySubtitle)
 	if len(m.state.Devices) == 0 {
 		m.emptyLibrary(c)
 		return
@@ -105,7 +96,7 @@ func (m *Model) library(c ui.C) {
 	}).Grow(1).FillWidth().Label(m.tr("设备"))
 }
 func (m *Model) emptyLibrary(c ui.C) {
-	ui.Scroll(c).Fill().Children(func() {
+	ui.Scroll(c).FillWidth().Grow(1).Children(func() {
 		ui.Column(c).FillWidth().MaxWidth(design.EmptyWidth).Self(ui.Center).Items(ui.Center).PadTop(design.EmptyTop).Children(func() {
 			ui.Row(c).Width(design.EmptyArtworkWidth).Height(design.EmptyArtworkHeight).Children(func() {
 				for _, system := range []string{"ios", "macos", "ios"} {
@@ -124,8 +115,9 @@ func (m *Model) emptyLibrary(c ui.C) {
 }
 func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 	surface := ui.Column(c.Key(device.ID)).Grow(1).Height(height).Pad(design.CardPadding).Radius(design.RXL).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline)
-	surface.Hit(ui.ID(c.Key(device.ID).Part("card")), device.Name).TransitionWith(design.Gentle.Motion()).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Translate: gfx.Point{Y: -design.S2}}))).Pressed(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardPressedScale}))).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Draw(cardElevation)
+	surface.TransitionWith(design.Gentle.Motion()).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Translate: gfx.Point{Y: -design.S2}}))).Pressed(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardPressedScale}))).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Draw(cardElevation)
 	surface.Children(func() {
+		surface.Hit(ui.ID(c.Part("card")), device.Name)
 		ui.Stack(c).FillWidth().Height(design.CardStageHeight).Children(func() {
 			m.stage(c, device.ID, device, design.CardStageHeight, design.CardPhoneHeight, design.CardLaptopWidth).StateFrom(surface).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardHoverScale}))).TransitionWith(design.Transition(design.Page, m.settings.ReduceMotion))
 			if surface.State().Hovered || surface.State().FocusVisible {
@@ -152,9 +144,14 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 				ui.Text(c, device.Model).FontSize(design.FontCaption).Color(m.palette.Tertiary).Ellipsis().Grow(1)
 			})
 			ui.Row(c).FillWidth().Gap(design.S6).MarginTop(design.NavGap).Children(func() {
-				m.specChip(c, lucide.Cpu, resourceValue(device.Resources.CPUs, "核"))
-				m.specChip(c, lucide.MemoryStick, resourceValue(device.Resources.MemoryGiB, "GB"))
-				m.specChip(c, lucide.HardDrive, resourceValue(device.Resources.DiskGiB, "GB"))
+				if device.State == "running" {
+					m.cardMetric(c, device, "cpu", "CPU")
+					m.cardMetric(c, device, "memory", "内存")
+				} else {
+					m.specChip(c, lucide.Cpu, m.labels(device).CPU)
+					m.specChip(c, lucide.MemoryStick, m.labels(device).Memory)
+					m.specChip(c, lucide.HardDrive, m.labels(device).Disk)
+				}
 			})
 		})
 	})
@@ -179,8 +176,9 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 	ui.ContextMenu(c, surface, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
 }
 func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
-	row := ui.Row(c.Key(device.ID)).FillWidth().Height(design.RowHeight).PadX(design.S12).Gap(design.S12).Radius(design.RLG).Items(ui.Center).Hit(ui.ID(c.Key(device.ID)), device.Name).Hover(ui.Look{}.Background(m.palette.Hover))
+	row := ui.Row(c.Key(device.ID)).FillWidth().Height(design.RowHeight).PadX(design.S12).Gap(design.S12).Radius(design.RLG).Items(ui.Center).Hover(ui.Look{}.Background(m.palette.Hover))
 	row.Children(func() {
+		row.Hit(ui.ID(c.Part("row")), device.Name)
 		m.stage(c, device.ID+"-row", device, design.RowStageHeight, design.S48, design.S64).Width(design.RowStageWidth)
 		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
 			ui.Text(c, device.Name).FontSize(design.FontH3).Bold()
@@ -188,8 +186,8 @@ func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
 		})
 		ui.Column(c).Width(design.RowStatusWidth).Children(func() { m.statusPill(c, device.State) })
 		ui.Row(c).Width(design.RowSpecsWidth).Gap(design.S6).Children(func() {
-			m.specChip(c, lucide.Cpu, resourceValue(device.Resources.CPUs, "核"))
-			m.specChip(c, lucide.MemoryStick, resourceValue(device.Resources.MemoryGiB, "GB"))
+			m.specChip(c, lucide.Cpu, m.labels(device).CPU)
+			m.specChip(c, lucide.MemoryStick, m.labels(device).Memory)
 		})
 		if row.State().Hovered {
 			m.powerButton(c, device)
@@ -234,7 +232,7 @@ func (m *Model) deviceAction(c ui.C, device *uiapi.Device, quiet bool) {
 }
 func (m *Model) hostStrip(c ui.C) {
 	ui.Row(c).FillWidth().Height(design.HostHeight).PadX(design.S20).Gap(design.S20).Radius(design.RGroup).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Children(func() {
-		for _, item := range []struct{ label, value, detail string }{{"处理器", fmt.Sprintf("%d 线程", m.state.Environment.CPUs), "本机资源"}, {"内存", fmt.Sprintf("%d GB", m.state.Environment.MemoryGiB), "可用资源"}, {"存储", fmt.Sprintf("%d GB 可用", m.state.Environment.FreeDiskGiB), "数据位置"}, {"加速", "ARM64 → x86-64 转译", "按设备自动选择"}} {
+		for _, item := range []struct{ label, value, detail string }{{"处理器", m.hostValues[0], "本机资源"}, {"内存", m.hostValues[1], "可用资源"}, {"存储", m.hostValues[2], "数据位置"}, {"加速", m.hostValues[3], "按设备自动选择"}} {
 			ui.Column(c).Grow(1).Gap(design.S2).Justify(ui.Center).Children(func() {
 				ui.Text(c, m.tr(item.label)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 				ui.Text(c, item.value).FontSize(design.FontH3).Bold()

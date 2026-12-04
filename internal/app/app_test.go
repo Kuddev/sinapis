@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -84,11 +83,11 @@ func click(t *testing.T, d *native.Driver, label string) {
 func TestSpecNavigationAndWizard(t *testing.T) {
 	m := configured(0)
 	d := driver(t, m, 1280, 800)
-	click(t, d, "新建")
+	click(t, d, "新建设备")
 	if err := d.Advance(time.Second); err != nil {
 		t.Fatal(err)
 	}
-	click(t, d, "选择 iPhone")
+	click(t, d, "iPhone")
 	if m.form.System != "ios" {
 		t.Fatal("system not selected")
 	}
@@ -154,48 +153,27 @@ func TestRenderSpecificationScreens(t *testing.T) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, size := range [][2]int{{1280, 800}, {960, 700}} {
+	for _, size := range [][2]int{{1280, 800}, {1024, 680}} {
 		for _, appearance := range []string{"light", "dark"} {
-			for _, page := range []string{"library", "empty", "tasks", "detail", "runtimes", "settings", "doctor", "wizard-system", "wizard-version", "wizard-resources", "wizard-confirm", "onboarding"} {
-				m := configured(3)
-				m.settings.Appearance = appearance
-				m.applyTheme()
-				m.page = page
-				m.selected = "device-0"
-				if page == "empty" {
-					m.state.Devices = nil
-					m.reindex()
-					m.page = "library"
-				}
-				if page == "onboarding" {
-					m.settings.Onboarded = false
-					m.page = "library"
-				}
-				if strings.HasPrefix(page, "wizard-") {
-					m.page = "library"
-					m.openWizard("ios")
-					m.form.Name = "iPhone 开发环境"
-					m.form.Version = "fixture-ios"
-					m.form.Model = "iPhone"
-					m.form.Versions = []uiapi.Version{{ID: "fixture-ios", Name: "iOS · 界面示例", Model: "iPhone", Bytes: 8 << 30, Recommended: true}}
-					switch page {
-					case "wizard-version":
-						m.form.Step = 1
-					case "wizard-resources":
-						m.form.Step = 2
-					case "wizard-confirm":
-						m.form.Step = 3
-					}
-				}
+			for _, page := range v2ScreenshotPages {
+				m := v2Scenario(page, appearance)
 				config := m.Config()
-				config.Width = size[0]
-				config.Height = size[1]
+				config.Width, config.Height = size[0], size[1]
 				session, err := headless.Open(config, nil, headless.Options{Scale: 1, Strict: true})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := session.Driver().Advance(time.Second); err != nil {
+				if err := session.Driver().Advance(2 * time.Second); err != nil {
 					t.Fatal(err)
+				}
+				if page == "device-hover" {
+					for _, h := range session.Snapshot().Hits {
+						if h.Label == "iPhone 17 Pro" && h.Bounds.Height > 100 {
+							session.Move(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+30)
+							session.Advance(time.Second)
+							break
+						}
+					}
 				}
 				name := fmt.Sprintf("%s-%s-%dx%d.png", page, appearance, size[0], size[1])
 				err = session.Screenshot(filepath.Join(dir, name))
@@ -262,6 +240,7 @@ func TestImmediateInitialLoadWakesBoundWindow(t *testing.T) {
 func TestPickerKeepsPathOnDeviceDetails(t *testing.T) {
 	m := configured(1)
 	m.page = "detail"
+	m.detailTab = "apps"
 	m.selected = "device-0"
 	d := driver(t, m, 1280, 800)
 	if err := d.Advance(time.Second); err != nil {
@@ -270,7 +249,7 @@ func TestPickerKeepsPathOnDeviceDetails(t *testing.T) {
 	if err := d.QueueOpenFiles([]string{"/tmp/Example.ipa"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	click(t, d, "选择 IPA")
+	click(t, d, "或 选择文件…")
 	if m.ipaPath != "/tmp/Example.ipa" {
 		t.Fatal("picker did not update IPA form")
 	}

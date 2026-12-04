@@ -14,48 +14,7 @@ import (
 
 // These acceptance tests exercise launcher UI fixtures through the native driver.
 // They do not install a guest or infer guest readiness from rendered controls.
-func a11yScenario(name, appearance string) *Model {
-	m := configured(3)
-	m.settings.Appearance = appearance
-	m.applyTheme()
-	m.selected = "device-0"
-	m.page = strings.TrimSuffix(name, "-bottom")
-	switch name {
-	case "empty":
-		m.state.Devices = nil
-		m.reindex()
-		m.page = "library"
-	case "register":
-		m.page = "library"
-		m.registrationOpen = true
-	case "command":
-		m.page = "library"
-		m.commandOpen = true
-	case "logs":
-		m.page = "tasks"
-		m.logsOpen = true
-		m.detail = "Diagnostic fixture"
-	case "onboarding":
-		m.page = "library"
-		m.settings.Onboarded = false
-	}
-	if strings.HasPrefix(name, "wizard-") {
-		m.page = "library"
-		m.openWizard("ios")
-		m.form.Name, m.form.Version, m.form.Model = "测试设备", "fixture-ios", "iPhone"
-		m.form.Versions = []uiapi.Version{{ID: "fixture-ios", Name: "iOS · 界面示例", Model: "iPhone", Bytes: 8 << 30, Recommended: true}}
-		switch name {
-		case "wizard-version":
-			m.form.Step = 1
-		case "wizard-resources":
-			m.form.Step = 2
-		case "wizard-confirm":
-			m.form.Step = 3
-			m.form.Accepted = true
-		}
-	}
-	return m
-}
+func a11yScenario(name, appearance string) *Model { return v2Scenario(name, appearance) }
 
 func a11yHighestHit(snapshot native.Snapshot, label string) (gfx.Hit, bool) {
 	var found gfx.Hit
@@ -111,24 +70,25 @@ func TestAccessibilityMajorControlsAtSpecificationSizes(t *testing.T) {
 		name     string
 		controls []string
 	}{
-		{"library", []string{"新建", "网格视图", "列表视图", "刷新"}},
-		{"empty", []string{"新建", "选择 iPhone", "选择 Mac", "连接已有设备"}},
-		{"tasks", []string{"查看日志", "暂停", "取消"}},
-		{"detail", []string{"返回资料库", "概览", "硬件", "存储", "网络", "高级", "启动", "选择 IPA"}},
-		{"runtimes", []string{"下载运行时"}},
-		{"runtimes-bottom", []string{"重新检测"}},
-		{"settings", []string{"保存设置", "减少动态效果", "English", "简体中文"}},
-		{"settings-bottom", []string{"检查更新", "查看开源声明", "保存设置"}},
-		{"doctor", []string{"开始检测"}},
-		{"wizard-system", []string{"已选择 iPhone", "选择 Mac", "下一步"}},
-		{"wizard-version", []string{"设备名称", "上一步", "下一步"}},
-		{"wizard-resources", []string{"CPU", "内存", "磁盘", "存储位置", "下一步"}},
-		{"wizard-confirm", []string{"我已阅读并接受适用的系统许可", "开始置备"}},
-		{"register", []string{"设备名称", "设备目录", "运行时路径", "客体代理"}},
+		{"library", []string{"新建设备", "网格视图", "列表视图"}},
+		{"empty", []string{"新建设备", "iPhone", "Mac", "已有虚拟机？导入设备"}},
+		{"tasks", []string{"日志", "暂停", "取消"}},
+		{"detail", []string{"设备", "概览", "硬件", "应用", "存储", "网络", "高级", "启动"}},
+		{"detail-apps", []string{"或 选择文件…", "安装后打开"}},
+		{"runtimes", []string{"详细信息", "重新检测"}},
+		{"settings-appearance", []string{"浅色", "深色", "跟随系统", "减少动态效果", "语言"}},
+		{"settings-about", []string{"检查更新", "查看许可", "常见问题"}},
+		{"wizard-system", []string{"iPhone", "Mac", "下一步", "取消"}},
+		{"wizard-config", []string{"系统版本", "机型", "流畅", "均衡", "节省", "下一步"}},
+		{"wizard-confirm", []string{"我已了解", "创建设备"}},
+		{"register", []string{"设备名称", "设备目录", "引擎目录", "连接地址"}},
 		{"command", []string{"搜索"}},
-		{"onboarding", []string{"下一步"}},
+		{"onboarding-welcome", []string{"开始", "跳过"}},
+		{"onboarding-check", []string{"继续", "跳过"}},
+		{"onboarding-storage", []string{"更改…", "完成", "跳过"}},
 	}
-	for _, size := range [][2]int{{960, 700}, {1280, 800}} {
+
+	for _, size := range [][2]int{{1024, 680}, {1280, 800}} {
 		for _, appearance := range []string{"light", "dark"} {
 			for _, scenario := range cases {
 				t.Run(fmt.Sprintf("%s/%s/%dx%d", scenario.name, appearance, size[0], size[1]), func(t *testing.T) {
@@ -137,8 +97,8 @@ func TestAccessibilityMajorControlsAtSpecificationSizes(t *testing.T) {
 					if err := d.Advance(2 * time.Second); err != nil {
 						t.Fatal(err)
 					}
-					if strings.HasSuffix(scenario.name, "-bottom") {
-						if err := d.Scroll(gfx.ScrollEvent{X: float32(size[0] - 100), Y: float32(size[1] / 2), DeltaY: 2000, Precise: true}); err != nil {
+					if strings.HasSuffix(scenario.name, "-bottom") || scenario.name == "wizard-confirm" || (scenario.name == "empty" && size[0] == 1024) {
+						if err := d.Scroll(gfx.ScrollEvent{X: float32(size[0] / 2), Y: float32(size[1] / 2), DeltaY: 2000, Precise: true}); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -186,7 +146,7 @@ func TestAccessibilityMajorControlsAtSpecificationSizes(t *testing.T) {
 }
 
 func TestAccessibilityThousandDevicesAreBoundedOnTheFirstFrame(t *testing.T) {
-	for _, size := range [][2]int{{960, 700}, {1280, 800}} {
+	for _, size := range [][2]int{{1024, 680}, {1280, 800}} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			m := configured(1000)
 			d := driver(t, m, size[0], size[1])
@@ -214,7 +174,7 @@ func TestAccessibilityReducedMotionSettlesAfterHoverAndNavigation(t *testing.T) 
 			if err := d.Advance(time.Second); err != nil {
 				t.Fatal(err)
 			}
-			h, ok := a11yHighestHit(d.Snapshot(), "iPhone 1")
+			h, ok := a11yHighestHit(d.Snapshot(), "iPhone 17 Pro")
 			if !ok {
 				t.Fatal("card accessible region missing")
 			}
@@ -245,7 +205,7 @@ func TestAccessibilityReducedMotionSettlesAfterHoverAndNavigation(t *testing.T) 
 }
 
 func TestAccessibilityWizardTrapsAndRestoresKeyboardFocus(t *testing.T) {
-	for _, size := range [][2]int{{960, 700}, {1280, 800}} {
+	for _, size := range [][2]int{{1024, 680}, {1280, 800}} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			m := configured(3)
 			d := driver(t, m, size[0], size[1])
@@ -256,13 +216,13 @@ func TestAccessibilityWizardTrapsAndRestoresKeyboardFocus(t *testing.T) {
 				if err := d.Key(gfx.KeyTab, 0); err != nil {
 					t.Fatal(err)
 				}
-				if h, ok := a11yFocused(d.Snapshot()); ok && h.Label == "新建" {
+				if h, ok := a11yFocused(d.Snapshot()); ok && h.Label == "新建设备" {
 					break
 				}
 			}
 			before := d.Snapshot().Focused
 			h, ok := a11yFocused(d.Snapshot())
-			if !ok || h.Label != "新建" {
+			if !ok || h.Label != "新建设备" {
 				t.Fatal("New is unreachable by keyboard")
 			}
 			if err := d.Key(gfx.KeyEnter, 0); err != nil {
@@ -304,7 +264,7 @@ func TestAccessibilityWizardTrapsAndRestoresKeyboardFocus(t *testing.T) {
 }
 
 func TestAccessibilityCommandResultsStayBoundedForThousandDevices(t *testing.T) {
-	for _, size := range [][2]int{{960, 700}, {1280, 800}} {
+	for _, size := range [][2]int{{1024, 680}, {1280, 800}} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			m := configured(1000)
 			m.commandOpen = true

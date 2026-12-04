@@ -1,0 +1,80 @@
+package app
+
+import (
+	"fmt"
+	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/mujica-ui/ui"
+	"github.com/Kuddev/sinapis/internal/design"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+	"time"
+)
+
+type deviceLabels struct{ CPU, Memory, Disk string }
+type badgeKey struct{ system, version string }
+
+func (m *Model) refreshPresentation() {
+	running := 0
+	for _, d := range m.state.Devices {
+		if d.State == "running" {
+			running++
+		}
+		m.deviceLabels[d.ID] = deviceLabels{resourceValue(d.Resources.CPUs, "核"), resourceValue(d.Resources.MemoryGiB, "GB"), resourceValue(d.Resources.DiskGiB, "GB")}
+	}
+	m.librarySubtitle = fmt.Sprintf("共 %d 台", len(m.state.Devices))
+	if running > 0 {
+		m.librarySubtitle = fmt.Sprintf("%d 台运行中 · 共 %d 台", running, len(m.state.Devices))
+	}
+	m.hostValues = [4]string{fmt.Sprintf("%d 线程", m.state.Environment.CPUs), fmt.Sprintf("%d GB", m.state.Environment.MemoryGiB), fmt.Sprintf("%d GB 可用", m.state.Environment.FreeDiskGiB), "按设备自动选择"}
+	m.taskCount = countLabel(m.activeTasks())
+}
+func (m *Model) labels(d *uiapi.Device) deviceLabels {
+	if v, ok := m.deviceLabels[d.ID]; ok {
+		return v
+	}
+	v := deviceLabels{resourceValue(d.Resources.CPUs, "核"), resourceValue(d.Resources.MemoryGiB, "GB"), resourceValue(d.Resources.DiskGiB, "GB")}
+	m.deviceLabels[d.ID] = v
+	return v
+}
+func (m *Model) badgeLabel(system, version string) string {
+	k := badgeKey{system, version}
+	if v, ok := m.badgeLabels[k]; ok {
+		return v
+	}
+	v := shortOS(version, system)
+	m.badgeLabels[k] = v
+	return v
+}
+
+type taskHeaderVisual struct {
+	model                                            *Model
+	stageKey, version, state, subtitle, percent, eta string
+	progress                                         float32
+	remaining                                        time.Duration
+	paint                                            func(*ui.DrawContext)
+}
+
+func (m *Model) taskVisual(task *uiapi.Task) *taskHeaderVisual {
+	v := m.taskVisuals[task.ID]
+	if v == nil {
+		v = &taskHeaderVisual{model: m, stageKey: task.ID + "-task"}
+		v.paint = v.draw
+		m.taskVisuals[task.ID] = v
+	}
+	if v.version != task.Version || v.state != task.State || v.subtitle == "" {
+		v.version, v.state = task.Version, task.State
+		v.subtitle = task.Version + " · " + m.tr(stateLabel(task.State))
+	}
+	if v.progress != task.Progress || v.percent == "" {
+		v.progress = task.Progress
+		v.percent = fmt.Sprintf("%.0f%%", task.Progress*design.Percent)
+	}
+	if v.remaining != task.ETA {
+		v.remaining = task.ETA
+		v.eta = fmt.Sprintf("剩余约 %d 分钟", int(task.ETA/time.Minute))
+	}
+	return v
+}
+func (v *taskHeaderVisual) draw(d *ui.DrawContext) {
+	ring(d.Canvas, d.Rect, v.progress, design.RingLargeStroke, v.model.palette.Pressed, v.model.palette.Accent)
+	d.Canvas.LabelCenter(v.percent, d.Rect, gfx.TextStyle{Size: design.FontBody, Weight: gfx.WeightSemibold, Color: v.model.palette.Text})
+}

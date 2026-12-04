@@ -3,15 +3,16 @@ package app
 import (
 	"errors"
 	"fmt"
-	"github.com/Kuddev/sinapis/internal/design"
-
 	native "github.com/Kuddev/mujica-ui/app"
+	"github.com/Kuddev/mujica-ui/gfx"
 	"github.com/Kuddev/mujica-ui/icons/lucide"
 	"github.com/Kuddev/mujica-ui/ui"
+	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"strings"
 )
 
-var detailTabs = []struct{ id, label string }{{"overview", "概览"}, {"hardware", "硬件"}, {"storage", "存储"}, {"network", "网络"}, {"snapshots", "快照"}, {"advanced", "高级"}}
+var detailTabs = []struct{ id, label string }{{"overview", "概览"}, {"apps", "应用"}, {"hardware", "硬件"}, {"storage", "存储"}, {"network", "网络"}, {"snapshots", "快照"}, {"advanced", "高级"}}
 
 func (m *Model) currentDevice() *uiapi.Device {
 	for i := range m.state.Devices {
@@ -21,128 +22,221 @@ func (m *Model) currentDevice() *uiapi.Device {
 	}
 	return nil
 }
-
 func (m *Model) deviceDetail(c ui.C) {
 	device := m.currentDevice()
 	if device == nil {
-		m.title(c, "设备不存在", "返回资料库选择设备。")
-		if ui.Button(c, m.tr("返回资料库")).Ghost().Clicked() {
-			c.After(func() { m.page = "library" })
+		m.title(c, "设备不存在", "")
+		if ui.Button(c, m.tr("返回设备")).Ghost().Clicked() {
+			c.After(func() { m.navigate("library") })
 		}
 		return
 	}
-	ui.Row(c).FillWidth().Gap(design.S16).Items(ui.Center).Children(func() {
-		if ui.Button(c, m.tr("返回资料库")).Icon(lucide.ChevronLeft).IconOnly().Ghost().Clicked() {
-			c.After(func() { m.page = "library" })
+	ui.Row(c).Gap(design.S8).Items(ui.Center).Children(func() {
+		if ui.Button(c, m.tr("设备")).Ghost().Small().Clicked() {
+			c.After(func() { m.navigate("library") })
 		}
-		icon := lucide.Smartphone
-		if device.System == "macos" {
-			icon = lucide.Monitor
-		}
-		ui.Icon(c, icon).Size(design.S40, design.S40).Color(m.theme.MutedForeground)
-		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
-			ui.Text(c, device.Name).FontSize(design.SpecChipHeight).Bold()
-			ui.Text(c, m.tr(stateLabel(device.State))).FontSize(design.S12).Muted()
+		ui.Text(c, "/ "+device.Name).FontSize(design.FontSmall).Color(m.palette.Tertiary)
+	})
+	ui.Scroll(c).FillWidth().Grow(1).Gap(design.S24).Children(func() {
+		ui.Row(c).FillWidth().Pad(design.S20).Gap(design.S24).Radius(design.RDetail).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Draw(shadowOne).Children(func() {
+			m.stage(c, device.ID+"-detail", device, design.DetailStageHeight, design.DetailPhoneHeight, design.DetailLaptopWidth).Width(design.DetailStageWidth)
+			ui.Column(c).Grow(1).Gap(design.S8).Children(func() {
+				ui.Text(c, device.Name).FontSize(design.FontName).LineHeight(design.LineName).Bold()
+				ui.Flow(c).FillWidth().Gap(design.S6).Children(func() {
+					m.osBadge(c, device.System, device.Version)
+					ui.Text(c, device.Model).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+					m.engineBadge(c, device)
+				})
+				m.statusPill(c, device.State)
+				ui.Row(c).Gap(design.S8).MarginTop(design.S8).Children(func() {
+					m.deviceAction(c, device, false)
+					if device.State == "running" {
+						if ui.Button(c, m.tr("关机")).Outline().Large().Disabled(!device.Capabilities["stop"].Available).Clicked() {
+							m.call(c, "stop", device.ID)
+						}
+						if ui.Button(c, m.tr("暂停")).Outline().Large().Disabled(!device.Capabilities["pause"].Available).Clicked() {
+							m.call(c, "pause", device.ID)
+						}
+					}
+					ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Large()
+				})
+				ui.Row(c).Gap(design.S24).MarginTop(design.S8).Children(func() {
+					for _, item := range []struct{ value, label string }{{resourceValue(device.Resources.CPUs, ""), "核数"}, {resourceValue(device.Resources.MemoryGiB, "GB"), "内存"}, {resourceValue(device.Resources.DiskGiB, "GB"), "磁盘"}} {
+						ui.Column(c).Gap(design.S4).Children(func() {
+							ui.Text(c, item.value).FontSize(design.FontH3).Bold()
+							ui.Text(c, m.tr(item.label)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+						})
+					}
+				})
+			})
 		})
-		m.deviceAction(c, device, false)
-	})
-	ui.Row(c).FillWidth().Gap(design.S4).Children(func() {
-		for _, tab := range detailTabs {
-			tab := tab
-			b := ui.Button(c.Key(tab.id), m.tr(tab.label)).Small()
-			if m.detailTab == tab.id {
-				b.Tonal()
-			} else {
-				b.Ghost()
+		ui.Row(c).FillWidth().Height(design.StepperHeight).Gap(design.S20).Children(func() {
+			for _, tab := range detailTabs {
+				tab := tab
+				if tab.id == "apps" && device.System != "ios" {
+					continue
+				}
+				ui.Column(c).Gap(design.S6).Children(func() {
+					label := m.tr(tab.label)
+					if tab.id == "snapshots" {
+						label += " · " + m.tr("即将推出")
+					}
+					b := ui.Button(c, label).Ghost()
+					if b.Clicked() {
+						c.After(func() {
+							m.detailTab = tab.id
+							if tab.id == "apps" {
+								m.run(uiapi.Request{Action: "apps.list", ID: device.ID, Endpoint: device.Endpoint})
+							}
+						})
+					}
+					if m.detailTab == tab.id {
+						ui.Column(c).FillWidth().Height(design.S2).Background(m.palette.Accent)
+					}
+				})
 			}
-			b.Disabled(tab.id == "snapshots" && !device.Capabilities["snapshot"].Available)
-			if b.Clicked() {
-				c.After(func() { m.detailTab = tab.id })
-			}
-		}
-	})
-	ui.Scroll(c).FillWidth().Grow(1).Gap(design.S20).Children(func() {
+		})
 		switch m.detailTab {
 		case "overview":
-			m.metrics(c, device)
-			m.panel(c, func() {
-				m.property(c, "系统", device.System+" "+device.Version)
-				m.property(c, "IP 地址", known(device.IP))
-				m.property(c, "启动时间", knownTime(device))
-				if device.Detail != "" {
-					ui.Wrap(c, device.Detail).FillWidth().FontSize(design.FontSmall).Muted()
-				}
-				if device.State == "running" {
-					ui.Text(c, m.tr("控制台使用独立窗口")).FontSize(design.S12).Muted()
-				}
-			})
-			if device.System == "ios" {
-				m.ipaPanel(c, *device)
+			if c.Bounds().Width >= design.DetailColumnBreakpoint {
+				ui.Row(c).FillWidth().Gap(design.S20).Children(func() {
+					ui.Column(c).Grow(design.DetailColumnRatio).Gap(design.S12).Children(func() { ui.Text(c, m.tr("运行状况")).FontSize(design.FontH2).Bold(); m.metrics(c, device) })
+					ui.Column(c).Grow(design.One - design.DetailColumnRatio).Children(func() {
+						m.panel(c, func() { ui.Text(c, m.tr("规格")).FontSize(design.FontH2).Bold(); m.specification(c, device) })
+					})
+				})
+			} else {
+				ui.Column(c).FillWidth().Gap(design.S20).Children(func() {
+					ui.Text(c, m.tr("运行状况")).FontSize(design.FontH2).Bold()
+					m.metrics(c, device)
+					m.panel(c, func() { ui.Text(c, m.tr("规格")).FontSize(design.FontH2).Bold(); m.specification(c, device) })
+				})
 			}
+
+		case "apps":
+			m.ipaPanel(c, *device)
 		case "hardware":
 			m.panel(c, func() {
-				m.property(c, "CPU", resourceValue(device.Resources.CPUs, m.tr("核")))
-				m.property(c, "内存", resourceValue(device.Resources.MemoryGiB, "GiB"))
-				m.property(c, "加速器", known(device.Accelerator))
+				m.property(c, "处理器", resourceValue(device.Resources.CPUs, "核"))
+				m.property(c, "内存", resourceValue(device.Resources.MemoryGiB, "GB"))
+				m.property(c, "显示", known(device.Display))
 			})
 		case "storage":
 			m.panel(c, func() {
-				m.property(c, "磁盘", resourceValue(device.Resources.DiskGiB, "GiB"))
-				m.property(c, "存储位置", known(device.Directory))
+				m.property(c, "磁盘", resourceValue(device.Resources.DiskGiB, "GB"))
+				m.pathPicker(c, "位置", &device.Directory, false)
 			})
 		case "network":
-			m.panel(c, func() {
-				m.property(c, "IP 地址", known(device.IP))
-				m.property(c, "客体代理", known(device.Endpoint))
-			})
+			m.panel(c, func() { m.property(c, "网络", known(device.Network)); m.property(c, "IP 地址", known(device.IP)) })
 		case "snapshots":
-			m.panel(c, func() {
-				if ui.Button(c, m.tr("保存快照")).Outline().Disabled(m.busy).Clicked() {
-					m.call(c, "snapshot", device.ID)
-				}
-			})
+			m.callout(c, "快照 · 即将推出")
 		case "advanced":
 			m.panel(c, func() {
-				m.property(c, "引擎", known(device.Engine))
-				m.property(c, "日志路径", known(device.LogPath))
-				if ui.Button(c, m.tr("查看日志")).Ghost().Clicked() {
+				m.property(c, "引擎", engineLabel(device))
+				m.pathPicker(c, "日志位置", &device.LogPath, false)
+				if ui.Button(c, m.tr("日志")).Ghost().Icon(lucide.Terminal).Clicked() {
 					m.call(c, "logs", device.ID)
 					c.After(func() { m.logsOpen = true })
 				}
-				if ui.Button(c, m.tr("关闭设备")).Outline().Disabled(m.busy || !device.Capabilities["stop"].Available).Clicked() {
-					m.call(c, "stop", device.ID)
+				m.developerTools(c, device)
+			})
+		}
+	})
+}
+func engineLabel(d *uiapi.Device) string {
+	if d.System == "macos" {
+		return "macOS 引擎 · 硬件虚拟化"
+	}
+	return "iOS 引擎 · ARM64 → x86-64 转译"
+}
+func (m *Model) engineBadge(c ui.C, d *uiapi.Device) {
+	label := "ARM64 → x86-64 转译"
+	if d.System == "macos" {
+		label = "硬件虚拟化"
+	}
+	ui.Row(c).Height(design.EngineBadgeHeight).PadX(design.EngineBadgePadding).Gap(design.S4).Radius(design.RSM).Background(m.palette.Chip).Children(func() {
+		ui.Icon(c, lucide.Cpu).Size(design.IconTiny, design.IconTiny).Color(m.palette.Secondary)
+		ui.Text(c, label).FontSize(design.FontMicro).Color(m.palette.Secondary)
+	})
+}
+func (m *Model) specification(c ui.C, d *uiapi.Device) {
+	m.property(c, "系统", shortOS(d.Version, d.System))
+	m.property(c, "机型", known(d.Model))
+	m.property(c, "引擎", engineLabel(d))
+	m.property(c, "处理器", resourceValue(d.Resources.CPUs, "核"))
+	m.property(c, "内存", resourceValue(d.Resources.MemoryGiB, "GB"))
+	m.property(c, "显示", known(d.Display))
+	m.property(c, "磁盘", resourceValue(d.Resources.DiskGiB, "GB"))
+	m.property(c, "网络", known(d.Network))
+	m.pathPicker(c, "位置", &d.Directory, false)
+}
+func (m *Model) ipaPanel(c ui.C, device uiapi.Device) {
+	ui.Column(c).FillWidth().Height(design.DropHeight).Radius(design.RGroup).Background(m.palette.Surface2).Border(design.Stroke, m.palette.Strong).Dashed().Center().Gap(design.S6).Children(func() {
+		ui.Icon(c, lucide.Upload).Size(design.Icon24, design.Icon24).Color(m.palette.Tertiary)
+		ui.Text(c, m.tr("拖入 .ipa 文件以安装")).FontSize(design.FontBody).Bold()
+		if ui.Button(c, m.tr("或 选择文件…")).Link().Clicked() {
+			c.After(func() {
+				m.chooseIPA()
+				if m.ipaPath != "" {
+					m.run(uiapi.Request{Action: "install", ID: device.ID, Endpoint: device.Endpoint, Path: m.ipaPath, Launch: m.launchAfter})
+				}
+			})
+		}
+		ui.Row(c).Absolute().Right(design.S12).Bottom(design.S8).Children(func() {
+			ui.Switch(c, &m.launchAfter, "").Label(m.tr("安装后打开"))
+			ui.Text(c, m.tr("安装后打开")).FontSize(design.FontCaption)
+		})
+	})
+	if device.State != "running" {
+		m.callout(c, "安装会在设备启动后自动进行")
+	}
+	if m.ipaPath != "" {
+		ui.Row(c).FillWidth().Height(design.AppInstallHeight).Gap(design.S12).Items(ui.Center).Children(func() {
+			ui.Icon(c, lucide.File).Size(design.Icon32, design.Icon32)
+			ui.Text(c, m.ipaPath).FontSize(design.FontSmall).Grow(1).Ellipsis()
+			ui.Text(c, m.tr(m.status)).FontSize(design.FontCaption)
+		})
+	}
+	ui.Grid(c, design.AppCellWidth).FillWidth().Gap(design.S12).Children(func() {
+		for _, app := range device.Apps {
+			app := app
+			b := ui.Column(c.Key(app.BundleID)).Height(design.AppCellHeight).Radius(design.RLG).Center().Gap(design.S8).Hover(ui.Look{}.Background(m.palette.Hover))
+			b.Children(func() {
+				b.Hit(ui.ID(c.Part("app")), app.Name)
+				if app.Icon != nil && len(app.Icon.BGRA) > 0 {
+					ui.Image(c, gfx.Bitmap{Pix: app.Icon.BGRA, Width: app.Icon.Width, Height: app.Icon.Height, Stride: app.Icon.Stride, Version: uint32(app.Icon.Revision)}).Size(design.AppIcon, design.AppIcon)
+				} else {
+					ui.Column(c).Size(design.AppIcon, design.AppIcon).Radius(design.AppIconRadius).Background(m.palette.Tonal).Center().Children(func() { ui.Text(c, initials(app.Name)).FontSize(design.FontH2).Bold().Color(m.palette.TonalText) })
+				}
+				ui.Wrap(c, app.Name).MaxLines(2).FontSize(design.FontCaption).TextCenter()
+			})
+			ui.ContextMenu(c, b, func(menu *ui.MenuItems) {
+				if menu.Item(m.tr("打开")).Clicked() {
+					c.After(func() { m.run(uiapi.Request{Action: "launch", ID: app.BundleID, Endpoint: device.Endpoint}) })
+				}
+				if menu.Item(m.tr("卸载")).Destructive().Disabled(!device.Capabilities["app.uninstall"].Available).Clicked() {
+					c.After(func() { m.run(uiapi.Request{Action: "app.uninstall", ID: app.BundleID, Endpoint: device.Endpoint}) })
 				}
 			})
 		}
 	})
 }
-
-func (m *Model) ipaPanel(c ui.C, device uiapi.Device) {
-	m.panel(c, func() {
-		ui.Text(c, m.tr("iOS 应用")).FontSize(design.FontH2).Bold()
-		ui.TextField(c, &m.ipaPath, m.tr("IPA 文件"), m.tr("选择要安装的 .ipa 文件")).FillWidth().Disabled(m.busy)
-		ui.Row(c).Gap(design.S8).Children(func() {
-			if ui.Button(c, m.tr("选择 IPA")).Outline().Icon(lucide.FolderOpen).Disabled(m.busy).Clicked() {
-				c.After(m.chooseIPA)
-			}
-			if ui.Button(c, m.tr("检查应用")).Ghost().Disabled(m.busy || m.ipaPath == "").Clicked() {
-				c.After(func() { m.run(uiapi.Request{Action: "inspect", Path: m.ipaPath}) })
+func (m *Model) developerTools(c ui.C, d *uiapi.Device) {
+	ui.Text(c, m.tr("开发工具")).FontSize(design.FontH2).Bold()
+	for _, tool := range []struct{ id, label string }{{"frida", "Frida"}, {"ipa-debug", "IPA 调试"}, {"theos", "Theos"}} {
+		tool := tool
+		cap := d.Capabilities[tool.id]
+		ui.Row(c).FillWidth().Gap(design.S12).Children(func() {
+			ui.Text(c, tool.label).Grow(1)
+			if ui.Button(c, m.tr("打开")).Outline().Small().Disabled(!cap.Available).Clicked() {
+				m.call(c, "devtools."+tool.id, d.ID)
 			}
 		})
-		ui.Checkbox(c, &m.launchAfter, m.tr("安装成功后启动应用")).Disabled(m.busy)
-		ui.Row(c).Gap(design.S8).Children(func() {
-			if ui.Button(c, m.tr("安装 IPA")).Tonal().Icon(lucide.Upload).Disabled(m.busy || m.ipaPath == "" || device.Endpoint == "").Clicked() {
-				c.After(func() {
-					m.run(uiapi.Request{Action: "install", ID: device.ID, Endpoint: device.Endpoint, Path: m.ipaPath, Launch: m.launchAfter})
-				})
-			}
-			if m.bundleID != "" && ui.Button(c, m.tr("启动应用")).Ghost().Icon(lucide.Play).Disabled(m.busy).Clicked() {
-				c.After(func() { m.run(uiapi.Request{Action: "launch", ID: m.bundleID, Endpoint: device.Endpoint}) })
-			}
-		})
-	})
+		if !cap.Available {
+			ui.Text(c, m.tr("组件准备后可用")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+		}
+	}
 }
-
 func (m *Model) chooseIPA() {
 	paths, err := native.OpenFiles(native.OpenFileOptions{Title: m.tr("选择 iOS 应用"), Filters: []native.FileFilter{{Name: "iOS", Pattern: "*.ipa"}}})
 	if errors.Is(err, native.ErrCanceled) {
@@ -157,20 +251,16 @@ func (m *Model) chooseIPA() {
 		m.bundleID = ""
 	}
 }
-
 func (m *Model) registerDialog(c ui.C) {
-	ui.ModalWith(c, &m.registrationOpen, m.tr("连接已有设备"), ui.ModalSpec{Width: design.CommandWidth}, func() {
+	ui.ModalWith(c, &m.registrationOpen, m.tr("导入设备"), ui.ModalSpec{Width: design.CommandWidth}, func() {
 		ui.Column(c).FillWidth().Gap(design.S12).Children(func() {
 			ui.TextField(c, &m.registrationName, m.tr("设备名称"), "iPhone").FillWidth()
-			ui.TextField(c, &m.registrationDir, m.tr("设备目录"), m.tr("已置备的 VM 目录")).FillWidth()
-			ui.TextField(c, &m.registrationRuntime, m.tr("运行时路径"), m.tr("vphone 运行时目录或可执行文件")).FillWidth()
-			ui.TextField(c, &m.endpoint, m.tr("客体代理"), "http://127.0.0.1:1339").FillWidth()
+			ui.TextField(c, &m.registrationDir, m.tr("设备目录"), m.tr("设备目录")).FillWidth()
+			ui.TextField(c, &m.registrationRuntime, m.tr("引擎目录"), m.tr("引擎目录")).FillWidth()
+			ui.TextField(c, &m.endpoint, m.tr("连接地址"), "http://127.0.0.1:1339").FillWidth()
 		})
 	}, func() {
-		if ui.Button(c, m.tr("连接检查")).Outline().Disabled(m.busy || m.endpoint == "").Clicked() {
-			c.After(func() { m.run(uiapi.Request{Action: "connect", Endpoint: m.endpoint}) })
-		}
-		if ui.Button(c, m.tr("加入资料库")).Solid().Disabled(m.busy || m.registrationName == "" || m.registrationDir == "").Clicked() {
+		if ui.Button(c, m.tr("导入")).Solid().Disabled(m.busy || m.registrationName == "" || m.registrationDir == "").Clicked() {
 			c.After(func() {
 				m.run(uiapi.Request{Action: "register", Name: m.registrationName, Directory: m.registrationDir, Runtime: m.registrationRuntime, Endpoint: m.endpoint, System: "ios"})
 				m.registrationOpen = false
@@ -178,22 +268,40 @@ func (m *Model) registerDialog(c ui.C) {
 		}
 	})
 }
-
+func (m *Model) pathPicker(c ui.C, label string, path *string, editable bool) {
+	ui.Row(c).FillWidth().MinHeight(design.PathHeight).Gap(design.S8).Items(ui.Center).Children(func() {
+		ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Color(m.palette.Secondary)
+		ui.Text(c, known(*path)).FontSize(design.FontMono).Mono().Ellipsis().Grow(1)
+		if editable && ui.Button(c, m.tr("更改…")).Outline().Small().Clicked() {
+			c.After(func() {
+				value, err := native.OpenDirectory(native.OpenDirectoryOptions{Title: m.tr("选择数据位置")})
+				if err == nil && value != "" {
+					*path = value
+					m.saveSettings()
+				}
+			})
+		}
+		if ui.Button(c, m.tr("打开")).Ghost().Small().Disabled(*path == "").Clicked() {
+			value := *path
+			c.After(func() { m.run(uiapi.Request{Action: "path.open", Path: value}) })
+		}
+	})
+}
 func known(value string) string {
 	if value == "" {
-		return "—"
+		return "未运行"
 	}
 	return value
 }
 func knownTime(device *uiapi.Device) string {
 	if device.Started.IsZero() {
-		return "—"
+		return "未运行"
 	}
 	return device.Started.Local().Format("2006-01-02 15:04")
 }
 func resourceValue(value int, unit string) string {
 	if value <= 0 {
-		return "—"
+		return "未分配"
 	}
-	return fmt.Sprintf("%d %s", value, unit)
+	return strings.TrimSpace(fmt.Sprintf("%d %s", value, unit))
 }

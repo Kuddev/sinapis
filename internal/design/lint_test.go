@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-var visualMethods = map[string]bool{"Size": true, "Width": true, "Height": true, "MinWidth": true, "MinHeight": true, "MaxWidth": true, "MaxHeight": true, "Pad": true, "PadX": true, "PadY": true, "PadSides": true, "PadTop": true, "PadBottom": true, "PadLeft": true, "PadRight": true, "Gap": true, "LineGap": true, "MarginTop": true, "MarginBottom": true, "MarginLeft": true, "MarginRight": true, "FontSize": true, "LineHeight": true, "Radius": true, "Border": true, "Stroke": true, "Ring": true, "Opacity": true, "Top": true, "Bottom": true, "Left": true, "Right": true, "Inset": true, "At": true}
-var visualTypes = map[string]bool{"Rect": true, "Size": true, "Point": true, "Color": true, "TextStyle": true, "ShadowStyle": true, "VisualTransform": true, "IconTransform": true, "ModalSpec": true, "DrawerSpec": true}
+var visualMethods = map[string]bool{"Rounded": true, "RoundedOutline": true, "RoundedBorder": true, "WithAlpha": true, "Size": true, "Width": true, "Height": true, "MinWidth": true, "MinHeight": true, "MaxWidth": true, "MaxHeight": true, "Pad": true, "PadX": true, "PadY": true, "PadSides": true, "PadTop": true, "PadBottom": true, "PadLeft": true, "PadRight": true, "Gap": true, "LineGap": true, "MarginTop": true, "MarginBottom": true, "MarginLeft": true, "MarginRight": true, "FontSize": true, "LineHeight": true, "Radius": true, "Border": true, "Stroke": true, "Ring": true, "Opacity": true, "Top": true, "Bottom": true, "Left": true, "Right": true, "Inset": true, "At": true}
+var visualTypes = map[string]bool{"Rect": true, "Size": true, "Point": true, "Color": true, "TextStyle": true, "ShadowStyle": true, "VisualTransform": true, "IconTransform": true, "ModalSpec": true, "DrawerSpec": true, "PathStyle": true, "Motion": true, "SpringToken": true}
 
 func visualLiteral(n ast.Node) bool {
 	found := false

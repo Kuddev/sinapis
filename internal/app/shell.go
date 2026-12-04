@@ -15,7 +15,7 @@ import (
 var navigation = []struct {
 	id, label string
 	icon      gfx.Icon
-}{{"library", "设备", lucide.Monitor}, {"tasks", "任务", lucide.Download}, {"runtimes", "引擎", lucide.Cpu}}
+}{{"library", "设备", design.DevicesIcon}, {"tasks", "任务", lucide.Download}, {"runtimes", "引擎", lucide.Cpu}}
 
 func pageIndex(page string) int {
 	for i, n := range navigation {
@@ -26,6 +26,7 @@ func pageIndex(page string) int {
 	return 0
 }
 func (m *Model) view(c ui.C) {
+	m.now = c.Canvas().Now()
 	if !m.loadStarted && m.backend != nil {
 		m.loadStarted = true
 		m.Start()
@@ -130,7 +131,7 @@ func (m *Model) sidebar(c ui.C) {
 							t.Color(m.palette.Text).Bold()
 						}
 						if item.id == "tasks" && m.activeTasks() > 0 {
-							ui.Text(c, countLabel(m.activeTasks())).FontSize(design.FontMicro).PadX(design.S6).Height(design.BadgeHeight).Radius(design.RSegment).Background(m.palette.Chip)
+							ui.Text(c, m.taskCount).FontSize(design.FontMicro).PadX(design.S6).Height(design.BadgeHeight).Radius(design.RSegment).Background(m.palette.Chip)
 						}
 					}
 				})
@@ -144,11 +145,11 @@ func (m *Model) sidebar(c ui.C) {
 			if !compact {
 				ui.Text(c, m.tr("我的设备")).FontSize(design.FontCaption).Color(m.palette.Tertiary).PadX(design.S12).Height(design.ButtonS).MarginTop(design.S16)
 			}
-			for index, device := range m.state.Devices {
+			for index := range m.state.Devices {
 				if index >= design.SidebarLimit {
 					break
 				}
-				device := device
+				device := &m.state.Devices[index]
 				b := ui.ButtonBase(c.Key(device.ID), device.Name).FillWidth().Height(design.SidebarDeviceHeight).PadX(design.S4).Gap(design.S8).Radius(design.RMD).Hover(ui.Look{}.Background(m.palette.Hover)).Children(func() {
 					if compact {
 						ui.Text(c, initials(device.Name)).FontSize(design.FontMicro)
@@ -304,9 +305,25 @@ func (m *Model) call(c ui.C, action, id string) {
 	c.After(func() { m.run(uiapi.Request{Action: action, ID: id}) })
 }
 func (m *Model) updateTaskCaption() {
-	m.taskCaption = m.tr("任务") + " " + countLabel(m.activeTasks())
+	m.taskCount = countLabel(m.activeTasks())
+	m.taskCaption = m.tr("任务") + " " + m.taskCount
 }
-func pageMotionKey(page string) string { return "page-" + page }
+func pageMotionKey(page string) string {
+	switch page {
+	case "library":
+		return "page-library"
+	case "tasks":
+		return "page-tasks"
+	case "runtimes":
+		return "page-runtimes"
+	case "settings":
+		return "page-settings"
+	case "detail":
+		return "page-detail"
+	default:
+		return "page-other"
+	}
+}
 func (m *Model) environmentLabel() string {
 	n := 0
 	for _, check := range m.state.Environment.Checks {
@@ -365,9 +382,12 @@ func systemName(system string) string {
 	return system
 }
 func initials(name string) string {
-	r := []rune(name)
-	if len(r) > 2 {
-		return string(r[:2])
+	n := 0
+	for at := range name {
+		if n == 2 {
+			return name[:at]
+		}
+		n++
 	}
 	return name
 }

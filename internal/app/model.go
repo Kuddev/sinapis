@@ -4,6 +4,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,8 +37,25 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
-	deviceMenuOpen bool
-	menuDevice     string
+	miniGraphs                                           map[badgeKey]*miniGraph
+	developer                                            bool
+	settingsSaved                                        bool
+	now, savedAt                                         time.Duration
+	leds                                                 map[gfx.ID]*ledPaint
+	stageCache                                           map[stageKey]*gfx.Canvas
+	dropActive                                           bool
+	dropID                                               gfx.ID
+	taskVisuals                                          map[string]*taskHeaderVisual
+	deviceLabels                                         map[string]deviceLabels
+	badgeLabels                                          map[badgeKey]string
+	librarySubtitle, taskCount                           string
+	hostValues                                           [4]string
+	settingsSection                                      string
+	settingsTextDirty, settingsTextFocused, cleanConfirm bool
+	pendingSettings                                      *uiapi.Settings
+	logQuery                                             string
+	deviceMenuOpen                                       bool
+	menuDevice                                           string
 
 	initial                                                *ui.EffectState[uiapi.Snapshot, int]
 	loadStarted                                            bool
@@ -107,14 +126,22 @@ func New(backend uiapi.Backend) *Model {
 	if backend != nil {
 		m.initial = ui.NewEffect[uiapi.Snapshot, int](backend.Load)
 	}
+	m.developer = os.Getenv("SINAPIS_DEV") == "1"
+	m.settingsSection = "通用"
+	m.taskVisuals = make(map[string]*taskHeaderVisual)
+	m.deviceLabels = make(map[string]deviceLabels)
+	m.badgeLabels = make(map[badgeKey]string)
+	m.miniGraphs = make(map[badgeKey]*miniGraph)
+	m.leds = make(map[gfx.ID]*ledPaint)
+	m.stageCache = make(map[stageKey]*gfx.Canvas)
 	m.stages = make(map[string]*stagePaint)
 	m.stepVisuals = make(map[string]*stepVisual)
-	m.sidebarEntrance = newEntrance(220*time.Millisecond, 0, gfx.Point{Y: design.S6})
-	m.workspaceEntrance = newEntrance(220*time.Millisecond, 40*time.Millisecond, gfx.Point{Y: design.S6})
-	m.wizardEntrance = newEntrance(180*time.Millisecond, 0, gfx.Point{X: design.S16})
+	m.sidebarEntrance = newEntrance(design.Startup, 0, gfx.Point{Y: design.S6})
+	m.workspaceEntrance = newEntrance(design.Startup, design.StartupDelay, gfx.Point{Y: design.S6})
+	m.wizardEntrance = newEntrance(design.Normal, 0, gfx.Point{X: design.S16})
 	m.wizardPaintStep = -1
 	for i := range m.tileEntrances {
-		m.tileEntrances[i] = newEntrance(180*time.Millisecond, time.Duration(i)*24*time.Millisecond, gfx.Point{Y: design.S6})
+		m.tileEntrances[i] = newEntrance(design.Normal, time.Duration(i)*design.Stagger, gfx.Point{Y: design.S6})
 	}
 	m.sidebarDraw = func(d *ui.DrawContext) { m.sidebarEntrance.before(d); m.sidebarSelection(d) }
 	m.brandDraw = m.brand
@@ -127,7 +154,7 @@ func New(backend uiapi.Backend) *Model {
 		}
 		return ""
 	}
-	m.toasts.Duration = 4 * time.Second
+	m.toasts.Duration = design.ToastLifetime
 	m.pageDraw = m.beginPage
 	m.endPageDraw = func(d *ui.DrawContext) { d.Canvas.EndVisualGroup(m.pageGroup) }
 	return m
@@ -135,8 +162,11 @@ func New(backend uiapi.Backend) *Model {
 
 func (m *Model) Config() native.Config {
 	p := ui.NewPage(ui.PageConfig{View: m.view, Theme: &m.theme})
-	config := p.Config(native.Config{Title: "芥子", Width: design.WindowWidth, Height: design.WindowHeight, WindowMode: native.WindowCustomTitlebar, TitlebarHeight: design.TitlebarHeight,
-		MinWidth: design.MinWidth, MinHeight: design.MinHeight, Invalidator: &m.invalidator, OnWake: m.drain, OnClosed: m.Close})
+	config := p.Config(native.Config{Title: "芥子", Icon: design.WindowIcon(), Width: design.WindowWidth, Height: design.WindowHeight, WindowMode: native.WindowCustomTitlebar, TitlebarHeight: design.TitlebarHeight,
+		MinWidth: design.MinWidth, MinHeight: design.MinHeight, Invalidator: &m.invalidator, OnWake: m.drain, OnClosed: m.Close, OnFileDrop: m.fileDrop, OnActivate: m.activate})
+	config.WindowControls = func() native.WindowControlsStyle {
+		return native.WindowControlsStyle{Foreground: m.palette.Text, Hover: m.palette.Hover, Pressed: m.palette.Pressed, Close: m.palette.Error, CloseForeground: design.White, Minimize: m.tr("最小化"), Maximize: m.tr("最大化"), Restore: m.tr("还原"), CloseName: m.tr("关闭")}
+	}
 	return config
 }
 
@@ -229,6 +259,14 @@ func (m *Model) accept(msg message) {
 	}
 	if e.Versions != nil {
 		m.form.Versions = e.Versions
+		if len(e.Versions) > 0 && m.form.Version == "" {
+			selected := e.Versions[0]
+			m.form.Version, m.form.Model = selected.ID, selected.Model
+			m.form.Name = m.uniqueName(selected.Model)
+			if m.form.Name == "" {
+				m.form.Name = m.uniqueName(selected.Name)
+			}
+		}
 	}
 	if e.Task != nil {
 		m.acceptTask(*e.Task)
@@ -254,7 +292,12 @@ func (m *Model) accept(msg message) {
 			m.status = "任务已取消"
 		}
 	} else if msg.operation != 0 {
-		m.toasts.Show(m.tr(m.status), m.detail, ui.ToastSuccess)
+		if m.lastRequest.Action == "settings" {
+			m.settingsSaved = true
+			m.savedAt = m.now
+		} else {
+			m.toasts.Show(m.tr(m.status), m.detail, ui.ToastSuccess)
+		}
 		if m.lastRequest.Action == "runtime" || m.lastRequest.Action == "provision" {
 			go func(title string) {
 				_ = native.SendNotification(native.Notification{Title: title, Body: "Sinapis · 芥子"})
@@ -263,6 +306,11 @@ func (m *Model) accept(msg message) {
 	}
 	if e.BundleID != "" {
 		m.bundleID = e.BundleID
+	}
+	if e.Finished && m.pendingSettings != nil {
+		next := m.pendingSettings
+		m.pendingSettings = nil
+		m.run(uiapi.Request{Action: "settings", Settings: next})
 	}
 }
 
@@ -353,5 +401,25 @@ func actionLabel(action string) string {
 		return "正在下载运行时"
 	default:
 		return "正在处理"
+	}
+}
+
+func (m *Model) uniqueName(name string) string {
+	if name == "" {
+		return ""
+	}
+	candidate := name
+	for n := 2; ; n++ {
+		exists := false
+		for _, d := range m.state.Devices {
+			if d.Name == candidate {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s %d", name, n)
 	}
 }

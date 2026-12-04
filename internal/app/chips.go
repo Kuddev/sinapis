@@ -18,7 +18,14 @@ func (m *Model) led(c ui.C, state string, pulse bool) {
 	case "provisioning", "waiting":
 		color = m.palette.Accent
 	}
-	ui.Column(c).Size(design.LED, design.LED).Radius(design.RFull).Background(color)
+	id := ui.ID(c.Part("status-led"))
+	v := m.leds[id]
+	if v == nil {
+		v = newLED()
+		m.leds[id] = v
+	}
+	v.color, v.running, v.reduced = color, pulse && state == "running", m.settings.ReduceMotion
+	ui.Slot(c).Size(design.LED, design.LED).Draw(v.draw)
 }
 func (m *Model) statusPill(c ui.C, state string) {
 	ui.Row(c).Gap(design.S6).Items(ui.Center).Children(func() {
@@ -37,7 +44,7 @@ func (m *Model) statusPill(c ui.C, state string) {
 }
 func (m *Model) osBadge(c ui.C, system, version string) {
 	color := design.OSAccent[system]
-	ui.Text(c, shortOS(version, system)).FontSize(design.FontMicro).Bold().Height(design.BadgeHeight).PadX(design.S6).Radius(design.RBadge).Background(color.WithAlpha(design.SelectionAlpha)).Color(color)
+	ui.Text(c, m.badgeLabel(system, version)).FontSize(design.FontMicro).Bold().Height(design.BadgeHeight).PadX(design.S6).Radius(design.RBadge).Self(ui.Start).Background(color.WithAlpha(design.SelectionAlpha)).Color(color)
 }
 func (m *Model) specChip(c ui.C, icon gfx.Icon, label string) {
 	ui.Row(c).Height(design.SpecChipHeight).PadX(design.S8).Gap(design.S4).Radius(design.RSM).Background(m.palette.Chip).Items(ui.Center).Children(func() {
@@ -46,14 +53,14 @@ func (m *Model) specChip(c ui.C, icon gfx.Icon, label string) {
 	})
 }
 func (m *Model) engineDrawer(c ui.C) {
-	ui.Drawer(c, &m.engineOpen, m.tr("详细信息"), ui.DrawerSpec{Size: design.SheetWidth}, func() {
+	ui.Drawer(c, &m.engineOpen, m.tr("详细信息"), ui.DrawerSpec{Size: design.SheetWidth, TopInset: design.TitlebarHeight}, func() {
 		ui.Text(c, m.engineSelected).FontSize(design.FontH2).Bold()
 		ui.Wrap(c, "vphone-linux · qemu-vphone · reims-vgpu · metal2vulkan").FillWidth().FontSize(design.FontMono).Mono()
 		ui.Wrap(c, m.tr("组件版本与第三方许可")).FillWidth()
 	}, nil)
 }
 func (m *Model) doctorDrawer(c ui.C) {
-	ui.Drawer(c, &m.doctorOpen, m.tr("环境检测"), ui.DrawerSpec{Size: design.SheetWidth}, func() { m.doctor(c) }, nil)
+	ui.Drawer(c, &m.doctorOpen, m.tr("环境检测"), ui.DrawerSpec{Size: design.SheetWidth, TopInset: design.TitlebarHeight}, func() { m.doctor(c) }, nil)
 }
 func (m *Model) helpPage(c ui.C) {
 	m.title(c, "帮助与关于", "")
@@ -65,4 +72,22 @@ func (m *Model) helpPage(c ui.C) {
 			})
 		}
 	})
+}
+
+type ledPaint struct {
+	color            gfx.Color
+	running, reduced bool
+	draw             func(*ui.DrawContext)
+}
+
+func newLED() *ledPaint { v := &ledPaint{}; v.draw = v.paint; return v }
+func (v *ledPaint) paint(d *ui.DrawContext) {
+	if v.running && !v.reduced && !d.Canvas.ReduceMotion() {
+		p := float32(d.Canvas.Now()%design.LEDPeriod) / float32(design.LEDPeriod)
+		scale := design.One + (design.LEDMaxScale-design.One)*p
+		size := d.Rect.Width * scale
+		d.Canvas.Rounded(gfx.Rect{X: d.Rect.X + (d.Rect.Width-size)*design.Half, Y: d.Rect.Y + (d.Rect.Height-size)*design.Half, Width: size, Height: size}, design.RFull, v.color.WithAlpha(design.LEDStartAlpha*(design.One-p)))
+		d.Canvas.RequestFrameIn(design.FrameInterval)
+	}
+	d.Canvas.Rounded(d.Rect, design.RFull, v.color)
 }

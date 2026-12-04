@@ -59,16 +59,16 @@ func (v *stepVisual) bar(d *ui.DrawContext) {
 		return
 	}
 	if v.reduce || d.Canvas.ReduceMotion() {
-		d.Canvas.Rounded(d.Rect, 3, d.Theme.Muted)
+		d.Canvas.Rounded(d.Rect, design.ProgressRadius, d.Theme.Muted)
 		return
 	}
-	phase := float32(d.Canvas.Now()%(1200*time.Millisecond)) / float32(1200*time.Millisecond)
+	phase := float32(d.Canvas.Now()%(design.UnknownPeriod)) / float32(design.UnknownPeriod)
 	components.ProgressIndeterminate(d.Canvas, *d.Theme, d.Rect, phase)
-	d.Canvas.RequestFrameIn(time.Second / 120)
+	d.Canvas.RequestFrameIn(design.FrameInterval)
 }
 
 func (v *stepVisual) numbers(d *ui.DrawContext) {
-	progress := float32(d.Canvas.Now()-v.changed) / float32(100*time.Millisecond)
+	progress := float32(d.Canvas.Now()-v.changed) / float32(design.NumberTween)
 	style := gfx.TextStyle{Size: design.S12, Color: d.Theme.MutedForeground}
 	if progress >= 1 || v.previous == "" || v.reduce || d.Canvas.ReduceMotion() {
 		d.Canvas.Label(v.current, d.Rect, style)
@@ -83,7 +83,7 @@ func (v *stepVisual) numbers(d *ui.DrawContext) {
 	d.Canvas.Label(v.current, d.Rect, style)
 	d.Canvas.EndVisualGroup(next)
 	d.Canvas.Unclip()
-	d.Canvas.RequestFrameIn(time.Second / 120)
+	d.Canvas.RequestFrameIn(design.FrameInterval)
 }
 
 func (v *stepVisual) icon(d *ui.DrawContext) {
@@ -100,13 +100,13 @@ func (v *stepVisual) icon(d *ui.DrawContext) {
 		d.Canvas.DrawIcon(icon, d.Rect, color)
 		return
 	}
-	progress := float32(d.Canvas.Now()-v.changed) / float32(240*time.Millisecond)
+	progress := float32(d.Canvas.Now()-v.changed) / float32(design.CheckReveal)
 	if progress >= 1 {
 		d.Canvas.DrawIcon(icon, d.Rect, color)
 		return
 	}
 	d.Canvas.DrawIconTransformed(icon, d.Rect, color, gfx.IconTransform{Reveal: max(design.MinReveal, progress)})
-	d.Canvas.RequestFrameIn(time.Second / 120)
+	d.Canvas.RequestFrameIn(design.FrameInterval)
 }
 
 func (m *Model) visualTransform(t gfx.VisualTransform) gfx.VisualTransform {

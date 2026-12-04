@@ -29,9 +29,9 @@ func (m *Model) chooseSystem(system string) {
 	m.form.Versions = nil
 	m.form.Version = ""
 	if system == "ios" {
-		m.form.Name = "iPhone 17 Pro"
+		m.form.Name = "iPhone"
 	} else {
-		m.form.Name = "Mac · Tahoe 26.6"
+		m.form.Name = "Mac"
 	}
 	m.setPreset("均衡")
 }
@@ -122,7 +122,7 @@ func (m *Model) stepper(c ui.C) {
 					ui.Text(c, fmt.Sprint(i+1)).FontSize(design.FontMicro).Bold().Color(color)
 				}
 			})
-			ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Color(color)
+			ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Color(m.palette.Text)
 			if i < len(wizardSteps)-1 {
 				ui.Column(c).Grow(1).Height(design.Stroke).Background(m.palette.Strong)
 			}
@@ -214,7 +214,7 @@ func (m *Model) versionPicker(c ui.C) {
 	}
 	if m.form.System == "ios" {
 		m.fieldLabel(c, "机型")
-		ui.TextField(c, &m.form.Model, m.tr("机型"), "iPhone 17 Pro（推荐）").FillWidth()
+		ui.TextField(c, &m.form.Model, m.tr("机型"), m.tr("请选择机型")).FillWidth()
 	}
 	if m.failed {
 		ui.Wrap(c, m.detail).FillWidth().FontSize(design.FontCaption).Color(m.palette.ErrorText)

@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	native "github.com/Kuddev/mujica-ui/app"
 	"github.com/Kuddev/mujica-ui/headless"
 	"github.com/Kuddev/sinapis/internal/design"
+	"github.com/Kuddev/sinapis/internal/uiapi"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,17 +38,39 @@ func TestV2CoreStageAndShell(t *testing.T) {
 		}
 	}
 }
+
+type requestRecorder struct{ requests chan uiapi.Request }
+
+func (r requestRecorder) Load(context.Context) (uiapi.Snapshot, error) { return fixture(0), nil }
+func (r requestRecorder) Run(_ context.Context, request uiapi.Request, _ func(uiapi.Event)) (uiapi.Event, error) {
+	r.requests <- request
+	return uiapi.Event{Stage: "已创建任务"}, nil
+}
 func TestV2ThreeStepCreateAlwaysDispatches(t *testing.T) {
-	m := configured(0)
-	m.openWizard("ios")
-	m.form.Version = "fixture"
-	m.form.Model = "iPhone 17 Pro"
-	m.form.Accepted = true
-	m.form.Step = 2
-	if !m.canAdvance() {
-		t.Fatal("complete configuration cannot advance")
+	m := v2Scenario("wizard-confirm", "light")
+	record := requestRecorder{requests: make(chan uiapi.Request, 2)}
+	m.backend = record
+	d := driver(t, m, 1280, 800)
+	if err := d.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	click(t, d, "创建设备")
+	select {
+	case request := <-record.requests:
+		if request.Action != "provision" || request.System != "ios" || request.Version == "" || request.Resources.CPUs < 1 {
+			t.Fatalf("invalid create request %+v", request)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("create did not reach backend")
+	}
+	if err := d.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if m.page != "tasks" || m.form.Open {
+		t.Fatal("create did not open task page")
 	}
 }
+
 func TestV2CoreScreenshot(t *testing.T) {
 	dir := os.Getenv("SINAPIS_V2_SCREENSHOTS")
 	if dir == "" {

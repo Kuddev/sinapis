@@ -411,13 +411,13 @@ func Transition(kind Motion, reduced bool) gfx.Motion {
 		return gfx.Motion{}
 	}
 	duration := Normal
-	easing := gfx.EaseOut
+	easing := gfx.EaseStandard
 	switch kind {
 	case Hover, Focus, Tooltip:
 		duration = Fast
 	case Drawer, Dialog:
 		duration = Slow
-		easing = gfx.EaseEmphasized
+		easing = gfx.EaseDecelerate
 	case Press, Toggle:
 		return Snappy.Motion()
 	case Progress:
@@ -441,3 +441,59 @@ const (
 	ModalScale          float32 = .97
 	ThumbnailHoverScale float32 = 1.02
 )
+const (
+	MetricMinWidth float32 = 240
+	MetricSamples          = 120
+)
+const (
+	Percent          float32 = 100
+	EngineCardHeight float32 = 176
+)
+const (
+	ThemePreviewSidebar float32 = 28
+	ProxyHostWidth      float32 = 200
+	ProxyPortWidth      float32 = 88
+	StorageCacheShare   float32 = 20
+)
+const (
+	BrandAngleStart = 0.5235987755982988
+	BrandAngleStep  = 2.0943951023931953
+)
+
+const (
+	AppIconSize            = 1024
+	AppIconWindowSize      = 256
+	AppIconExportSize      = 512
+	AppIconPower           = 5
+	AppIconMarkScale       = .54
+	AppIconHighlightHeight = .45
+	AppIconHighlightAlpha  = .22
+	AppIconLeafAlpha       = .90
+	AppIconShadowAlpha     = .18
+	AppIconShadowBlur      = 24.0
+	AppIconShadowY         = 12.0
+	AppIconSeedX           = .44
+	AppIconSeedY           = .58
+	AppIconSeedRX          = .115
+	AppIconSeedRY          = .19
+	AppIconSeedAngle       = -.52
+	AppIconLeafX           = .60
+	AppIconLeafY           = .34
+	AppIconLeafRX          = .15
+	AppIconLeafRY          = .075
+	AppIconLeafAngle       = -.7
+	AppIconStemX           = .51
+	AppIconStemY           = .43
+	AppIconStemRX          = .02
+	AppIconStemRY          = .11
+	AppIconStemAngle       = .35
+	AppIconSampling        = 2
+)
+
+var AppIconGradient = [2]gfx.Color{gfx.RGB24(0x16B48E), gfx.RGB24(0x0B6B55)}
+var AppIconSizes = []int{16, 20, 24, 32, 40, 48, 64, 96, 128, 256}
+var TrayIconSizes = []int{16, 20, 24, 32}
+var DevicesIcon = gfx.Icon{ViewBox: 18, Stroke: 1.5, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(10, 12), gfx.LineTo(3.5, 12), gfx.QuadTo(2, 12, 2, 10.5), gfx.LineTo(2, 5.5), gfx.QuadTo(2, 4, 3.5, 4), gfx.LineTo(13.5, 4), gfx.QuadTo(15, 4, 15, 5.5), gfx.LineTo(15, 6), gfx.MoveTo(1, 14), gfx.LineTo(10, 14),
+	gfx.MoveTo(13.5, 7), gfx.LineTo(15.5, 7), gfx.QuadTo(17, 7, 17, 8.5), gfx.LineTo(17, 14.5), gfx.QuadTo(17, 16, 15.5, 16), gfx.LineTo(13.5, 16), gfx.QuadTo(12, 16, 12, 14.5), gfx.LineTo(12, 8.5), gfx.QuadTo(12, 7, 13.5, 7), gfx.ClosePath(),
+}}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
@@ -12,7 +13,18 @@ import (
 
 // stagePaint caches immutable device identity and paint callbacks. The canvas
 // retains gradient/path tessellation; incoming frames are supplied by the backend.
+type stageKey struct {
+	width, height, phone, laptop, progress float32
+	system, version, state, device         string
+	dark                                   bool
+	revision                               uint32
+	bitmapID                               uint64
+}
+
 type stagePaint struct {
+	deviceKey                string
+	progressLabel            string
+	model                    *Model
 	system, version, state   string
 	palette                  design.Palette
 	phoneHeight, laptopWidth float32
@@ -27,13 +39,25 @@ func (m *Model) stage(c ui.C, key string, device *uiapi.Device, height, phone, l
 	s := m.stages[key]
 	if s == nil {
 		s = newStage()
+		s.model = m
 		m.stages[key] = s
 	}
+	s.deviceKey = device.ID
 	s.system, s.version, s.state = device.System, device.Version, device.State
 	s.palette = m.palette
 	s.phoneHeight, s.laptopWidth = phone, laptop
-	s.progress = deviceProgress(m.state.Tasks, device.ID)
+	oldProgress := s.progress
+	s.progress = device.Progress
+	if s.progress == 0 {
+		s.progress = deviceProgress(m.state.Tasks, device.ID)
+	}
 	s.id = ui.ID(c.Part("stage"))
+	if frame := device.Thumbnail; frame != nil && frame.Width > 0 && frame.Height > 0 && frame.Stride >= frame.Width*4 && len(frame.BGRA) >= frame.Stride*frame.Height {
+		s.bitmap = gfx.Bitmap{Pix: frame.BGRA, Width: frame.Width, Height: frame.Height, Stride: frame.Stride, ID: uint64(s.id.Scope())<<32 | uint64(s.id.Name()), Version: uint32(frame.Revision)}
+	}
+	if oldProgress != s.progress || s.progressLabel == "" {
+		s.progressLabel = fmt.Sprintf("%.0f%%", s.progress*design.Percent)
+	}
 	return ui.Slot(c).FillWidth().Height(height).Radius(design.RLG).Clip().Draw(s.draw)
 }
 func deviceProgress(tasks []uiapi.Task, id string) float32 {
@@ -54,6 +78,24 @@ func deviceProgress(tasks []uiapi.Task, id string) float32 {
 	return 0
 }
 func (s *stagePaint) paint(d *ui.DrawContext) {
+	key := stageKey{width: d.Rect.Width, height: d.Rect.Height, phone: s.phoneHeight, laptop: s.laptopWidth, progress: s.progress, system: s.system, version: s.version, state: s.state, device: s.deviceKey, dark: s.palette.Dark, revision: s.bitmap.Version, bitmapID: s.bitmap.ID}
+	cached := s.model.stageCache[key]
+	if cached == nil {
+		if len(s.model.stageCache) >= design.StageCacheLimit {
+			clear(s.model.stageCache)
+		}
+		cached = &gfx.Canvas{}
+		cached.BeginEmbedded(d.Canvas, 0)
+		local := *d
+		local.Canvas = cached
+		local.Rect = gfx.Rect{Width: d.Rect.Width, Height: d.Rect.Height}
+		s.paintStage(&local)
+		cached.EndFrame()
+		s.model.stageCache[key] = cached
+	}
+	d.Canvas.Embed(cached, gfx.Point{X: d.Rect.X, Y: d.Rect.Y}, 0)
+}
+func (s *stagePaint) paintStage(d *ui.DrawContext) {
 	c, r, p := d.Canvas, d.Rect, s.palette
 	c.FillGradient(r, design.RLG, design.StageAngle, []gfx.GradientStop{gfx.Stop(0, p.StageTop), gfx.Stop(1, p.StageBottom)})
 	glow := gfx.Rect{X: r.X + r.Width*(design.One-design.StageGlowWidth)*design.Half, Y: r.Y + r.Height*(design.One-design.StageGlowHeight)*design.Half, Width: r.Width * design.StageGlowWidth, Height: r.Height * design.StageGlowHeight}
@@ -86,7 +128,11 @@ func (s *stagePaint) screen(c *gfx.Canvas, r gfx.Rect, radius float32) {
 	}
 	if len(s.bitmap.Pix) > 0 {
 		c.Clip(r)
-		c.DrawBitmap(s.bitmap, r)
+		source := gfx.Rect{Width: float32(s.bitmap.Width), Height: float32(s.bitmap.Height)}
+		scale := max(r.Width/source.Width, r.Height/source.Height)
+		source.Width, source.Height = r.Width/scale, r.Height/scale
+		source.X, source.Y = (float32(s.bitmap.Width)-source.Width)*design.Half, (float32(s.bitmap.Height)-source.Height)*design.Half
+		c.DrawBitmapRegion(s.bitmap, source, r)
 		c.Unclip()
 		return
 	}
@@ -104,14 +150,16 @@ func (s *stagePaint) screen(c *gfx.Canvas, r gfx.Rect, radius float32) {
 	if s.state == "provisioning" || s.state == "waiting" {
 		c.Rounded(r, radius, design.Black.WithAlpha(design.PreparingScrim))
 		side := min(design.RingMedium, r.Width-design.S8)
-		ring(c, gfx.Rect{X: r.X + (r.Width-side)*design.Half, Y: r.Y + (r.Height-side)*design.Half, Width: side, Height: side}, s.progress, design.RingMediumStroke, design.White.WithAlpha(design.RingTrackAlpha), design.White)
+		progressRect := gfx.Rect{X: r.X + (r.Width-side)*design.Half, Y: r.Y + (r.Height-side)*design.Half, Width: side, Height: side}
+		ring(c, progressRect, s.progress, design.RingMediumStroke, design.White.WithAlpha(design.RingTrackAlpha), design.White)
+		c.LabelCenter(s.progressLabel, progressRect, gfx.TextStyle{Size: design.FontMicro, Weight: gfx.WeightSemibold, Color: design.White})
 	} else if r.Width >= design.S48 {
 		c.LabelCenter(shortOS(label, s.system), gfx.Rect{X: r.X, Y: r.Y + r.Height*design.Half - design.LineMicro*design.Half, Width: r.Width, Height: design.LineMicro}, gfx.TextStyle{Size: design.FontMicro, Weight: gfx.WeightSemibold, Color: design.White.WithAlpha(design.WallpaperLabelAlpha)})
 	}
 	c.Unclip()
 }
 func shortOS(version, system string) string {
-	if strings.HasPrefix(strings.ToLower(version), system) {
+	if len(version) >= len(system) && strings.EqualFold(version[:len(system)], system) {
 		return version
 	}
 	if system == "macos" {
@@ -131,7 +179,7 @@ func (s *stagePaint) phone(c *gfx.Canvas, stage gfx.Rect) {
 	r := gfx.Rect{X: stage.X + (stage.Width-w)*design.Half, Y: stage.Y + (stage.Height-h)*design.Half, Width: w, Height: h}
 	radius := w * design.PhoneRadiusRatio
 	b := max(w*design.PhoneBorderRatio, design.S2)
-	c.Shadow(gfx.Rect{X: r.X + w*(design.One-design.ContactWidthRatio)*design.Half, Y: r.Y + h + design.S6, Width: w * design.ContactWidthRatio, Height: design.ContactHeight}, design.RFull, gfx.ShadowStyle{Blur: design.ContactBlur}, s.palette.Contact)
+	radial(c, gfx.Rect{X: r.X + w*(design.One-design.ContactWidthRatio)*design.Half, Y: r.Y + h + design.S6 - design.ContactHeight*design.Half, Width: w * design.ContactWidthRatio, Height: design.ContactHeight}, s.palette.Contact)
 	c.RoundedBorder(r, radius, design.Hairline, s.palette.BodyBorder, s.palette.Body)
 	c.RoundedOutline(insetRect(r, design.Hairline), radius-design.Hairline, design.Hairline, s.palette.BodyHighlight)
 	s.screen(c, insetRect(r, b), radius-b)
@@ -159,7 +207,7 @@ func (s *stagePaint) laptop(c *gfx.Canvas, stage gfx.Rect) {
 	screen.Height -= b * (design.LaptopTopRatio - design.One)
 	s.screen(c, screen, design.S2)
 	base := gfx.Rect{X: r.X - w*(design.LaptopBaseRatio-design.One)*design.Half, Y: r.Y + h, Width: w * design.LaptopBaseRatio, Height: w * design.LaptopBaseHeightRatio}
-	c.Shadow(gfx.Rect{X: base.X, Y: base.Y + design.S6, Width: base.Width, Height: design.ContactHeight}, design.RFull, gfx.ShadowStyle{Blur: design.ContactBlur}, s.palette.Contact)
+	radial(c, gfx.Rect{X: base.X, Y: base.Y + design.S6 - design.ContactHeight*design.Half, Width: base.Width, Height: design.ContactHeight}, s.palette.Contact)
 	c.Rounded(base, base.Height*design.DangerThreshold, s.palette.Base)
 	c.Rounded(gfx.Rect{X: r.X + w*(design.One-design.LaptopNotchRatio)*design.Half, Y: base.Y, Width: w * design.LaptopNotchRatio, Height: base.Height * design.LaptopNotchHeightRatio}, design.ProgressRadius, s.palette.Base.Mix(design.Black, design.UnderlayAlpha))
 }
