@@ -115,6 +115,36 @@ func installAcknowledgement(bundleID string) json.RawMessage {
 	return data
 }
 
+// Model a transport that exposes the response before its request writer has
+// performed the final drain. That late read must not publish upload progress.
+type lateDrainGuest struct{ reader io.Reader }
+
+func (g *lateDrainGuest) Upload(_ context.Context, _ string, r io.Reader, n int64) error {
+	g.reader = r
+	_, err := io.CopyN(io.Discard, r, n)
+	return err
+}
+func (g *lateDrainGuest) RPC(context.Context, string, any) (json.RawMessage, error) {
+	return installAcknowledgement("dev.sinapis.example"), nil
+}
+
+func TestUploadProgressEndsBeforeInstallationReturns(t *testing.T) {
+	g := &lateDrainGuest{}
+	path := testfixture.File(t, testfixture.IPA(t, plist.BinaryFormat))
+	var updates []string
+	result, err := Install(context.Background(), g, path, false, func(stage string, _ float32) { updates = append(updates, stage) })
+	if err != nil || !result.Installed {
+		t.Fatalf("install=%+v %v", result, err)
+	}
+	count := len(updates)
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = io.Copy(io.Discard, g.reader) }()
+	<-done
+	if len(updates) != count {
+		t.Fatal("late HTTP request drain emitted progress after install")
+	}
+}
+
 type scriptedGuest struct {
 	install, launch json.RawMessage
 	calls           []string

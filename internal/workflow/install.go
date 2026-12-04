@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/guest"
@@ -29,7 +30,8 @@ type Result struct {
 	Warning           string   `json:"warning,omitempty"`
 }
 
-// Update is called on the worker thread. A negative progress means a named phase.
+// Update calls are serialized and finish before Install returns. Upload updates
+// may originate on the HTTP writer. A negative progress means a named phase.
 type Update func(stage string, progress float32)
 
 func Install(ctx context.Context, client Guest, path string, launch bool, update Update) (Result, error) {
@@ -67,7 +69,9 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 	guestPath := "/var/root/Library/Caches/sinapis-" + hex.EncodeToString(suffix[:]) + ".ipa"
 	reader := &progressReader{reader: f, total: s.Size(), update: notify}
 	notify("上传 IPA", 0)
-	if err := client.Upload(ctx, guestPath, reader, s.Size()); err != nil {
+	uploadErr := client.Upload(ctx, guestPath, reader, s.Size())
+	reader.stop()
+	if err := uploadErr; err != nil {
 		return result, fmt.Errorf("上传 IPA：%w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -107,6 +111,8 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 }
 
 type progressReader struct {
+	mu          sync.Mutex
+	stopped     bool
 	reader      io.Reader
 	total, read int64
 	last        time.Time
@@ -114,11 +120,20 @@ type progressReader struct {
 }
 
 func (r *progressReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return 0, io.EOF
+	}
 	n, err := r.reader.Read(p)
 	r.read += int64(n)
-	if r.total > 0 && (time.Since(r.last) >= 100*time.Millisecond || r.read == r.total) {
+	if n > 0 && r.total > 0 && (time.Since(r.last) >= 100*time.Millisecond || r.read == r.total) {
 		r.last = time.Now()
 		r.update("上传 IPA", float32(r.read)/float32(r.total))
 	}
 	return n, err
 }
+
+// net/http can finish draining a request after its response is available. Stop
+// joins any in-flight callback and prevents stale upload events after RPC phases.
+func (r *progressReader) stop() { r.mu.Lock(); r.stopped = true; r.mu.Unlock() }
