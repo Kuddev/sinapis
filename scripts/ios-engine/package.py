@@ -162,6 +162,8 @@ def main():
         overlay = args.repo / 'engine/qemu'
         if overlay.is_dir():
             archive.add(overlay, arcname='sinapis-overlay')
+        archive.add(args.repo / 'engine/framebus', arcname='sinapis-engine/framebus')
+        archive.add(args.repo / 'engine/include', arcname='sinapis-engine/include')
     renderer_source = args.out / pins['renderer']['source']
     shutil.copy2(args.renderer_artifact / renderer_source.name, renderer_source)
     sums = ''.join(f'{digest(p)}  {p.name}\n' for p in [binary_archive, source_archive, renderer_source])
