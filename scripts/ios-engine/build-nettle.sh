@@ -21,8 +21,10 @@ if ! test -d "$work/nettle-$version"; then
     tar -xzf "$archive" -C "$work" --no-same-owner
 fi
 cd "$work/nettle-build"
-"$work/nettle-$version/configure" --prefix="$work/deps" \
+"$work/nettle-$version/configure" --prefix="$work/deps" --libdir="$work/deps/lib" \
     --disable-shared --enable-static --disable-documentation --with-pic
 make -j "${SINAPIS_BUILD_JOBS:-2}"
 make -j "${SINAPIS_BUILD_JOBS:-2}" check
 make install
+PKG_CONFIG_PATH="$work/deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+    pkg-config --atleast-version="$version" nettle hogweed
