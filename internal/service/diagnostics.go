@@ -33,7 +33,7 @@ func (s *Service) diagnostics(ctx context.Context, destination string) (uiapi.Ev
 	s.mu.Lock()
 	snapshot := cloneSnapshot(s.last)
 	s.mu.Unlock()
-	report := host.Inspect()
+	report := host.InspectDirectory(settings.DataDir)
 	checks := make([]map[string]any, 0, len(report.Checks))
 	for _, check := range report.Checks {
 		checks = append(checks, map[string]any{"name": check.Name, "available": check.Available})

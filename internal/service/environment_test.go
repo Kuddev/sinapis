@@ -17,6 +17,9 @@ func TestEnvironmentReportSurvivesLibraryReloadAndRefresh(t *testing.T) {
 		t.Fatalf("doctor: %v, %+v", err, report)
 	}
 	want := report.Snapshot.Environment
+	if want.CheckedAt.IsZero() || want.Elapsed <= 0 || len(want.Engines) != 1 || want.Engines[0] != uiapi.NativeIOSEngine {
+		t.Fatal("missing measured native report metadata", want)
+	}
 	for range 3 {
 		r.snapshot.Devices[0].ID = "updated"
 		snapshot, err := s.Load(context.Background())
@@ -29,6 +32,13 @@ func TestEnvironmentReportSurvivesLibraryReloadAndRefresh(t *testing.T) {
 			t.Fatalf("refresh discarded report: %+v, %v", updates, err)
 		}
 		updates[0].Snapshot.Environment.Checks[0].Detail = "consumer mutation"
+		updates[0].Snapshot.Environment.Engines[0] = "consumer mutation"
+		for i := range updates[0].Snapshot.Environment.Checks {
+			check := &updates[0].Snapshot.Environment.Checks[i]
+			if check.Repair != nil && len(check.Repair.Steps) > 0 {
+				check.Repair.Steps[0] = "consumer mutation"
+			}
+		}
 	}
 }
 

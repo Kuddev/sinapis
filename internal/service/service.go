@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/secrets"
@@ -185,15 +186,17 @@ func finished(event uiapi.Event, err error) (uiapi.Event, error) {
 }
 
 func (s *Service) doctor(ctx context.Context) (uiapi.Event, error) {
+	started := time.Now()
 	snapshot, err := s.Load(ctx)
 	if err != nil {
 		return uiapi.Event{}, err
 	}
-	report := host.Inspect()
+	report := host.InspectDirectory(snapshot.Settings.DataDir)
 	if err := ctx.Err(); err != nil {
 		return uiapi.Event{}, err
 	}
-	environment := uiapi.Environment{OS: report.OS, Arch: report.Arch, CPUs: runtime.NumCPU(), Checked: true}
+	environment := uiapi.Environment{OS: report.OS, Arch: report.Arch, CPUs: runtime.NumCPU(), Checked: true,
+		CheckedAt: time.Now(), Elapsed: time.Since(started), Engines: []string{uiapi.NativeIOSEngine}, Acceleration: "ARM 指令转译"}
 	for _, check := range report.Checks {
 		if check.Resource == "memory" {
 			environment.MemoryGiB = check.Bytes >> 30
@@ -201,13 +204,12 @@ func (s *Service) doctor(ctx context.Context) (uiapi.Event, error) {
 		if check.Resource == "disk" {
 			environment.FreeDiskGiB = check.Bytes >> 30
 		}
-		state, fix := "available", ""
-		if !check.Available {
-			state, fix = "missing", report.Next
+		row := uiapi.Check{ID: check.Name, Name: check.Name, State: check.State, Detail: check.Detail,
+			Fix: check.Fix, Blocking: check.Blocking, Engines: []string{uiapi.NativeIOSEngine}}
+		if check.Fix != "" {
+			row.Repair = &uiapi.CheckRepair{Steps: []string{check.Fix}}
 		}
-		environment.Checks = append(environment.Checks, uiapi.Check{
-			ID: check.Name, Name: check.Name, State: state, Detail: check.Detail, Fix: fix,
-		})
+		environment.Checks = append(environment.Checks, row)
 	}
 	snapshot.Environment = environment
 	snapshot = s.remember(snapshot)
@@ -222,8 +224,7 @@ func (s *Service) remember(snapshot uiapi.Snapshot) uiapi.Snapshot {
 	if !snapshot.Environment.Checked && previous.Checked &&
 		(snapshot.Environment.OS == "" || snapshot.Environment.OS == previous.OS) &&
 		(snapshot.Environment.Arch == "" || snapshot.Environment.Arch == previous.Arch) {
-		snapshot.Environment = previous
-		snapshot.Environment.Checks = append([]uiapi.Check(nil), previous.Checks...)
+		snapshot.Environment = previous.Clone()
 	}
 	snapshot.Revision = s.revision.Add(1)
 	s.last = cloneSnapshot(snapshot)
@@ -233,7 +234,7 @@ func (s *Service) remember(snapshot uiapi.Snapshot) uiapi.Snapshot {
 func cloneSnapshot(s uiapi.Snapshot) uiapi.Snapshot {
 	s.Systems = append([]uiapi.System(nil), s.Systems...)
 	s.Runtimes = append([]uiapi.Runtime(nil), s.Runtimes...)
-	s.Environment.Checks = append([]uiapi.Check(nil), s.Environment.Checks...)
+	s.Environment = s.Environment.Clone()
 	s.Devices = append([]uiapi.Device(nil), s.Devices...)
 	for i := range s.Devices {
 		d := &s.Devices[i]

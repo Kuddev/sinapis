@@ -1,10 +1,10 @@
 package host
 
 import (
+	"fmt"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 type Check struct {
@@ -13,6 +13,9 @@ type Check struct {
 	Name      string `json:"name"`
 	Available bool   `json:"available"`
 	Detail    string `json:"detail"`
+	State     string `json:"state,omitempty"`
+	Blocking  bool   `json:"blocking,omitempty"`
+	Fix       string `json:"fix,omitempty"`
 }
 
 type Report struct {
@@ -25,37 +28,49 @@ type Report struct {
 
 // Inspect performs bounded local checks only. It does not start a VM or install tools.
 func Inspect() Report {
+	return InspectDirectory("")
+}
+
+// InspectDirectory checks the filesystem actually selected for VM storage.
+func InspectDirectory(directory string) Report {
 	r := Report{OS: runtime.GOOS, Arch: runtime.GOARCH}
-	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
-		r.WSL = strings.Contains(strings.ToLower(string(b)), "microsoft")
+	available := runtime.GOARCH == "amd64" && (runtime.GOOS == "linux" || runtime.GOOS == "windows")
+	r.Checks = append(r.Checks, Check{Name: "宿主平台", Available: available, Blocking: !available,
+		Detail: fmt.Sprintf("%s / %s；当前原生引擎产物面向 Windows 和 Linux x64", runtime.GOOS, runtime.GOARCH)})
+	if directory == "" {
+		directory, _ = os.UserHomeDir()
 	}
-	for _, tool := range []string{"git", "python3", "qemu-system-aarch64"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			path = "未在 PATH 中找到；上游自建运行时可能使用私有路径"
+	directory, _ = filepath.Abs(directory)
+	for {
+		if info, err := os.Stat(directory); err == nil && info.IsDir() {
+			break
 		}
-		r.Checks = append(r.Checks, Check{Name: tool, Available: err == nil, Detail: path})
+		parent := filepath.Dir(directory)
+		if parent == directory {
+			break
+		}
+		directory = parent
 	}
-	switch runtime.GOOS {
-	case "linux":
-		f, err := os.OpenFile("/dev/vsock", os.O_RDWR, 0)
-		if err == nil {
-			f.Close()
+	r.Checks = append(r.Checks, platformChecks(directory)...)
+	for i := range r.Checks {
+		c := &r.Checks[i]
+		if c.Resource == "memory" {
+			c.Blocking = c.Bytes < 6<<30
+			c.Fix = "关闭其他高内存程序；设备内存与宿主预留量在启动前再次检查。"
+		} else if c.Resource == "disk" {
+			c.Blocking = c.Bytes < 60<<30
+			c.Fix = "在设置中选择空间充足的数据位置，或清理该分区后重新检测。"
 		}
-		r.Checks = append(r.Checks, Check{Name: "vsock", Available: err == nil, Detail: "/dev/vsock；可打开设备不等于客体代理已经就绪"})
-		r.Next = "先按 vphone-linux 文档置备并启动完整 iOS VM，再连接 vsock://3:1339。"
-		if runtime.GOARCH == "amd64" {
-			r.Next += " arm64 iOS 使用上游 TCG 仿真；KVM 不能跨 CPU 架构硬件虚拟化。"
+		if c.State == "" {
+			c.State = "available"
+			if !c.Available {
+				c.State = "warning"
+				if c.Blocking {
+					c.State = "missing"
+				}
+			}
 		}
-	case "darwin":
-		r.Next = "先按 vphone-cli 文档准备完整 iOS VM，再显式配置本地客体代理转发。"
-	case "windows":
-		path, err := exec.LookPath("wsl.exe")
-		r.Checks = append(r.Checks, Check{Name: "WSL", Available: err == nil, Detail: path})
-		r.Next = "先在 WSL2 中运行 vphone-linux，再在 WSL 内执行 sinapis ios bridge；启用 WSL localhost 转发后，Windows 界面连接 http://127.0.0.1:1339。"
-	default:
-		r.Next = "当前平台尚未提供完整 iOS VM 适配。"
 	}
-	r.Checks = append(r.Checks, platformChecks()...)
+	r.Next = "原生 iOS 使用 ARM 指令转译和 Vulkan 绘图；实际 GPU 支持与客体就绪由引擎启动验证。"
 	return r
 }

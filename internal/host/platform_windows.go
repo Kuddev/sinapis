@@ -4,7 +4,6 @@ package host
 
 import (
 	"fmt"
-	"os"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -15,32 +14,29 @@ type memoryStatus struct {
 	TotalPhys, AvailPhys, TotalPageFile, AvailPageFile, TotalVirtual, AvailVirtual, AvailExtendedVirtual uint64
 }
 
-func platformChecks() []Check {
+func platformChecks(directory string) []Check {
 	var checks []Check
 	var memory memoryStatus
 	memory.Length = uint32(unsafe.Sizeof(memory))
 	if value, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx").Call(uintptr(unsafe.Pointer(&memory))); value != 0 {
 		checks = append(checks, Check{Name: "物理内存", Resource: "memory", Bytes: memory.TotalPhys, Available: memory.TotalPhys >= 16<<30, Detail: fmt.Sprintf("%.1f GiB；建议宿主至少 16 GiB", float64(memory.TotalPhys)/(1<<30))})
 	}
-	if dir, err := os.UserHomeDir(); err == nil {
-		if path, err := windows.UTF16PtrFromString(dir); err == nil {
+	{
+		if path, err := windows.UTF16PtrFromString(directory); err == nil {
 			var free, total, allFree uint64
 			if err := windows.GetDiskFreeSpaceEx(path, &free, &total, &allFree); err == nil {
-				checks = append(checks, Check{Name: "可用磁盘", Resource: "disk", Bytes: free, Available: free >= 100<<30, Detail: fmt.Sprintf("主目录所在分区可用 %.1f GiB；建议预留至少 100 GiB", float64(free)/(1<<30))})
+				checks = append(checks, Check{Name: "可用磁盘", Resource: "disk", Bytes: free, Available: free >= 100<<30, Detail: fmt.Sprintf("数据位置所在分区可用 %.1f GiB；完整置备至少需要 60 GiB，建议预留 100 GiB", float64(free)/(1<<30))})
 			}
 		}
 	}
-	// Read the actual WHP hypervisor-present capability; a DLL alone is insufficient.
-	whp := windows.NewLazySystemDLL("WinHvPlatform.dll")
-	capability := whp.NewProc("WHvGetCapability")
-	available := false
-	detail := "WHP API 不可用；请检查 Windows 版本与 Windows Hypervisor Platform 功能"
-	if err := capability.Find(); err == nil {
-		var present, written uint32
-		status, _, _ := capability.Call(0, uintptr(unsafe.Pointer(&present)), 4, uintptr(unsafe.Pointer(&written)))
-		available = int32(status) >= 0 && written == 4 && present != 0
-		detail = fmt.Sprintf("WHvCapabilityCodeHypervisorPresent=%d，HRESULT=0x%08x；不代表能够硬件虚拟化 arm64 iOS", present, uint32(status))
+	loader, err := windows.LoadLibraryEx("vulkan-1.dll", 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	if err == nil {
+		windows.FreeLibrary(loader)
 	}
-	checks = append(checks, Check{Name: "WHP / Hyper-V", Available: available, Detail: detail})
+	detail := "Vulkan 加载器可用；实际 GPU 特性在引擎初始化时验证"
+	if err != nil {
+		detail = "未找到 Vulkan 加载器；请安装显卡厂商驱动后重新检测"
+	}
+	checks = append(checks, Check{Name: "Vulkan 加载器", Available: err == nil, Blocking: err != nil, Detail: detail})
 	return checks
 }
