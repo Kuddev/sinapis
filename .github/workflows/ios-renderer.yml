@@ -12,9 +12,11 @@ permissions:
   contents: read
 
 jobs:
-  linux-transport:
+  linux-renderer:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@v4
       - name: Stage pinned renderer sources
@@ -24,6 +26,28 @@ jobs:
       - name: Test Linux graphics transport
         working-directory: ${{ runner.temp }}/renderer/reims-vgpu
         run: cargo +nightly-2026-11-03 test -p reims-graphics --lib --config 'profile.dev.rustflags=["-Zthreads=2"]' -- --test-threads=2
+      - name: Install native Linux window build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libdrm-dev libgbm-dev libvulkan-dev libudev-dev
+      - name: Build native Linux Apple-PV renderer
+        working-directory: ${{ runner.temp }}/renderer/reims-vgpu
+        run: |
+          set -o pipefail
+          cargo +nightly-2026-11-03 build -p reims-vgpu-c --release --features vulkan --no-default-features --config 'profile.release.rustflags=["-Zthreads=2"]' 2>&1 | tee "$RUNNER_TEMP/renderer-build.log"
+          python3 "$GITHUB_WORKSPACE/scripts/ios-engine/renderer/package.py" "$RUNNER_TEMP/renderer" "$RUNNER_TEMP/renderer-package"
+      - name: Save Linux renderer and corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-renderer-linux-amd64
+          retention-days: 7
+          path: ${{ runner.temp }}/renderer-package/*
+      - name: Save Linux build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-renderer-linux-diagnostics
+          path: ${{ runner.temp }}/renderer-build.log
   windows-renderer:
     runs-on: windows-latest
     timeout-minutes: 45
