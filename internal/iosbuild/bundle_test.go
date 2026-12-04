@@ -18,7 +18,7 @@ func TestNativeBundleResourcesAndSparseDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.ECID == 0 || result.CPUs != 4 || result.Scale != 2 {
+	if result.ECID == 0 || result.CPUs != 4 || result.Scale != 2 || result.DisplayHz != 120 {
 		t.Fatalf("bundle=%+v", result)
 	}
 	data, err := os.ReadFile(filepath.Join(result.Directory, "config.plist"))

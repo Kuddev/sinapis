@@ -23,6 +23,7 @@ type BundleOptions struct {
 	Model                    string
 	CPUs, MemoryGiB, DiskGiB int
 	Scale                    int
+	DisplayHz                int
 	CID                      uint32
 	OpenAVB, OpenSEP         string
 }
@@ -33,6 +34,7 @@ type Bundle struct {
 	Model                    string `json:"model"`
 	CPUs, MemoryGiB, DiskGiB int
 	Scale                    int    `json:"scale"`
+	DisplayHz                int    `json:"display_hz"`
 	CID                      uint32 `json:"cid"`
 }
 
@@ -41,6 +43,12 @@ type Bundle struct {
 // from the user's verified runtime; an existing directory is left untouched.
 func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 	var result Bundle
+	if o.DisplayHz == 0 {
+		o.DisplayHz = 120
+	}
+	if o.DisplayHz < 30 || o.DisplayHz > 240 {
+		return result, errors.New("显示刷新率必须介于 30 和 240 Hz")
+	}
 	if !filepath.IsAbs(o.Directory) || strings.ContainsAny(o.Directory, ",\r\n\x00") {
 		return result, errors.New("VM 目录必须为不含逗号或控制字符的绝对路径")
 	}
@@ -106,7 +114,7 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 			return result, fmt.Errorf("%s：%w", name, err)
 		}
 	}
-	result = Bundle{Directory: o.Directory, ECID: ecid, Model: o.Model, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB, Scale: o.Scale, CID: o.CID}
+	result = Bundle{Directory: o.Directory, ECID: ecid, Model: o.Model, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB, Scale: o.Scale, DisplayHz: o.DisplayHz, CID: o.CID}
 	data, err = json.Marshal(result)
 	if err != nil {
 		return Bundle{}, err

@@ -4,7 +4,9 @@ The package owns host-side primitives that run on Windows, Linux and macOS.
 It does not invoke WSL, a shell or a host APFS mount.
 
 - `CreateBundle` creates schema-2 configuration and sparse disk/NVRAM/SEP storage,
-  with selected CPU/RAM/disk resources and a fresh ECID. It copies ROMs from an
+  with selected CPU/RAM/disk resources and a fresh ECID. The Sinapis receipt
+  records 120 Hz by default; `gfx-res` remains `WxH`, and QEMU receives the
+  refresh rate through its separate display-mode argument. It copies ROMs from an
   explicitly supplied runtime and refuses an existing VM directory. It does not
   write an upstream `.create-state` completion marker.
 - `InspectIPSW` checks the BuildManifest product and board identities. The selected
