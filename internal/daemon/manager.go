@@ -185,6 +185,9 @@ func (m *Manager) StartWithOptions(id string, force bool) (vm.Record, error) {
 	}
 	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: "引擎进程已创建；客体就绪须另行检查"}, command: cmd, done: make(chan struct{}), qmp: qmp, channels: channels}
 	m.active[id] = p
+	if channels != nil {
+		go m.awaitNativeReady(p)
+	}
 	if m.OnState != nil {
 		m.OnState(p.record)
 	}
@@ -199,6 +202,7 @@ func (m *Manager) StartWithOptions(id string, force bool) (vm.Record, error) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		p.record.State = "stopped"
+		p.record.GuestReady = false
 		p.record.Detail = "引擎进程已退出"
 		if err != nil {
 			p.record.State = "failed"
@@ -246,6 +250,9 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 		return p.record, errors.New("设备进程在操作期间退出")
 	}
 	p.record.State = state.Status
+	if state.Running && p.record.Engine == "sinapis-ios" && !p.record.GuestReady {
+		p.record.State = "starting"
+	}
 	p.record.Detail = "引擎已确认运行状态：" + state.Status
 	if m.OnState != nil {
 		m.OnState(p.record)

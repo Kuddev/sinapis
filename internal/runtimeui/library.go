@@ -152,6 +152,7 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 		capabilities[action] = capability
 	}
 	capabilities["logs"] = uiapi.Capability{Available: confirmed, Reason: "刷新资料库后读取后台日志。"}
+	capabilities["app.install"] = uiapi.Capability{Available: confirmed && record.Engine == "sinapis-ios" && record.GuestReady && state == "running", Reason: "客体代理就绪后可以安装 IPA"}
 	capabilities["console"] = capabilities["console.embed"]
 	capabilities["snapshot"] = capabilities["snapshot.full"]
 
