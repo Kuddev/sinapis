@@ -92,6 +92,7 @@ jobs:
         shell: msys2 {0}
         run: |
           python scripts/ios-engine/test_display_gate.py
+          python scripts/ios-engine/test_smoke.py
           bash scripts/ios-engine/build-windows.sh
       - name: Upload verified native engine and exact source
         uses: actions/upload-artifact@v7.0.2

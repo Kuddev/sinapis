@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--out', type=pathlib.Path, required=True)
     parser.add_argument('--graphics', action='store_true', help='Initialize the real Apple-PV device on host Vulkan')
     args = parser.parse_args()
+    args.out.unlink(missing_ok=True)
     qemu = str(args.qemu.resolve())
     shared = subprocess.run([qemu, '-object', 'help'], check=True, capture_output=True, text=True)
     has_shared_memory = 'memory-backend-sinapis' in shared.stdout + shared.stderr
@@ -30,7 +31,7 @@ def main():
             raise SystemExit(f'{expected} missing from {flag} help')
         if flag == '-device':
             has_vsock = 'sinapis-vsock-pci' in result.stdout + result.stderr
-    with tempfile.TemporaryDirectory(prefix='sinapis-qmp-') as directory:
+    with tempfile.TemporaryDirectory(prefix='sinapis-qmp-') as directory, tempfile.TemporaryFile() as output:
         directory = pathlib.Path(directory)
         # A64 `b .` is enough to exercise TCG stop/cont on an owned test board.
         (directory / 'test-rom.bin').write_bytes(struct.pack('<I', 0x14000000))
@@ -66,13 +67,17 @@ def main():
                          '-machine', 'memory-backend=sinapisram']
             argv += ['-machine', 'gfx-device=apple-gfx-mmio,gfx-modes=320x480@120']
         env = dict(os.environ, REIMS_VGPU_WINDOW='0')
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        # Renderer initialization can fill an unread pipe before QMP becomes
+        # responsive. Spool both streams to disk while servicing the socket.
+        proc = subprocess.Popen(argv, stdout=output, stderr=subprocess.STDOUT, env=env)
         stream_connection = None
+        completed = False
         try:
             if has_vsock:
                 stream_connection, _ = stream.accept()
             connection, _ = listener.accept()
-            connection.settimeout(10)
+            # The first response waits for cold Vulkan shader initialization.
+            connection.settimeout(120 if args.graphics else 10)
             with connection, connection.makefile('rwb', buffering=0) as channel:
                 greeting = json.loads(channel.readline())
                 if 'QMP' not in greeting:
@@ -104,6 +109,7 @@ def main():
                     raise RuntimeError('QMP event limit exceeded')
 
                 call('qmp_capabilities')
+                connection.settimeout(10)
                 display_info = None
                 if args.graphics:
                     display_info = call('x-sinapis-display-info', {'display': 0})
@@ -118,7 +124,7 @@ def main():
                 call('quit')
             proc.wait(timeout=10)
             if proc.returncode:
-                raise RuntimeError(proc.stderr.read().decode(errors='replace'))
+                raise RuntimeError(f'Native engine exited with status {proc.returncode}')
             report = {'schema': 1, 'board': 'vresearch101', 'native_process': True,
                       'firmware': 'authored-a64-infinite-branch', 'qmp_pause_resume': True,
                       'userspace_vsock_pci_realized': has_vsock,
@@ -128,6 +134,7 @@ def main():
                 report['apple_pv_device_realized'] = True
                 report['display_info_before_guest_mode'] = display_info
             args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+            completed = True
         finally:
             listener.close()
             stream.close()
@@ -140,8 +147,10 @@ def main():
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
-            if proc.returncode:
-                sys.stderr.write(proc.stderr.read().decode(errors='replace')[-8000:])
+            if not completed:
+                output.seek(0, os.SEEK_END)
+                output.seek(max(0, output.tell() - 8000))
+                sys.stderr.write(output.read().decode(errors='replace'))
 
 
 if __name__ == '__main__':

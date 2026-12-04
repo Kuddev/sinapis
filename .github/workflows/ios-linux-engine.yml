@@ -9,6 +9,8 @@ on:
       - scripts/ios-engine/build-nettle.sh
       - scripts/ios-engine/prepare.py
       - scripts/ios-engine/display-test.py
+      - scripts/ios-engine/smoke.py
+      - scripts/ios-engine/test_smoke.py
       - scripts/ios-engine/package-linux.py
       - scripts/ios-engine/patches/**
       - engine/qemu/**
@@ -60,7 +62,9 @@ jobs:
           SINAPIS_ENGINE_BUILD: ${{ runner.temp }}/linux-engine
           SINAPIS_RENDERER_PREFIX: ${{ runner.temp }}/renderer-runtime
           SINAPIS_BUILD_JOBS: '2'
-        run: bash scripts/ios-engine/build-linux.sh
+        run: |
+          python3 scripts/ios-engine/test_smoke.py
+          bash scripts/ios-engine/build-linux.sh
       - name: Package engine and corresponding source
         run: |
           mkdir -p "$RUNNER_TEMP/package/runtime/lib"
