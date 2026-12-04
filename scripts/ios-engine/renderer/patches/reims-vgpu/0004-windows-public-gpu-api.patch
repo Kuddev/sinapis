@@ -1,0 +1,132 @@
+diff --git a/crates/reims-vgpu/Cargo.toml b/crates/reims-vgpu/Cargo.toml
+index 20e3fd9..9aa068b 100644
+--- a/crates/reims-vgpu/Cargo.toml
++++ b/crates/reims-vgpu/Cargo.toml
+@@ -100,3 +100,10 @@ objc2-quartz-core = { workspace = true, features = [
+ 
+ [lints]
+ workspace = true
++
++[target.'cfg(windows)'.dependencies]
++reims-vgpu-vulkan.workspace = true
++reims-vgpu-video-vulkan.workspace = true
++metal2vulkan-runtime.workspace = true
++ash.workspace = true
++windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation"] }
+diff --git a/crates/reims-vgpu/build.rs b/crates/reims-vgpu/build.rs
+index de1ad9f..d0163f9 100644
+--- a/crates/reims-vgpu/build.rs
++++ b/crates/reims-vgpu/build.rs
+@@ -6,7 +6,7 @@
+ fn main() {
+     println!("cargo::rerun-if-changed=build.rs");
+     println!("cargo::rustc-check-cfg=cfg(vulkan_platform)");
+-    let linux = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux");
++    let linux = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux" || os == "windows");
+     if linux || std::env::var_os("CARGO_FEATURE_VULKAN").is_some() {
+         println!("cargo::rustc-cfg=vulkan_platform");
+     }
+diff --git a/crates/reims-vgpu/src/device.rs b/crates/reims-vgpu/src/device.rs
+index d558589..8af0900 100644
+--- a/crates/reims-vgpu/src/device.rs
++++ b/crates/reims-vgpu/src/device.rs
+@@ -25,7 +25,10 @@
+ //! resume), so no wait inside one is left for a harvest, and retired with the lease.
+ 
+ use std::any::Any;
++#[cfg(unix)]
+ use std::os::fd::OwnedFd;
++#[cfg(windows)]
++use std::os::windows::io::OwnedHandle as OwnedFd;
+ use std::sync::Arc;
+ 
+ use reims_vgpu_core::device::Device as CoreDevice;
+@@ -353,6 +356,8 @@ impl<P: ApiPlatform> Device<P> {
+     /// drops it before it returns.
+     pub fn with_platform(platform: Arc<P>, config: DeviceConfig) -> Result<Device<P>, Error> {
+         entry::run(|_| {
++            #[cfg(not(target_os = "linux"))]
++            if config.dirty_source.is_some() { return Err(Error::InvalidArgument); }
+             let Some(guest_pages) = config.guest_pages() else {
+                 return Err(Error::InvalidArgument);
+             };
+diff --git a/crates/reims-vgpu/src/dirty.rs b/crates/reims-vgpu/src/dirty.rs
+index b7def64..61838c0 100644
+--- a/crates/reims-vgpu/src/dirty.rs
++++ b/crates/reims-vgpu/src/dirty.rs
+@@ -137,6 +137,7 @@ const KVM_CLEAR_DIRTY_LOG: u64 = 0xc018_aec0;
+ 
+ const _: () = assert!(size_of::<KvmDirtyLog>() == 16 && size_of::<KvmClearDirtyLog>() == 24);
+ 
++#[cfg(target_os = "linux")]
+ impl KvmLog for VmFd {
+     fn get(&self, slot: u32, bitmap: &mut [u64]) -> bool {
+         let mut log = KvmDirtyLog {
+@@ -468,3 +469,9 @@ impl Drop for Harvester {
+ 
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(not(target_os = "linux"))]
++impl KvmLog for VmFd {
++    fn get(&self, _slot: u32, _bitmap: &mut [u64]) -> bool { false }
++    fn clear(&self, _slot: u32, _first_page: u64, _num_pages: u32, _bitmap: &[u64]) -> bool { false }
++}
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 21924e0..f35fd5d 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -34,6 +34,7 @@
+ 
+ use std::borrow::Cow;
+ use std::marker::PhantomData;
++#[cfg(unix)]
+ use std::os::fd::RawFd;
+ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+ use std::sync::{Arc, OnceLock, Weak};
+@@ -548,6 +549,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+ 
+     /// Takes a copy of `fd`, the host's `ioeventfd` for `DOORBELL` with ring 0. False where `fd`
+     /// is not open or the device has one already.
++    #[cfg(unix)]
+     pub fn set_doorbell(&self, fd: RawFd) -> bool {
+         entry::run(|_| self.device.set_doorbell(fd))
+     }
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index 8472ce6..bc97df3 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -415,10 +415,20 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         let device = platform.metal_device(None)?;
+         let queue = queue(&device)?;
+         // SAFETY: sysconf reads a constant of the host's.
++        #[cfg(unix)]
+         let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+             .ok()
+             .filter(|p| p.is_power_of_two())
+             .unwrap_or(0x4000);
++        #[cfg(windows)]
++        let page = {
++            let mut info = std::mem::MaybeUninit::uninit();
++            // SAFETY: GetSystemInfo initializes the supplied SYSTEM_INFO.
++            unsafe {
++                windows_sys::Win32::System::SystemInformation::GetSystemInfo(info.as_mut_ptr());
++                u64::from(info.assume_init().dwPageSize)
++            }
++        };
+         Some(ScanoutDraw {
+             platform,
+             device,
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index 0cd5d01..f0ee01e 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -92,7 +92,7 @@ pub use video::{
+ #[cfg(target_os = "macos")]
+ pub type DefaultPlatform = MetalPlatform;
+ /// The platform every handle is made on by default: `VulkanPlatform` on Linux.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", windows))]
+ pub type DefaultPlatform = VulkanPlatform;
+ pub use reims_vgpu_window::{
+     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn,
