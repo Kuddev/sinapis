@@ -250,7 +250,7 @@ index 61b2cb4..c580caf 100644
          match &self.0.bytes {
              Bytes::Own(OwnBytes {
 diff --git a/crates/metal2vulkan-runtime/src/buffer_descriptor.rs b/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
-index 815919a..3db5529 100644
+index 815919a..105ccfc 100644
 --- a/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
 +++ b/crates/metal2vulkan-runtime/src/buffer_descriptor.rs
 @@ -10,7 +10,6 @@ use super::address::{
@@ -312,6 +312,15 @@ index 815919a..3db5529 100644
      pub(super) fn import_pointer_again(
          &self,
          pointer: NonNull<u8>,
+@@ -1401,7 +1392,7 @@ impl Device {
+         source: Source,
+         _class: MemoryClass,
+         _keep: bool,
+-    ) -> Result<(HostBuffer, Placement, Option<std::convert::Infallible>), Error> {
++    ) -> Result<(HostBuffer, Placement, Option<Again>), Error> {
+         match source {}
+     }
+ 
 @@ -1755,7 +1746,6 @@ impl Device {
              of_heap,
              drops_writes: read_only,
@@ -1063,3 +1072,15 @@ index daef77a..9a9819f 100644
      pub(crate) fn modifier_features_asked(&self) {
          self.modifier_feature_queries
              .fetch_add(1, Ordering::Relaxed);
+diff --git a/crates/metal2vulkan-runtime/src/wrapped_buffer.rs b/crates/metal2vulkan-runtime/src/wrapped_buffer.rs
+index d938da4..86f891e 100644
+--- a/crates/metal2vulkan-runtime/src/wrapped_buffer.rs
++++ b/crates/metal2vulkan-runtime/src/wrapped_buffer.rs
+@@ -299,7 +299,6 @@ impl Device {
+             of_heap: false,
+             drops_writes: false,
+             mirror: None,
+-            #[cfg(unix)]
+             again: None,
+         });
+         Ok(self.visible(buffer))
