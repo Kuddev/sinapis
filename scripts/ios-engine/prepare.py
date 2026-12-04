@@ -16,7 +16,8 @@ def main():
     parser.add_argument('--repo', type=pathlib.Path, required=True)
     parser.add_argument('--work', type=pathlib.Path, required=True)
     args = parser.parse_args()
-    pin = json.loads((args.repo / 'scripts/ios-engine/sources.json').read_text(encoding='utf-8'))['qemu']
+    sources = json.loads((args.repo / 'scripts/ios-engine/sources.json').read_text(encoding='utf-8'))
+    pin = sources['qemu']
     src = args.work / 'qemu'
     if not (src / '.git').exists():
         src.mkdir(parents=True, exist_ok=True)
@@ -43,6 +44,18 @@ def main():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
     run('git', 'submodule', 'update', '--init', '--depth', '1', 'util/mlib', cwd=src)
+    lzfse = args.work / 'lzfse'
+    dependency = sources['lzfse']
+    if not (lzfse / '.git').exists():
+        lzfse.mkdir(parents=True, exist_ok=True)
+        run('git', 'init', '-q', str(lzfse))
+        run('git', 'config', 'core.autocrlf', 'false', cwd=lzfse)
+        run('git', 'remote', 'add', 'origin', dependency['url'], cwd=lzfse)
+        run('git', 'fetch', '--depth', '1', 'origin', dependency['commit'], cwd=lzfse)
+        run('git', 'checkout', '--detach', dependency['commit'], cwd=lzfse)
+    actual = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=lzfse, text=True).strip()
+    if actual != dependency['commit']:
+        raise SystemExit('LZFSE source does not match its pinned revision.')
 
 
 if __name__ == '__main__':

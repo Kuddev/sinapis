@@ -7,6 +7,11 @@
     "commit": "74a7cda52b41843da77fc1091c439c03dd56104d",
     "license": "GPL-2.0-or-later and per-file licenses"
   },
+  "lzfse": {
+    "url": "https://github.com/lzfse/lzfse.git",
+    "commit": "e634ca58b4821d9f3d560cdc6df5dec02ffc93fd",
+    "license": "BSD-3-Clause"
+  },
   "vphone_linux_reference": "5c4e0ec33c0189ee10d484d965848b3b9d37e39f",
   "capabilities": {
     "board": "vresearch101",

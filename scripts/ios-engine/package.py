@@ -57,6 +57,7 @@ def main():
     license_dir = stage / 'licenses'
     license_dir.mkdir()
     shutil.copy2(args.work / 'qemu/COPYING', license_dir / 'QEMU-COPYING')
+    shutil.copy2(args.work / 'lzfse/LICENSE', license_dir / 'LZFSE-LICENSE')
     for directory in (args.prefix / 'share/licenses').glob('*'):
         if directory.is_dir():
             shutil.copytree(directory, license_dir / directory.name)
@@ -83,6 +84,10 @@ def main():
             if file.is_file():
                 archive.add(file, arcname=pathlib.PurePosixPath('qemu') / relative)
         archive.add(args.repo / 'scripts/ios-engine', arcname='sinapis-build')
+        for file in sorted((args.work / 'lzfse').rglob('*')):
+            relative = file.relative_to(args.work / 'lzfse')
+            if '.git' not in relative.parts and file.is_file() and not file.is_symlink():
+                archive.add(file, arcname=pathlib.PurePosixPath('lzfse') / relative)
         overlay = args.repo / 'engine/qemu'
         if overlay.is_dir():
             archive.add(overlay, arcname='sinapis-overlay')
