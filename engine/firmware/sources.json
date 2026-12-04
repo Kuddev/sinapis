@@ -5,8 +5,9 @@
     "sha256": "4ef72c6406e6c6fe58cf9eb4f386e33a7231bade41026e8898473c84d05e03fe"
   },
   "vphone-cli": {
-    "url": "https://codeload.github.com/Lakr233/vphone-cli/tar.gz/36bb0e562c0468aca98451c118eef86b2b7084ea",
-    "commit": "36bb0e562c0468aca98451c118eef86b2b7084ea",
-    "sha256": "1cd2fc098053b79790ee1f45a675897642f1a67ea78ba113b7c4f3ec4a2af40b"
+    "url": "https://codeload.github.com/Lakr233/vphone-cli/tar.gz/1316940501398ea279f960ee7d838f93885730d4",
+    "commit": "1316940501398ea279f960ee7d838f93885730d4",
+    "sha256": "cd0ea7214768d96752e8e56fcf0609a9c1986b2e3a7f23ac659a2c4d7faeafa0",
+    "version": "2.17.1"
   }
 }
