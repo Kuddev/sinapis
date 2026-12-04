@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -79,7 +80,11 @@ func TestInstallProtocolAndFailures(t *testing.T) {
 					json.NewEncoder(w).Encode(map[string]any{"id": request.ID, "error": map[string]string{"message": "test rejection"}})
 					return
 				}
-				json.NewEncoder(w).Encode(map[string]any{"id": request.ID, "result": map[string]any{"ok": true}})
+				result := installAcknowledgement("dev.sinapis.example")
+				if request.Method == "apps.launch" {
+					result = json.RawMessage(`{"pid":42,"frontmost_verified":true}`)
+				}
+				json.NewEncoder(w).Encode(map[string]any{"id": request.ID, "result": result})
 			}))
 			defer srv.Close()
 			client, err := guest.New(srv.URL)
@@ -97,6 +102,78 @@ func TestInstallProtocolAndFailures(t *testing.T) {
 				t.Fatalf("calls=%v, want=%v", calls, tc.want)
 			}
 		})
+	}
+}
+
+func installAcknowledgement(bundleID string) json.RawMessage {
+	data, _ := json.Marshal(guest.InstallResult{
+		BundleID: bundleID, BundlePath: "/var/containers/Bundle/Application/uuid/Example.app",
+		BundleContainer: "/var/containers/Bundle/Application/uuid", DataContainer: "/var/mobile/Containers/Data/Application/uuid",
+		Containerized: true, Method: "LSApplicationWorkspace", Message: "Installed", Registration: "User",
+		Plugins: []json.RawMessage{}, UnregisteredPlugins: []json.RawMessage{},
+	})
+	return data
+}
+
+type scriptedGuest struct {
+	install, launch json.RawMessage
+	calls           []string
+	afterInstall    func()
+}
+
+func (g *scriptedGuest) Upload(_ context.Context, _ string, reader io.Reader, _ int64) error {
+	g.calls = append(g.calls, "upload")
+	_, err := io.Copy(io.Discard, reader)
+	return err
+}
+
+func (g *scriptedGuest) RPC(_ context.Context, method string, _ any) (json.RawMessage, error) {
+	g.calls = append(g.calls, method)
+	if method == "apps.install" {
+		if g.afterInstall != nil {
+			g.afterInstall()
+		}
+		return g.install, nil
+	}
+	return g.launch, nil
+}
+
+func TestInstallResultEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		install, launch            json.RawMessage
+		installed, launched, front bool
+		warning, wantErr           bool
+		calls                      int
+	}{
+		{"wrong app", installAcknowledgement("dev.sinapis.other"), nil, false, false, false, false, true, 2},
+		{"null install", json.RawMessage(`null`), nil, false, false, false, false, true, 2},
+		{"empty install", json.RawMessage(`{}`), nil, false, false, false, false, true, 2},
+		{"null launch", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`null`), true, false, false, false, true, 3},
+		{"unconfirmed launch", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":0,"frontmost_verified":false}`), true, false, false, false, true, 3},
+		{"process started", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":22,"frontmost_verified":false,"warning":"foreground unavailable"}`), true, true, false, true, false, 3},
+		{"foreground verified", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":22,"frontmost_verified":true}`), true, true, true, false, false, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &scriptedGuest{install: tc.install, launch: tc.launch}
+			p := testfixture.File(t, testfixture.IPA(t, plist.XMLFormat))
+			result, err := Install(context.Background(), g, p, true, nil)
+			if (err != nil) != tc.wantErr || result.Installed != tc.installed || result.Launched != tc.launched ||
+				result.FrontmostVerified != tc.front || (result.Warning != "") != tc.warning || len(g.calls) != tc.calls {
+				t.Fatalf("result=%+v calls=%v error=%v", result, g.calls, err)
+			}
+		})
+	}
+}
+
+func TestCancelAfterInstallKeepsPartialSuccess(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := &scriptedGuest{install: installAcknowledgement("dev.sinapis.example"), afterInstall: cancel}
+	p := testfixture.File(t, testfixture.IPA(t, plist.XMLFormat))
+	result, err := Install(ctx, g, p, true, nil)
+	if !errors.Is(err, context.Canceled) || !result.Installed || result.Launched || len(g.calls) != 2 {
+		t.Fatalf("result=%+v calls=%v error=%v", result, g.calls, err)
 	}
 }
 

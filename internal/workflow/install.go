@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/ipa"
 )
 
@@ -20,9 +21,12 @@ type Guest interface {
 }
 
 type Result struct {
-	App       ipa.Info `json:"app"`
-	Installed bool     `json:"installed"`
-	Launched  bool     `json:"launched"`
+	App               ipa.Info `json:"app"`
+	Installed         bool     `json:"installed"`
+	Launched          bool     `json:"launched"`
+	PID               int      `json:"pid"`
+	FrontmostVerified bool     `json:"frontmost_verified"`
+	Warning           string   `json:"warning,omitempty"`
 }
 
 // Update is called on the worker thread. A negative progress means a named phase.
@@ -70,8 +74,16 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 		return result, err
 	}
 	notify("在 iOS 客体中安装", -1)
-	if _, err := client.RPC(ctx, "apps.install", map[string]string{"path": guestPath}); err != nil {
+	data, err := client.RPC(ctx, "apps.install", map[string]string{"path": guestPath})
+	if err != nil {
 		return result, fmt.Errorf("安装 IPA：%w", err)
+	}
+	installed, err := guest.DecodeInstall(data)
+	if err != nil {
+		return result, fmt.Errorf("确认安装结果：%w", err)
+	}
+	if installed.BundleID != result.App.BundleID {
+		return result, fmt.Errorf("客体返回的安装应用 %q 与所选 IPA %q 不符；请检查设备中的应用列表", installed.BundleID, result.App.BundleID)
 	}
 	result.Installed = true
 	if !launch {
@@ -81,10 +93,16 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 		return result, fmt.Errorf("应用已安装，启动前取消：%w", err)
 	}
 	notify("启动应用", -1)
-	if _, err := client.RPC(ctx, "apps.launch", map[string]string{"bundle_id": result.App.BundleID}); err != nil {
+	data, err = client.RPC(ctx, "apps.launch", map[string]string{"bundle_id": result.App.BundleID})
+	if err != nil {
 		return result, fmt.Errorf("应用已安装，但启动失败：%w", err)
 	}
-	result.Launched = true
+	launched, err := guest.DecodeLaunch(data)
+	result.PID, result.FrontmostVerified, result.Warning = launched.PID, launched.FrontmostVerified, launched.Warning
+	if err != nil {
+		return result, fmt.Errorf("应用已安装，但启动未确认：%w", err)
+	}
+	result.Launched = launched.Started()
 	return result, nil
 }
 
