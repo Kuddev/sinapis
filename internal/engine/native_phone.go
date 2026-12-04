@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -93,18 +92,14 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	machine := fmt.Sprintf("vresearch101,ecid=0x%x,sep-rom=%s", ecid, rom)
 	args := []string{"-accel", "tcg,thread=multi,tb-size=2048", "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none"}
 	if !options.Headless {
-		var manifest struct {
-			Capabilities struct {
-				Graphics bool `json:"graphics"`
-			} `json:"capabilities"`
-		}
-		content, err := os.ReadFile(filepath.Join(spec.Runtime, "manifest.json"))
+		manifest, err := ReadManifest(spec.Runtime)
 		if err != nil {
 			return nil, err
 		}
-		if json.Unmarshal(content, &manifest) != nil || !manifest.Capabilities.Graphics {
+		if !manifest.Capabilities.Graphics {
 			return nil, errors.New("当前引擎核心尚未包含iOS显示组件，无法启动图形桌面")
 		}
+
 		resolution, err := os.ReadFile(filepath.Join(spec.Directory, "gfx-res"))
 		if err != nil {
 			return nil, err
@@ -117,7 +112,11 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 			return nil, errors.New("显示组件需要有效的宿主共享内存对象")
 		}
 		machine += fmt.Sprintf(",gfx-device=apple-gfx-mmio,memory-backend=ram0,gfx-modes=%dx%d@%d", width, height, hz)
-		args = append(args, "-object", fmt.Sprintf("memory-backend-file,id=ram0,size=%dG,mem-path=%s,share=on", memory, options.SharedMemory))
+		if runtime.GOOS == "windows" {
+			args = append(args, "-object", fmt.Sprintf("memory-backend-sinapis,id=ram0,size=%dG", memory))
+		} else {
+			args = append(args, "-object", fmt.Sprintf("memory-backend-file,id=ram0,size=%dG,mem-path=%s,share=on", memory, options.SharedMemory))
+		}
 	}
 	args = append(args, "-M", machine)
 	nvram := filepath.Join(spec.Directory, "nvram.bin")

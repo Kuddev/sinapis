@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -133,16 +134,28 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 	if !confirmed {
 		state = "unknown"
 	}
-	capabilities := map[string]uiapi.Capability{
-		"start":    {Available: confirmed && (state == "stopped" || state == "failed"), Reason: "刷新资料库确认引擎状态后启动。"},
-		"stop":     {Available: confirmed && (state == "starting" || state == "running"), Reason: "仅向后台管理的活动引擎请求正常关机。"},
-		"logs":     {Available: confirmed, Reason: "刷新资料库后读取后台日志。"},
-		"console":  {Reason: "运行时启动时打开独立窗口；尚未实现重新聚焦控制台。"},
-		"snapshot": {Reason: "尚未接入运行时保存状态。"},
-		"pause":    {Available: confirmed && record.Engine != "vphone-cli" && (state == "running" || state == "starting"), Reason: "设备运行时可暂停。"},
-		"resume":   {Available: confirmed && record.Engine != "vphone-cli" && state == "paused", Reason: "暂停的设备可继续运行。"},
+	capabilities := engine.Capabilities(record.Engine, record.Runtime)
+	for _, action := range []string{"start", "stop", "pause", "resume"} {
+		capability := capabilities[action]
+		allowed := false
+		switch action {
+		case "start":
+			allowed = state == "stopped" || state == "failed"
+		case "stop":
+			allowed = state == "starting" || state == "running" || state == "paused"
+		case "pause":
+			allowed = state == "starting" || state == "running"
+		case "resume":
+			allowed = state == "paused"
+		}
+		capability.Available = capability.Available && confirmed && allowed
+		capabilities[action] = capability
 	}
-	d := uiapi.Device{Endpoint: record.Endpoint, ID: record.ID, Name: record.Name, System: "ios", Engine: record.Engine, State: state, Directory: record.Directory, LogPath: record.Log, Detail: record.Detail, Capabilities: capabilities}
+	capabilities["logs"] = uiapi.Capability{Available: confirmed, Reason: "刷新资料库后读取后台日志。"}
+	capabilities["console"] = capabilities["console.embed"]
+	capabilities["snapshot"] = capabilities["snapshot.full"]
+
+	d := uiapi.Device{RuntimePath: record.Runtime, GuestCID: record.CID, Endpoint: record.Endpoint, ID: record.ID, Name: record.Name, System: "ios", Engine: record.Engine, State: state, Directory: record.Directory, LogPath: record.Log, Detail: record.Detail, Capabilities: capabilities}
 	if record.System != "" {
 		d.System = record.System
 	}

@@ -42,6 +42,7 @@ message VM {
   int64 started_unix_ns = 15; float progress = 16; string display = 17;
   string network = 18; int64 disk_used_bytes = 19; string log_path = 20;
   int64 last_used_unix_ns = 21;
+  string runtime_path = 22; uint32 guest_cid = 23;
 }
 message Metric { string name = 1; string unit = 2; double value = 3; bool known = 4; repeated double samples = 5; }
 message Application { string bundle_id = 1; string name = 2; string version = 3; string state = 4; float progress = 5; string icon_path = 6; }

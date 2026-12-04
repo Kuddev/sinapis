@@ -125,14 +125,14 @@ func versionUI(v *pb.Version) uiapi.Version {
 	return r
 }
 func operation(v uiapi.Request) *pb.Operation {
-	r := &pb.Operation{CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, Id: v.ID, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resources(v.Resources), Launch: v.Launch, GuestCid: v.GuestCID}
+	r := &pb.Operation{Force: v.Force, CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, Id: v.ID, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resources(v.Resources), Launch: v.Launch, GuestCid: v.GuestCID}
 	if v.Settings != nil {
 		r.Settings = preferences(*v.Settings)
 	}
 	return r
 }
 func operationUI(v *pb.Operation) uiapi.Request {
-	r := uiapi.Request{CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, ID: v.Id, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resourceUI(v.Resources), Launch: v.Launch, GuestCID: v.GuestCid}
+	r := uiapi.Request{Force: v.Force, CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, ID: v.Id, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resourceUI(v.Resources), Launch: v.Launch, GuestCID: v.GuestCid}
 	if v.Settings != nil {
 		p := preferencesUI(v.Settings)
 		r.Settings = &p
@@ -166,7 +166,7 @@ func taskUI(v *pb.Task) uiapi.Task {
 	return r
 }
 func device(v uiapi.Device) *pb.VM {
-	r := &pb.VM{Id: v.ID, Name: v.Name, Engine: v.Engine, Os: &pb.OS{Family: v.System, Version: v.Version}, Model: v.Model, Resources: resources(v.Resources), State: v.State, Directory: v.Directory, Endpoint: v.Endpoint, Accelerator: v.Accelerator, Detail: v.Detail, Progress: v.Progress, StartedUnixNs: nanos(v.Started), LastUsedUnixNs: nanos(v.LastUsed), Display: v.Display, Network: v.Network, DiskUsedBytes: v.DiskUsedBytes, LogPath: v.LogPath, Capabilities: make(map[string]*pb.Capability)}
+	r := &pb.VM{RuntimePath: v.RuntimePath, GuestCid: v.GuestCID, Id: v.ID, Name: v.Name, Engine: v.Engine, Os: &pb.OS{Family: v.System, Version: v.Version}, Model: v.Model, Resources: resources(v.Resources), State: v.State, Directory: v.Directory, Endpoint: v.Endpoint, Accelerator: v.Accelerator, Detail: v.Detail, Progress: v.Progress, StartedUnixNs: nanos(v.Started), LastUsedUnixNs: nanos(v.LastUsed), Display: v.Display, Network: v.Network, DiskUsedBytes: v.DiskUsedBytes, LogPath: v.LogPath, Capabilities: make(map[string]*pb.Capability)}
 	for k, c := range v.Capabilities {
 		r.Capabilities[k] = &pb.Capability{Available: c.Available, Reason: c.Reason}
 	}
@@ -179,7 +179,7 @@ func device(v uiapi.Device) *pb.VM {
 	return r
 }
 func deviceUI(v *pb.VM) uiapi.Device {
-	r := uiapi.Device{ID: v.Id, Name: v.Name, Engine: v.Engine, System: v.GetOs().GetFamily(), Version: v.GetOs().GetVersion(), Model: v.Model, Resources: resourceUI(v.Resources), State: v.State, Directory: v.Directory, Endpoint: v.Endpoint, Accelerator: v.Accelerator, Detail: v.Detail, Progress: v.Progress, Started: instant(v.StartedUnixNs), LastUsed: instant(v.LastUsedUnixNs), Display: v.Display, Network: v.Network, DiskUsedBytes: v.DiskUsedBytes, LogPath: v.LogPath, Capabilities: make(map[string]uiapi.Capability)}
+	r := uiapi.Device{RuntimePath: v.RuntimePath, GuestCID: v.GuestCid, ID: v.Id, Name: v.Name, Engine: v.Engine, System: v.GetOs().GetFamily(), Version: v.GetOs().GetVersion(), Model: v.Model, Resources: resourceUI(v.Resources), State: v.State, Directory: v.Directory, Endpoint: v.Endpoint, Accelerator: v.Accelerator, Detail: v.Detail, Progress: v.Progress, Started: instant(v.StartedUnixNs), LastUsed: instant(v.LastUsedUnixNs), Display: v.Display, Network: v.Network, DiskUsedBytes: v.DiskUsedBytes, LogPath: v.LogPath, Capabilities: make(map[string]uiapi.Capability)}
 	for k, c := range v.Capabilities {
 		r.Capabilities[k] = uiapi.Capability{Available: c.Available, Reason: c.Reason}
 	}

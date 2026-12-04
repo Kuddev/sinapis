@@ -15,6 +15,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/eventbus"
 	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/runtimeui"
+	"github.com/Kuddev/sinapis/internal/scheduler"
 	"github.com/Kuddev/sinapis/internal/service"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
@@ -54,6 +55,7 @@ func Serve(ctx context.Context, root string) error {
 	defer writer.Close()
 	backend := service.New(root)
 	runtime := runtimeui.New(control.Options{DataDir: root}, filepath.Join(root, "store"), "")
+	admission := &scheduler.Admission{}
 	var managersMu sync.Mutex
 	managers := make(map[string]*daemon.Manager)
 	runtime.ControllerFor = func(options control.Options) runtimeui.Controller {
@@ -65,6 +67,7 @@ func Serve(ctx context.Context, root string) error {
 		manager := managers[options.DataDir]
 		if manager == nil {
 			manager = daemon.NewManager(options.DataDir)
+			manager.Admission = admission
 			manager.OnState = func(record vm.Record) { bus.Publish(eventbus.Event{Type: "engine.state", VMID: record.ID}) }
 			managers[options.DataDir] = manager
 		}
@@ -113,4 +116,11 @@ func (c controller) Log(ctx context.Context, id string) (string, error) {
 	}
 	data, err := c.manager.Log(id)
 	return string(data), err
+}
+
+func (c controller) ForceStart(ctx context.Context, id string) (vm.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return vm.Record{}, err
+	}
+	return c.manager.StartWithOptions(id, true)
 }

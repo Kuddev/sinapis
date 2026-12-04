@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/Kuddev/sinapis/internal/apiv1"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/vm"
 	"io"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	flags := flag.NewFlagSet("vm "+command, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	root := flags.String("data-dir", "", "资料库与 daemon 数据目录")
+	force := flags.Bool("force", false, "允许内存低于 VM 加 2 GiB 时启动")
 	noStart := flags.Bool("no-start", false, "只连接已有 daemon，不自动启动")
 	name := flags.String("name", "iOS", "设备名称")
 	directory := flags.String("directory", "", "已有完整 iOS VM bundle 的目录")
@@ -54,7 +56,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if command == "create" && (*directory == "" || *runtimePath == "" || uint64(*cid) >= 1<<32) {
 		return errors.New("vm create 需要 --directory、--runtime 和有效 CID；只登记已有 VM，不创建固件")
 	}
-	request := uiapi.Request{Action: command, ID: flags.Arg(0), Engine: *engine, Name: *name, GuestCID: uint32(*cid), Endpoint: *endpoint}
+	request := uiapi.Request{Force: *force, Action: command, ID: flags.Arg(0), Engine: *engine, Name: *name, GuestCID: uint32(*cid), Endpoint: *endpoint}
 	if command == "create" {
 		var err error
 		request.Action = "register"
@@ -90,7 +92,11 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if result.Snapshot.Devices == nil {
 			result.Snapshot.Devices = []uiapi.Device{}
 		}
-		return encode(out, result.Snapshot.Devices)
+		records := make([]vm.Record, 0, len(result.Snapshot.Devices))
+		for _, device := range result.Snapshot.Devices {
+			records = append(records, vmRecord(device))
+		}
+		return encode(out, records)
 	}
 	if command == "log" {
 		if result.Task != nil {
@@ -105,7 +111,10 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if result.Snapshot != nil {
 		for _, device := range result.Snapshot.Devices {
 			if device.ID == request.ID || (command == "create" && device.Name == request.Name) {
-				return encode(out, device)
+				if command == "create" {
+					return encode(out, vmRecord(device).Spec)
+				}
+				return encode(out, vmRecord(device))
 			}
 		}
 	}
@@ -127,4 +136,8 @@ func runDaemon(ctx context.Context, args []string, errOut io.Writer) error {
 		return errors.New("daemon 不接受位置参数")
 	}
 	return hostapp.Serve(ctx, *root)
+}
+
+func vmRecord(d uiapi.Device) vm.Record {
+	return vm.Record{Spec: vm.Spec{ID: d.ID, Name: d.Name, Engine: d.Engine, System: d.System, Version: d.Version, Model: d.Model, Directory: d.Directory, Runtime: d.RuntimePath, CID: d.GuestCID, Endpoint: d.Endpoint, CPUs: d.Resources.CPUs, MemoryGiB: d.Resources.MemoryGiB, DiskGiB: d.Resources.DiskGiB}, State: d.State, Detail: d.Detail, Log: d.LogPath}
 }

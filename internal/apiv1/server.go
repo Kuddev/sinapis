@@ -175,8 +175,8 @@ func (s *Server) run(service string, r *pb.Operation, stream grpc.ServerStreamin
 	if r.IdempotencyKey != "" {
 		return status.Error(codes.Unimplemented, "idempotency keys are not implemented; request was not executed")
 	}
-	if r.Force {
-		return status.Error(codes.Unimplemented, "forced admission is not implemented; request was not executed")
+	if r.Force && r.Action != "start" {
+		return status.Error(codes.InvalidArgument, "force applies only to VM start")
 	}
 	if p.write {
 		if err := s.record(ctx, r.Action, r.Id, "accepted"); err != nil {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/scheduler"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -24,10 +25,11 @@ type process struct {
 	channels *nativeChannels
 }
 type Manager struct {
-	OnState func(vm.Record)
-	mu      sync.Mutex
-	library vm.Library
-	active  map[string]*process
+	Admission *scheduler.Admission
+	OnState   func(vm.Record)
+	mu        sync.Mutex
+	library   vm.Library
+	active    map[string]*process
 }
 
 func NewManager(root string) *Manager {
@@ -69,7 +71,8 @@ func (m *Manager) List() ([]vm.Record, error) {
 	return result, nil
 }
 
-func (m *Manager) Start(id string) (vm.Record, error) {
+func (m *Manager) Start(id string) (vm.Record, error) { return m.StartWithOptions(id, false) }
+func (m *Manager) StartWithOptions(id string, force bool) (vm.Record, error) {
 	spec, err := m.library.Read(id)
 	if err != nil {
 		return vm.Record{}, err
@@ -83,6 +86,21 @@ func (m *Manager) Start(id string) (vm.Record, error) {
 	if err := engine.Validate(spec); err != nil {
 		return vm.Record{}, err
 	}
+	if m.Admission != nil {
+		memory := spec.MemoryMB
+		if memory == 0 {
+			memory = spec.MemoryGiB * 1024
+		}
+		if memory == 0 {
+			memory = 6 * 1024
+		}
+		release, err := m.Admission.Reserve(spec.ID, uint64(memory)<<20, scheduler.Foreground, force)
+		if err != nil {
+			return vm.Record{}, err
+		}
+		defer release()
+	}
+
 	dir, _ := m.library.Directory(id)
 	packageLock, err := filelock.Acquire(filepath.Join(dir, ".lock"))
 	if err != nil {

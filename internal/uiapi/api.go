@@ -19,6 +19,8 @@ type Resources struct {
 }
 
 type Device struct {
+	RuntimePath                                           string
+	GuestCID                                              uint32
 	ID, Name, System, Version, Model, State               string
 	Engine, Accelerator, Directory, Endpoint, IP, LogPath string
 	Resources                                             Resources
@@ -166,6 +168,7 @@ type Snapshot struct {
 }
 
 type Request struct {
+	Force                                                                bool
 	CacheDir, Proxy, Mirror                                              string
 	Engine                                                               string
 	GuestCID                                                             uint32

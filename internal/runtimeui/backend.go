@@ -121,7 +121,17 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		bounded, cancel := context.WithTimeout(ctx, 70*time.Second)
 		defer cancel()
 		var record vm.Record
-		record, err = controller.Action(bounded, request.Action, request.ID)
+		if request.Force {
+			forced, ok := controller.(interface {
+				ForceStart(context.Context, string) (vm.Record, error)
+			})
+			if !ok || request.Action != "start" {
+				return finish(uiapi.Event{}, errors.New("forced start unavailable for this controller"))
+			}
+			record, err = forced.ForceStart(bounded, request.ID)
+		} else {
+			record, err = controller.Action(bounded, request.Action, request.ID)
+		}
 		if err == nil {
 			b.upsert(record)
 			stage := "引擎启动请求已接受"

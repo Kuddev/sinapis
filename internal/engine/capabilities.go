@@ -1,0 +1,79 @@
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/Kuddev/sinapis/internal/uiapi"
+)
+
+// Capabilities describes implemented backend operations independently of UI
+// names. A lifecycle state may temporarily disable a supported operation.
+func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
+	result := map[string]uiapi.Capability{}
+	for _, key := range []string{"start", "stop", "pause", "resume", "snapshot.disk", "snapshot.full", "clone", "frames.shm", "frames.gpu", "console.embed", "input.touch", "input.keyboard", "input.text", "agent.vsock", "gpu.accel", "net.policy"} {
+		result[key] = uiapi.Capability{Reason: "当前引擎尚未实现此能力"}
+	}
+	switch name {
+	case "vphone-linux":
+		for _, key := range []string{"start", "stop", "pause", "resume", "agent.vsock"} {
+			result[key] = uiapi.Capability{Available: true}
+		}
+	case "vphone-cli":
+		for _, key := range []string{"start", "stop"} {
+			result[key] = uiapi.Capability{Available: true}
+		}
+	case "sinapis-ios":
+		for _, key := range []string{"start", "stop", "pause", "resume", "agent.vsock"} {
+			result[key] = uiapi.Capability{Available: true}
+		}
+		// The native core has a truthful feature manifest. A frame transport library
+		// alone does not establish that the renderer publishes frames.
+		if manifest, err := ReadManifest(runtimePath); err == nil {
+			if !manifest.Capabilities.Graphics {
+				result["start"] = uiapi.Capability{Reason: "原生引擎显示组件尚未就绪"}
+			}
+		} else {
+			result["start"] = uiapi.Capability{Reason: "原生引擎清单不可用"}
+		}
+	}
+	result["snapshot.full"] = uiapi.Capability{Reason: "GPU 和客体通道的保存／恢复尚未实现；可暂停保留运行进程"}
+	return result
+}
+
+type Manifest struct {
+	Schema       int `json:"schema"`
+	Capabilities struct {
+		Graphics        bool `json:"graphics"`
+		IOSBootVerified bool `json:"ios_boot_verified"`
+		MemorySnapshot  bool `json:"memory_snapshot"`
+	} `json:"capabilities"`
+}
+
+func ReadManifest(directory string) (Manifest, error) {
+	var result Manifest
+	path := filepath.Join(directory, "manifest.json")
+	stat, err := os.Lstat(path)
+	if err != nil {
+		return result, err
+	}
+	if !stat.Mode().IsRegular() || stat.Size() > 1<<20 {
+		return result, errors.New("invalid engine manifest")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return result, err
+	}
+	defer f.Close()
+	decoder := json.NewDecoder(io.LimitReader(f, 1<<20+1))
+	if err = decoder.Decode(&result); err != nil {
+		return result, err
+	}
+	if err = decoder.Decode(new(any)); err != io.EOF {
+		return result, errors.New("trailing engine manifest data")
+	}
+	return result, nil
+}

@@ -384,6 +384,8 @@ type VM struct {
 	DiskUsedBytes  int64                  `protobuf:"varint,19,opt,name=disk_used_bytes,json=diskUsedBytes,proto3" json:"disk_used_bytes,omitempty"`
 	LogPath        string                 `protobuf:"bytes,20,opt,name=log_path,json=logPath,proto3" json:"log_path,omitempty"`
 	LastUsedUnixNs int64                  `protobuf:"varint,21,opt,name=last_used_unix_ns,json=lastUsedUnixNs,proto3" json:"last_used_unix_ns,omitempty"`
+	RuntimePath    string                 `protobuf:"bytes,22,opt,name=runtime_path,json=runtimePath,proto3" json:"runtime_path,omitempty"`
+	GuestCid       uint32                 `protobuf:"varint,23,opt,name=guest_cid,json=guestCid,proto3" json:"guest_cid,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -561,6 +563,20 @@ func (x *VM) GetLogPath() string {
 func (x *VM) GetLastUsedUnixNs() int64 {
 	if x != nil {
 		return x.LastUsedUnixNs
+	}
+	return 0
+}
+
+func (x *VM) GetRuntimePath() string {
+	if x != nil {
+		return x.RuntimePath
+	}
+	return ""
+}
+
+func (x *VM) GetGuestCid() uint32 {
+	if x != nil {
+		return x.GuestCid
 	}
 	return 0
 }
@@ -2637,7 +2653,7 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\x02OS\x12\x16\n" +
 	"\x06family\x18\x01 \x01(\tR\x06family\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x14\n" +
-	"\x05build\x18\x03 \x01(\tR\x05build\"\x95\x06\n" +
+	"\x05build\x18\x03 \x01(\tR\x05build\"\xd5\x06\n" +
 	"\x02VM\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
@@ -2660,7 +2676,9 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\anetwork\x18\x12 \x01(\tR\anetwork\x12&\n" +
 	"\x0fdisk_used_bytes\x18\x13 \x01(\x03R\rdiskUsedBytes\x12\x19\n" +
 	"\blog_path\x18\x14 \x01(\tR\alogPath\x12)\n" +
-	"\x11last_used_unix_ns\x18\x15 \x01(\x03R\x0elastUsedUnixNs\x1aW\n" +
+	"\x11last_used_unix_ns\x18\x15 \x01(\x03R\x0elastUsedUnixNs\x12!\n" +
+	"\fruntime_path\x18\x16 \x01(\tR\vruntimePath\x12\x1b\n" +
+	"\tguest_cid\x18\x17 \x01(\rR\bguestCid\x1aW\n" +
 	"\x11CapabilitiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12,\n" +
 	"\x05value\x18\x02 \x01(\v2\x16.sinapis.v1.CapabilityR\x05value:\x028\x01\"v\n" +
