@@ -141,6 +141,14 @@ func (c *Client) Health(ctx context.Context) (json.RawMessage, error) {
 	if value, ok := object["ok"]; ok && string(value) == "false" {
 		return nil, errors.New("客体报告未就绪")
 	}
+	if value, ok := object["status"]; ok {
+		var status string
+		if json.Unmarshal(value, &status) != nil || status != "ok" {
+			return nil, errors.New("客体健康检查未报告 status=ok")
+		}
+	} else if value, ok := object["ok"]; !ok || string(value) != "true" {
+		return nil, errors.New("客体健康检查缺少明确的成功状态")
+	}
 	return json.RawMessage(data), nil
 }
 

@@ -108,7 +108,7 @@ func TestRedirectNotFollowed(t *testing.T) {
 }
 
 func TestHealthRejectsFailurePayload(t *testing.T) {
-	for _, reply := range []string{`{"error":{"message":"not ready"}}`, `{"ok":false}`, `[]`, `null`, `{}`} {
+	for _, reply := range []string{`{"error":{"message":"not ready"}}`, `{"ok":false}`, `{"status":"booting"}`, `{"message":"pending"}`, `[]`, `null`, `{}`} {
 		t.Run(reply, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(reply)) }))
 			defer srv.Close()
@@ -121,5 +121,20 @@ func TestHealthRejectsFailurePayload(t *testing.T) {
 				t.Fatal("failure reported healthy")
 			}
 		})
+	}
+}
+
+func TestHealthAcceptsExplicitSuccess(t *testing.T) {
+	for _, reply := range []string{`{"status":"ok"}`, `{"ok":true}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(reply)) }))
+		c, err := New(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Health(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+		srv.Close()
 	}
 }
