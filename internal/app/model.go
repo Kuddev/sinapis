@@ -340,7 +340,7 @@ func (m *Model) accept(msg message) {
 		if len(e.Versions) > 0 && m.form.Version == "" {
 			selected := e.Versions[0]
 			m.form.Version, m.form.Model = selected.ID, selected.Model
-			m.form.Name = m.uniqueName(selected.Model)
+			m.form.Name = m.uniqueName(modelName(selected.Model))
 			if m.form.Name == "" {
 				m.form.Name = m.uniqueName(selected.Name)
 			}

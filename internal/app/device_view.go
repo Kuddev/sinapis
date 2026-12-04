@@ -81,7 +81,7 @@ func (v *deviceView) init(m *Model) {
 	v.input.send = func(events []*agentv1.InputEvent) { m.enqueueDeviceInput(uiapi.DisplayInput{Events: events}) }
 	v.textInput = native.TextInput{KeyReleases: true, DisableIME: true, HideNativeOverlays: true}
 	v.handlers = ui.Handlers{Role: gfx.RoleTerminal, Pointer: v.pointer, Key: v.key, Scroll: v.scroll, Text: func(native.TextInputContext) *native.TextInput {
-		if !v.focused || !v.canInput("input.keyboard") {
+		if !v.focused || !v.canInput(uiapi.InputKeyboard) {
 			return nil
 		}
 		return &v.textInput
@@ -186,7 +186,7 @@ func (m *Model) devicePage(c ui.C) {
 		r := v.geometry.screen
 		v.screenID = ui.ID(c.Part("guest-screen"))
 		cursor := gfx.PointerCursorDefault
-		if !v.systemCursor && v.canInput("input.touch") {
+		if !v.systemCursor && v.canInput(uiapi.InputTouch) {
 			cursor = gfx.PointerCursorHidden
 		}
 		screen := ui.Control(c.Part("guest-screen"), m.tr("设备画面"), &v.handlers).Absolute().Left(r.X-v.area.X).Top(r.Y-v.area.Y).Size(r.Width, r.Height).HitWith(v.screenID, m.tr("设备画面"), gfx.HitOptions{Role: gfx.RoleTerminal, Cursor: cursor}).Draw(v.draw)
@@ -255,7 +255,7 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 	}
 	maskScreenCorners(c, g.screen, max(design.Zero, g.radius-g.border), p.Body)
 	maskScreenCorners(c, g.body, g.radius, design.DeviceCanvas)
-	if v.pointerInside && !v.systemCursor && v.canInput("input.touch") {
+	if v.pointerInside && !v.systemCursor && v.canInput(uiapi.InputTouch) {
 		size, alpha := design.DeviceCursorSize, design.DeviceCursorFill
 		if v.input.touch {
 			size *= design.DeviceCursorPressed
@@ -294,6 +294,9 @@ func maskScreenCorners(c *gfx.Canvas, r gfx.Rect, radius float32, color gfx.Colo
 
 func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
 	v.model.sampleEventTime()
+	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary && e.Modifiers&gfx.ModifierAlt != 0 && !v.canInput(uiapi.InputMultitouch) {
+		return gfx.EventResult{Handled: true}
+	}
 	_, inside := normalizedPoint(v.geometry.screen, e.X, e.Y)
 	if e.Kind == gfx.PointerExit {
 		inside = false
@@ -306,14 +309,14 @@ func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
 			v.input.reset()
 			return gfx.EventResult{Handled: true, Repaint: true, Blur: true}
 		}
-		v.focused = v.canInput("input.keyboard")
+		v.focused = v.canInput(uiapi.InputKeyboard)
 		if v.focused && !v.focusHintShown {
 			v.focusAt = v.model.now
 			v.focusHintShown = true
 		}
 	}
 	handled := false
-	if v.canInput("input.touch") {
+	if v.canInput(uiapi.InputTouch) {
 		handled = v.input.pointer(e, v.geometry.screen)
 	}
 	result := gfx.EventResult{Handled: handled, Repaint: true}
@@ -328,7 +331,7 @@ func (v *deviceView) key(e gfx.KeyEvent) gfx.EventResult {
 	if result := v.model.deviceShortcut(e); result.Handled {
 		return result
 	}
-	if !v.focused || !v.canInput("input.keyboard") {
+	if !v.focused || !v.canInput(uiapi.InputKeyboard) {
 		return gfx.EventResult{}
 	}
 	return gfx.EventResult{Handled: v.input.key(e)}
@@ -336,7 +339,7 @@ func (v *deviceView) key(e gfx.KeyEvent) gfx.EventResult {
 
 func (v *deviceView) scroll(e gfx.ScrollEvent) gfx.EventResult {
 	v.model.sampleEventTime()
-	if !v.canInput("input.touch") {
+	if !v.canInput(uiapi.InputTouch) {
 		return gfx.EventResult{}
 	}
 	f := v.frame.Frame

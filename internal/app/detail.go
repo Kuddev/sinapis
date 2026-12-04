@@ -50,7 +50,7 @@ func (m *Model) deviceDetail(c ui.C) {
 				ui.Text(c, device.Name).FontSize(design.FontName).LineHeight(design.LineName).Bold()
 				ui.Flow(c).FillWidth().Gap(design.S6).Children(func() {
 					m.osBadge(c, device.System, device.Version)
-					ui.Text(c, device.Model).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+					ui.Text(c, modelName(device.Model)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 					m.engineBadge(c, device)
 				})
 				m.statusPill(c, device.State)
@@ -163,7 +163,7 @@ func (m *Model) engineBadge(c ui.C, d *uiapi.Device) {
 }
 func (m *Model) specification(c ui.C, d *uiapi.Device) {
 	m.property(c, "系统", shortOS(d.Version, d.System))
-	m.property(c, "机型", known(d.Model))
+	m.property(c, "机型", known(modelName(d.Model)))
 	m.property(c, "引擎", engineLabel(d))
 	m.property(c, "处理器", resourceValue(d.Resources.CPUs, "核"))
 	m.property(c, "内存", resourceValue(d.Resources.MemoryGiB, "GB"))

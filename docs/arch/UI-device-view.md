@@ -23,7 +23,7 @@
 `PixelsPerPoint` 是客体像素/逻辑点之比，用于触控板与滚轮映射。`HealthKnown/Healthy`
 来自实际健康检查；没有新画面且健康检查失败达到五秒才显示无响应。
 
-触摸与键盘分别需要 `input.touch`、`input.keyboard`。实体按钮使用独立能力
+单指触摸需要 `input.touch`；Alt双指手势还需要 `input.multitouch`；键盘需要 `input.keyboard`。没有对应能力时不捕获、不发送输入，能力撤销时释放已按下的输入。实体按钮使用独立能力
 `button.home`、`button.multitask`、`button.lock`、`button.volume_up`、
 `button.volume_down`、`button.rotate_left`、`button.rotate_right`，`DisplayInput.Button`
 为去掉 `button.` 的名称。未声明的按钮隐藏；组内没有按钮时分隔线也隐藏。

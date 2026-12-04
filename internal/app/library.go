@@ -151,7 +151,7 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 			})
 			ui.Row(c).Height(design.BadgeHeight).Gap(design.S6).Children(func() {
 				m.osBadge(c, device.System, device.Version)
-				ui.Text(c, device.Model).FontSize(design.FontCaption).Color(m.palette.Tertiary).Ellipsis().Grow(1)
+				ui.Text(c, modelName(device.Model)).FontSize(design.FontCaption).Color(m.palette.Tertiary).Ellipsis().Grow(1)
 			})
 			ui.Row(c).FillWidth().Gap(design.S6).MarginTop(design.NavGap).Children(func() {
 				if device.State == "running" && knownCardMetrics(device) {

@@ -140,6 +140,13 @@ func (m *Model) canDisplay(device *uiapi.Device) bool {
 
 func (m *Model) syncDisplay() {
 	v := &m.deviceView
+	if v.focused && !v.canInput(uiapi.InputKeyboard) {
+		v.focused = false
+		v.input.reset()
+	}
+	if v.input.touch && (!v.canInput(uiapi.InputTouch) || (v.input.mode != 0 && !v.canInput(uiapi.InputMultitouch))) {
+		v.input.cancelTouch()
+	}
 	id := ""
 	if !v.hidden && (m.nextPage == "" || m.nextPage == "device") {
 		if m.page == "device" || m.nextPage == "device" {

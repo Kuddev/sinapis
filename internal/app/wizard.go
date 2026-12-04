@@ -7,6 +7,7 @@ import (
 	"github.com/Kuddev/mujica-ui/ui"
 	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"slices"
 )
 
 var wizardSteps = []string{"选择设备", "配置", "确认"}
@@ -206,7 +207,20 @@ func (m *Model) versionPicker(c ui.C) {
 	}
 	if m.form.System == "ios" {
 		m.fieldLabel(c, "机型")
-		ui.TextField(c, &m.form.Model, m.tr("机型"), m.tr("请选择机型")).FillWidth()
+		models := make([]string, 0, len(m.form.Versions))
+		for _, version := range m.form.Versions {
+			if version.Model != "" && !slices.Contains(models, version.Model) {
+				models = append(models, version.Model)
+			}
+		}
+		if len(models) == 0 && m.form.Model != "" {
+			models = append(models, m.form.Model)
+		}
+		if len(models) > 0 {
+			ui.Select(c, &m.form.Model, models, modelName).FillWidth().Label(m.tr("机型"))
+		} else {
+			ui.Text(c, m.tr("正在读取机型")).FontSize(design.FontSmall).Color(m.palette.Tertiary)
+		}
 	}
 	if m.failed {
 		ui.Wrap(c, m.detail).FillWidth().FontSize(design.FontCaption).Color(m.palette.ErrorText)

@@ -12,6 +12,7 @@ func (m *Model) tr(s string) string {
 }
 
 var english = map[string]string{
+	"正在读取机型":    "Loading device model",
 	"新建 iPhone": "New iPhone",
 	"全部设备 · %d": "All devices · %d",
 	"剩余约 %d 分钟": "About %d minutes remaining",
