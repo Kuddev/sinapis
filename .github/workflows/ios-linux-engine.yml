@@ -7,6 +7,10 @@ on:
         description: Verified Linux renderer artifact run
         required: true
         default: '47323915274'
+      renderer_sha256:
+        description: Verified SHA256 of the renderer runtime archive
+        required: true
+        default: edbf92ea5883a5c5c36eab7a5713f44af78c778137fa48d46f8ad7fc34556c73
 
 permissions:
   contents: read
@@ -14,7 +18,7 @@ permissions:
 
 jobs:
   linux-graphics:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -22,11 +26,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RENDERER_RUN: ${{ inputs.renderer_run }}
+          RENDERER_SHA256: ${{ inputs.renderer_sha256 }}
         run: |
           gh run download "$RENDERER_RUN" --repo "$GITHUB_REPOSITORY" --name native-ios-renderer-linux-amd64 --dir "$RUNNER_TEMP/renderer-artifact"
           cd "$RUNNER_TEMP/renderer-artifact"
           sha256sum -c SHA256SUMS
-          echo 'edbf92ea5883a5c5c36eab7a5713f44af78c778137fa48d46f8ad7fc34556c73  sinapis-ios-renderer-linux-amd64.tar.gz' | sha256sum -c -
+          printf '%s  sinapis-ios-renderer-linux-amd64.tar.gz\n' "$RENDERER_SHA256" | sha256sum -c -
           mkdir "$RUNNER_TEMP/renderer-runtime"
           tar -xzf sinapis-ios-renderer-linux-amd64.tar.gz -C "$RUNNER_TEMP/renderer-runtime"
       - name: Install build dependencies

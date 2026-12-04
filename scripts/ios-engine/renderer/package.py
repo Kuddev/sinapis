@@ -2,6 +2,7 @@
 """Package a Linux renderer with its exact source and required Apple-PV symbols."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,6 +20,10 @@ required = {"rvg_device_create", "rvg_device_release", "rvg_display_create",
 missing = required - symbols
 if missing:
     raise SystemExit("Missing Apple-PV entry points: " + ", ".join(sorted(missing)))
+versions = subprocess.check_output(["objdump", "-T", str(library)], text=True)
+glibc = max((tuple(map(int, match.split("."))) for match in re.findall(r"GLIBC_(\d+\.\d+)", versions)), default=(0, 0))
+if glibc > (2, 39):
+    raise SystemExit(f"Renderer requires GLIBC_{glibc[0]}.{glibc[1]}; build on Ubuntu 24.04")
 output.mkdir(parents=True, exist_ok=False)
 stage = output / "runtime"
 (stage / "lib").mkdir(parents=True)
@@ -37,6 +42,7 @@ manifest = {
     "schema": 1, "component": "sinapis-ios-renderer", "platform": "linux-amd64",
     "sources": json.loads((root / "sources.json").read_text(encoding="utf-8")),
     "apple_pv_symbols_verified": True, "ios_boot_verified": False,
+    "glibc_min": ".".join(map(str, glibc)),
     "library_sha256": library_sha256,
 }
 (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
