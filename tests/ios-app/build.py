@@ -15,6 +15,7 @@ sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'],
 subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-isysroot', sdk,
                 '-miphoneos-version-min=17.0', '-fobjc-arc', '-O2', '-Wall', '-Wextra',
                 '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'QuartzCore',
+                '-framework', 'CoreGraphics',
                 str(root / 'main.m'), '-o', str(app / 'SinapisAcceptance')], check=True)
 (app / 'Info.plist').write_bytes(plistlib.dumps({
     'CFBundleIdentifier': 'dev.sinapis.acceptance', 'CFBundleExecutable': 'SinapisAcceptance',

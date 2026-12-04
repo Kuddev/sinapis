@@ -126,7 +126,7 @@ static int compare(const void *a, const void *b) {
 @end
 
 @interface AcceptanceApp : UIResponder <UIApplicationDelegate>
-@property UIWindow *window;
+@property (nonatomic,strong) UIWindow *window;
 @end
 @implementation AcceptanceApp
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
