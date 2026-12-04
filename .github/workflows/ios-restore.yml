@@ -26,6 +26,7 @@ jobs:
           update: false
           install: >-
             mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-llvm
             mingw-w64-clang-x86_64-cmake
             mingw-w64-clang-x86_64-ninja
             mingw-w64-clang-x86_64-python
@@ -56,15 +57,13 @@ jobs:
           python engine/restore/test_probe.py "$build_dir"
           python engine/restore/test_core.py "$build_dir/sinapis-restore-core.exe"
           python engine/restore/test_download.py "$build_dir/sinapis-restore-download-probe.exe"
+          python engine/restore/package.py --build "$build_dir" --prefix "$prefix_dir" \
+            --system-prefix "$(cygpath -m "$MINGW_PREFIX")" --deps "$deps_dir" --sources "$source_dir" --output "$(cygpath -m "$RUNNER_TEMP/sinapis-restore-package")"
       - name: Save helper binaries and corresponding source
         uses: actions/upload-artifact@v4
         with:
           name: sinapis-native-restore-windows-amd64
           retention-days: 14
           path: |
-            ${{ runner.temp }}/sinapis-restore-build/sinapis-restore-core.exe
-            ${{ runner.temp }}/sinapis-restore-build/sinapis-restore.exe
-            ${{ runner.temp }}/sinapis-restore-build/sinapis-irecovery-probe.exe
-            ${{ runner.temp }}/sinapis-restore-build/libirecovery.c
-            ${{ runner.temp }}/sinapis-restore-sources/
-            engine/restore/
+            ${{ runner.temp }}/sinapis-restore-package/*.zip
+            ${{ runner.temp }}/sinapis-restore-package/SHA256SUMS.txt

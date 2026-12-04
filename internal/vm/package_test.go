@@ -199,3 +199,25 @@ func TestUUIDv7IsUniqueAndMonotonic(t *testing.T) {
 		last = id
 	}
 }
+
+func TestOversizedCollectionDoesNotReplaceExistingMetadata(t *testing.T) {
+	l, s := fixtureSpec(t)
+	s, err := l.Create(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := l.Directory(s.ID)
+	path := filepath.Join(dir, "apps.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = l.SaveApps(s.ID, AppList{SchemaVersion: 1, Apps: []InstalledApp{{BundleID: strings.Repeat("a", maxMetadataBytes)}}})
+	if err == nil {
+		t.Fatal("oversized metadata accepted")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(before) {
+		t.Fatal("rejected collection overwrote prior state", err)
+	}
+}

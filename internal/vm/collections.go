@@ -111,5 +111,8 @@ func (l Library) writeCollection(id, path string, value any) error {
 	if err != nil {
 		return err
 	}
+	if len(data) > maxMetadataBytes {
+		return errors.New("VM collection exceeds metadata limit")
+	}
 	return atomicWrite(filepath.Join(dir, path), append(data, '\n'))
 }
