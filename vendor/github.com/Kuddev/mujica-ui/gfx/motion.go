@@ -30,6 +30,12 @@ const (
 	EaseSpring
 	// EaseSpringSoft adds a small overshoot, for position changes and toggles.
 	EaseSpringSoft
+	// EaseStandard is cubic-bezier(0.2, 0, 0, 1).
+	EaseStandard
+	// EaseDecelerate is cubic-bezier(0.05, 0.7, 0.1, 1).
+	EaseDecelerate
+	// EaseAccelerate is cubic-bezier(0.3, 0, 1, 1).
+	EaseAccelerate
 )
 
 // Motion is one timed state change. A zero Duration is an instant change, so
@@ -115,6 +121,12 @@ func (easing Easing) At(progress float32) float32 {
 		return float32(bezier{0.25, 0.1, 0.25, 1}.solve(float64(progress)))
 	case EaseEmphasized:
 		return float32(bezier{0.22, 1, 0.36, 1}.solve(float64(progress)))
+	case EaseStandard:
+		return float32(bezier{0.2, 0, 0, 1}.solve(float64(progress)))
+	case EaseDecelerate:
+		return float32(bezier{0.05, 0.7, 0.1, 1}.solve(float64(progress)))
+	case EaseAccelerate:
+		return float32(bezier{0.3, 0, 1, 1}.solve(float64(progress)))
 	case EaseSpring, EaseSpringSoft:
 		w := 2 * math.Pi
 		x, _ := solveMotionSpring(-1, 0, w, easing.springRatio()*w, float64(progress))

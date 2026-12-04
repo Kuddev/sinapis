@@ -33,7 +33,7 @@ func (appearance Appearance) String() string {
 // when called and is cheap enough for a frame, but a change is only heard
 // through WatchSystemAppearance.
 //
-// macOS reports the application's effective appearance, Windows the "choose your
+// macOS reports the user's AppleInterfaceStyle setting, Windows the "choose your
 // default app mode" setting, the browser prefers-color-scheme, and Linux the
 // desktop portal's org.freedesktop.appearance color-scheme, then, without one,
 // the XSETTINGS manager, GTK_THEME and the GTK and KDE configuration files

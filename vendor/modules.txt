@@ -1,4 +1,4 @@
-# github.com/Kuddev/mujica-ui v0.0.0-20261204035503-412bbbb5ba39
+# github.com/Kuddev/mujica-ui v0.0.0-20261204051840-4ba53c4e08ab
 ## explicit; go 1.26.0
 github.com/Kuddev/mujica-ui
 github.com/Kuddev/mujica-ui/app

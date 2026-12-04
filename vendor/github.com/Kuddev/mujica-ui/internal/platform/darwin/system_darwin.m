@@ -986,15 +986,14 @@ int mujica_system_effective_dark(void) {
 }
 
 int mujica_system_dark_appearance(void) {
-    if (mujica_appearance_override == 0) {
-        return mujica_system_effective_dark();
-    }
-    __block int dark = 0;
-    mujica_on_main_sync(^{
+    // NSUserDefaults is thread-safe and available before NSApplication's loop.
+    // Query the user's setting, not the application's optional appearance pin.
+    // Dispatching synchronously here deadlocks callers constructing a window
+    // before Run, including headless tests that have not opened a Driver yet.
+    @autoreleasepool {
         NSString *style = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"];
-        dark = [style isEqualToString:@"Dark"] ? 1 : 0;
-    });
-    return dark;
+        return [style isEqualToString:@"Dark"] ? 1 : 0;
+    }
 }
 
 // mujica_system_set_appearance pins the look of everything the system draws for the
