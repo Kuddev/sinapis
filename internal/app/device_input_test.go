@@ -86,19 +86,22 @@ func TestDeviceWheelUsesGuestPointsAndEndsWithoutIdleTimer(t *testing.T) {
 	screen := gfx.Rect{Width: 200, Height: 400}
 	i.scroll(gfx.ScrollEvent{X: 100, Y: 200, DeltaY: 48}, screen, 400, 800, 2, 0)
 	i.tick(design.DeviceInputInterval)
-	if got := (*events)[1].GetTouch().Y; math.Abs(got-.36) > 1e-6 {
-		t.Fatalf("notch maps to %v, want .36", got)
+	if got := (*events)[1].GetTouch().Y; got <= .36 || got >= .5 {
+		t.Fatalf("wheel did not interpolate first move: %v", got)
 	}
 	i.scroll(gfx.ScrollEvent{X: 100, Y: 200, DeltaY: 10, Precise: true, Modifiers: gfx.ModifierShift}, screen, 400, 800, 2, 20*time.Millisecond)
 	i.tick(30 * time.Millisecond)
-	if got := (*events)[2].GetTouch().X; math.Abs(got-.45) > 1e-6 {
-		t.Fatalf("precise horizontal delta: %v", got)
+	if got := (*events)[2].GetTouch().X; got <= .45 || got >= .5 {
+		t.Fatalf("precise horizontal delta did not interpolate: %v", got)
 	}
 	if i.tick(80*time.Millisecond) || i.wheel || i.touch {
 		t.Fatal("wheel did not settle")
 	}
-	if len(*events) != 4 || (*events)[3].GetTouch().Phase != agentv1.Touch_END {
+	if len(*events) != 5 || (*events)[4].GetTouch().Phase != agentv1.Touch_END {
 		t.Fatalf("wheel phases: %v", *events)
+	}
+	if end := (*events)[4].GetTouch(); math.Abs(end.X-.45) > 1e-6 || math.Abs(end.Y-.36) > 1e-6 {
+		t.Fatalf("wheel distance: %+v", end)
 	}
 	count := len(*events)
 	i.tick(time.Hour)

@@ -125,7 +125,7 @@ func (m *Model) dockRow(c ui.C, device *uiapi.Device, compact bool) {
 		}
 	})
 	if compact {
-		row.Tooltip(device.Name + " · " + m.tr(stateLabel(device.State)))
+		row.Tooltip(m.labels(device).DockHint)
 	}
 	if row.DoubleClicked() {
 		if device.State == "running" {

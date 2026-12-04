@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-type deviceLabels struct{ CPU, Memory, Disk string }
+type deviceLabels struct{ CPU, Memory, Disk, DockHint string }
 type badgeKey struct{ system, version string }
 
 func (m *Model) refreshPresentation() {
@@ -22,7 +22,7 @@ func (m *Model) refreshPresentation() {
 		if d.State == "running" {
 			running++
 		}
-		m.deviceLabels[d.ID] = deviceLabels{resourceValue(d.Resources.CPUs, "核"), resourceValue(d.Resources.MemoryGiB, "GB"), resourceValue(d.Resources.DiskGiB, "GB")}
+		m.deviceLabels[d.ID] = deviceLabels{resourceValue(d.Resources.CPUs, "核"), resourceValue(d.Resources.MemoryGiB, "GB"), resourceValue(d.Resources.DiskGiB, "GB"), d.Name + " · " + m.tr(stateLabel(d.State))}
 	}
 	m.librarySubtitle = fmt.Sprintf("共 %d 台", total)
 	if running > 0 {
@@ -35,7 +35,7 @@ func (m *Model) labels(d *uiapi.Device) deviceLabels {
 	if v, ok := m.deviceLabels[d.ID]; ok {
 		return v
 	}
-	v := deviceLabels{resourceValue(d.Resources.CPUs, "核"), resourceValue(d.Resources.MemoryGiB, "GB"), resourceValue(d.Resources.DiskGiB, "GB")}
+	v := deviceLabels{resourceValue(d.Resources.CPUs, "核"), resourceValue(d.Resources.MemoryGiB, "GB"), resourceValue(d.Resources.DiskGiB, "GB"), d.Name + " · " + m.tr(stateLabel(d.State))}
 	m.deviceLabels[d.ID] = v
 	return v
 }

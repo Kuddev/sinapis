@@ -169,7 +169,7 @@ func (m *Model) devicePage(c ui.C) {
 		c.Canvas().RequestFrameIn(design.DeviceUnresponsive - (m.now - v.lastFrame))
 	}
 	if v.input.tick(m.now) {
-		c.Canvas().RequestFrameIn(design.DeviceInputInterval)
+		c.Canvas().RequestFrameIn(min(design.DeviceInputInterval, v.input.wheelAt+design.DeviceWheelEnd-m.now))
 	}
 	width, height := 0, 0
 	if v.frame != nil {
@@ -293,6 +293,7 @@ func maskScreenCorners(c *gfx.Canvas, r gfx.Rect, radius float32, color gfx.Colo
 }
 
 func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
+	v.model.sampleEventTime()
 	_, inside := normalizedPoint(v.geometry.screen, e.X, e.Y)
 	if e.Kind == gfx.PointerExit {
 		inside = false
@@ -334,6 +335,7 @@ func (v *deviceView) key(e gfx.KeyEvent) gfx.EventResult {
 }
 
 func (v *deviceView) scroll(e gfx.ScrollEvent) gfx.EventResult {
+	v.model.sampleEventTime()
 	if !v.canInput("input.touch") {
 		return gfx.EventResult{}
 	}
@@ -479,6 +481,7 @@ func (m *Model) deviceButton(name string) {
 }
 
 func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
+	m.sampleEventTime()
 	if m.page != "device" || m.form.Open || m.logsOpen || m.doctorOpen || m.commandOpen || m.installation.details {
 		return gfx.EventResult{}
 	}

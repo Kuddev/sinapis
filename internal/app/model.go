@@ -38,6 +38,7 @@ type wizard struct {
 // Model is written only by the window thread. Workers exchange immutable values
 // through the bounded inbox; progress is coalesced independently of final results.
 type Model struct {
+	canvas                     *gfx.Canvas
 	operationStarted           time.Duration
 	dockDevices                []int
 	deviceView                 deviceView
@@ -184,6 +185,7 @@ func (m *Model) Config() native.Config {
 	}
 	paint := config.Paint
 	config.Paint = func(canvas *gfx.Canvas, size gfx.Size) {
+		m.canvas = canvas
 		paint(canvas, size)
 		m.deviceView.releaseRetired()
 	}
@@ -255,6 +257,7 @@ func (m *Model) run(request uiapi.Request) {
 	if m.busy || m.loading || m.backend == nil {
 		return
 	}
+	m.sampleEventTime()
 	m.operation++
 	op := m.operation
 	m.lastRequest = request
@@ -284,6 +287,7 @@ func (m *Model) run(request uiapi.Request) {
 }
 
 func (m *Model) drain() {
+	m.sampleEventTime()
 	m.wakeQueued.Store(false)
 	m.drainDisplay()
 	if p := m.progress.Swap(nil); p != nil {
@@ -296,6 +300,14 @@ func (m *Model) drain() {
 		default:
 			return
 		}
+	}
+}
+
+// Canvas.Now samples its monotonic clock between frames. Event timing must
+// advance even when a static device screen has not painted for minutes.
+func (m *Model) sampleEventTime() {
+	if m.canvas != nil {
+		m.now = m.canvas.Now()
 	}
 }
 

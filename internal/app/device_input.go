@@ -147,10 +147,16 @@ func (i *deviceInput) tick(now time.Duration) bool {
 	if !i.wheel {
 		return false
 	}
-	if now-i.wheelStep >= design.DeviceInputInterval {
+	if now-i.wheelStep >= design.DeviceInputInterval || now-i.wheelAt >= design.DeviceWheelEnd {
+		remaining := i.wheelAt + design.DeviceWheelEnd - i.wheelStep
+		fraction := design.One
+		if remaining > 0 {
+			fraction = min(design.One, float32(now-i.wheelStep)/float32(remaining))
+		}
+		position := gfx.Point{X: i.last.X + (i.wheelTarget.X-i.last.X)*fraction, Y: i.last.Y + (i.wheelTarget.Y-i.last.Y)*fraction}
 		i.wheelStep = now
-		if i.last != i.wheelTarget {
-			i.fingers(agentv1.Touch_MOVE, i.wheelTarget)
+		if i.last != position {
+			i.fingers(agentv1.Touch_MOVE, position)
 		}
 	}
 	if now-i.wheelAt >= design.DeviceWheelEnd {

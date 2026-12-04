@@ -275,6 +275,50 @@ func TestCoveredDeviceViewUnsubscribesAndRestores(t *testing.T) {
 	}
 }
 
+func TestDeviceInputTimingAdvancesWhileScreenIsStatic(t *testing.T) {
+	m, b := displayModel()
+	m.state.Devices[0].Capabilities["button.multitask"] = uiapi.Capability{Available: true}
+	d := driver(t, m, 1280, 800)
+	b.updates <- uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{Frame: displayTestFrame(1)}}
+	pumpDisplay(t, d, func() bool { return m.deviceView.frame != nil })
+	d.Advance(time.Second)
+	home := gfx.KeyEvent{Text: "h", Modifiers: gfx.ModifierControl | gfx.ModifierShift}
+	m.deviceShortcut(home)
+	d.Advance(2 * time.Second)
+	m.deviceShortcut(home)
+	for range 2 {
+		select {
+		case input := <-b.inputs:
+			if input.Button != "home" {
+				t.Fatal("idle gap became a double Home press")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("home input missing")
+		}
+	}
+	m.deviceShortcut(home)
+	select {
+	case input := <-b.inputs:
+		if input.Button != "multitask" {
+			t.Fatal("quick double Home did not switch apps")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("app switcher input missing")
+	}
+	d.Advance(time.Minute)
+	r := m.deviceView.geometry.screen
+	if err := d.Scroll(gfx.ScrollEvent{X: r.X + r.Width/2, Y: r.Y + r.Height/2, DeltaY: 48}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.deviceView.input.wheel {
+		t.Fatal("idle time prematurely ended the wheel gesture")
+	}
+	d.Advance(design.DeviceWheelEnd)
+	if m.deviceView.input.wheel {
+		t.Fatal("wheel gesture did not end")
+	}
+}
+
 func TestDeviceViewStaticFrameAndCapabilityVisibility(t *testing.T) {
 	m, b := displayModel()
 	d := driver(t, m, 1280, 800)

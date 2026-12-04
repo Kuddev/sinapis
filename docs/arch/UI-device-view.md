@@ -52,7 +52,7 @@ map/unmap，尚无完全遮挡检测。共享元素转场、截图与性能 HUD 
 CPU/内存测量另行记录。
 
 2026-12-04 本机 Linux arm64、Go 1.27.4 的 `BenchmarkDeviceViewPaint` 为
-220409 ns/op、0 B/op、0 allocs/op（预热后的静态帧、原生无窗口驱动）。app/design/uiapi
+203047 ns/op、0 B/op、0 allocs/op（预热后的静态帧、原生无窗口驱动）。app/design/uiapi
 测试及竞态检查通过；Windows amd64 app 测试程序交叉编译通过。两主题 × 两尺寸 × 五种
 状态的 20 张诊断图截图由 `SINAPIS_DEVICE_SCREENSHOT_DIR` 导出。
 
@@ -68,3 +68,5 @@ CPU/内存测量另行记录。
 
 文件名从拖放元数据获取，当前使用通用应用图标；IPA 应用名与 CgBI 图标需后端提供解码结果。
 拖放、上传、安装、启动和失败卡各增加两主题、两尺寸截图，总共 40 张诊断图。
+
+静止画面期间，指针、滚轮、快捷键和任务结果读取 Canvas 的当前事件时钟，不复用上一绘制帧时间。滚轮按120Hz插值到目标坐标，最后一次滚动60ms后抬手；间隔超过400ms的主屏幕快捷键不会误触多任务。
