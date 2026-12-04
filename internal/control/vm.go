@@ -74,7 +74,7 @@ func (o Options) wsl(ctx context.Context, operation string, spec vm.Spec, id str
 		args = append(args, "--data-dir", o.DataDir)
 	}
 	if operation == "create" {
-		args = append(args, "--directory", spec.Directory, "--runtime", spec.Runtime, "--name", spec.Name, "--engine", "vphone-linux", "--cid", fmt.Sprint(spec.CID))
+		args = append(args, "--directory", spec.Directory, "--runtime", spec.Runtime, "--name", spec.Name, "--engine", "vphone-linux", "--cid", fmt.Sprint(spec.CID), "--endpoint", spec.Endpoint)
 	}
 	if id != "" {
 		args = append(args, id)

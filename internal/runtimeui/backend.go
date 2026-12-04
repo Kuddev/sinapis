@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/control"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
@@ -135,6 +137,22 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		}
 	case "runtime", "runtime.fetch":
 		event, err = b.download(ctx, request, emit)
+	case "task.resume", "task.retry":
+		if !strings.HasPrefix(request.ID, "runtime:") {
+			return finish(event, ErrUnsupported)
+		}
+		request.ID = strings.TrimPrefix(request.ID, "runtime:")
+		event, err = b.download(ctx, request, emit)
+	case "catalog":
+		versions, listErr := catalog.List(ctx, request.System, runtime.GOOS, runtime.GOARCH)
+		err = listErr
+		if err == nil {
+			event.Stage = "版本目录已更新"
+			for _, version := range versions {
+				bytes, _ := version.DownloadBytes()
+				event.Versions = append(event.Versions, uiapi.Version{ID: version.ID, Name: version.Name, Model: version.Model, URL: version.URL, SHA256: version.SHA256, Bytes: bytes, Recommended: version.Recommended})
+			}
+		}
 	case "cache.clean":
 		event, err = b.cleanCache(ctx, request.ID)
 	case "notices":
@@ -150,7 +168,7 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 				event.Stage = "更新检查完成"
 			}
 		}
-	case "catalog", "provision":
+	case "provision":
 		err = fmt.Errorf("%w：%s", ErrUnsupported, provisionReason(request.System))
 	default:
 		err = fmt.Errorf("%w：%s", ErrUnsupported, request.Action)

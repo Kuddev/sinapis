@@ -8,6 +8,8 @@ import (
 )
 
 type Check struct {
+	Resource  string `json:"resource,omitempty"`
+	Bytes     uint64 `json:"bytes,omitempty"`
 	Name      string `json:"name"`
 	Available bool   `json:"available"`
 	Detail    string `json:"detail"`

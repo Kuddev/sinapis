@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/guest"
 )
 
 type Spec struct {
+	Endpoint  string    `json:"endpoint,omitempty"`
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	Engine    string    `json:"engine"`
@@ -46,6 +48,13 @@ func DefaultRoot() (string, error) {
 }
 
 func (s Spec) Validate() error {
+	if s.Endpoint != "" {
+		client, err := guest.New(s.Endpoint)
+		if err != nil {
+			return err
+		}
+		client.Close()
+	}
 	if s.ID != "" && !validID.MatchString(s.ID) {
 		return errors.New("无效的 VM id")
 	}

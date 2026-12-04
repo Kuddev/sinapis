@@ -130,7 +130,7 @@ func TestLifecycleAndRegistrationUseController(t *testing.T) {
 		t.Fatalf("calls=%v", fake.calls)
 	}
 	count := len(fake.calls)
-	if _, err := b.Run(context.Background(), uiapi.Request{Action: "register", Endpoint: "http://127.0.0.1:1339"}, nil); err == nil || len(fake.calls) != count {
+	if _, err := b.Run(context.Background(), uiapi.Request{Action: "register", Endpoint: "http://192.168.1.1:1339"}, nil); err == nil || len(fake.calls) != count {
 		t.Fatal("invalid CID reached controller")
 	}
 }
@@ -281,7 +281,7 @@ func TestLogsAreBoundedAndMissingCapabilitiesAreExplicit(t *testing.T) {
 	if len(task.Logs) != 500 || task.Logs[0].Sequence != 201 || len(task.Logs[0].Text) > 2048 {
 		t.Fatal("task log bound failed")
 	}
-	for _, action := range []string{"console", "catalog", "provision", "update.check"} {
+	for _, action := range []string{"console", "provision", "update.check"} {
 		if _, err := b.Run(context.Background(), uiapi.Request{Action: action, System: "ios"}, nil); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("%s error=%v", action, err)
 		}

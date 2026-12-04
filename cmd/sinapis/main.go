@@ -6,11 +6,15 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime"
 
 	"github.com/Kuddev/mujica-ui/app"
 	"github.com/Kuddev/mujica-ui/gfx"
+	desktop "github.com/Kuddev/sinapis/internal/app"
 	"github.com/Kuddev/sinapis/internal/cli"
-	"github.com/Kuddev/sinapis/internal/desktop"
+	"github.com/Kuddev/sinapis/internal/control"
+	"github.com/Kuddev/sinapis/internal/runtimeui"
+	"github.com/Kuddev/sinapis/internal/service"
 )
 
 func main() {
@@ -24,10 +28,21 @@ func main() {
 		}
 		return
 	}
-	m := desktop.New()
+	switch runtime.GOOS {
+	case "linux":
+		app.SetInterfaceFontFamily("Noto Sans, Noto Sans CJK SC")
+	case "windows":
+		app.SetInterfaceFontFamily("Segoe UI Variable")
+	case "darwin":
+		app.SetInterfaceFontFamily("")
+	}
+	backend := service.New("")
+	backend.Runtime = runtimeui.New(control.Options{}, "", "")
+	m := desktop.New(backend)
 	defer m.Close()
 	var canvas gfx.Canvas
-	if err := app.RunCanvas(m.Config(), &canvas); err != nil {
+	config := m.Config()
+	if err := app.RunCanvas(config, &canvas); err != nil {
 		log.Fatal(err)
 	}
 }

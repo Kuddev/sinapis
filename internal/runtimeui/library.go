@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
@@ -118,9 +119,12 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 		"snapshot": {Reason: "尚未接入运行时保存状态。"},
 		"resume":   {Reason: "尚未接入运行时恢复状态。"},
 	}
-	d := uiapi.Device{ID: record.ID, Name: record.Name, System: "ios", Engine: record.Engine, State: state, Directory: record.Directory, LogPath: record.Log, Detail: record.Detail, Capabilities: capabilities}
-	if runtime.GOOS == "linux" && record.Engine == "vphone-linux" {
+	d := uiapi.Device{Endpoint: record.Endpoint, ID: record.ID, Name: record.Name, System: "ios", Engine: record.Engine, State: state, Directory: record.Directory, LogPath: record.Log, Detail: record.Detail, Capabilities: capabilities}
+	if d.Endpoint == "" && runtime.GOOS == "linux" && record.Engine == "vphone-linux" {
 		d.Endpoint = fmt.Sprintf("vsock://%d:1339", record.CID)
+	}
+	if d.Endpoint == "" {
+		d.Endpoint = guest.DefaultEndpoint()
 	}
 	return d
 }
@@ -147,17 +151,32 @@ func (b *Backend) upsert(record vm.Record) {
 }
 
 func (b *Backend) register(ctx context.Context, controller Controller, request uiapi.Request) (uiapi.Event, error) {
-	cid := uint32(3)
-	if request.Endpoint != "" {
-		u, err := url.Parse(request.Endpoint)
-		if err != nil || u.Scheme != "vsock" || u.Port() != "1339" || u.Path != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return uiapi.Event{}, errors.New("登记设备的代理地址应为 vsock://CID:1339")
-		}
+	cid := request.GuestCID
+	if cid == 0 {
+		cid = 3
+	}
+	endpoint := request.Endpoint
+	if endpoint == "" {
+		endpoint = guest.DefaultEndpoint()
+	}
+	client, err := guest.New(endpoint)
+	if err != nil {
+		return uiapi.Event{}, err
+	}
+	client.Close()
+	u, _ := url.Parse(endpoint)
+	if u.Scheme == "vsock" {
 		n, err := strconv.ParseUint(u.Hostname(), 10, 32)
-		if err != nil || n < 3 || n >= 1<<32-1 {
-			return uiapi.Event{}, errors.New("设备CID应为3至4294967294")
+		if err != nil {
+			return uiapi.Event{}, err
 		}
 		cid = uint32(n)
+		if u.Port() != "1339" {
+			return uiapi.Event{}, errors.New("vphoned端口应为1339")
+		}
+	}
+	if cid < 3 || cid == ^uint32(0) {
+		return uiapi.Event{}, errors.New("设备CID应为3至4294967294")
 	}
 	engine := "vphone-linux"
 	if runtime.GOOS == "darwin" {
@@ -165,7 +184,7 @@ func (b *Backend) register(ctx context.Context, controller Controller, request u
 	}
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	spec, err := controller.Create(bounded, vm.Spec{Name: request.Name, Engine: engine, Directory: request.Directory, Runtime: request.Runtime, CID: cid})
+	spec, err := controller.Create(bounded, vm.Spec{Name: request.Name, Engine: engine, Directory: request.Directory, Runtime: request.Runtime, CID: cid, Endpoint: endpoint})
 	if err != nil {
 		return uiapi.Event{}, err
 	}
@@ -200,12 +219,12 @@ func systemRoutes() []uiapi.System {
 func provisionReason(system string) string {
 	if system == "ios" {
 		if runtime.GOOS == "windows" {
-			return "需要 WSL2、vphone-linux 和已置备的 iOS VM；自动固件目录与恢复步骤尚未接入，可先登记已有设备。"
+			return "需要 WSL2、vphone-linux 和已置备的 iOS VM；固件目录可浏览；自动恢复步骤尚未接入，可先登记已有设备。"
 		}
 		if runtime.GOOS == "darwin" {
-			return "需要 Apple Silicon、研究模式和 vphone-cli；自动固件目录与恢复步骤尚未接入，可先登记已有设备。"
+			return "需要 Apple Silicon、研究模式和 vphone-cli；固件目录可浏览；自动恢复步骤尚未接入，可先登记已有设备。"
 		}
-		return "需要 vphone-linux 及受支持的主机环境；自动固件目录与恢复步骤尚未接入，可先登记已有设备。"
+		return "需要 vphone-linux 及受支持的主机环境；固件目录可浏览；自动恢复步骤尚未接入，可先登记已有设备。"
 	}
 	if system == "macos" {
 		return "需要对应平台的 reims 或 VZ 运行时；Apple 安装器目录、解包和系统安装步骤尚未接入。"

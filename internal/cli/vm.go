@@ -29,6 +29,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		defaultEngine = "vphone-cli"
 	}
 	engine := flags.String("engine", defaultEngine, "vphone-linux / vphone-cli")
+	endpoint := flags.String("endpoint", "", "宿主连接客体的vsock或回环HTTP地址")
 	cid := flags.Uint("cid", 3, "唯一的客体 vsock CID")
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -76,7 +77,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if err != nil {
 			return err
 		}
-		result, err := client.Create(ctx, vm.Spec{Name: *name, Directory: dir, Runtime: path, Engine: *engine, CID: uint32(*cid)})
+		result, err := client.Create(ctx, vm.Spec{Name: *name, Directory: dir, Runtime: path, Engine: *engine, CID: uint32(*cid), Endpoint: *endpoint})
 		if err != nil {
 			return err
 		}

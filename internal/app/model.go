@@ -1,0 +1,330 @@
+// Package app owns the Mujica window and renders daemon snapshots.
+package app
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	native "github.com/Kuddev/mujica-ui/app"
+	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/mujica-ui/ui"
+	"github.com/Kuddev/sinapis/internal/design"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+)
+
+type message struct {
+	operation uint64
+	event     uiapi.Event
+}
+
+type wizard struct {
+	Open                         bool
+	Step                         int
+	System, Name, Version, Model string
+	Directory                    string
+	Versions                     []uiapi.Version
+	CPU, Memory, Disk            ui.SliderState
+	Accepted                     bool
+}
+
+// Model is written only by the window thread. Workers exchange immutable values
+// through the bounded inbox; progress is coalesced independently of final results.
+type Model struct {
+	initial                                                *ui.EffectState[uiapi.Snapshot, int]
+	loadStarted                                            bool
+	sidebarEntrance, workspaceEntrance, wizardEntrance     *entrance
+	tileEntrances                                          [4]*entrance
+	wizardPaintStep                                        int
+	sidebarID                                              gfx.ID
+	sidebarDraw                                            func(*ui.DrawContext)
+	brandDraw                                              func(*ui.DrawContext)
+	brandAt                                                time.Duration
+	brandStarted                                           bool
+	stepVisuals                                            map[string]*stepVisual
+	taskCaption                                            string
+	lastLogCount                                           int
+	logTaskID                                              string
+	backend                                                uiapi.Backend
+	state                                                  uiapi.Snapshot
+	theme                                                  gfx.Theme
+	appearance                                             design.Appearance
+	page, selected, detailTab                              string
+	filter, query                                          string
+	grid, collapsed                                        bool
+	commandOpen, logsOpen, registrationOpen                bool
+	commandQuery                                           string
+	form                                                   wizard
+	onboarding                                             int
+	settings                                               uiapi.Settings
+	endpoint, ipaPath, bundleID                            string
+	launchAfter                                            bool
+	registrationName, registrationDir, registrationRuntime string
+	busy, failed, loading                                  bool
+	status, detail                                         string
+	bytes, total                                           int64
+	lastRequest                                            uiapi.Request
+	operation                                              uint64
+	cancelTask                                             context.CancelFunc
+	ctx                                                    context.Context
+	close                                                  context.CancelFunc
+	closed                                                 sync.Once
+	stopAppearance                                         func()
+	invalidator                                            native.Invalidator
+	inbox                                                  chan message
+	progress                                               atomic.Pointer[message]
+	wakeQueued                                             atomic.Bool
+	toasts                                                 ui.Toaster
+	deviceList, taskList, logList                          ui.ListState
+	visibleDevices                                         []int
+	deviceRows                                             []string
+	selectedTask                                           string
+	logFollow                                              bool
+	pageDraw                                               func(*ui.DrawContext)
+	endPageDraw                                            func(*ui.DrawContext)
+	pageID                                                 gfx.ID
+}
+
+func New(backend uiapi.Backend) *Model {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Model{backend: backend, ctx: ctx, close: cancel, inbox: make(chan message, 16),
+		page: "library", detailTab: "overview", grid: true, launchAfter: true,
+		logFollow: true, filter: "all", appearance: design.Light, status: "正在读取资料库", loading: true}
+	if backend != nil {
+		m.initial = ui.NewEffect[uiapi.Snapshot, int](backend.Load)
+	}
+	m.stepVisuals = make(map[string]*stepVisual)
+	m.sidebarEntrance = newEntrance(220*time.Millisecond, 0, gfx.Point{Y: 6})
+	m.workspaceEntrance = newEntrance(220*time.Millisecond, 40*time.Millisecond, gfx.Point{Y: 6})
+	m.wizardEntrance = newEntrance(180*time.Millisecond, 0, gfx.Point{X: 16})
+	m.wizardPaintStep = -1
+	for i := range m.tileEntrances {
+		m.tileEntrances[i] = newEntrance(180*time.Millisecond, time.Duration(i)*24*time.Millisecond, gfx.Point{Y: 6})
+	}
+	m.sidebarDraw = func(d *ui.DrawContext) { m.sidebarEntrance.before(d); m.sidebarSelection(d) }
+	m.brandDraw = m.brand
+	m.settings = uiapi.Settings{Appearance: "system", Language: "zh-CN"}
+	m.form.CPU.Value, m.form.Memory.Value, m.form.Disk.Value = 4, 8, 64
+	m.applyTheme()
+	m.deviceList.Label = func(i int) string {
+		if i < len(m.deviceRows) {
+			return m.deviceRows[i]
+		}
+		return ""
+	}
+	m.toasts.Duration = 4 * time.Second
+	m.pageDraw = m.beginPage
+	m.endPageDraw = func(d *ui.DrawContext) { d.Canvas.EndPresence() }
+	return m
+}
+
+func (m *Model) Config() native.Config {
+	p := ui.NewPage(ui.PageConfig{View: m.view, Theme: &m.theme})
+	config := p.Config(native.Config{Title: "Sinapis · 芥子", Width: 1280, Height: 800,
+		MinWidth: 960, MinHeight: 700, Invalidator: &m.invalidator, OnWake: m.drain, OnClosed: m.Close})
+	return config
+}
+
+// Start is called after the window configuration has bound its invalidator.
+func (m *Model) Start() {
+	if m.backend == nil {
+		m.loading = false
+		m.status = "就绪"
+		return
+	}
+	m.stopAppearance = native.WatchSystemAppearance(func() { m.applyTheme(); m.invalidator.Invalidate() })
+
+}
+
+func (m *Model) Close() {
+	m.closed.Do(func() {
+		m.close()
+		if m.stopAppearance != nil {
+			m.stopAppearance()
+		}
+	})
+}
+
+func (m *Model) wake() {
+	if m.wakeQueued.CompareAndSwap(false, true) {
+		m.invalidator.Invalidate()
+	}
+}
+
+func (m *Model) publish(e message, final bool) {
+	if !final {
+		m.progress.Store(&e)
+		m.wake()
+		return
+	}
+	select {
+	case m.inbox <- e:
+		m.wake()
+	case <-m.ctx.Done():
+	}
+}
+
+func (m *Model) run(request uiapi.Request) {
+	if m.busy || m.loading || m.backend == nil {
+		return
+	}
+	m.operation++
+	op := m.operation
+	m.lastRequest = request
+	m.busy, m.failed, m.detail, m.bytes, m.total = true, false, "", 0, 0
+	m.status = actionLabel(request.Action)
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.cancelTask = cancel
+	go func() {
+		defer cancel()
+		result, err := m.backend.Run(ctx, request, func(e uiapi.Event) { m.publish(message{operation: op, event: e}, false) })
+		result.Err, result.Finished = err, true
+		m.publish(message{operation: op, event: result}, true)
+	}()
+}
+
+func (m *Model) drain() {
+	m.wakeQueued.Store(false)
+	if p := m.progress.Swap(nil); p != nil {
+		m.accept(*p)
+	}
+	for {
+		select {
+		case e := <-m.inbox:
+			m.accept(e)
+		default:
+			return
+		}
+	}
+}
+
+func (m *Model) accept(msg message) {
+	if msg.operation != 0 && msg.operation != m.operation {
+		return
+	}
+	e := msg.event
+	if e.Snapshot != nil && e.Err == nil {
+		dirty := m.settings != m.state.Settings
+		m.state = *e.Snapshot
+		if msg.operation == 0 || !dirty || m.lastRequest.Action == "settings" {
+			m.settings = m.state.Settings
+		}
+		m.applyTheme()
+		m.reindex()
+	}
+	if e.Versions != nil {
+		m.form.Versions = e.Versions
+	}
+	if e.Task != nil {
+		m.acceptTask(*e.Task)
+		if m.lastRequest.Action == "logs" {
+			m.selectedTask = e.Task.ID
+		}
+	}
+	if e.Stage != "" {
+		m.status = e.Stage
+	}
+	m.bytes, m.total = e.Bytes, e.Total
+	if !e.Finished {
+		return
+	}
+	m.loading, m.busy, m.cancelTask = false, false, nil
+	m.failed, m.detail = e.Err != nil, e.Detail
+	if msg.operation == 0 && e.Err == nil {
+		m.status = "就绪"
+	}
+	if e.Err != nil {
+		m.status, m.detail = "需要处理", e.Err.Error()
+		if errors.Is(e.Err, context.Canceled) {
+			m.status = "任务已取消"
+		}
+	} else if msg.operation != 0 {
+		m.toasts.Show(m.tr(m.status), m.detail, ui.ToastSuccess)
+		if m.lastRequest.Action == "runtime" || m.lastRequest.Action == "provision" {
+			go func(title string) {
+				_ = native.SendNotification(native.Notification{Title: title, Body: "Sinapis · 芥子"})
+			}(m.tr(m.status))
+		}
+	}
+	if e.BundleID != "" {
+		m.bundleID = e.BundleID
+	}
+}
+
+func (m *Model) acceptTask(task uiapi.Task) {
+	for i := range m.state.Tasks {
+		if m.state.Tasks[i].ID == task.ID {
+			m.state.Tasks[i] = task
+			m.updateTaskCaption()
+			return
+		}
+	}
+	m.state.Tasks = append(m.state.Tasks, task)
+	m.updateTaskCaption()
+	if m.selectedTask == "" {
+		m.selectedTask = task.ID
+	}
+}
+
+func (m *Model) applyTheme() {
+	m.appearance = design.Light
+	switch m.settings.Appearance {
+	case "dark":
+		m.appearance = design.Dark
+	case "classic-light":
+		m.appearance = design.ClassicLight
+	case "classic-dark":
+		m.appearance = design.ClassicDark
+	case "system":
+		if native.SystemAppearance() == native.AppearanceDark {
+			m.appearance = design.Dark
+		}
+	}
+	m.theme = design.Colors(m.appearance, m.settings.ReduceMotion).UI
+	for _, entry := range []*entrance{m.sidebarEntrance, m.workspaceEntrance, m.wizardEntrance} {
+		if entry != nil {
+			entry.reduced = m.settings.ReduceMotion
+		}
+	}
+	for _, entry := range m.tileEntrances {
+		if entry != nil {
+			entry.reduced = m.settings.ReduceMotion
+		}
+	}
+}
+
+func (m *Model) beginPage(d *ui.DrawContext) {
+	motion := m.theme.Motion.Normal
+	if m.settings.ReduceMotion {
+		motion.Duration = 0
+	}
+	d.Canvas.BeginPresence(m.pageID, 0,
+		gfx.Presence{Motion: motion, ExitMotion: gfx.Motion{Duration: 90 * time.Millisecond, Easing: gfx.EaseOut}, Fade: true, SlideIn: gfx.Point{Y: 6}}, gfx.Point{})
+}
+
+func actionLabel(action string) string {
+	switch action {
+	case "doctor":
+		return "正在检测环境"
+	case "catalog":
+		return "正在读取版本目录"
+	case "provision":
+		return "正在置备设备"
+	case "install":
+		return "正在安装应用"
+	case "launch":
+		return "正在启动应用"
+	case "start":
+		return "正在启动设备"
+	case "stop":
+		return "正在关闭设备"
+	case "settings":
+		return "正在保存设置"
+	case "runtime":
+		return "正在下载运行时"
+	default:
+		return "正在处理"
+	}
+}

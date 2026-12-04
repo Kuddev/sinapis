@@ -1,5 +1,7 @@
 github.com/Kuddev/mujica-ui v0.0.0-20261115160524-3c348b5fd79c h1:VZDme8lLkV2qeFp4eihj5CRFBheQ55Nqf1vqVWsgFUI=
 github.com/Kuddev/mujica-ui v0.0.0-20261115160524-3c348b5fd79c/go.mod h1:m98FicwyK8qsiJXGZ/wAds/AhofvI4ftLwKdO/PU+98=
+github.com/Kuddev/mujica-ui v0.0.0-20261204035503-412bbbb5ba39 h1:Ou+edDpq3zlBcEpBn9GOhaRSXDPvhKmHeKxou4ZOFzM=
+github.com/Kuddev/mujica-ui v0.0.0-20261204035503-412bbbb5ba39/go.mod h1:m98FicwyK8qsiJXGZ/wAds/AhofvI4ftLwKdO/PU+98=
 github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyUc+g=
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=

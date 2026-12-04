@@ -128,6 +128,8 @@ func (b *Backend) download(ctx context.Context, request uiapi.Request, emit func
 				task.State = "cancelled"
 			}
 			task.CanCancel = false
+			task.CanRetry = true
+			task.CanResume = task.State == "cancelled"
 			task.Error = fetchErr.Error()
 			task.Steps[current].State = task.State
 			task.Steps[current].Detail = "部分文件已保留，可重新选择下载以续传。"

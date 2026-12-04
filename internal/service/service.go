@@ -59,6 +59,7 @@ func (s *Service) Load(ctx context.Context) (uiapi.Snapshot, error) {
 		Environment: uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()},
 	}
 	if s.Runtime != nil {
+		s.configureRuntime(settings)
 		backend, err := s.Runtime.Load(ctx)
 		if err != nil {
 			return uiapi.Snapshot{}, err
@@ -93,6 +94,7 @@ func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		} else {
 			err = s.saveSettings(ctx, *request.Settings)
 			if err == nil {
+				s.configureRuntime(*request.Settings)
 				s.mu.Lock()
 				snapshot := cloneSnapshot(s.last)
 				s.mu.Unlock()
@@ -128,11 +130,18 @@ func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 					emit(e)
 				}
 			}
+			s.configureRuntime(settings)
 			event, err = s.Runtime.Run(ctx, request, publish)
 			event = s.runtimeEvent(event, settings)
 		}
 	}
 	return finished(event, err)
+}
+
+func (s *Service) configureRuntime(settings uiapi.Settings) {
+	if configurable, ok := s.Runtime.(interface{ Configure(uiapi.Settings) }); ok {
+		configurable.Configure(settings)
+	}
 }
 
 func (s *Service) runtimeEvent(event uiapi.Event, settings uiapi.Settings) uiapi.Event {
@@ -175,6 +184,12 @@ func (s *Service) doctor(ctx context.Context) (uiapi.Event, error) {
 	}
 	environment := uiapi.Environment{OS: report.OS, Arch: report.Arch, CPUs: runtime.NumCPU(), Checked: true}
 	for _, check := range report.Checks {
+		if check.Resource == "memory" {
+			environment.MemoryGiB = check.Bytes >> 30
+		}
+		if check.Resource == "disk" {
+			environment.FreeDiskGiB = check.Bytes >> 30
+		}
 		state, fix := "available", ""
 		if !check.Available {
 			state, fix = "missing", report.Next
