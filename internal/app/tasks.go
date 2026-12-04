@@ -295,7 +295,7 @@ func runtimeLabel(state string) string {
 	return "需要准备"
 }
 func (m *Model) doctor(c ui.C) {
-	ui.Column(c).FillWidth().Gap(design.S12).Children(func() {
+	ui.Scroll(c).Fill().Gap(design.S12).Children(func() {
 		for _, check := range m.state.Environment.Checks {
 			m.checkRow(c, check)
 		}

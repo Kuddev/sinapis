@@ -331,9 +331,11 @@ func (m *Model) onboard(c ui.C) {
 				}
 			case 1:
 				ui.Text(c, m.tr("检查这台电脑")).FontSize(design.FontH1).Bold()
-				for _, check := range m.state.Environment.Checks {
-					m.checkRow(c, check)
-				}
+				ui.Scroll(c).FillWidth().Grow(1).Shrink(1).Gap(design.S12).Children(func() {
+					for _, check := range m.state.Environment.Checks {
+						m.checkRow(c, check)
+					}
+				})
 				if ui.Button(c, m.tr("继续")).Solid().Large().Self(ui.End).Clicked() {
 					c.After(func() { m.onboarding = 2 })
 				}

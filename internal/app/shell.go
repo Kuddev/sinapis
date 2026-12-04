@@ -54,7 +54,7 @@ func (m *Model) view(c ui.C) {
 			if c.Bounds().Width < design.ContentWide {
 				pad = design.S24
 			}
-			ui.Column(c.Key(m.page)).FillWidth().Grow(1).MaxWidth(design.ContentMax).Self(ui.Center).PadSides(design.S24, pad, design.S32, pad).Gap(design.S20).Draw(m.pageDraw).DrawOver(m.endPageDraw).Children(func() {
+			ui.Column(c.Key(m.page)).FillWidth().Grow(1).Shrink(1).MaxWidth(design.ContentMax).Self(ui.Center).PadSides(design.S24, pad, design.S32, pad).Gap(design.S20).Draw(m.pageDraw).DrawOver(m.endPageDraw).Children(func() {
 				switch m.page {
 				case "library":
 					m.library(c)
