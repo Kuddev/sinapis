@@ -40,7 +40,16 @@ for name in ['libplist','libimobiledevice-glue','libusbmuxd','libtatsu','libimob
     if len(parts)!=2 or not parts[1]:continue
     member.name=parts[1];package.extract(member,source,filter='data')
  marker=source/'.sinapis-built'
- if marker.is_file() and marker.read_text()==str(prefix):continue
+ marker_value=str(prefix)
+ if name=='libtatsu':
+  tss=source/'src/tss.c'
+  text=tss.read_text(encoding='utf-8')
+  text=text.replace('/* disable SSL verification to allow download from untrusted https locations */','/* Sinapis requires authenticated HTTPS ticket requests. */')
+  text=text.replace('curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0);','curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 1L);\n\t\tcurl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 2L);')
+  text=text.replace('"http://gs.apple.com','"https://gs.apple.com')
+  tss.write_text(text,encoding='utf-8')
+  marker_value+='\ntls-verified-v1'
+ if marker.is_file() and marker.read_text()==marker_value:continue
  if name=='lzfse':
   commands=[['cmake','-S',str(source),'-B',str(source/'build'),'-DCMAKE_BUILD_TYPE=Release','-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DBUILD_SHARED_LIBS=OFF','-DCMAKE_INSTALL_PREFIX='+str(prefix)],['cmake','--build',str(source/'build'),'--parallel','1'],['cmake','--install',str(source/'build')]]
  else:
@@ -63,6 +72,6 @@ for name in ['libplist','libimobiledevice-glue','libusbmuxd','libtatsu','libimob
    result=subprocess.run(invocation,cwd=source,env=env,stdout=output,stderr=subprocess.STDOUT)
    if result.returncode:
     output.flush();print('\n'.join(log.read_text(errors='replace').splitlines()[-40:]));raise SystemExit(name+' build failed')
- marker.write_text(str(prefix))
+ marker.write_text(marker_value)
  print(name+' built from '+item['commit'],flush=True)
 print(prefix)

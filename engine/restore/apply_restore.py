@@ -61,3 +61,18 @@ s=p.read_text(encoding='utf-8')
 s=s.replace('#include <poll.h>', '#include "sinapis_poll.h"')
 s=s.replace('struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };\n\t\tpoll(&pfd, 1, 100);', 'sinapis_wait_writable(fd);')
 p.write_text(s,encoding='utf-8')
+# Restore downloads must retain libcurl's peer/host verification. The standalone
+# helper does not inherit the upstream developer tool's insecure TLS setting.
+for relative in ['Transfer/download.c', 'Transfer/restore.c']:
+ p=out/relative
+ s=p.read_text(encoding='utf-8')
+ s=s.replace('/* disable SSL verification to allow download from untrusted https locations */', '/* Verify the downloaded component source. */')
+ s=s.replace('curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0);', 'curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 1L);\n\tcurl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 2L);')
+ if relative=='Transfer/download.c':
+  s=s.replace('CURLOPT_XFERINFOFUNCTION, (curl_progress_callback)&download_progress', 'CURLOPT_XFERINFOFUNCTION, (curl_xferinfo_callback)&download_progress')
+  s=s.replace('double p = ((double)dlnow / (double)dltotal);', 'double p = dltotal > 0 ? ((double)dlnow / (double)dltotal) : 0.0;')
+  s=s.replace('curl_easy_perform(handle);', 'curl_easy_setopt(handle, CURLOPT_FAILONERROR, 1L);\n\tCURLcode transfer_result = curl_easy_perform(handle);')
+  s=s.replace('if (response.length > 0) {', 'if (transfer_result == CURLE_OK && response.length > 0) {')
+  s=s.replace('} else {\n\t\tres = -1;\n\t}', '} else {\n\t\tfree(response.content);\n\t\tres = -1;\n\t}')
+  s=s.replace('if ((sz == 0) ||', 'if (transfer_result != CURLE_OK || (sz == 0) ||')
+ p.write_text(s,encoding='utf-8')

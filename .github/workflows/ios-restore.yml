@@ -55,6 +55,7 @@ jobs:
           cmake --build "$build_dir" --parallel 2
           python engine/restore/test_probe.py "$build_dir"
           python engine/restore/test_core.py "$build_dir/sinapis-restore-core.exe"
+          python engine/restore/test_download.py "$build_dir/sinapis-restore-download-probe.exe"
       - name: Save helper binaries and corresponding source
         uses: actions/upload-artifact@v4
         with:
