@@ -112,8 +112,12 @@ func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		}
 	case "doctor":
 		event, err = s.doctor(ctx)
-	case "guest.health", "ipa.inspect", "ipa.install", "app.launch", "connect", "inspect", "install", "launch":
+	case "guest.health", "ipa.inspect", "ipa.install", "app.launch", "connect", "inspect", "install", "launch", "apps.list":
 		event, err = s.guest(ctx, request, emit)
+	case "path.open":
+		event, err = s.openPath(ctx, request.Path)
+	case "proxy.test":
+		event, err = s.testProxy(ctx, request.Settings)
 	case "diagnostics.export", "diagnostics":
 		event, err = s.diagnostics(ctx, request.Path)
 	default:
