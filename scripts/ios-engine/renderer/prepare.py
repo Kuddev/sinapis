@@ -21,6 +21,13 @@ for key, directory in [('vgpu', 'reims-vgpu'), ('metal2vulkan', 'metal2vulkan')]
     actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     if actual != pin['commit']:
         raise SystemExit(f'{directory}: source revision differs from pin')
+    for patch in sorted((Path(__file__).parent / 'patches' / directory).glob('*.patch')):
+        command = ['git', '-C', str(source), 'apply']
+        if subprocess.run(command + ['--reverse', '--check', str(patch)],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            continue
+        subprocess.run(command + ['--check', str(patch)], check=True)
+        subprocess.run(command + [str(patch)], check=True)
     overlay = Path(__file__).parent / 'overlay' / directory
     if overlay.is_dir():
         import shutil

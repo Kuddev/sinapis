@@ -12,6 +12,18 @@ permissions:
   contents: read
 
 jobs:
+  linux-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stage pinned renderer sources
+        run: |
+          python3 scripts/ios-engine/renderer/prepare.py "$RUNNER_TEMP/renderer"
+          rustup toolchain install nightly-2026-11-03 --profile minimal
+      - name: Test Linux graphics transport
+        working-directory: ${{ runner.temp }}/renderer/reims-vgpu
+        run: cargo +nightly-2026-11-03 test -p reims-graphics --lib --config 'profile.dev.rustflags=["-Zthreads=2"]' -- --test-threads=2
   windows-renderer:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -35,6 +47,12 @@ jobs:
         run: |
           python scripts/ios-engine/renderer/prepare.py "$env:RUNNER_TEMP/renderer"
           rustup toolchain install nightly-2026-11-03 --profile minimal
+      - name: Test Windows graphics transport
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/renderer/reims-vgpu"
+          cargo +nightly-2026-11-03 test -p reims-graphics --lib --target x86_64-pc-windows-msvc --config 'profile.dev.rustflags=["-Zthreads=2"]' -- --test-threads=2
+          exit $LASTEXITCODE
       - name: Check native Windows Vulkan renderer
         shell: pwsh
         run: |

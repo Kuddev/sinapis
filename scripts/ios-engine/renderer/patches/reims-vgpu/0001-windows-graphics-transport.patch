@@ -1,0 +1,173 @@
+diff --git a/crates/reims-graphics/Cargo.toml b/crates/reims-graphics/Cargo.toml
+index 0f3acb0..daebad8 100644
+--- a/crates/reims-graphics/Cargo.toml
++++ b/crates/reims-graphics/Cargo.toml
+@@ -7,6 +7,9 @@ rust-version.workspace = true
+ publish.workspace = true
+ license.workspace = true
+ 
++[target.'cfg(windows)'.dependencies]
++windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Threading"] }
++
+ [lints]
+ workspace = true
+ 
+diff --git a/crates/reims-graphics/src/device.rs b/crates/reims-graphics/src/device.rs
+index 177715d..08e0017 100644
+--- a/crates/reims-graphics/src/device.rs
++++ b/crates/reims-graphics/src/device.rs
+@@ -150,7 +150,7 @@
+ //! until the reset.
+ 
+ use std::collections::{HashMap, VecDeque};
+-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
++use crate::wake::{OwnedDoorbell, RawDoorbell};
+ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+ use std::sync::{Arc, OnceLock, Weak};
+ use std::time::Duration;
+@@ -629,7 +629,7 @@ pub(crate) struct Shared {
+     /// The control thread's own wake.
+     wake: Wake,
+     /// The host's doorbell file for ring 0, once given.
+-    doorbell: OnceLock<OwnedFd>,
++    doorbell: OnceLock<OwnedDoorbell>,
+     /// The control submission ring, held while the control thread takes a message.
+     submit: Mutex<Submit>,
+     /// The display, as the guest has set it.
+@@ -968,7 +968,7 @@ impl Device {
+     /// stays as it is until the guest acts.
+     #[cfg(test)]
+     pub(crate) fn parked(&self) -> bool {
+-        let doorbell = self.shared.doorbell.get().map(AsRawFd::as_raw_fd);
++        let doorbell = self.shared.doorbell.get().map(wake::raw);
+         self.shared.wake.parked(doorbell)
+             && self.shared.lanes.idle()
+             && self
+@@ -1056,7 +1056,7 @@ impl Device {
+     /// Takes a copy of `fd`, the host's doorbell file for ring 0 (its `ioeventfd`'s, readable
+     /// once the guest writes 0 to `DOORBELL`), which the control thread then sleeps on too.
+     /// False where `fd` is not open, or the device has one already.
+-    pub fn set_doorbell(&self, fd: RawFd) -> bool {
++    pub fn set_doorbell(&self, fd: RawDoorbell) -> bool {
+         let Some(copy) = wake::duplicate(fd) else {
+             return false;
+         };
+@@ -1417,7 +1417,7 @@ impl Shared {
+             if self.ending() {
+                 break;
+             }
+-            self.wake.sleep(self.doorbell.get().map(AsRawFd::as_raw_fd));
++            self.wake.sleep(self.doorbell.get().map(wake::raw));
+             // A doorbell may follow the guest's take of completions.
+             self.room.wake();
+             // A reset while it slept set the ring up anew, its `consumer_idle` 1, so the guest
+@@ -2805,6 +2805,10 @@ fn submit_room() -> Vec<u8> {
+ }
+ 
+ /// The host's monotonic clock, in nanoseconds.
++#[cfg(windows)]
++fn now_ns() -> u64 { crate::windows::mono_ns() }
++
++#[cfg(unix)]
+ fn now_ns() -> u64 {
+     let mut ts = libc::timespec {
+         tv_sec: 0,
+diff --git a/crates/reims-graphics/src/device/tests.rs b/crates/reims-graphics/src/device/tests.rs
+index a425c6b..f1411a2 100644
+--- a/crates/reims-graphics/src/device/tests.rs
++++ b/crates/reims-graphics/src/device/tests.rs
+@@ -1034,7 +1034,7 @@ fn the_host_s_doorbell_file_wakes_the_device() {
+         !rig.device.set_doorbell(bell.read_fd()),
+         "one doorbell file"
+     );
+-    assert!(!rig.device.set_doorbell(-1));
++    assert!(!rig.device.set_doorbell(!0));
+     rig.start();
+     // Let the control thread go to sleep on the empty ring.
+     std::thread::sleep(Duration::from_millis(50));
+diff --git a/crates/reims-graphics/src/keep.rs b/crates/reims-graphics/src/keep.rs
+index 920a894..550f623 100644
+--- a/crates/reims-graphics/src/keep.rs
++++ b/crates/reims-graphics/src/keep.rs
+@@ -101,6 +101,10 @@ impl TestClock {
+ }
+ 
+ /// The host's monotonic clock, in nanoseconds.
++#[cfg(windows)]
++fn mono_ns() -> u64 { crate::windows::mono_ns() }
++
++#[cfg(unix)]
+ fn mono_ns() -> u64 {
+     let mut ts = libc::timespec {
+         tv_sec: 0,
+diff --git a/crates/reims-graphics/src/lib.rs b/crates/reims-graphics/src/lib.rs
+index 246c2e1..ae32478 100644
+--- a/crates/reims-graphics/src/lib.rs
++++ b/crates/reims-graphics/src/lib.rs
+@@ -27,7 +27,15 @@ pub mod managed;
+ pub mod ops;
+ pub mod region;
+ mod ring;
++#[cfg(unix)]
+ mod wake;
++#[cfg(windows)]
++#[path = "wake_windows.rs"]
++mod wake;
++#[cfg(windows)]
++mod windows;
++
++pub use wake::RawDoorbell;
+ pub mod wire;
+ 
+ pub use device::{
+diff --git a/crates/reims-graphics/src/region.rs b/crates/reims-graphics/src/region.rs
+index 9044d59..4f0a44e 100644
+--- a/crates/reims-graphics/src/region.rs
++++ b/crates/reims-graphics/src/region.rs
+@@ -77,6 +77,7 @@ impl Region {
+             return None;
+         }
+         // SAFETY: a fresh anonymous mapping, at an address the kernel picks.
++        #[cfg(unix)]
+         let base = unsafe {
+             libc::mmap(
+                 std::ptr::null_mut(),
+@@ -87,9 +88,12 @@ impl Region {
+                 0,
+             )
+         };
++        #[cfg(unix)]
+         if base == libc::MAP_FAILED {
+             return None;
+         }
++        #[cfg(windows)]
++        let base = crate::windows::allocate(len)?;
+         Some(Region {
+             base: base.cast::<u8>(),
+             len,
+@@ -429,7 +433,10 @@ impl Drop for Region {
+             Some(memory) => drop(memory),
+             // SAFETY: the mapping `new` made, which nothing reaches after this.
+             None => unsafe {
++                #[cfg(unix)]
+                 libc::munmap(self.base.cast(), self.len);
++                #[cfg(windows)]
++                crate::windows::deallocate(self.base);
+             },
+         }
+     }
+diff --git a/crates/reims-graphics/src/wake.rs b/crates/reims-graphics/src/wake.rs
+index 77fa371..9f7c3a0 100644
+--- a/crates/reims-graphics/src/wake.rs
++++ b/crates/reims-graphics/src/wake.rs
+@@ -4,6 +4,10 @@
+ //! the host's MMIO path. A read of each after it wakes takes what woke it.
+ 
+ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
++pub type RawDoorbell = RawFd;
++pub(crate) type OwnedDoorbell = OwnedFd;
++pub(crate) fn raw(fd: &OwnedDoorbell) -> RawDoorbell { fd.as_raw_fd() }
++
+ #[cfg(test)]
+ use std::sync::atomic::{AtomicBool, Ordering};
+ 
