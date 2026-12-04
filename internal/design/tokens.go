@@ -36,18 +36,14 @@ func Transition(kind Motion, reduced bool) gfx.Motion {
 	if reduced {
 		return gfx.Motion{}
 	}
-	ms := map[Motion]int{Hover: 120, Press: 120, Focus: 120, Toggle: 180, Tooltip: 180,
-		Menu: 180, Page: 180, Drawer: 260, Dialog: 260, Toast: 260, Progress: 180,
-		Expand: 180, DeviceReady: 260}[kind]
-	easing := gfx.EaseOut
-	if kind == Progress {
-		easing = gfx.EaseLinear
+	var ms int
+	switch kind {
+	case Hover, Press, Focus, Toggle, Tooltip:
+		ms = 120
+	case Menu, Page, Toast, Expand, Progress:
+		ms = 180
+	case Drawer, Dialog, DeviceReady:
+		ms = 260
 	}
-	if kind == DeviceReady {
-		easing = gfx.EaseSpring
-	}
-	if kind == Page || kind == Drawer || kind == Dialog || kind == Toast || kind == Expand {
-		easing = gfx.EaseEmphasized
-	}
-	return gfx.Motion{Duration: time.Duration(ms) * time.Millisecond, Easing: easing}
+	return gfx.Motion{Duration: time.Duration(ms) * time.Millisecond, Easing: gfx.EaseOut}
 }

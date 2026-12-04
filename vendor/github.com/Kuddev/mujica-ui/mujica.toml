@@ -1,0 +1,18 @@
+# The Mujica component gallery, as mujica build and mujica package see it.
+#
+#   go run ./cmd/mujica build                 native program     -> build/mujica-gallery
+#   go run ./cmd/mujica package               macOS app bundle   -> build/Mujica Gallery.app
+#   go run ./cmd/mujica build --target web    browser build      -> build/web/
+
+[app]
+name = "Mujica Gallery"
+id = "dev.mujica.gallery"
+version = "0.1.0"
+executable = "mujica-gallery"
+package = "./cmd/showcase"
+
+[web]
+package = "./cmd/gallery-web"
+
+[mac]
+category = "public.app-category.developer-tools"

@@ -37,6 +37,8 @@ const (
 type Motion struct {
 	Duration time.Duration
 	Easing   Easing
+	// Optional unit-mass spring parameters. Zero keeps the legacy response curve.
+	Stiffness, Damping float32
 }
 
 // DefaultMotion returns the 150ms standard-curve transition shadcn components
@@ -242,15 +244,16 @@ func (color Color) Over(backdrop Color) Color {
 // motionSlot is one animated scalar keyed by hit ID and a component-local
 // slot number. It stores only the active segment, never a history.
 type motionSlot struct {
-	id       ID
-	slot     uint8
-	seen     uint32
-	from     float32
-	to       float32
-	start    time.Duration
-	duration time.Duration
-	easing   Easing
-	velocity float32
+	id                 ID
+	slot               uint8
+	seen               uint32
+	from               float32
+	to                 float32
+	start              time.Duration
+	duration           time.Duration
+	easing             Easing
+	velocity           float32
+	stiffness, damping float32
 }
 
 // onceSlot is one PlayOnce timeline. Unlike motionSlot it never retargets: it
@@ -322,7 +325,11 @@ func (slot *motionSlot) springState(now time.Duration) (float32, float32, bool) 
 		return slot.to, 0, true
 	}
 	w := 2 * math.Pi / slot.duration.Seconds()
-	x, speed := solveMotionSpring(float64(slot.from-slot.to), float64(slot.velocity), w, slot.easing.springRatio()*w, max(0, (now-slot.start).Seconds()))
+	a := slot.easing.springRatio() * w
+	if slot.stiffness > 0 && slot.damping > 0 {
+		w, a = math.Sqrt(float64(slot.stiffness)), float64(slot.damping)/2
+	}
+	x, speed := solveMotionSpring(float64(slot.from-slot.to), float64(slot.velocity), w, a, max(0, (now-slot.start).Seconds()))
 	precision := 1e-4 * max(1, math.Abs(float64(slot.from-slot.to)))
 	if math.Abs(x) <= precision && math.Abs(speed) <= precision*w {
 		return slot.to, 0, true
@@ -598,6 +605,7 @@ func (canvas *Canvas) Animate(id ID, slot uint8, target float32, motion Motion) 
 		entry.start = now
 		entry.duration = motion.Duration
 		entry.easing = motion.Easing
+		entry.stiffness, entry.damping = motion.Stiffness, motion.Damping
 		entry.velocity = speed
 	}
 	if entry.easing.spring() {

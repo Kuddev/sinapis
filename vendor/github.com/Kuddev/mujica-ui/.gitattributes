@@ -1,0 +1,6 @@
+*.go text eol=lf
+*.go.txt text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+*.hlsl text eol=lf
+*.md text eol=lf

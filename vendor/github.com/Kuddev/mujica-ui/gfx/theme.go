@@ -28,6 +28,8 @@ type Metrics struct {
 	PadControlX   float32 // horizontal control padding
 	PadSurface    float32 // card interior padding
 	GapItem       float32 // row-to-row spacing inside lists
+	CompactHeight float32 // optional small-button height; zero keeps the legacy size
+	LargeHeight   float32 // optional large-button height; zero keeps the legacy size
 }
 
 // RadiusItem is the corner radius of a row inside a menu, list or popup: two
@@ -118,6 +120,17 @@ type Theme struct {
 	// Transition is the default state-change motion for controls. A zero
 	// value disables animation for hand-built themes.
 	Transition Motion
+	// Extended tokens are opt-in. Zero values preserve the original component recipes.
+	Sidebar, Placeholder, PrimaryHover                                  Color
+	Tonal, TonalForeground                                              Color
+	SuccessForeground, Warning, WarningForeground, Info, InfoForeground Color
+	Typography                                                          TypographyTokens
+	Spacing                                                             SpacingTokens
+	Radii                                                               RadiusTokens
+	Elevation                                                           ElevationTokens
+	StateLayers                                                         StateLayerTokens
+	Motion                                                              MotionTokens
+	Focus                                                               FocusTokens
 }
 
 // WithRadius is the theme with another corner radius for its controls
@@ -175,6 +188,8 @@ func (theme Theme) WithOpacity(opacity float32) Theme {
 		&theme.Hover, &theme.Input, &theme.Primary, &theme.PrimaryForeground, &theme.Selection,
 		&theme.SelectionForeground, &theme.Secondary, &theme.SecondaryForeground, &theme.Accent,
 		&theme.AccentForeground, &theme.Ring, &theme.Success, &theme.Danger, &theme.DangerForeground,
+		&theme.Sidebar, &theme.Placeholder, &theme.PrimaryHover, &theme.Tonal, &theme.TonalForeground,
+		&theme.SuccessForeground, &theme.Warning, &theme.WarningForeground, &theme.Info, &theme.InfoForeground,
 	} {
 		color.Alpha *= opacity
 	}

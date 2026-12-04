@@ -19,7 +19,11 @@ const (
 	// the pointer. Mujica's own variant (shadcn has none), for an action that sits
 	// among ordinary controls such as a settings row.
 	ButtonDestructiveOutline
+	ButtonTonal
 )
+
+// ButtonSolid is the primary filled action; Default remains source compatible.
+const ButtonSolid = ButtonDefault
 
 // ButtonSize selects one of the official shadcn button sizes.
 type ButtonSize uint8
@@ -233,6 +237,12 @@ func (button Button) LabelFontSize() float32 {
 // Default paints the primary official default variant.
 func (button Button) Default(label string) ButtonResult { return button.paint(label, ButtonDefault) }
 
+// Solid paints the primary action with the theme's high-contrast pair.
+func (button Button) Solid(label string) ButtonResult { return button.paint(label, ButtonSolid) }
+
+// Tonal paints the low-emphasis accent pair.
+func (button Button) Tonal(label string) ButtonResult { return button.paint(label, ButtonTonal) }
+
 // Destructive paints the official destructive variant.
 func (button Button) Destructive(label string) ButtonResult {
 	return button.paint(label, ButtonDestructive)
@@ -364,7 +374,9 @@ func (button Button) paint(label string, variant ButtonVariant) ButtonResult {
 		button.canvas.Elevate(button.bounds, radius, look.Shadow) // shadow-xs
 	}
 	if look.RingWidth > 0 {
-		if look.RingOutline {
+		if look.RingOffset > 0 {
+			button.canvas.RoundedOutline(expand(button.bounds, look.RingOffset+look.RingWidth), look.RingRadius, look.RingWidth, look.Ring)
+		} else if look.RingOutline {
 			button.canvas.RoundedOutline(expand(button.bounds, look.RingWidth), look.RingRadius, 2, look.Ring)
 		} else {
 			button.canvas.Rounded(expand(button.bounds, look.RingWidth), look.RingRadius, look.Ring)
@@ -416,14 +428,23 @@ func (button Button) geometry() (height, padding, fontSize float32, iconOnly boo
 	metrics := button.theme.Metrics
 	height = metrics.ControlHeight
 	padding = 10
+	if button.theme.StateLayers != (gfx.StateLayerTokens{}) {
+		padding = metrics.PadControlX
+	}
 	fontSize = metrics.FontSizeM
 	switch button.size {
 	case ButtonSizeXSmall:
 		height, padding, fontSize = metrics.ControlHeight-8, 8, metrics.FontSizeS
 	case ButtonSizeSmall:
 		height = metrics.ControlHeight - 4
+		if metrics.CompactHeight > 0 {
+			height = metrics.CompactHeight
+		}
 	case ButtonSizeLarge:
 		height = metrics.ControlHeight + 4
+		if metrics.LargeHeight > 0 {
+			height = metrics.LargeHeight
+		}
 	case ButtonSizeIcon:
 		iconOnly = true
 	case ButtonSizeIconXSmall:
@@ -431,8 +452,14 @@ func (button Button) geometry() (height, padding, fontSize float32, iconOnly boo
 		fontSize = metrics.FontSizeS
 	case ButtonSizeIconSmall:
 		height, iconOnly = metrics.ControlHeight-4, true
+		if metrics.CompactHeight > 0 {
+			height = metrics.CompactHeight
+		}
 	case ButtonSizeIconLarge:
 		height, iconOnly = metrics.ControlHeight+4, true
+		if metrics.LargeHeight > 0 {
+			height = metrics.LargeHeight
+		}
 	}
 	if height < 20 {
 		height = 20
@@ -531,12 +558,20 @@ func buttonRing(theme *gfx.Theme, variant ButtonVariant, invalid bool) (ring, bo
 // pointer, and held down. Vega has no pressed state; a press goes one step past
 // hover, because a desktop control needs the answer.
 func buttonStyleFor(theme *gfx.Theme, variant ButtonVariant, hovered, pressed bool) buttonStyle {
+	if theme.StateLayers != (gfx.StateLayerTokens{}) {
+		return tokenButtonStyle(theme, variant, hovered, pressed)
+	}
 	dark := isDark(theme)
 	style := buttonStyle{
 		background: theme.Primary, foreground: theme.PrimaryForeground,
 		border: outlineBorder(theme), filled: true,
 	}
 	switch variant {
+	case ButtonTonal:
+		style.background, style.foreground = theme.Tonal, theme.TonalForeground
+		if style.background.Alpha == 0 {
+			style.background, style.foreground = theme.Secondary, theme.SecondaryForeground
+		}
 	case ButtonSecondary:
 		style.background = theme.Secondary
 		style.foreground = theme.SecondaryForeground
@@ -677,6 +712,7 @@ type ButtonLook struct {
 	// rather than a disc under the surface.
 	Ring                  gfx.Color
 	RingWidth, RingRadius float32
+	RingOffset            float32
 	RingOutline           bool
 }
 
@@ -697,7 +733,7 @@ func buttonRecipe(theme *gfx.Theme, variant ButtonVariant, state gfx.State) Butt
 		Filled: style.filled, Bordered: style.bordered, Underlined: style.underlined,
 		Radius: theme.Metrics.RadiusControl,
 	}
-	if variant == ButtonOutline {
+	if variant == ButtonOutline && theme.StateLayers == (gfx.StateLayerTokens{}) {
 		look.Shadow = gfx.ShadowXS
 	}
 	if state.FocusVisible || state.Invalid {
@@ -705,6 +741,10 @@ func buttonRecipe(theme *gfx.Theme, variant ButtonVariant, state gfx.State) Butt
 		look.Ring, look.RingWidth, look.RingRadius = ring, 3, look.Radius+3
 		look.RingOutline = theme.Background.Alpha < 1
 		look.Border, look.Bordered = border, true
+		if theme.Focus.Width > 0 && !state.Invalid {
+			look.Ring, look.RingWidth, look.RingOffset = theme.Ring, theme.Focus.Width, theme.Focus.Offset
+			look.RingRadius, look.RingOutline = look.Radius+theme.Focus.Width+theme.Focus.Offset, true
+		}
 	}
 	if state.Disabled {
 		look.Background.Alpha *= 0.50
@@ -712,4 +752,33 @@ func buttonRecipe(theme *gfx.Theme, variant ButtonVariant, state gfx.State) Butt
 		look.Border.Alpha *= 0.50
 	}
 	return look
+}
+
+// tokenButtonStyle shares one state overlay across the desktop variants.
+func tokenButtonStyle(theme *gfx.Theme, variant ButtonVariant, hovered, pressed bool) buttonStyle {
+	style := buttonStyle{background: theme.Primary, foreground: theme.PrimaryForeground, border: theme.Border, filled: true}
+	switch variant {
+	case ButtonTonal:
+		style.background, style.foreground = theme.Tonal, theme.TonalForeground
+	case ButtonSecondary:
+		style.background, style.foreground = theme.Secondary, theme.SecondaryForeground
+	case ButtonOutline:
+		style.background, style.foreground, style.bordered = theme.Background, theme.Foreground, true
+	case ButtonGhost:
+		style.background, style.foreground, style.filled = theme.Background, theme.Foreground, hovered || pressed
+	case ButtonLink:
+		style.foreground, style.filled, style.underlined = theme.Primary, false, hovered || pressed
+	case ButtonDestructive:
+		style.background, style.foreground = theme.Danger, theme.DangerForeground
+	case ButtonDestructiveOutline:
+		style.background, style.foreground, style.bordered = theme.Background, theme.Danger, true
+	}
+	if style.filled {
+		overlay := theme.StateLayers.Color(theme.Foreground, theme.Primary, hovered, pressed, false)
+		style.background = overlay.Over(style.background)
+		if variant == ButtonSolid && hovered && !pressed && theme.PrimaryHover.Alpha > 0 {
+			style.background = theme.PrimaryHover
+		}
+	}
+	return style
 }

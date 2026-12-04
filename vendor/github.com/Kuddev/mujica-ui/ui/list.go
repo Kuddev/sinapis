@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"runtime"
 	"strings"
 	"time"
@@ -62,6 +63,10 @@ type ListState struct {
 	// Box.ScrollWith. Use RowWidth or Box.Sideways, not both: together they carry
 	// two independent horizontal offsets.
 	RowWidth float32
+	// EstimatedRowHeight seeds the first visible range before any row is measured.
+	// A positive finite value avoids over-declaring tall cards on the first paint.
+	// Measured rows and their average take precedence; zero keeps the 32px estimate.
+	EstimatedRowHeight float32
 
 	heights []float32 // the measured height of each row, zero when not measured
 	tree    listTree
@@ -607,6 +612,9 @@ func (s *ListState) scrollTarget(kind listScroll, row int, viewport float32, scr
 // the measured ones, or a line of text before any is.
 func (s *ListState) estimate() float32 {
 	if s.count == 0 {
+		if s.EstimatedRowHeight > 0 && !math.IsInf(float64(s.EstimatedRowHeight), 0) {
+			return s.EstimatedRowHeight
+		}
 		return 32
 	}
 	return float32(s.total / float64(s.count))

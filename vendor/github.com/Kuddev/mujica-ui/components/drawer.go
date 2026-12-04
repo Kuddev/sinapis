@@ -301,7 +301,11 @@ func (drawer Drawer) presence(content gfx.Rect) gfx.Presence {
 	case DrawerLeft:
 		slide = gfx.Point{X: -(content.Width + 2)}
 	}
-	return gfx.Presence{Motion: gfx.Motion{Duration: drawerDuration, Easing: gfx.EaseCSS}, SlideIn: slide, SlideOut: slide}
+	motion := gfx.Motion{Duration: drawerDuration, Easing: gfx.EaseCSS}
+	if drawer.theme.Motion.SpringGentle.Stiffness > 0 {
+		motion = drawer.theme.Motion.SpringGentle.Motion()
+	}
+	return gfx.Presence{Motion: motion, SlideIn: slide, SlideOut: slide}
 }
 
 // End closes the layer and installs modal focus and Escape routing. It also ends

@@ -38,6 +38,10 @@ func (f *frame) paint(i int32) {
 	canvas := f.canvas
 	extra := &f.exts[n.ext]
 	style := f.resolve(n, extra)
+	if !style.transform.Identity() {
+		group := canvas.BeginVisualGroup(style.transform, gfx.Point{X: r.X + r.Width/2, Y: r.Y + r.Height/2})
+		defer canvas.EndVisualGroup(group)
+	}
 	// What the element is drawn with fades with it and with what it is inside; the
 	// controls inside it are painted with a theme faded the same way.
 	parentOpacity, parentTheme := f.opacity, Theme{}
@@ -281,6 +285,8 @@ func (f *frame) paintButton(n *node) {
 		button = button.Disabled()
 	}
 	switch n.variant {
+	case components.ButtonTonal:
+		button.Tonal(n.label)
 	case components.ButtonSecondary:
 		button.Secondary(n.label)
 	case components.ButtonOutline:

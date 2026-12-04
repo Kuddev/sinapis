@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	mujica "github.com/Kuddev/mujica-ui"
 	"github.com/Kuddev/mujica-ui/gfx"
 )
 
@@ -32,7 +33,7 @@ func TestPrimaryContrast(t *testing.T) {
 }
 
 func TestClassicAndReducedMotion(t *testing.T) {
-	if Colors(ClassicLight, false).UI != gfx.LightTheme() || Colors(ClassicDark, false).UI != gfx.DarkTheme() {
+	if Colors(ClassicLight, false).UI != mujica.ClassicLight() || Colors(ClassicDark, false).UI != mujica.ClassicDark() {
 		t.Fatal("Classic modified upstream defaults")
 	}
 	for _, appearance := range Appearances {

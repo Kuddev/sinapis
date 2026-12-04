@@ -54,6 +54,8 @@ const ToastLayer = TooltipLayer - 8
 type Toaster struct {
 	// Position is where the stack sits; the bottom right when zero.
 	Position ToastPosition
+	// Duration is the lifetime of each new non-loading toast. Zero keeps five seconds.
+	Duration time.Duration
 
 	queue   components.ToastQueue
 	toasts  []toast // oldest first
@@ -165,6 +167,7 @@ func Toasts(c C, t *Toaster) {
 	if canvas == nil || len(t.toasts) == 0 {
 		return
 	}
+	t.queue.Timeout = t.Duration
 	now := clockEpoch.Add(canvas.Now())
 	// A press on a close or an action button, delivered here.
 	if id, ok := canvas.ClickTarget(); ok {

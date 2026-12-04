@@ -188,7 +188,8 @@ const (
 type extra struct {
 	hit           gfx.HitOptions
 	icon          gfx.Icon
-	iconTransform gfx.IconTransform // moves the icon inside its box without moving the box
+	iconTransform gfx.IconTransform   // moves the icon inside its box without moving the box
+	transform     gfx.VisualTransform // paint-only placement of this subtree
 	border        Color
 	shadow        gfx.ShadowLevel
 	ring          Color   // Ring: a line around the outside of the element

@@ -46,6 +46,7 @@ type Look struct {
 	ringWidth, opacity float32
 	shadow             gfx.ShadowLevel
 	dashed             bool
+	transform          gfx.VisualTransform
 }
 
 type lookFields uint8
@@ -58,6 +59,7 @@ const (
 	lookRing
 	lookShadow
 	lookOpacity
+	lookTransform
 )
 
 // Background replaces the fill of the element. A gradient is painted over the fill,
@@ -108,6 +110,17 @@ func (l Look) Opacity(v float32) Look {
 	l.set, l.opacity = l.set|lookOpacity, min(max(v, 0), 1)
 	return l
 }
+
+// Transform changes painted placement for this state without changing layout.
+func (l Look) Transform(t gfx.VisualTransform) Look {
+	l.set |= lookTransform
+	l.transform = t
+	return l
+}
+
+// Transform places an element and its descendants around its center.
+// Its layout and pointer target remain stable during hover and press motion.
+func (b Box) Transform(t gfx.VisualTransform) Box { b.n(); b.f.extra(b.i).transform = t; return b }
 
 // stateLooks is what Hover, Pressed, Focus, StateFrom and Transition declared on
 // one element.
@@ -195,7 +208,7 @@ func (b Box) StateFrom(container Box) Box { b.states().follow = container.i + 1;
 // motion; TransitionWith does it over another. An idle element schedules nothing.
 func (b Box) Transition() Box {
 	b.n()
-	return b.TransitionWith(b.f.theme.Transition)
+	return b.TransitionWith(b.f.theme.ControlMotion())
 }
 
 func (b Box) TransitionWith(motion gfx.Motion) Box {
@@ -282,12 +295,13 @@ type resolved struct {
 	ringWidth, opacity              float32
 	shadow                          gfx.ShadowLevel
 	dashed                          bool
+	transform                       gfx.VisualTransform
 }
 
 func (f *frame) resolve(n *node, extra *extra) resolved {
 	s := resolved{
 		background: n.background, border: extra.border, color: n.color, ring: extra.ring,
-		ringWidth: extra.ringWidth, opacity: 1 - extra.fade, shadow: extra.shadow, dashed: extra.borderDashed,
+		ringWidth: extra.ringWidth, opacity: 1 - extra.fade, shadow: extra.shadow, dashed: extra.borderDashed, transform: extra.transform,
 	}
 	if n.flags&flagThemed != 0 {
 		f.themedDefaults(n, extra, &s)
@@ -316,6 +330,9 @@ func (f *frame) resolve(n *node, extra *extra) resolved {
 	s.apply(&looks.focus, focus)
 	s.apply(&looks.hover, hover)
 	s.apply(&looks.pressed, pressed)
+	if canvas.ReduceMotion() {
+		s.transform.Scale, s.transform.Translate = extra.transform.Scale, extra.transform.Translate
+	}
 	return s
 }
 
@@ -355,6 +372,9 @@ func (s *resolved) apply(look *Look, progress float32) {
 	}
 	if look.set&lookOpacity != 0 {
 		s.opacity = gfx.Lerp(s.opacity, look.opacity, progress)
+	}
+	if look.set&lookTransform != 0 {
+		s.transform = s.transform.Mix(look.transform, progress)
 	}
 }
 

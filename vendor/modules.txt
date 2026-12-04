@@ -1,10 +1,12 @@
-# github.com/Kuddev/mujica-ui v0.0.0-20261115160524-3c348b5fd79c
+# github.com/Kuddev/mujica-ui v0.0.0-20261204035503-412bbbb5ba39
 ## explicit; go 1.26.0
+github.com/Kuddev/mujica-ui
 github.com/Kuddev/mujica-ui/app
 github.com/Kuddev/mujica-ui/components
 github.com/Kuddev/mujica-ui/field
 github.com/Kuddev/mujica-ui/gfx
 github.com/Kuddev/mujica-ui/headless
+github.com/Kuddev/mujica-ui/icons/lucide
 github.com/Kuddev/mujica-ui/internal/autostart
 github.com/Kuddev/mujica-ui/internal/bidi
 github.com/Kuddev/mujica-ui/internal/dbus

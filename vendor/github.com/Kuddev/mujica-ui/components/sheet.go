@@ -166,7 +166,11 @@ func (sheet Sheet) presence() gfx.Presence {
 	case SheetBottom:
 		slide = gfx.Point{Y: sheetSlide}
 	}
-	return gfx.Presence{Motion: gfx.Motion{Duration: sheetDuration, Easing: gfx.EaseInOut}, Fade: true, SlideIn: slide, SlideOut: slide}
+	motion := gfx.Motion{Duration: sheetDuration, Easing: gfx.EaseInOut}
+	if sheet.theme.Motion.Slow.Duration > 0 {
+		motion = sheet.theme.Motion.Slow
+	}
+	return gfx.Presence{Motion: motion, Fade: true, SlideIn: slide, SlideOut: slide}
 }
 
 // End closes the layer and installs modal focus and Escape routing. It also ends

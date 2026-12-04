@@ -129,7 +129,11 @@ func (switchControl Switch) Paint() SwitchResult {
 	if switchControl.checked {
 		target = 1
 	}
-	progress := switchControl.canvas.Animate(switchControl.id, switchSlotChecked, target, switchControl.theme.Transition)
+	motion := switchControl.theme.Transition
+	if motion.Duration > 0 && switchControl.theme.Motion.SpringSnappy.Stiffness > 0 {
+		motion = switchControl.theme.Motion.SpringSnappy.Motion()
+	}
+	progress := switchControl.canvas.Animate(switchControl.id, switchSlotChecked, target, motion)
 
 	look := switchRecipe(&switchControl.theme, gfx.State{
 		FocusVisible: switchControl.focused, Invalid: switchControl.invalid, Disabled: switchControl.disabled,

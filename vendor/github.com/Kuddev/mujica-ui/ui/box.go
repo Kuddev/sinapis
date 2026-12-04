@@ -390,6 +390,8 @@ func (b Box) TextDirection(direction gfx.TextDirection) Box {
 }
 
 // Button variants and sizes.
+func (b Box) Solid() Box       { return b.variant(components.ButtonSolid) }
+func (b Box) Tonal() Box       { return b.variant(components.ButtonTonal) }
 func (b Box) Secondary() Box   { return b.variant(components.ButtonSecondary) }
 func (b Box) Outline() Box     { return b.variant(components.ButtonOutline) }
 func (b Box) Ghost() Box       { return b.variant(components.ButtonGhost) }
