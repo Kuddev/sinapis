@@ -64,6 +64,8 @@ type Button struct {
 	height        float32
 	fontSize      float32
 	disabled      bool
+	color         gfx.Color
+	colorSet      bool
 }
 
 // BeginButton starts a button declaration. Hit ID zero paints a static preview
@@ -125,6 +127,13 @@ func (button Button) Height(height float32) Button {
 // is the size's own.
 func (button Button) FontSize(size float32) Button {
 	button.fontSize = max(size, 0)
+	return button
+}
+
+// Color sets the label and icon color for a button placed on a different
+// surface. Disabled opacity still applies; other buttons keep their recipe.
+func (button Button) Color(color gfx.Color) Button {
+	button.color, button.colorSet = color, true
 	return button
 }
 
@@ -369,6 +378,12 @@ func (button Button) paint(label string, variant ButtonVariant) ButtonResult {
 		Hovered: button.state.Hovered, Pressed: button.state.Pressed, FocusVisible: button.state.Focused,
 		Invalid: button.state.Invalid, Disabled: button.disabled,
 	})
+	if button.colorSet {
+		look.Foreground = button.color
+		if button.disabled {
+			look.Foreground.Alpha *= 0.50
+		}
+	}
 	radius := look.Radius
 	if look.Shadow != gfx.ShadowNone {
 		button.canvas.Elevate(button.bounds, radius, look.Shadow) // shadow-xs

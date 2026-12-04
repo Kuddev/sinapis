@@ -276,6 +276,9 @@ func (f *frame) paintButton(n *node) {
 	extra := &f.exts[n.ext]
 	button := components.BeginButton(f.canvas, f.theme, n.id, Rect{X: r.X, Y: r.Y, Width: r.Width}).Size(n.buttonSize).
 		WithIcon(extra.icon).IconTransform(extra.iconTransform)
+	if n.flags&flagHasColor != 0 {
+		button = button.Color(n.color)
+	}
 	// A button is as tall as its size says unless the element was given more or less
 	// room: a Height, or a Grow along a column. It then fills that room.
 	if h := r.Height; h > 0 && math.Abs(float64(h-button.BoundsHeight())) > 0.01 {

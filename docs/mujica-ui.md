@@ -3,7 +3,7 @@
 Sinapis 按 [02-ui.md](spec/02-ui.md) 实施，复用 Mujica 原生控件、保留场景、布局、焦点和
 无窗口驱动。公共能力在 Mujica 独立 `sinapis-polish` 分支开发，应用行为留在 Sinapis。
 
-当前固定提交为 `412bbbb5ba39b33dbe4237688885842cdaa37eaa`，来源信息见
+当前固定提交为 `f725097d3b60840288bf7b589be8c4474c719dad`，来源信息见
 [third_party/mujica/source.json](../third_party/mujica/source.json)。构建使用 vendor 源码。
 
 ## 主题与控件
@@ -20,6 +20,11 @@ Solid 使用高对比主色，Tonal 使用低强调配色；原 Default API 保�
 
 `icons/lucide` 提供 75 个独立图形及 4 个兼容名称，包含源 SVG 和完整上游许可。
 1.5px 描边通过编译生成 `gfx.PathCommand` 字面量；未使用图标不引入包初始化或图形数据。
+
+`ui.Button.Color` 同时覆盖按钮文字和图标色，保留禁用透明度，适用于画面覆盖层。
+此次共享修复通过 components/ui 测试，以及使用临时 module replacement 的 Lyt、Pura
+headless 全量测试。components 的链接用例首次因临时目录 VCS 状态失败；设置
+`GOFLAGS=-buildvcs=false` 后通过。
 
 ## 动效与列表 API
 
