@@ -1,70 +1,128 @@
 # Sinapis
 
-Sinapis is a standalone native Go + Mujica launcher for complete virtual machines.
-The repository is private. This development preview integrates existing iOS VMs;
-it does not ship Apple firmware, operating systems or preinstalled VM images.
+[简体中文](README.md)
 
-Current features:
+Sinapis is a native Go + Mujica virtual-machine launcher. Its small package provisions
+runtimes and system images on demand. `v0.1.0-preview` targets Windows x64 first,
+with Linux and Apple Silicon macOS hosts. The repository and preview remain private.
 
-- Native device library, IPA installer, runtimes, environment and settings pages.
-- The specified green light/dark themes, unchanged Classic themes and reduced motion.
-- XML and binary IPA metadata inspection; streaming vphoned upload, installation and optional launch.
-- A single `sinapis` program for GUI, CLI and an independent daemon. The Windows
-  archive also includes a Linux CLI helper under `wsl/sinapis`.
-- Local Unix sockets on Linux/macOS, user-restricted named pipes on Windows.
-- Existing VM registration, external engine launch, graceful shutdown, bounded log reads,
-  persistent VM definitions and process-scoped ownership locks.
-- A Windows UI adapter that calls the WSL CLI directly with argument arrays.
-- TOML runtime recipes with pinned versions, sizes and SHA-256 hashes, resumable
-  content-addressed downloads, mirrors, HTTP(S)/SOCKS proxies and per-entry cache removal.
+The current build manages existing complete iOS VMs, downloads verified runtime
+files, and installs/launches IPAs through vphoned. Start with the
+[Windows setup and acceptance guide](docs/windows-test.md).
 
-Build with Go 1.26+ and Python 3:
+![Light device library](docs/screenshots/library-light-1280x800.png)
+![Dark device details](docs/screenshots/detail-dark-1280x800.png)
+
+These native Mujica screenshots use UI fixtures for devices and task progress.
+
+## Features
+
+- Device library, four-step creation UI, task timeline, device details, runtimes,
+  environment checks and settings.
+- Specified green light/dark themes, Classic presets, system appearance, Chinese
+  and English, reduced motion and keyboard navigation.
+- Virtualized device lists, bounded command search, log drawer, cancellation and
+  diagnostic export.
+- Existing iOS VM registration, engine launch, graceful shutdown and logs. An
+  independent daemon keeps the VM running after the UI closes.
+- XML/binary IPA metadata checks, streaming upload, installation and launch, with
+  distinct results for installation, process startup and verified foreground state.
+- Pinned TOML runtime recipes, SHA-256 caching, resumable downloads, mirrors,
+  HTTP(S)/SOCKS5 proxies and cache cleanup.
+
+The creation UI can query supported iOS versions and configure resources. Automated
+firmware preparation and restore are not connected yet. macOS Reims/VZ lifecycle,
+full VM saved state, embedded display and MCP are also pending. Existing VM/IPA
+paths have protocol and process-test coverage; real iOS execution still needs
+validation on a supported host.
+
+## Windows
+
+The portable archive contains `sinapis.exe` and `wsl/sinapis`. Windows uses native
+Win32/Direct3D/DirectWrite; vphone-linux runs inside WSL2.
+
+1. Follow the upstream [WSL instructions](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/WSL.md)
+   to prepare the runtime and a complete iOS VM.
+2. Copy `wsl/sinapis` into the WSL filesystem, make it executable, and set that
+   Linux path as the WSL helper in Settings.
+3. Choose “Connect existing device” in the library. VM and runtime directories
+   must be WSL Linux paths. Register, refresh the library and start the device.
+4. Once vphoned is ready, keep this command running inside WSL:
 
 ```sh
-go test -mod=vendor ./...
-go vet -mod=vendor ./...
-python3 scripts/build.py
+sinapis ios bridge --endpoint vsock://3:1339 --listen 127.0.0.1:1339
 ```
 
-Linux UI dependencies are X11/XCB, Vulkan and Pango/Cairo. macOS GUI builds need
-CGO and the Apple SDK on a Mac. Windows uses native Win32/Direct3D/DirectWrite.
-Vendored source dependencies allow CI to build without a private Mujica token.
+Set the Windows guest endpoint to `http://127.0.0.1:1339`. With WSL localhost
+forwarding available, choose a Windows IPA file in device details, inspect it and
+install it. The [setup guide](docs/windows-test.md) includes troubleshooting.
 
-For an already provisioned vphone-linux VM on Linux or inside WSL:
+## Linux / WSL CLI
+
+Register an existing vphone-linux bundle:
 
 ```sh
-sinapis vm create --name myphone --directory /absolute/vm --runtime /absolute/vphone-linux --cid 3
+sinapis doctor
+sinapis vm create --name myphone --directory /absolute/path/to/vm --runtime /absolute/path/to/vphone-linux --cid 3 --endpoint vsock://3:1339
 sinapis vm list
 sinapis vm start VM_ID
-sinapis vm log VM_ID
 sinapis ios health --endpoint vsock://3:1339
+sinapis ipa inspect ./Example.ipa
 sinapis ios install --endpoint vsock://3:1339 --launch ./Example.ipa
+sinapis ios launch --endpoint vsock://3:1339 dev.example.app
+sinapis vm log VM_ID
 sinapis vm stop VM_ID
 ```
 
-`vm create` currently registers an existing bundle. It does not create guest firmware.
-Closing the UI does not stop the daemon or its engine. A process being created does
-not establish that iOS is ready. Sinapis never substitutes a global process kill for
-a confirmed shutdown. Ownership locks protect against concurrent Sinapis starts,
-not external programs bypassing the launcher.
+Replace `VM_ID` with the returned identifier. Put flags before positional arguments.
+Results go to stdout, progress/errors to stderr, and failed or cancelled commands
+return nonzero. An installation that succeeds before launch fails retains
+`installed: true` in its result.
 
-For Windows IPA uploads, start the VM in WSL, then run `sinapis ios bridge` there.
-With WSL localhost forwarding enabled, connect the desktop to `http://127.0.0.1:1339`.
-For library operations, configure the WSL distribution/helper in the runtimes page;
-VM and runtime paths refer to the Linux filesystem.
+On macOS, prepare research mode and a bundle using [vphone-cli](https://github.com/Lakr233/vphone-cli),
+then register it with `--engine vphone-cli --runtime /absolute/path/to/vphone-cli`.
+The guest HTTP endpoint requires an explicit loopback forward configured upstream.
+
+## Downloads and cache
 
 ```sh
 sinapis recipe list
 sinapis runtime fetch --proxy http://127.0.0.1:7890 ios-vphone-macos
+sinapis runtime fetch macos-reims-windows
 sinapis cache list
 sinapis cache remove SHA256
 ```
 
-Without `--proxy`, standard proxy environment variables apply. A download is only
-published after its SHA-256 matches. Downloading a runtime does not install it.
+Repeat an interrupted download to resume. `--cache DIR` chooses the cache;
+`--mirror URL` adds a source for a single-file recipe while retaining its hash.
+Standard proxy environment variables apply when `--proxy` is omitted. A verified
+file enters the cache; extraction and guest provisioning are separate steps.
 
-Known limits: automated firmware provisioning, the full creation wizard, macOS
-Reims/VZ lifecycle integration, saved guest memory, embedded console, MCP and CPU
-translation are not implemented. Existing VM and IPA paths still need real guest
-validation. macOS builds are not signed/notarized. See [validation](docs/validation.md)
-for the distinction between synthetic protocol tests, CI and physical host tests.
+## Build
+
+Go 1.26+ and Python 3 are required. Linux UI dependencies are X11/XCB, Vulkan and
+Pango/Cairo. macOS GUI builds require CGO and the Apple SDK on a Mac.
+
+```sh
+go test -mod=vendor ./...
+go vet -mod=vendor ./...
+go run -mod=vendor ./cmd/sinapis
+python3 scripts/build.py
+```
+
+Archives include `BUILD.json` and SHA-256 files. Packaging rejects archives above
+40MB. Development packages are unsigned; the macOS app is not notarized. GitHub
+Actions builds on three native hosts. Use the private Release's actual attachments
+for download URLs, architectures and checksums.
+
+Mujica is vendored at `sinapis-polish` commit `412bbbb`. Lyt/Pura compatibility
+checks and measured results are in [validation](docs/validation.md). The warmed
+1000-device library paints in about 0.50ms with zero heap allocations on the Linux
+arm64 development host; native startup, memory and GPU measurements are separate.
+
+[Architecture](docs/architecture.md) · [UI implementation](docs/ui-spec.md) ·
+[Mujica integration](docs/mujica-ui.md) · [AI contract draft](docs/ai-api.md) ·
+[Upstream versions](docs/upstream.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+Sinapis is Apache-2.0 licensed. Runtime components retain their own licenses.
+Packages contain no guest OS images.

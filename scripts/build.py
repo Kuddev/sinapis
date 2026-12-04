@@ -12,7 +12,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.0-dev"
+VERSION = "0.1.0-preview"
 
 
 def run(argv, env=None):
@@ -60,7 +60,7 @@ def main():
         run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w",
              "-o", str(helper), "./cmd/sinapisctl"], wsl_env)
         files.append((helper, "wsl/sinapis"))
-    for name in ("README.md", "README.en.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/validation.md"):
+    for name in ("README.md", "README.en.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/validation.md", "docs/windows-test.md"):
         source = ROOT / name
         if source.is_file():
             files.append((source, name))
@@ -76,7 +76,7 @@ def main():
                    "licenses/mujica/THIRD_PARTY_NOTICES.md"),
                   (ROOT / "third_party/go/LICENSE", "licenses/go/LICENSE"),
                   (ROOT / "third_party/go/PATENTS", "licenses/go/PATENTS")])
-    manifest = {"version": VERSION, "target": target, "contains_guest_images": False,
+    manifest = {"version": VERSION, "commit": subprocess.check_output(["git", "rev-parse", "HEAD"],cwd=ROOT,text=True).strip(), "target": target, "contains_guest_images": False,
                 "go": subprocess.check_output([go, "version"], text=True).strip(),
                 "files": {name: {"bytes": source.stat().st_size,
                                    "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}

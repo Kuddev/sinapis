@@ -1,51 +1,107 @@
 # 验证记录
 
-日期：2026-12-04。开发主机为 Linux arm64，没有完整 iOS VM。
+日期：2026-12-04。开发主机为 Linux arm64，Go 1.27.3，没有完整 iOS VM。
+当前 UI 集成使用 Mujica `412bbbb5ba39b33dbe4237688885842cdaa37eaa`。
 
-## 当前阶段已执行
+## 本轮 UI 与接口验证
 
-- `go test -mod=vendor ./...` 与 `go vet -mod=vendor ./...`：通过。
-- IPA：XML / binary plist、无效包、重复主应用、超大元数据、模拟器包；
-  模拟 vphoned 的上传、RPC 顺序、失败不得启动、部分成功与取消：通过。
-- 下载缓存：中断后 Range 续传、服务器忽略 Range 后重下、错误 Content-Range 不追加、
-  哈希错误不提交、镜像回退、取消保留部分文件、已有缓存复核与活动条目禁止清理：通过。
-- 真实上游包：vphone-cli 2.19.0，46,854,986 字节，SHA-256
-  `0a4a7c467e3907e08cb7bb476389598e9e30386568c1ebca4ba4b3fd9070fedb`。
-  下载通过；主动中断后第二次从 31,895,861 字节续传并完成校验。
-- 真实上游包：Reims Windows x64 runtime `runtime-2df30ff`，50,610,180 字节，
-  SHA-256 `cd155c15b83de6d3d4534b882016c8a1d1fb7cb01cabd515f3a4902fefc180cd`。
-  下载与校验通过；未在 Linux arm64 上执行 Windows 运行时。
-- 本地 IPC：实际 Unix socket daemon、健康检查、空资料库、重复 daemon 拒绝、关闭：通过。
-- 生命周期：使用真实的合成外部进程实现 QMP，覆盖登记、启动、重复启动拒绝、正常断电请求、
-  退出后释放锁、日志读取，以及 supervisor 端关闭锁描述符时子进程继续占有锁：通过。
-  这证明进程管理路径，不等同于真实 QEMU / iOS 验证。
-- UI：五页导航、四种主题、减少动态效果、文件选择、后台结果与最小窗口操作可达：通过。
-- 截图：五个页面 × light/dark × 1280×800 / 960×700，共 20 张实际离屏 PNG。
-  已查看浅色设备页、深色运行时页，主要内容和操作可见，超出窗口的区域可滚动。
-- Linux arm64 与 Windows amd64 构建、程序级 CLI / IPC smoke 由当前打包检查记录。
-- Linux arm64 统一程序打包和 CLI / IPC smoke：通过；完整 ZIP 约 4.5 MB。
-- Windows amd64 交叉构建：通过；含 WSL helper 的完整 ZIP 约 8.5 MB。
-  Windows 原生 IPC / CLI 检查以对应 CI runner 的结果为准。
+| 验证 | 实际结果 |
+| --- | --- |
+| `go test -mod=vendor ./internal/app` | 通过 |
+| `go vet -mod=vendor ./internal/app` | 通过 |
+| 16 种页面/弹窗/滚动状态 × 两主题 × 两尺寸 | 64 组合通过控件命名、边界与 Tab 可达检查 |
+| 向导键盘操作 | Enter 打开、Tab 留在弹窗、Escape 关闭并恢复焦点，通过 |
+| 1000 设备首帧 | 高度提示限制可见行声明，通过 |
+| 1000 设备命令搜索 | 结果有界，仍可查询第 1000 台设备，通过 |
+| 减少动态效果 | 悬停/导航后停帧，通过 |
+| 设置草稿 | 刷新保留草稿，保存响应更新已存设置，通过 |
+| 翻译 | 静态 UI 文案覆盖、动态值保留和查询零分配检查通过 |
+| 截图 | 12 场景 × light/dark × 1280×800 / 960×700，共 48 张离屏 PNG |
 
-## CI 与原生平台
+截图使用界面 fixture 显示设备、任务和目录状态，不是客体运行证据。
+生成命令：
 
-上一提交 `8628415` 的 Windows / macOS / Ubuntu 原生测试与打包全部通过。
-提交 `227f3f7` 的 Linux / macOS 原生打包、CLI 与本地 IPC 检查通过，
-Windows 编译和单元测试通过；程序级 Python 检查因默认 cp1252 解码中文 JSON 失败。
-脚本已改为明确使用 UTF-8，Windows 程序级检查以修复后的 CI 结果为准。
-macOS GUI 在原生 runner 上启用 CGO 与 Apple SDK，不将 Linux 的 CGO=0
-交叉编译作为可用的 Mac GUI。
+```sh
+SINAPIS_SCREENSHOT_DIR=docs/screenshots go test -mod=vendor ./internal/app -run TestRenderSpecificationScreens -count=1
+```
 
-## 未完成与未实测
+## 性能测量
 
-- 新 VM 自动固件下载、DAG 置备、首次启动与可恢复安装；现有 `vm create` 仅登记已有 bundle。
-- macOS Reims / VZ 的 VM 创建与启动（已有固定下载配方不代表此能力已实现）。
-- 真实 QEMU / vphone VM、iOS 主屏、真实 IPA 安装与启动。
-- Windows 原生 UI → WSL CLI / localhost 转发 → 实际 AF_VSOCK → iOS 整条路径。
-- macOS vphone-cli 的 VM 启动与代理端点接入。
-- Windows/macOS 原生冷启动、空闲内存、静止 GPU 帧数、遮挡与动画 CPU 测量。
-- 完整 UI 新建向导、任务时间线、首次启动引导、诊断包导出、应用内语言切换。
-- 保存 guest 内存状态、自动首启快照、画面嵌入、MCP、CPU 转译。
+本机 `BenchmarkLibraryPaint` 在 1000 台设备的预热资料库上测得约 **0.50ms/op、0B/op、
+0allocs/op**。它测量当前驱动的绘制路径，原生窗口启动、GPU 提交和 VM 消耗另测。
 
-VM 独占锁只约束 Sinapis 启动的实例，不能阻止其他程序绕过它直接操作磁盘。
-无窗口驱动停止动画只证明该测试路径不继续申请帧，不充当原生 GPU 零帧测量。
+```sh
+go test -mod=vendor ./internal/app -run '^$' -bench BenchmarkLibraryPaint -benchmem -count=1
+```
+
+Mujica 按钮绘制为 448ns/op，VisualGroup 为 230.3ns/op，均为 0B/op、0allocs/op；
+相关前后尺寸记录见 [Mujica 集成](mujica-ui.md)。
+
+## 已完成的业务验证
+
+下列记录包含先前里程碑的已执行结果；当前发布包的检查仍以其构建清单和 CI 为准。当前集成版本的全量 test/vet 结果由发布验证补充。
+
+- IPA：XML/binary plist、无效包、重复主应用、超大元数据、Simulator 包；模拟 vphoned
+  上传、安装/启动顺序、取消、安装失败不得启动及前台未确认提示，通过。
+- 下载：Range 续传、服务器忽略 Range 后重下、错误 Content-Range、哈希错误、镜像回退、
+  取消保留部分文件、已有缓存复核和活动文件禁止清理，通过。
+- 真实上游下载：vphone-cli 2.19.0，46,854,986 bytes，SHA-256 为
+  `0a4a7c467e3907e08cb7bb476389598e9e30386568c1ebca4ba4b3fd9070fedb`；
+  主动中断后从 31,895,861 bytes 续传并校验完成。
+- IPC：真实 Unix socket daemon、健康检查、资料库、重复 daemon 拒绝与关闭，通过。
+- 生命周期：用合成外部进程实现 QMP，验证登记、启动、重复启动拒绝、正常断电、退出释放锁、
+  日志和继承锁描述符，通过。该组测试的客体是协议 fixture。
+- Service/runtime UI：设置原子保存、取消、快照所有权、端点选择、脱敏诊断包、真实下载
+  阶段与失败能力标记已纳入测试。
+
+此前统一入口版本通过 Linux arm64/Windows amd64 构建；当时 ZIP 分别为 4,461,268 与
+8,507,423 bytes。该数字属于此前构建，当前 `v0.1.0-preview` 包体以 `BUILD.json` 和
+SHA-256 清单为准。打包脚本以 40,000,000 bytes 为上限。
+
+## Mujica 与下游兼容
+
+Mujica 直接相关 gfx/components/ui/root/icons 测试、生成器一致性与 `go vet ./...` 通过。
+Lyt、Pura 使用临时 module 文件替换依赖，在 Linux arm64 执行 headless 全量测试与构建通过；
+最终加入列表高度提示和 VisualTransform 后，两者 headless 测试再次通过。
+
+Mujica 全量测试有 11 项失败，均在未修改的 `3c348b5` 基线复现：
+
+| 包 | 基线失败 |
+| --- | --- |
+| `app` | 2 项接口字体与系统字体测量差异 |
+| `cmd/mujica` | 3 项 vet fixture 构建时获取 VCS 状态失败 |
+| `internal/gallery` | markdown-editor 未列入可编辑组件登记表 |
+| `internal/platform/linux` | 剪贴板 NUL、2 项字体图像、合成顺序、16px 窗口图标共 5 项 |
+
+## 原生宿主与未完成项
+
+此前 Sinapis `8628415` 的 Windows/macOS/Ubuntu 原生测试与打包已通过。当前集成版本的
+三平台结果应以本次 Actions 运行记录为准；macOS GUI 需原生 Apple SDK 与 CGO。
+
+以下验收尚无成功结果：
+
+- 真实 iOS VM 启动、主屏、实际 IPA 安装/启动，Windows UI→WSL→vsock 完整链路。
+- Windows/macOS 原生冷启动、空闲内存、GPU 静止帧数、隐藏/遮挡和 120Hz 帧耗时。
+- 自动固件准备/恢复/首次启动的完整置备流程，以及 macOS Reims/VZ 生命周期。
+- 完整 guest 内存保存与恢复。固定 QEMU `be35519d` 的 `apple-gfx` 显式阻止迁移，
+  因而尚不能验证“首次快照后秒开”。
+- [UI 实施表](ui-spec.md) 中仍标为未接入的精确动效、画面嵌入和 MCP。
+
+Windows 手工验收步骤见 [windows-test.md](windows-test.md)。
+
+## 2026-12-04 集成修正
+
+初次载入改用 Mujica Effect，在窗口唤醒通道绑定后读取资料库；即时返回的载入重复测试通过。
+上传流程在 HTTP 响应返回后停止并等待进度回调，防止请求尾部 drain 在安装完成后回写旧进度；
+该问题由 race 检出，修复后的 workflow/service 三次 race 检查通过。
+
+最新页面截图为 12 个场景 × 浅深主题 × 1280×800/960×700，共 48 张。
+已逐组查看两尺寸、两主题的合成检查图，操作区域和文本未见遮挡。
+所有截图中的设备/进度是明确标记的 UI fixture，不用来证明客体已经运行。
+
+发布集成检查：`go test -mod=vendor ./...` 与 `go vet -mod=vendor ./...` 通过。
+Race 按四组主题/尺寸覆盖全部 64 个 UI 场景，另运行其余全部包及其余 UI 用例，均通过。
+即时资料库载入、HTTP 上传尾部回调及关闭取消的回归检查通过。
+预热绘制（本 Linux arm64 主机）：1000 设备资料库 0.534 ms/帧，任务时间线 0.240 ms/帧，
+两项均为 0 B/0 alloc；这是启动器无窗口绘制结果。
+客体健康检查要求明确的 `status=ok` 或 `ok=true`；普通 JSON 对象不能表示健康。
