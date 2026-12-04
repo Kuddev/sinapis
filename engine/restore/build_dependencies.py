@@ -23,6 +23,9 @@ if sys.platform=='win32':
  configure_prefix=subprocess.check_output(['cygpath','-u',str(prefix)],text=True).strip()
  msys_bash=Path(sys.executable).resolve().parents[2]/'usr/bin/bash.exe'
  if not msys_bash.is_file():raise SystemExit('MSYS2 bash is required beside the selected CLANG64 Python')
+ # aclocal consumes colon-separated POSIX paths; a native D:/ prefix is split.
+ env['ACLOCAL_PATH']='/clang64/share/aclocal:/usr/share/aclocal'
+ env['M4PATH']='/usr/share/autoconf' 
 for name in ['libplist','libimobiledevice-glue','libusbmuxd','libtatsu','libimobiledevice','lzfse']:
  item=entries[name];archive=work/(name+'.tar.gz');source=work/name
  if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest()!=item['sha256']:
