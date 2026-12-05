@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import select
 import sqlite3
 import subprocess
 import sys
@@ -32,6 +33,8 @@ path.write_text(json.dumps({"type": "session_meta", "payload": {"id": thread}}) 
 with sqlite3.connect(root / "state_5.sqlite") as db:
     db.execute("insert into threads values (?, ?, ?)", (thread, str(path), cwd))
 print(json.dumps({"type": "thread.started", "thread_id": thread}), flush=True)
+print(json.dumps({"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": "private fixture output"}}), flush=True)
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Fixture progress " + thread}}), flush=True)
 if mode == "sleep":
     time.sleep(30)
 if mode in ("limit", "auth"):
@@ -240,6 +243,73 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(controller.wait(timeout=5), 130)
         self.assertIsNone(relay.process_stamp(child["pid"]))
         self.assertEqual(self.state_json()["status"], "stopped")
+
+    def test_follow_observes_session_handoffs_without_exposing_tool_output(self):
+        self.plan("limit", "continue", "complete")
+        self.initialize(after=True)
+        viewer = subprocess.Popen([sys.executable, str(SCRIPT), "--state-dir", str(self.state),
+                                   "follow", "--interval", "0.05"], env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: viewer.poll() is None and viewer.kill())
+        # Wait for the ready snapshot before releasing the source turn.
+        self.assertTrue(select.select([viewer.stdout], [], [], 5)[0])
+        self.assertIn('"status": "ready"', viewer.stdout.readline())
+        self.terminal()
+        self.cli("run", "--interval", "0.1")
+        stdout, stderr = viewer.communicate(timeout=5)
+        self.assertEqual(viewer.returncode, 0, stderr)
+        for thread in ("fresh-1", "fresh-2", "fresh-3"):
+            self.assertIn("Fixture progress " + thread, stdout)
+        self.assertIn('"status": "complete"', stdout)
+        self.assertNotIn("private fixture output", stdout)
+        self.assertFalse((self.state / "STOP").exists())
+        status = json.loads(self.cli("status").stdout)
+        self.assertFalse(status["controller_alive"])
+        self.assertFalse(status["worker_alive"])
+        self.assertEqual(status["last_agent_message"], "Fixture progress fresh-3")
+        self.assertEqual(status["resume_command"], "codex resume fresh-3")
+        self.assertIsNotNone(status["last_activity_at"])
+
+    def test_closing_follow_keeps_the_controller_and_worker_running(self):
+        self.terminal()
+        self.plan("sleep")
+        self.initialize(after=True)
+        controller = subprocess.Popen([sys.executable, str(SCRIPT), "--state-dir", str(self.state),
+                                       "run", "--interval", "0.05"], env=self.env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: controller.poll() is None and controller.kill())
+        viewer = subprocess.Popen([sys.executable, str(SCRIPT), "--state-dir", str(self.state),
+                                   "follow", "--interval", "0.05"], env=self.env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: viewer.poll() is None and viewer.kill())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not self.state_json().get("thread_id"):
+            time.sleep(.02)
+        self.assertEqual(self.state_json().get("thread_id"), "fresh-1")
+        viewer.terminate()
+        self.assertEqual(viewer.wait(timeout=5), 130)
+        status = json.loads(self.cli("status").stdout)
+        self.assertTrue(status["controller_alive"])
+        self.assertTrue(status["worker_alive"])
+        self.assertFalse(status["stop_requested"])
+        self.cli("stop")
+        self.assertEqual(controller.wait(timeout=5), 130)
+
+    def test_progress_retries_partial_records_and_ignores_tool_output(self):
+        path = self.root / "events.jsonl"
+        progress = relay.Progress(path)
+        self.assertEqual(progress.poll(), [])
+        event = json.dumps({"type": "item.completed", "item": {
+            "type": "agent_message", "text": "恢复继续"}}, ensure_ascii=False).encode("utf-8")
+        split = event.index("恢".encode("utf-8")) + 1
+        path.write_bytes(event[:split])
+        self.assertEqual(progress.poll(), [])
+        with path.open("ab") as stream:
+            stream.write(event[split:] + b"\n")
+            stream.write(json.dumps({"type": "item.completed", "item": {
+                "type": "command_execution", "aggregated_output": "private fixture output"}}).encode() + b"\n")
+        self.assertEqual(progress.poll(), ["恢复继续"])
+        self.assertEqual(progress.poll(), [])
 
 
 if __name__ == "__main__":

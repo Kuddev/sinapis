@@ -398,6 +398,93 @@ def run(args):
             save(root / "state.json", state)
 
 
+class Progress:
+    """Read complete CLI events without displaying command output or prompts."""
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = 0
+        self.last_message = None
+
+    def poll(self):
+        messages = []
+        try:
+            stream = self.path.open("rb")
+        except FileNotFoundError:
+            return messages
+        with stream:
+            if self.path.stat().st_size < self.offset:
+                raise RelayError("The progress log was truncated")
+            stream.seek(self.offset)
+            while True:
+                line = stream.readline()
+                if not line or not line.endswith(b"\n"):
+                    break
+                event = json.loads(line)
+                self.offset = stream.tell()
+                item = event.get("item", {})
+                if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+                    self.last_message = item.get("text", "")
+                    messages.append(self.last_message)
+        return messages
+
+
+def read_status(root):
+    state = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    stamp = state.get("controller_start_ticks")
+    state["controller_alive"] = bool(stamp and process_stamp(state.get("controller_pid")) == stamp)
+    sessions = state.get("sessions", [])
+    session = sessions[-1] if sessions else {}
+    stamp = session.get("start_ticks")
+    state["worker_alive"] = bool(stamp and process_stamp(session.get("pid")) == stamp)
+    state["stop_requested"] = (root / "STOP").exists()
+    state["resume_command"] = "codex resume " + state["thread_id"] if state.get("thread_id") else None
+    return state
+
+
+def progress_status(state, progress):
+    state["last_agent_message"] = progress.last_message if progress else None
+    state["last_activity_at"] = None
+    if progress and progress.path.exists():
+        state["last_activity_at"] = time.strftime(
+            "%Y-%m-%dT%H:%M:%S%z", time.localtime(progress.path.stat().st_mtime))
+    return state
+
+
+def follow(args):
+    root = args.state_dir.resolve(strict=True)
+    state = read_status(root)
+    # Show the current session, then follow every successor, even if several
+    # finish between polls. Reading progress never takes the controller lock.
+    first = max(0, len(state.get("sessions", [])) - 1)
+    readers = {}
+    previous, reported = None, 0
+    while True:
+        state = read_status(root)
+        latest = None
+        for session in state.get("sessions", [])[first:]:
+            path = Path(session["directory"]) / "events.jsonl"
+            initial = path not in readers
+            progress = readers.setdefault(path, Progress(path))
+            messages = progress.poll()
+            latest = progress
+            for message in messages[-1:] if initial else messages:
+                log("progress", thread=session.get("thread_id"), message=message)
+        key = (state["status"], state.get("thread_id"), state["controller_alive"],
+               state["worker_alive"], state["stop_requested"])
+        if key != previous or time.monotonic() - reported >= 30:
+            progress_status(state, latest)
+            fields = ("status", "source_thread", "thread_id", "controller_alive", "worker_alive",
+                      "stop_requested", "last_activity_at", "resume_command", "error")
+            log("relay-status", **{field: state.get(field) for field in fields})
+            previous, reported = key, time.monotonic()
+        if not state["controller_alive"] and state["status"] != "ready":
+            if state["status"] in ("complete", "blocked", "stopped"):
+                return
+            raise RelayError("The controller is not running; inspect status and controller.log")
+        time.sleep(args.interval)
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -412,10 +499,12 @@ def main():
     init.add_argument("--after-turn", action="store_true", help="Also take over after the source turn finishes normally")
     runner = commands.add_parser("run", help="Wait, then continue in fresh Codex sessions")
     runner.add_argument("--interval", type=float, default=3)
+    viewer = commands.add_parser("follow", help="Watch background progress across fresh sessions; Ctrl-C only closes this viewer")
+    viewer.add_argument("--interval", type=float, default=1)
     commands.add_parser("status")
     commands.add_parser("stop", help="Stop the watcher and its owned Codex process")
     args = parser.parse_args()
-    if args.command == "run" and not 0.05 <= args.interval <= 30:
+    if args.command in ("run", "follow") and not 0.05 <= args.interval <= 30:
         parser.error("--interval must be between 0.05 and 30 seconds")
 
     def stop(_signal, _frame):
@@ -427,18 +516,23 @@ def main():
             initialize(args)
         elif args.command == "run":
             run(args)
+        elif args.command == "follow":
+            follow(args)
         elif args.command == "stop":
             (args.state_dir / "STOP").touch(mode=0o600)
             print("Stop requested")
         else:
-            state = json.loads((args.state_dir / "state.json").read_text(encoding="utf-8"))
-            stamp = state.get("controller_start_ticks")
-            state["controller_alive"] = bool(stamp and process_stamp(state.get("controller_pid")) == stamp)
+            state = read_status(args.state_dir)
+            progress = None
+            if state.get("sessions"):
+                progress = Progress(Path(state["sessions"][-1]["directory"]) / "events.jsonl")
+                progress.poll()
+            progress_status(state, progress)
             print(json.dumps(state, ensure_ascii=False, indent=2))
     except KeyboardInterrupt:
         return 130
     except (RelayError, OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
-        print(f"Relay stopped: {error}", file=sys.stderr)
+        print(f"Relay {args.command} failed: {error}", file=sys.stderr)
         return 1
     return 0
 

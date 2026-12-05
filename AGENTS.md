@@ -43,3 +43,7 @@ Independent project: `github.com/Kuddev/sinapis`. Independent cross-platform lau
 - Review each independent change, run its relevant checks, stage only its files
   and commit. Record failed checks accurately. Push and release only within the
   user's explicit authorization; release success requires a verified artifact.
+- When recovering a conversation, check existing relay state first
+  (`docs/codex-relay.md`). A source thread at its reply limit may already have a
+  live successor. Keep that successor running and inspect its progress with
+  `status`/`follow`; do not stop it simply to move work into the visible conversation.
