@@ -116,9 +116,10 @@ func runRecovery(ctx context.Context, o RecoveryOptions, run func(context.Contex
 	defer func() {
 		// A successful restore must flush the engine's block devices before its
 		// completion receipt permits the next stage to use them.
+		var shutdownErr error
 		if result == nil {
 			shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			result = engine.Quit(shutdown, endpoint)
+			shutdownErr = engine.Quit(shutdown, endpoint)
 			stop()
 		} else {
 			_ = cmd.Process.Kill()
@@ -132,9 +133,15 @@ func runRecovery(ctx context.Context, o RecoveryOptions, run func(context.Contex
 			<-done
 			result = errors.Join(result, errors.New("recovery engine did not exit after shutdown"))
 		}
-		if result == nil {
-			result = errors.Join(exitErr, ctx.Err())
+		// QEMU can close its monitor before delivering the quit reply. Only a
+		// clean process exit confirms that shutdown still flushed the disks;
+		// timeouts and explicit QMP errors remain failures.
+		var networkErr *net.OpError
+		if exitErr == nil && (errors.Is(shutdownErr, io.EOF) ||
+			(errors.As(shutdownErr, &networkErr) && !networkErr.Timeout())) {
+			shutdownErr = nil
 		}
+		result = errors.Join(result, shutdownErr, exitErr, ctx.Err())
 		if result == nil && o.Finish != nil {
 			result = o.Finish(ctx)
 		}
@@ -154,7 +161,7 @@ func runRecovery(ctx context.Context, o RecoveryOptions, run func(context.Contex
 		}
 	}
 	err = run(operation, usb.Addr().String())
-	if operation.Err() != nil {
+	if err != nil && operation.Err() != nil {
 		return errors.Join(err, context.Cause(operation))
 	}
 	return err

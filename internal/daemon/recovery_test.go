@@ -18,8 +18,9 @@ import (
 )
 
 func TestRecoveryOwnsDiskUntilEngineExit(t *testing.T) {
-	for _, mode := range []string{"success", "failure", "cancel", "exit", "quit-fails"} {
+	for _, mode := range []string{"success", "quit-disconnect", "quit-disconnect-fails", "quit-eof", "exit-after-restore", "quit-reject", "failure", "cancel", "exit", "quit-fails"} {
 		t.Run(mode, func(t *testing.T) {
+			wantSuccess := mode == "success" || mode == "quit-disconnect" || mode == "quit-eof" || mode == "exit-after-restore"
 			root := t.TempDir()
 			for _, name := range []string{"Disk.img", "nvram.bin", "OpenAVB.bin", "OpenSEP.bin", "ecid"} {
 				data := []byte("test component")
@@ -81,18 +82,24 @@ func TestRecoveryOwnsDiskUntilEngineExit(t *testing.T) {
 					<-ctx.Done()
 					return ctx.Err()
 				}
+				if mode == "exit-after-restore" {
+					if err := os.WriteFile(filepath.Join(root, "restore-complete"), nil, 0600); err != nil {
+						return err
+					}
+					<-ctx.Done()
+				}
 				return nil
 			}, command)
-			if (mode == "success") != (err == nil) {
+			if wantSuccess != (err == nil) {
 				t.Fatalf("mode %s: %v", mode, err)
 			}
-			if finished != (mode == "success") {
+			if finished != wantSuccess {
 				t.Fatal("post-exit disk finalization ran in the wrong state")
 			}
 			if mode == "cancel" && !errors.Is(err, context.Canceled) {
 				t.Fatal(err)
 			}
-			if mode == "success" {
+			if wantSuccess {
 				if _, err := os.Stat(filepath.Join(root, "flushed")); err != nil {
 					t.Fatal("recovery returned before QMP quit flushed", err)
 				}
@@ -127,6 +134,19 @@ func TestRecoveryEngineProcess(t *testing.T) {
 		os.Exit(10)
 	}
 	defer l.Close()
+	if mode == "exit-after-restore" {
+		go func() {
+			for {
+				if _, err := os.Stat("restore-complete"); err == nil {
+					if os.WriteFile("flushed", []byte("clean guest shutdown"), 0600) != nil {
+						os.Exit(13)
+					}
+					os.Exit(0)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -150,8 +170,22 @@ func TestRecoveryEngineProcess(t *testing.T) {
 				response = map[string]any{"status": "running", "running": true}
 			}
 			if request.Execute == "quit" {
+				if mode == "quit-reject" {
+					_ = enc.Encode(map[string]any{"error": map[string]string{"class": "GenericError", "desc": "quit rejected"}, "id": request.ID})
+					return
+				}
 				if err := os.WriteFile("flushed", []byte("QMP quit acknowledged"), 0600); err != nil {
 					os.Exit(13)
+				}
+				if strings.HasPrefix(mode, "quit-disconnect") || mode == "quit-eof" {
+					if mode != "quit-eof" {
+						_ = conn.(*net.TCPConn).SetLinger(0)
+					}
+					conn.Close()
+					if mode == "quit-disconnect-fails" {
+						os.Exit(14)
+					}
+					return
 				}
 			}
 			_ = enc.Encode(map[string]any{"return": response, "id": request.ID})
