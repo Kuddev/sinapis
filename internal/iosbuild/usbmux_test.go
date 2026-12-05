@@ -105,12 +105,14 @@ type simulatedMuxUSB struct {
 	once          sync.Once
 	mu            sync.Mutex
 	sequence      map[uint16]uint32
+	received      map[uint16]uint32
+	echoPending   map[uint16][]byte
 	maxPacket     int
 	clearReserved bool
 }
 
 func newSimulatedMuxUSB() *simulatedMuxUSB {
-	return &simulatedMuxUSB{input: make(chan []byte, 128), done: make(chan struct{}), sequence: map[uint16]uint32{}}
+	return &simulatedMuxUSB{input: make(chan []byte, 128), done: make(chan struct{}), sequence: map[uint16]uint32{}, received: map[uint16]uint32{}, echoPending: map[uint16][]byte{}}
 }
 func (u *simulatedMuxUSB) Close() error { u.once.Do(func() { close(u.done) }); return nil }
 func (u *simulatedMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, max int) ([]byte, error) {
@@ -151,11 +153,34 @@ func (u *simulatedMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, max in
 	payload := tcp[20:]
 	if flags == 2 {
 		u.sequence[local] = 1
+		u.received[local] = 1
 		u.input <- muxTCP(remote, local, 0, 1, 0x12, nil)
-	} else if flags == 0x10 && len(payload) > 0 {
-		guestSeq := u.sequence[local]
-		u.sequence[local] += uint32(len(payload))
-		u.input <- muxTCP(remote, local, guestSeq, seq+uint32(len(payload)), 0x10, payload)
+	} else if flags == 0x10 {
+		if len(payload) > 0 {
+			u.received[local] = seq + uint32(len(payload))
+			u.echoPending[local] = append(u.echoPending[local], payload...)
+		}
+		// The echo peer must obey the host's receive window even while it
+		// acknowledges writes. Otherwise a slow reader makes this fixture
+		// overflow a valid bounded connection before the reader is scheduled.
+		ack := binary.BigEndian.Uint32(tcp[8:])
+		window := uint32(binary.BigEndian.Uint16(tcp[14:])) << 8
+		sent := false
+		for len(u.echoPending[local]) > 0 {
+			available := int32(ack + window - u.sequence[local])
+			if available <= 0 {
+				break
+			}
+			n := min(int(available), len(u.echoPending[local]), muxPayload)
+			packet := muxTCP(remote, local, u.sequence[local], u.received[local], 0x10, u.echoPending[local][:n])
+			u.sequence[local] += uint32(n)
+			u.echoPending[local] = u.echoPending[local][n:]
+			u.input <- packet
+			sent = true
+		}
+		if len(payload) > 0 && !sent {
+			u.input <- muxTCP(remote, local, u.sequence[local], u.received[local], 0x10, nil)
+		}
 	}
 	return nil, nil
 }
