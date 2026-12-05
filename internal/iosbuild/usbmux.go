@@ -276,6 +276,7 @@ type muxConn struct {
 	mu                          sync.Mutex
 	writer                      sync.Mutex
 	connected                   bool
+	readEOF                     bool
 	tx, ack, acked, window      uint32
 	pending                     [][]byte
 	buffered                    int
@@ -341,7 +342,7 @@ func (c *muxConn) receive(seq, ack uint32, flags byte, window uint32, data []byt
 		c.signal()
 		return err
 	}
-	if flags&^byte(0x18) != 0 || seq != c.ack || ack > c.tx {
+	if flags&^byte(0x19) != 0 || seq != c.ack || ack > c.tx || (c.readEOF && (len(data) > 0 || flags&1 != 0)) {
 		c.mu.Unlock()
 		return errors.New("USB mux TCP 序号或标志无效")
 	}
@@ -357,9 +358,15 @@ func (c *muxConn) receive(seq, ack uint32, flags byte, window uint32, data []byt
 		c.buffered += len(data)
 		c.ack += uint32(len(data))
 	}
+	if flags&1 != 0 {
+		// FIN can accompany the last SSH bytes. Drain those bytes before EOF;
+		// the peer can still receive our final channel/connection response.
+		c.ack++
+		c.readEOF = true
+	}
 	c.mu.Unlock()
 	c.signal()
-	if len(data) > 0 {
+	if len(data) > 0 || flags&1 != 0 {
 		return c.sendTCP(0x10, nil)
 	}
 	return nil
@@ -402,10 +409,13 @@ func (c *muxConn) Read(p []byte) (int, error) {
 			}
 			return n, nil
 		}
-		err, deadline := c.err, c.readDeadline
+		err, deadline, eof := c.err, c.readDeadline, c.readEOF
 		c.mu.Unlock()
 		if err != nil {
 			return 0, err
+		}
+		if eof {
+			return 0, io.EOF
 		}
 		if err := waitMux(c.readWake, deadline); err != nil {
 			return 0, err

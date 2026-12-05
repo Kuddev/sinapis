@@ -185,6 +185,48 @@ func TestUSBMuxAcceptsRestoreOSReservedHeaderWord(t *testing.T) {
 	}
 }
 
+func TestUSBMuxDrainsGuestDataBeforeEOF(t *testing.T) {
+	for _, combined := range []bool{false, true} {
+		t.Run(fmt.Sprint(combined), func(t *testing.T) {
+			usb := newSimulatedMuxUSB()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mux.Close()
+			conn, err := mux.DialContext(ctx, 22)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(time.Second))
+			c := conn.(*muxConn)
+			prefix, tail := []byte("archive data"), []byte("last archive bytes")
+			usb.input <- muxTCP(22, c.local, 1, 1, 0x18, prefix)
+			seq := uint32(1 + len(prefix))
+			if combined {
+				usb.input <- muxTCP(22, c.local, seq, 1, 0x19, tail)
+			} else {
+				usb.input <- muxTCP(22, c.local, seq, 1, 0x18, tail)
+				usb.input <- muxTCP(22, c.local, seq+uint32(len(tail)), 1, 0x11, nil)
+			}
+			got, err := io.ReadAll(conn)
+			if err != nil || string(got) != string(prefix)+string(tail) {
+				t.Fatalf("guest close lost data or returned a protocol error: %q, %v", got, err)
+			}
+			if n, err := conn.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+				t.Fatalf("read after guest FIN: %d, %v", n, err)
+			}
+			// A guest's FIN closes only its sending direction.
+			if _, err := conn.Write([]byte("final client acknowledgement")); err != nil {
+				t.Fatal("guest FIN prevented a final client write", err)
+			}
+		})
+	}
+}
+
 type delayedAckMuxUSB struct {
 	*simulatedMuxUSB
 	request []byte
