@@ -17,6 +17,8 @@ iBSS 恢复模式。诊断确认适配层多余的 `SET_INTERFACE(0,0)` 被 iBSS
 RestoreOS 已启动；其 USB 控制器因默认 alternate 的 SET_INTERFACE 请求 panic。
 mux 配置现只发送 SET_CONFIGURATION 并使用描述符中的默认端点；新增回归修复前失败，
 修复后 iosbuild/nativeios 两包 race 通过。SSH ramdisk 已在隔离 APFS 环境生成。
+第八次实测发现握手重试重复设置已激活的 USB 配置，仍会触发控制器 panic；现先查询
+当前配置并复用，查询失败立即返回。五种配置状态回归及 iosbuild/nativeios race 通过。
 
 2026-12-05 用户要求两位 Astra 并行、先处理耗时核心，以一天内取得真实 iOS 首帧和
 拖入 IPA 后安装、启动、前台确认为推进目标。当前分支负责固件/图形；`mydev vm3` 的

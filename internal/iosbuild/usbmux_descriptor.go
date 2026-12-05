@@ -94,8 +94,19 @@ func ConfigureMux(ctx context.Context, usb *VUSB) (MuxUSBIdentity, error) {
 					candidate.Output = entry[2]
 				}
 				if candidate.Input&15 != 0 && candidate.Output&15 != 0 {
-					if _, err := usb.Control(ctx, usbSetup(0, 9, uint16(candidate.Configuration), 0, 0), nil); err != nil {
+					current, err := usb.Control(ctx, usbSetup(0x80, 8, 0, 0, 1), nil)
+					if err != nil {
 						return identity, err
+					}
+					if len(current) != 1 {
+						return identity, errors.New("客体 USB 当前配置响应无效")
+					}
+					// Reapplying an active configuration tears down its endpoints;
+					// Apple's virtual controller cannot perform that teardown.
+					if current[0] != candidate.Configuration {
+						if _, err := usb.Control(ctx, usbSetup(0, 9, uint16(candidate.Configuration), 0, 0), nil); err != nil {
+							return identity, err
+						}
 					}
 					// SET_CONFIGURATION activates alternate 0. Claiming its
 					// interface is host-only; Apple's virtual controller does

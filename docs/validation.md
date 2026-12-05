@@ -44,6 +44,12 @@ SET_CONFIGURATION 后发送了多余的 SET_INTERFACE(alt=0)，现删除该请�
 描述符校验。新增拒绝多余控制请求的回归修复前失败；修复后 iosbuild/nativeios
 两包 race 通过，Linux x64 CLI 交叉编译通过。
 
+第八次真实重试仍在 RestoreOS 崩溃，串口先后记录配置 `0 -> 1` 和 `1 -> 1`，
+第二次配置后出现同一控制器 panic。mux 现在先执行 GET_CONFIGURATION，复用已激活的
+配置；查询失败或响应不完整时不继续配置。已配置设备回归在旧实现上失败，修复后
+未配置、已配置、不同配置、截断响应和 STALL 五种情况通过；iosbuild/nativeios
+两包 race 通过。真实恢复另用诊断构建继续定位首次 mux 握手退出的原因。
+
 ## 2026-12-05 vm3 原生恢复入口
 
 续作增加 SSH/SFTP 安装编排与正常启动：NVRAM/根快照定向 race 通过，Windows iosbuild

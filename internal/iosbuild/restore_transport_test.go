@@ -182,6 +182,8 @@ func (f *restoreUSBFixture) serve(ctx context.Context, conn net.Conn) {
 				case payload[1] == 6 && value == 0x200:
 					config := []byte{9, 2, 32, 0, 1, 3, 0, 0x80, 50, 9, 4, 2, 0, 2, 255, 254, 2, 0, 7, 5, 2, 2, 0, 2, 0, 7, 5, 0x81, 2, 0, 2, 0}
 					data = config[:int(binary.LittleEndian.Uint16(payload[6:]))]
+				case payload[1] == 8:
+					data = []byte{0}
 				case payload[1] == 9 || payload[1] == 11:
 				default:
 					code = codeStall
