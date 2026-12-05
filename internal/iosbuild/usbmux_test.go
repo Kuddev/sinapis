@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -380,6 +381,50 @@ func (u *windowedMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, maximum
 		return nil, nil
 	}
 	return u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+}
+
+func TestUSBMuxAcknowledgementsAcrossSequenceWrap(t *testing.T) {
+	usb := &windowedMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB(), sent: make(chan int, 32)}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	conn, err := mux.DialContext(ctx, 22)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(time.Second))
+	c := conn.(*muxConn)
+	start := ^uint32(0) - 50
+	c.mu.Lock()
+	c.tx, c.acked = start, start
+	c.mu.Unlock()
+	if n, err := conn.Write(make([]byte, 100)); err != nil || n != 100 {
+		t.Fatal(n, err)
+	}
+	// The sender has wrapped before the ACK for an earlier segment arrives.
+	end := start + 100
+	usb.input <- muxTCP(22, c.local, 1, start+40, 0x10, []byte("old"))
+	usb.input <- muxTCP(22, c.local, 4, end, 0x10, []byte("new"))
+	usb.input <- muxTCP(22, c.local, 7, start+40, 0x10, []byte("dup"))
+	got := make([]byte, 9)
+	if _, err := io.ReadFull(conn, got); err != nil || string(got) != "oldnewdup" {
+		t.Fatalf("valid ACK around 4 GiB interrupted the stream: %q, %v", got, err)
+	}
+	c.mu.Lock()
+	acknowledged := c.acked
+	c.mu.Unlock()
+	if acknowledged != end {
+		t.Fatalf("stale ACK rewound the send window: %d, want %d", acknowledged, end)
+	}
+	usb.input <- muxTCP(22, c.local, 10, end+1, 0x10, nil)
+	if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("accepted acknowledgement for bytes never sent", err)
+	}
 }
 
 func TestUSBMuxWaitsForAcknowledgementAtWindowLimit(t *testing.T) {

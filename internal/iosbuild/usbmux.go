@@ -342,11 +342,15 @@ func (c *muxConn) receive(seq, ack uint32, flags byte, window uint32, data []byt
 		c.signal()
 		return err
 	}
-	if flags&^byte(0x19) != 0 || seq != c.ack || ack > c.tx || (c.readEOF && (len(data) > 0 || flags&1 != 0)) {
+	// Sequence numbers wrap at 4 GiB. The bounded TCP window is smaller than
+	// half the sequence space, so signed differences preserve their ordering.
+	if flags&^byte(0x19) != 0 || seq != c.ack || int32(ack-c.tx) > 0 || (c.readEOF && (len(data) > 0 || flags&1 != 0)) {
 		c.mu.Unlock()
 		return errors.New("USB mux TCP 序号或标志无效")
 	}
-	c.acked = ack
+	if int32(ack-c.acked) >= 0 {
+		c.acked = ack
+	}
 	c.window = window
 	if len(data) > 0 {
 		if c.buffered+len(data) > muxWindow {
