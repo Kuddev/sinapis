@@ -70,6 +70,9 @@ func NewVUSB(conn net.Conn) *VUSB {
 
 func (v *VUSB) Close() error { v.fail(net.ErrClosed); return nil }
 
+// Done closes when the selected controller disconnects or changes USB driver.
+func (v *VUSB) Done() <-chan struct{} { return v.done }
+
 func (v *VUSB) fail(err error) {
 	v.once.Do(func() {
 		v.mu.Lock()

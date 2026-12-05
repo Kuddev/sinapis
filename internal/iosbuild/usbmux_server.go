@@ -20,17 +20,100 @@ type MuxDevice struct {
 	BUID      string
 }
 
+type muxAttachment struct {
+	mux    *USBMux
+	device MuxDevice
+}
+
+// USBMuxServer keeps one selected VM's listener alive across USB mode changes.
+// Every attachment has a new device ID; stale Connect requests cannot reach a
+// later boot stage. A slow event subscriber is disconnected after 16 changes.
+type USBMuxServer struct {
+	mu       sync.Mutex
+	current  muxAttachment
+	nextID   uint32
+	watchers map[chan muxAttachment]struct{}
+}
+
+func validMuxDevice(device MuxDevice) bool {
+	return device.ID != 0 && device.Serial != "" && len(device.Serial) <= 256 && !strings.ContainsAny(device.Serial, "\x00\r\n")
+}
+
+func (s *USBMuxServer) Attach(mux *USBMux, identity MuxUSBIdentity) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mux == nil || s.nextID == ^uint32(0) {
+		return errors.New("invalid USB mux attachment")
+	}
+	device := MuxDevice{ID: s.nextID + 1, ProductID: identity.ProductID, Serial: identity.Serial}
+	if !validMuxDevice(device) {
+		return errors.New("虚拟 USB 设备身份无效")
+	}
+	s.nextID = device.ID
+	s.setLocked(muxAttachment{mux: mux, device: device})
+	return nil
+}
+
+func (s *USBMuxServer) Detach() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setLocked(muxAttachment{})
+}
+
+func (s *USBMuxServer) setLocked(next muxAttachment) {
+	old := s.current
+	s.current = next
+	if old.mux != nil && old.mux != next.mux {
+		old.mux.Close()
+	}
+	for watcher := range s.watchers {
+		select {
+		case watcher <- next:
+		default:
+			delete(s.watchers, watcher)
+			close(watcher)
+		}
+	}
+}
+
+func (s *USBMuxServer) snapshot() muxAttachment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current
+}
+
+func (s *USBMuxServer) subscribe() (<-chan muxAttachment, func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watchers == nil {
+		s.watchers = make(map[chan muxAttachment]struct{})
+	}
+	watcher := make(chan muxAttachment, 16)
+	watcher <- s.current
+	s.watchers[watcher] = struct{}{}
+	return watcher, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.watchers, watcher)
+	}
+}
+
 // ServeUSBMux exposes the usbmuxd plist protocol on an explicit loopback listener.
 // Its one device is the selected virtual guest, verified by the engine owner.
 // Native libusbmuxd clients use USBMUXD_SOCKET_ADDRESS=127.0.0.1:PORT. Guest TCP
 // bytes then flow through USBMux and VUSB directly, without host USB enumeration.
 func ServeUSBMux(ctx context.Context, listener net.Listener, mux *USBMux, device MuxDevice) error {
+	if mux == nil || !validMuxDevice(device) {
+		return errors.New("虚拟 USB 设备身份无效")
+	}
+	s := &USBMuxServer{current: muxAttachment{mux: mux, device: device}, nextID: device.ID}
+	return s.Serve(ctx, listener)
+}
+
+func (s *USBMuxServer) Serve(ctx context.Context, listener net.Listener) error {
 	address, ok := listener.Addr().(*net.TCPAddr)
 	if !ok || !address.IP.IsLoopback() {
 		return errors.New("USB mux 服务只能绑定本机回环 TCP 地址")
-	}
-	if device.ID == 0 || device.Serial == "" || len(device.Serial) > 256 || strings.ContainsAny(device.Serial, "\x00\r\n") {
-		return errors.New("虚拟 USB 设备身份无效")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -64,7 +147,7 @@ func ServeUSBMux(ctx context.Context, listener net.Listener, mux *USBMux, device
 			defer connection.Close()
 			stop := context.AfterFunc(ctx, func() { connection.Close() })
 			defer stop()
-			_ = serveMuxClient(ctx, connection, mux, device)
+			_ = s.serveClient(ctx, connection)
 		}()
 	}
 }
@@ -98,7 +181,7 @@ func writeMuxReply(conn net.Conn, tag uint32, value any) error {
 	return nil
 }
 
-func serveMuxClient(ctx context.Context, conn net.Conn, mux *USBMux, device MuxDevice) error {
+func (s *USBMuxServer) serveClient(ctx context.Context, conn net.Conn) error {
 	for {
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 		var header [16]byte
@@ -127,22 +210,22 @@ func serveMuxClient(ctx context.Context, conn net.Conn, mux *USBMux, device MuxD
 		result := func(code uint64) error {
 			return writeMuxReply(conn, tag, map[string]any{"MessageType": "Result", "Number": code})
 		}
+		current := s.snapshot()
+		device := current.device
 		switch request.MessageType {
 		case "ListDevices":
-			if err := writeMuxReply(conn, tag, map[string]any{"DeviceList": []any{muxDevicePlist(device)}}); err != nil {
+			devices := []any{}
+			if current.mux != nil {
+				devices = append(devices, muxDevicePlist(device))
+			}
+			if err := writeMuxReply(conn, tag, map[string]any{"DeviceList": devices}); err != nil {
 				return err
 			}
 		case "Listen":
 			if err := result(0); err != nil {
 				return err
 			}
-			if err := writeMuxReply(conn, 0, muxDevicePlist(device)); err != nil {
-				return err
-			}
-			_ = conn.SetDeadline(time.Time{})
-			var one [1]byte
-			_, err := conn.Read(one[:])
-			return err
+			return s.listen(ctx, conn)
 		case "ReadBUID":
 			if device.BUID == "" {
 				if err := result(1); err != nil {
@@ -152,7 +235,7 @@ func serveMuxClient(ctx context.Context, conn net.Conn, mux *USBMux, device MuxD
 				return err
 			}
 		case "Connect":
-			if request.DeviceID != uint64(device.ID) || request.PortNumber == 0 || request.PortNumber > 65535 {
+			if current.mux == nil || request.DeviceID != uint64(device.ID) || request.PortNumber == 0 || request.PortNumber > 65535 {
 				if err := result(2); err != nil {
 					return err
 				}
@@ -161,7 +244,7 @@ func serveMuxClient(ctx context.Context, conn net.Conn, mux *USBMux, device MuxD
 			port := uint16(request.PortNumber)
 			port = port>>8 | port<<8
 			dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			guest, err := mux.DialContext(dialCtx, port)
+			guest, err := current.mux.DialContext(dialCtx, port)
 			cancel()
 			if err != nil {
 				if err := result(3); err != nil {
@@ -179,6 +262,43 @@ func serveMuxClient(ctx context.Context, conn net.Conn, mux *USBMux, device MuxD
 			if err := result(1); err != nil {
 				return err
 			}
+		}
+	}
+}
+
+func (s *USBMuxServer) listen(ctx context.Context, conn net.Conn) error {
+	updates, unsubscribe := s.subscribe()
+	defer unsubscribe()
+	_ = conn.SetReadDeadline(time.Time{})
+	disconnected := make(chan struct{})
+	go func() {
+		defer close(disconnected)
+		var one [1]byte
+		_, _ = conn.Read(one[:])
+	}()
+	var previous muxAttachment
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-disconnected:
+			return io.EOF
+		case next, ok := <-updates:
+			if !ok {
+				return errors.New("usbmuxd event consumer fell behind")
+			}
+			_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			if previous.mux != nil {
+				if err := writeMuxReply(conn, 0, map[string]any{"MessageType": "Detached", "DeviceID": uint64(previous.device.ID)}); err != nil {
+					return err
+				}
+			}
+			if next.mux != nil {
+				if err := writeMuxReply(conn, 0, muxDevicePlist(next.device)); err != nil {
+					return err
+				}
+			}
+			previous = next
 		}
 	}
 }

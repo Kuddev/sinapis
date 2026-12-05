@@ -72,6 +72,9 @@ func NewUSBMux(ctx context.Context, usb BulkUSB, input, output byte) (*USBMux, e
 }
 
 func (m *USBMux) Close() error { m.fail(net.ErrClosed); return nil }
+
+// Done closes when this RestoreOS connection ends, including a driver reset.
+func (m *USBMux) Done() <-chan struct{} { return m.ctx.Done() }
 func (m *USBMux) fail(err error) {
 	m.mu.Lock()
 	if m.err != nil {

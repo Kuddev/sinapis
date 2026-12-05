@@ -21,6 +21,13 @@ It does not invoke WSL, a shell or a host APFS mount.
   original manifests and splits the guest device tree. It requires production
   and research identities for both vresearch101ap and vphone600ap. Firmware
   patching and restore-ticket validation are separate subsequent steps.
+- `RunFirmware` invokes the separately packaged native firmware helper's
+  `patch-firmware` command with the standard preset. The selected VM directory
+  must contain exactly one prepared `*Restore*` directory, plus its configuration
+  and selected boot ROM. Output from both streams is drained while the process
+  runs; cancellation, oversized diagnostic lines and failed exits abort the step.
+  An optional new records path receives the helper's patch records. Completion
+  records firmware patching; restore and guest readiness use their own results.
 - `NewVUSB(net.Conn)` speaks QEMU's `vresearch-vusb` socket protocol. `Reset`,
   `Control` and `Bulk` provide USB transfers without USB/IP or a kernel USB device.
   Its caller owns the socket and the matching VM. Cancellation closes the stream
@@ -94,8 +101,19 @@ The complete chain is: selected QEMU virtual socket → VUSB → ConfigureMux �
 USBMux → loopback usbmuxd plist server → native libimobiledevice restore client.
 The owner must reconnect this chain after the guest changes USB mode.
 
+`NewRestoreTransport` owns the QEMU VUSB channel and exposes two loopback
+endpoints to the restore helper. A recovery connection leases the channel until
+it closes or the guest resets its USB driver. Between leases, the owner probes
+descriptors every 250 ms and starts USB mux only after finding its RestoreOS
+interface. The persistent usbmuxd listener publishes Attached/Detached events
+across mode changes and rejects stale device IDs. Cancellation closes both
+listeners, pending transfers and guest TCP streams.
+
 `RunRestore` executes the native restore core with explicit ECID, prepared
 manifest, cache and loopback virtual-USB/usbmux endpoints. It captures bounded
-output, validates structured progress and propagates nonzero exit/cancellation.
+output from stdout and stderr separately, validates structured progress and
+propagates nonzero exit/cancellation. Lines are limited to 64 KiB. Once the helper
+exits or is cancelled, inherited output pipes have a two-second drain deadline;
+an incomplete drain is reported as an error.
 The owner must provide a prepared firmware tree and reconnect virtual transports
 when the guest switches recovery modes. A process start is not restore success.

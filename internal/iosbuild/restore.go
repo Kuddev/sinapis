@@ -1,7 +1,7 @@
 package iosbuild
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type RestoreOptions struct {
@@ -71,60 +73,107 @@ func RestoreCommand(ctx context.Context, o RestoreOptions) (*exec.Cmd, error) {
 	if o.BootRamdisk {
 		args = append(args, "--boot-ramdisk")
 	}
-	return exec.CommandContext(ctx, o.Helper, args...), nil
+	cmd := exec.CommandContext(ctx, o.Helper, args...)
+	cmd.WaitDelay = 2 * time.Second
+	return cmd, nil
 }
 
 // RunRestore captures both streams without a shell. Progress is accepted only
 // from the helper's explicit protocol; success requires an exit status of zero.
 func RunRestore(ctx context.Context, o RestoreOptions, emit func(RestoreProgress)) error {
-	cmd, err := RestoreCommand(ctx, o)
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd, err := RestoreCommand(child, o)
 	if err != nil {
 		return err
 	}
-	read, write, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer read.Close()
-	defer write.Close()
-	cmd.Stdout, cmd.Stderr = write, write
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	write.Close()
-	scanner := bufio.NewScanner(read)
-	scanner.Buffer(make([]byte, 4096), 64<<10)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "SINAPIS_PROGRESS ") {
-			fields := strings.Fields(line)
-			if len(fields) != 3 {
-				cmd.Process.Kill()
-				cmd.Wait()
-				return errors.New("malformed restore progress")
-			}
-			step, e1 := strconv.Atoi(fields[1])
-			fraction, e2 := strconv.ParseFloat(fields[2], 64)
-			if e1 != nil || e2 != nil || step < 0 || math.IsNaN(fraction) || math.IsInf(fraction, 0) || fraction < 0 || fraction > 1 {
-				cmd.Process.Kill()
-				cmd.Wait()
-				return errors.New("invalid restore progress")
-			}
-			if emit != nil {
-				emit(RestoreProgress{Step: step, Fraction: fraction})
-			}
-		} else if emit != nil {
-			emit(RestoreProgress{Log: line})
+	var emitMu sync.Mutex
+	serialEmit := func(p RestoreProgress) {
+		if emit != nil {
+			emitMu.Lock()
+			defer emitMu.Unlock()
+			emit(p)
 		}
 	}
-	if err = scanner.Err(); err != nil {
-		cmd.Process.Kill()
-		cmd.Wait()
-		return fmt.Errorf("restore output: %w", err)
+	stdout := &restoreOutput{emit: serialEmit, cancel: cancel}
+	stderr := &restoreOutput{emit: serialEmit, cancel: cancel}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err = cmd.Run()
+	stdout.flush()
+	stderr.flush()
+	if outputErr := errors.Join(stdout.err, stderr.err); outputErr != nil {
+		return fmt.Errorf("restore output: %w", outputErr)
 	}
-	err = cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	return err
+}
+
+// Each stream retains its own partial line. exec owns the pipes so WaitDelay
+// can close them when a helper descendant retains an inherited descriptor.
+type restoreOutput struct {
+	line   []byte
+	err    error
+	emit   func(RestoreProgress)
+	cancel context.CancelFunc
+}
+
+func (w *restoreOutput) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	written := 0
+	for len(p) > 0 {
+		n := bytes.IndexByte(p, '\n')
+		newline := n >= 0
+		if !newline {
+			n = len(p)
+		}
+		if len(w.line)+n > 64<<10 {
+			w.fail(errors.New("restore output line exceeds 64 KiB"))
+			return written, w.err
+		}
+		w.line = append(w.line, p[:n]...)
+		written += n
+		p = p[n:]
+		if newline {
+			w.flush()
+			if w.err != nil {
+				return written, w.err
+			}
+			p = p[1:]
+			written++
+		}
+	}
+	return written, nil
+}
+
+func (w *restoreOutput) fail(err error) {
+	w.err = err
+	w.cancel()
+}
+
+func (w *restoreOutput) flush() {
+	if w.err != nil || len(w.line) == 0 {
+		return
+	}
+	line := strings.TrimSuffix(string(w.line), "\r")
+	w.line = w.line[:0]
+	if strings.HasPrefix(line, "SINAPIS_PROGRESS ") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			w.fail(errors.New("malformed restore progress"))
+			return
+		}
+		step, e1 := strconv.Atoi(fields[1])
+		fraction, e2 := strconv.ParseFloat(fields[2], 64)
+		if e1 != nil || e2 != nil || step < 0 || math.IsNaN(fraction) || math.IsInf(fraction, 0) || fraction < 0 || fraction > 1 {
+			w.fail(errors.New("invalid restore progress"))
+			return
+		}
+		w.emit(RestoreProgress{Step: step, Fraction: fraction})
+		return
+	}
+	w.emit(RestoreProgress{Log: line})
 }
