@@ -3,6 +3,23 @@
 日期：2026-12-04。开发主机为 Linux arm64，Go 1.27.3，没有完整 iOS VM。
 当前 UI 集成使用 Mujica `412bbbb5ba39b33dbe4237688885842cdaa37eaa`。
 
+## 2026-12-05 vm3 原生恢复入口
+
+Linux aarch64、Go 1.27.4；使用本轮独立 Go 缓存、`GOMAXPROCS=2`、`-p 1`。
+
+- `nativeios/daemon/engine/iosbuild/provision/runtimeui/cli/hostapp` 普通测试通过。
+  本轮各改动相关的 `nativeios/daemon/iosbuild/provision/runtimeui/cli/hostapp` 竞争检测通过；
+  `nativeios/daemon/iosbuild/engine` 的显式 vet 通过。
+- 外部测试进程覆盖恢复引擎锁、QMP 退出、取消、提前退出及退出失败；协议测试覆盖 DFU ECID
+  与恢复模式切换。任务测试覆盖失败重试、完成恢复不再清盘、预制固件接管与变更拒绝。
+- Windows amd64 CLI 交叉编译通过。该产物尚未在目标 Windows 上运行。
+- 新增长日志回归在修复前复现失败状态无法保存、磁盘检查点仍为 `running`；限制单条任务日志
+  长度后，500 行含控制字符的日志可以保存，任务可重新读取并续跑完成。
+- 初次 CLI/hostapp 验证因共享 Go 缓存文件在构建中消失而失败，切换独立缓存后通过。
+
+上述结果来自宿主进程、协议和任务测试。真实 iOS 恢复、SSH ramdisk/CFW 安装、正常启动
+和首帧尚未完成；当前可执行入口为 `vm provision`，支持完整固件助手或显式预制恢复树。
+
 ## 本轮 UI 与接口验证
 
 | 验证 | 实际结果 |

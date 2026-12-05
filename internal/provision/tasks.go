@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -31,6 +32,20 @@ type Record struct {
 }
 
 type Store struct{ Root string }
+
+// Keep the diagnostic tail below the 4 MiB checkpoint limit even when JSON
+// expands each control byte into a six-byte escape.
+func boundedTaskText(text string, limit int) string {
+	text = strings.ToValidUTF8(text, "\uFFFD")
+	if len(text) <= limit {
+		return text
+	}
+	end := limit - 3
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + "..."
+}
 
 func validID(id string) bool {
 	if len(id) != 32 {
@@ -342,12 +357,13 @@ func (s Store) Run(ctx context.Context, id string, driver Driver, emit func(uiap
 				if update.ID != "" && update.ID != step.ID {
 					return
 				}
+				update.Detail = boundedTaskText(update.Detail, 4<<10)
 				if update.Detail != "" && update.Detail != step.Detail {
 					sequence := uint64(1)
 					if n := len(r.Task.Logs); n > 0 {
 						sequence = r.Task.Logs[n-1].Sequence + 1
 					}
-					r.Task.Logs = append(r.Task.Logs, uiapi.Log{Sequence: sequence, At: time.Now().UTC(), Text: update.Detail})
+					r.Task.Logs = append(r.Task.Logs, uiapi.Log{Sequence: sequence, At: time.Now().UTC(), Text: boundedTaskText(update.Detail, 1<<10)})
 					if len(r.Task.Logs) > 500 {
 						copy(r.Task.Logs, r.Task.Logs[len(r.Task.Logs)-500:])
 						r.Task.Logs = r.Task.Logs[:500]

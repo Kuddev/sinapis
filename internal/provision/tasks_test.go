@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -108,5 +110,35 @@ func TestFailedPreparationRetainsBoundedDiagnosticTail(t *testing.T) {
 	logs := saved.Task.Logs
 	if saved.Task.State != "failed" || len(logs) != 500 || logs[0].Text != "firmware diagnostic 200" || logs[499].Text != "firmware diagnostic 699" || logs[499].Sequence != 700 || logs[499].At.IsZero() {
 		t.Fatalf("diagnostic tail was lost: %+v", saved.Task)
+	}
+}
+
+func TestVerboseRecoveryFailureRemainsResumable(t *testing.T) {
+	s, r := testTask(t)
+	want := errors.New("restore interrupted")
+	_, err := s.Run(context.Background(), r.Task.ID, driverFunc(func(ctx context.Context, r Record, id string, emit func(uiapi.Step)) error {
+		for i := 0; i < 600; i++ {
+			emit(uiapi.Step{ID: id, Detail: fmt.Sprintf("%d 恢复：", i) + strings.Repeat("\x00", 2048)})
+		}
+		return want
+	}), nil)
+	if !errors.Is(err, want) {
+		t.Fatal(err)
+	}
+	saved, err := s.Read(r.Task.ID)
+	if err != nil {
+		t.Fatal("verbose recovery output made the checkpoint unreadable", err)
+	}
+	if saved.Task.State != "failed" || len(saved.Task.Logs) != 500 || !saved.Task.CanRetry {
+		t.Fatal(saved.Task.State)
+	}
+	for _, log := range saved.Task.Logs {
+		if !utf8.ValidString(log.Text) {
+			t.Fatal("truncated UTF-8 in saved task")
+		}
+	}
+	result, err := s.Run(context.Background(), r.Task.ID, driverFunc(func(context.Context, Record, string, func(uiapi.Step)) error { return nil }), nil)
+	if err != nil || result.Task.State != "completed" {
+		t.Fatal("saved recovery could not resume", err)
 	}
 }
