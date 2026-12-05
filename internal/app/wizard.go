@@ -145,7 +145,7 @@ func (m *Model) systemGallery(c ui.C) {
 	ui.Wrap(c, m.tr("需要 Windows 11 或 Linux · 16 GB 内存 · 剩余磁盘 80 GB 以上")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
 }
 func (m *Model) selectTile(c ui.C, system string, selected, advance bool) {
-	name, description, download, estimate := "iPhone", "真实 iOS 26 · 可安装 .ipa 应用", "约 9 GB", "首次约 60 分钟"
+	name, description, download, estimate := "iPhone", "真实 iOS 26 · 可安装 .ipa 应用", "约 15 GB", "首次约 2–3 小时"
 	if system == "macos" {
 		name, description, download, estimate = "Mac", "macOS Tahoe 26 · 显卡加速桌面", "约 14 GB", "首次约 40 分钟"
 	}
@@ -283,9 +283,9 @@ func (m *Model) confirmProvision(c ui.C) {
 		}
 		m.property(c, "位置", dir)
 	})
-	size := "正在获取"
+	size := m.tr("约 15 GB")
 	for _, v := range m.form.Versions {
-		if v.ID == m.form.Version {
+		if v.ID == m.form.Version && v.Bytes > 0 {
 			size = sizeLabel(v.Bytes)
 		}
 	}
@@ -296,7 +296,7 @@ func (m *Model) confirmProvision(c ui.C) {
 		})
 		ui.Column(c).Width(design.Hairline).FillHeight().Background(m.palette.Divider)
 		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
-			ui.Text(c, m.tr("约 60 分钟")).FontSize(design.FontH2).Bold()
+			ui.Text(c, m.tr("约 2–3 小时")).FontSize(design.FontH2).Bold()
 			ui.Text(c, m.tr("首次准备")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 		})
 	})
