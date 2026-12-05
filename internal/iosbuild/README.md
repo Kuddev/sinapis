@@ -81,9 +81,6 @@ At vphone-cli commit `36bb0e5`, the C implementation lives under
 - `MobileRestoreCore/Transfer` and `Recovery`: retain Apple TSS/restore semantics;
   replace USB transport and platform file handling at the boundary.
 
-`reims-go@150269c2` provides reusable Go macOS download/HFS+/XAR/PBZX/CPIO code.
-Those formats do not implement APFS, the iOS IMG4 patch sets or DFU restore.
-
 ## USB mux protocol references
 
 The Go mux transport is an independent protocol implementation. Wire layout,
