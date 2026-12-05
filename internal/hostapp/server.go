@@ -96,6 +96,10 @@ func Serve(ctx context.Context, root string) error {
 
 type controller struct{ manager *daemon.Manager }
 
+func (c controller) WaitReady(ctx context.Context, id string) (vm.Record, error) {
+	return c.manager.WaitReady(ctx, id)
+}
+
 func (c controller) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiapi.DisplaySession, error) {
 	return c.manager.OpenDisplay(ctx, r)
 }

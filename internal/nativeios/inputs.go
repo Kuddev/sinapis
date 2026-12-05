@@ -20,20 +20,21 @@ import (
 // Local IPSWs may have no published digest; their observed digest is retained
 // separately. Downloaded objects require an independently supplied SHA-256.
 type Inputs struct {
-	Schema                int    `json:"schema"`
-	Version               string `json:"version"`
-	Model                 string `json:"model"`
-	Runtime               string `json:"runtime"`
-	FirmwareHelper        string `json:"firmware_helper"`
-	RestoreHelper         string `json:"restore_helper,omitempty"`
-	PreparedRestore       string `json:"prepared_restore,omitempty"`
-	OpenAVB               string `json:"open_avb"`
-	OpenSEP               string `json:"open_sep"`
-	IPhone                Image  `json:"iphone"`
-	CloudOS               Image  `json:"cloudos"`
-	Scale                 int    `json:"scale,omitempty"`
-	DisplayHz             int    `json:"display_hz,omitempty"`
-	RestoreTimeoutSeconds int    `json:"restore_timeout_seconds,omitempty"`
+	Schema                int            `json:"schema"`
+	Version               string         `json:"version"`
+	Model                 string         `json:"model"`
+	Runtime               string         `json:"runtime"`
+	FirmwareHelper        string         `json:"firmware_helper"`
+	RestoreHelper         string         `json:"restore_helper,omitempty"`
+	PreparedRestore       string         `json:"prepared_restore,omitempty"`
+	GuestInstall          *InstallInputs `json:"guest_install,omitempty"`
+	OpenAVB               string         `json:"open_avb"`
+	OpenSEP               string         `json:"open_sep"`
+	IPhone                Image          `json:"iphone"`
+	CloudOS               Image          `json:"cloudos"`
+	Scale                 int            `json:"scale,omitempty"`
+	DisplayHz             int            `json:"display_hz,omitempty"`
+	RestoreTimeoutSeconds int            `json:"restore_timeout_seconds,omitempty"`
 }
 
 type Image struct {
@@ -46,6 +47,10 @@ type Image struct {
 }
 
 func readJSON(path string, value any) error {
+	return readJSONLimit(path, value, 1<<20)
+}
+
+func readJSONLimit(path string, value any, limit int64) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -55,10 +60,10 @@ func readJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return errors.New("native preparation document must be a regular file below 1 MiB")
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return errors.New("native preparation document must be a bounded regular file")
 	}
-	d := json.NewDecoder(io.LimitReader(f, 1<<20+1))
+	d := json.NewDecoder(io.LimitReader(f, limit+1))
 	d.DisallowUnknownFields()
 	if err := d.Decode(value); err != nil {
 		return err
@@ -116,6 +121,14 @@ func (p Inputs) validate() error {
 	}
 	if p.RestoreHelper != "" && !absolute(p.RestoreHelper) {
 		return errors.New("native restore helper path must be absolute")
+	}
+	if p.GuestInstall != nil {
+		if err := p.GuestInstall.validate(); err != nil {
+			return err
+		}
+		if p.RestoreHelper == "" {
+			return errors.New("guest installation requires the native restore helper")
+		}
 	}
 	if p.RestoreTimeoutSeconds < 0 || p.RestoreTimeoutSeconds > 24*60*60 {
 		return errors.New("native restore timeout must be at most 24 hours")

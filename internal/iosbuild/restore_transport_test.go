@@ -282,6 +282,18 @@ func TestRestoreTransportArbitratesRecoveryAndRestoreOS(t *testing.T) {
 	if _, err := io.ReadFull(stream, reply); err != nil || string(reply) != "guest restore bytes" {
 		t.Fatal(string(reply), err)
 	}
+	direct, err := transport.DialGuest(ctx, 0x1234, 22)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = direct.Write([]byte("SSH bytes")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 9)
+	if _, err = io.ReadFull(direct, got); err != nil || string(got) != "SSH bytes" {
+		t.Fatal(string(got), err)
+	}
+	direct.Close()
 	fixture.mode.Store(0)
 	fixture.reset()
 	if detached := readMuxEvent(t, muxClient); detached["MessageType"] != "Detached" {

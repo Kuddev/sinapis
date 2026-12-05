@@ -44,6 +44,15 @@ func TestRecoveryOwnsDiskUntilEngineExit(t *testing.T) {
 			}
 			prepared := false
 			o.Prepare = func(context.Context) error { assertLocked(); prepared = true; return nil }
+			finished := false
+			o.Finish = func(context.Context) error {
+				assertLocked()
+				if _, err := os.Stat(filepath.Join(root, "flushed")); err != nil {
+					return err
+				}
+				finished = true
+				return nil
+			}
 			exe, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -76,6 +85,9 @@ func TestRecoveryOwnsDiskUntilEngineExit(t *testing.T) {
 			}, command)
 			if (mode == "success") != (err == nil) {
 				t.Fatalf("mode %s: %v", mode, err)
+			}
+			if finished != (mode == "success") {
+				t.Fatal("post-exit disk finalization ran in the wrong state")
 			}
 			if mode == "cancel" && !errors.Is(err, context.Canceled) {
 				t.Fatal(err)

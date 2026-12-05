@@ -25,6 +25,7 @@ type Driver struct {
 	Patch                 func(context.Context, iosbuild.FirmwareOptions, func(iosbuild.FirmwareProgress)) error
 	Recovery              func(context.Context, daemon.RecoveryOptions, func(context.Context, string) error) error
 	Restore               func(context.Context, iosbuild.RestoreOptions, func(iosbuild.RestoreProgress)) error
+	Controller            BootController
 }
 
 type imageReceipt struct {
@@ -130,9 +131,11 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 	case "restore":
 		return d.restore(ctx, r, work, inputs, progress)
 	case "install":
-		return waiting("需要经所选 VM 的 SSH ramdisk 安装客体组件")
-	case "boot", "setup":
-		return waiting("恢复和客体组件安装完成后，才能由 daemon 启动并验证客体代理")
+		return d.install(ctx, r, work, inputs, progress)
+	case "boot":
+		return d.boot(ctx, r, work, inputs, progress)
+	case "setup":
+		return d.setup(ctx, r, work, inputs, progress)
 	default:
 		return fmt.Errorf("unknown native iOS step %q", step)
 	}

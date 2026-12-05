@@ -112,6 +112,47 @@ func (t *RestoreTransport) WaitRecovery(ctx context.Context, ecid uint64) error 
 	}
 }
 
+// DialGuest opens a port only on the attached device from this VM's VUSB
+// channel. A known serial ECID must match; the stock ramdisk's generic serial
+// remains bound by the owned engine channel and the pinned SSH host key.
+func (t *RestoreTransport) DialGuest(ctx context.Context, ecid uint64, port uint16) (net.Conn, error) {
+	if ecid == 0 || port == 0 {
+		return nil, errors.New("guest port requires ECID and port")
+	}
+	updates, unsubscribe := t.server.subscribe()
+	defer unsubscribe()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-t.ctx.Done():
+			return nil, t.ctx.Err()
+		case attachment, ok := <-updates:
+			if !ok {
+				return nil, errors.New("guest USB mode changed too quickly")
+			}
+			if attachment.mux == nil {
+				continue
+			}
+			serial := strings.ToLower(strings.TrimSpace(attachment.device.Serial))
+			if len(serial) == 25 && serial[8] == '-' {
+				serial = serial[9:]
+			} else if len(serial) == 24 {
+				serial = serial[8:]
+			}
+			if strings.HasPrefix(serial, "0x") {
+				serial = serial[2:]
+			}
+			if len(serial) == 16 {
+				if actual, err := strconv.ParseUint(serial, 16, 64); err == nil && actual != ecid {
+					return nil, errors.New("ramdisk USB identity does not match the selected ECID")
+				}
+			}
+			return attachment.mux.DialContext(ctx, port)
+		}
+	}
+}
+
 func (t *RestoreTransport) recoveryIdentity(ctx context.Context) (uint64, error) {
 	usb, err := t.connection()
 	if err != nil {

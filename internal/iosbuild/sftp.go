@@ -27,6 +27,7 @@ const (
 	sftpRemove        = 13
 	sftpMkdir         = 14
 	sftpRename        = 18
+	sftpReadlink      = 19
 	sftpStatus        = 101
 	sftpHandle        = 102
 	sftpData          = 103
@@ -94,6 +95,30 @@ func NewSFTP(ctx context.Context, conn net.Conn) (*SFTP, error) {
 	return s, nil
 }
 func (s *SFTP) Close() error { return s.conn.Close() }
+
+func (s *SFTP) Readlink(ctx context.Context, name string) (string, error) {
+	if err := remotePath(name); err != nil {
+		return "", err
+	}
+	kind, body, err := s.call(ctx, sftpReadlink, putString(nil, []byte(name)))
+	if err != nil {
+		return "", err
+	}
+	if kind != sftpName {
+		return "", errors.New("SFTP readlink did not return a name")
+	}
+	reader := packetReader{data: body}
+	if reader.u32() != 1 {
+		return "", errors.New("SFTP readlink returned multiple names")
+	}
+	target := reader.text()
+	_ = reader.text()
+	_ = reader.attrs()
+	if reader.err != nil || len(reader.data) != 0 {
+		return "", errors.New("malformed SFTP readlink reply")
+	}
+	return target, nil
+}
 
 func (s *SFTP) exchange(ctx context.Context, kind byte, body []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
@@ -345,7 +370,7 @@ func (s *SFTP) ReadFile(ctx context.Context, name string, out io.Writer, limit i
 // pipeline writes a sibling temporary file and explicitly renames it after its
 // checksum and ownership are verified.
 func (s *SFTP) WriteFile(ctx context.Context, name string, source io.Reader, size int64, mode uint32) error {
-	if size < 0 || mode&^uint32(0777) != 0 {
+	if size < 0 || mode&^uint32(07777) != 0 {
 		return errors.New("客体写入大小或权限无效")
 	}
 	handle, err := s.open(ctx, name, 2|8|32)

@@ -23,6 +23,8 @@ type RecoveryOptions struct {
 	Spec    vm.Spec
 	LogPath string
 	Prepare func(context.Context) error
+	// Finish runs after a successful engine exit, while the disk is still locked.
+	Finish func(context.Context) error
 }
 
 // RunRecovery keeps the selected bundle locked through preparation, recovery and
@@ -132,6 +134,9 @@ func runRecovery(ctx context.Context, o RecoveryOptions, run func(context.Contex
 		}
 		if result == nil {
 			result = errors.Join(exitErr, ctx.Err())
+		}
+		if result == nil && o.Finish != nil {
+			result = o.Finish(ctx)
 		}
 	}()
 	ready, stop := context.WithTimeout(operation, time.Minute)

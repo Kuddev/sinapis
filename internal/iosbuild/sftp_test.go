@@ -102,6 +102,25 @@ func TestSFTPReadFileAndRemoteAttributes(t *testing.T) {
 	}
 }
 
+func TestSFTPReadlinkPreservesGuestAlias(t *testing.T) {
+	s := sftpFixture(t, func(c net.Conn) {
+		kind, id, body := readSFTP(t, c)
+		reader := packetReader{data: body}
+		if kind != sftpReadlink || reader.text() != "/mnt1/vh" {
+			t.Error("incorrect readlink request")
+		}
+		payload := put32(nil, 1)
+		payload = putString(payload, []byte("/usr/lib/launchdhook-vphone.dylib"))
+		payload = putString(payload, nil)
+		payload = put32(payload, 0)
+		sendSFTP(t, c, sftpName, id, payload)
+	})
+	target, err := s.Readlink(context.Background(), "/mnt1/vh")
+	if err != nil || target != "/usr/lib/launchdhook-vphone.dylib" {
+		t.Fatal(target, err)
+	}
+}
+
 func TestSFTPWriteUsesExclusiveCreateAndExactPayload(t *testing.T) {
 	content := strings.Repeat("payload", 8000)
 	var received bytes.Buffer

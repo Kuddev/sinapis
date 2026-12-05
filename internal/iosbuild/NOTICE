@@ -31,6 +31,7 @@ vphone-linux files, pinned at 5c4e0ec33c0189ee10d484d965848b3b9d37e39f:
 - setup/lib/make-bundle.py
 - tools/vusb-usbip.py
 - tools/nvram-autoboot.py
+- setup/create-vm.sh (SSH ramdisk volume and gigalocker ordering in nativeios)
 - linux-create/overlay/VPhoneCommand/Firmware/VPhoneCustomFirmwareInstallerLinux.swift
 
 https://github.com/YahiaAngelo/vphone-linux

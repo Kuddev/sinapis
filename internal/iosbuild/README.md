@@ -9,6 +9,13 @@ It does not invoke WSL, a shell or a host APFS mount.
   refresh rate through its separate display-mode argument. It copies ROMs from an
   explicitly supplied runtime and refuses an existing VM directory. It does not
   write an upstream `.create-state` completion marker.
+- `ConfigureBootNVRAM` validates Apple NVRAM bank checksums before switching
+  auto-boot and clearing restore arguments. `FlipRootSnapshots` renames verified
+  APFS root-snapshot metadata offline with a durable replay journal; the caller
+  holds the stopped VM's ownership lock throughout.
+- `InstallGuestFiles` uploads prepared CFW files through authenticated SFTP,
+  verifies expected original files and uploaded readback hashes, then replaces
+  each file atomically. Host tools prepare/sign the payload before this step.
 - `InspectIPSW` checks the BuildManifest product and board identities. The selected
   cloudOS requires `vphone600ap`; a generic iPhone IPSW is not a replacement.
 - `ExtractIPSW` reads ZIPs directly with bounded manifests and output size, rejects

@@ -3,7 +3,8 @@
 daemon 将 `provision` 请求交给本驱动，顺序建立 VM bundle、取得固件、校验机型、
 合并 iPhone/cloudOS 恢复树，并调用固定版本的原生固件助手。任务和输入清单持久化，
 重试沿用首次选定的输入。提供 `restore_helper` 后，驱动启动独立原生恢复引擎，
-通过 VUSB/usbmux 执行系统恢复；客体组件安装和首次启动当前停在具体等待原因。
+通过 VUSB/usbmux 执行系统恢复。提供 `guest_install` 后继续启动已准备的 SSH ramdisk、
+安装已处理的 CFW 文件、准备根快照/NVRAM，正常启动后等待代理、数据迁移和解锁响应。
 
 在已安装原生引擎和 Linux 固件助手的宿主上运行：
 
@@ -63,6 +64,71 @@ Windows 使用同一命令和输入格式，路径改为本机绝对路径，工
 
 固件助手必须支持 `patch-firmware` 和所选版本的完整补丁流程。Windows 的组件助手
 仅提供单个组件命令，尚不能执行这一完整步骤。真实固件处理还需要对应助手的宿主工具。
+
+## 已准备的 SSH ramdisk 与 CFW 文件
+
+在输入清单加入下列字段。SSH 恢复目录须已包含 ramdisk、对应 trust cache、research
+restore kernel 和 TXM 补丁，且与完整恢复目录分开保存。SSH 公钥必须来自该 ramdisk
+制备过程；密码文件放在工作区外，任务记录只保存路径和公钥指纹。
+
+```json
+"guest_install": {
+  "restore_directory": "E:\\Sinapis\\staging\\SSH_Restore",
+  "host_key_file": "E:\\SinapisSecrets\\ramdisk-host.pub",
+  "password_file": "E:\\SinapisSecrets\\ramdisk-password",
+  "payload_manifest": "E:\\Sinapis\\staging\\cfw\\payload.json"
+}
+```
+
+`payload.json` 使用 `schema: 1`，包含与已恢复 iPhone 一致的 `model`、`version`、`build`，
+以及 `files`。每个文件声明相对清单目录的 `source`、客体挂载卷上的绝对 `target`、
+字节数 `bytes`、小写 SHA-256 `sha256`、十进制权限 `mode`（0755 写为 493）。
+替换已有文件必须提供其原始 `previous_sha256`；新文件省略此字段。
+目标只允许位于 System `/mnt1`、Data `/mnt2`、Preboot `/mnt6`、xART `/mnt7`。
+
+CFW 文件集必须事先完成补丁和签名，包括 launchd、vphoned、其 LaunchDaemon 与 launchd
+缓存、完整 AppleParavirtGPUMetalIOGPUFamily bundle、Preboot 组件，以及对应版本所需的
+Cryptex、共享缓存和 guest dylibs。上传器不生成这些内容。下面展示单项格式；实际清单须列出完整文件集，哈希和大小须由文件生成：
+
+```json
+{
+  "schema": 1,
+  "model": "iPhone17,3",
+  "version": "26.6.2",
+  "build": "23G90",
+  "files": [
+    {"source": "system/usr/bin/vphoned", "target": "/mnt1/usr/bin/vphoned",
+     "sha256": "实际文件的64位十六进制摘要", "bytes": 1234, "mode": 493}
+  ],
+  "directories": [
+    {"path": "/mnt1/System/Cryptexes/OS", "replace_symlink_target": "恢复后该链接的实际目标"}
+  ],
+  "aliases": [
+    {"path": "/mnt1/vh", "target": "/usr/lib/launchdhook-vphone.dylib"}
+  ]
+}
+```
+
+目录声明按父目录先于子目录排序。`replace_symlink_target` 仅允许替换匹配的原始链接。
+`aliases` 可为绝对或相对 System 路径；替换已有别名需声明 `previous_target`，目标必须由
+文件集提供。每个文件上传后读回并核对哈希，再原子替换；重试跳过已经匹配的文件。
+
+已完成 CFW 的原生 VM 可直接走已有登记/启动入口：
+
+```sh
+sinapis vm create --data-dir DATA --engine sinapis-ios --directory BUNDLE --runtime ENGINE
+sinapis vm start --data-dir DATA VM_ID
+sinapis vm list --data-dir DATA
+```
+
+登记不会重做恢复或清空磁盘。daemon 将进程创建显示为 starting，客体健康检查成功后转为
+running 并开放 IPA 安装能力；运行中设备的 Endpoint 可用于 `sinapis ios install --endpoint ENDPOINT --launch APP.ipa`。
+
+安装总时限两小时，SSH 就绪最多等待三十分钟；正常首启和数据迁移各最多四十五分钟。
+`install.json` 分别记录文件校验与磁盘启动准备，`boot.json` 分别记录 guest-ready、迁移和
+解锁。只有客体 `/v1/health` 明确成功才确认 guest-ready；画面由已有共享帧链路发布。
+
+本路径的宿主进程、协议、文件校验和任务测试已通过，真实 SSH/CFW 安装和 iOS 首帧待目标宿主验证。
 
 已有混合、补丁完成的恢复树时，将 `firmware_helper`、`iphone`、`cloudos` 三项替换为
 `prepared_restore`，其余引擎、ROM、恢复工具和机型/版本字段保持上面的格式。例如：

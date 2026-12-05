@@ -5,6 +5,12 @@
 
 ## 2026-12-05 vm3 原生恢复入口
 
+续作增加 SSH/SFTP 安装编排与正常启动：NVRAM/根快照定向 race 通过，Windows iosbuild
+测试程序交叉编译通过；`nativeios/daemon/iosbuild/runtimeui/cli/hostapp` 六包 race 通过。
+验证覆盖已处理文件的原始哈希检查、读回损坏拒绝、上传中断保留原文件、重试幂等、SSH
+输入固定、密码不写入任务、启动等待取消及合成健康/迁移/解锁响应。Windows CLI 构建通过，
+真实 ramdisk、CFW 安装和客体画面仍需目标固件与宿主执行。
+
 Linux aarch64、Go 1.27.4；使用本轮独立 Go 缓存、`GOMAXPROCS=2`、`-p 1`。
 
 - `nativeios/daemon/engine/iosbuild/provision/runtimeui/cli/hostapp` 普通测试通过。
