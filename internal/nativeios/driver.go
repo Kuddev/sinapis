@@ -38,6 +38,7 @@ type imageReceipt struct {
 type buildReceipt struct {
 	RestoreDirectory string            `json:"restore_directory"`
 	Files            map[string]string `json:"files"`
+	ImportedSHA256   string            `json:"imported_sha256,omitempty"`
 }
 
 func waiting(format string, args ...any) error {
@@ -72,6 +73,25 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 	case "engine":
 		return d.createBundle(ctx, r, inputs)
 	case "firmware", "components":
+		if inputs.PreparedRestore != "" {
+			if step == "components" {
+				progress("使用预制恢复树内的系统组件", 0, 0)
+				return nil
+			}
+			if containsPath(inputs.PreparedRestore, work) || containsPath(inputs.PreparedRestore, r.Request.Directory) || containsPath(r.Request.Directory, inputs.PreparedRestore) || containsPath(filepath.Join(d.Root, "preparation"), inputs.PreparedRestore) {
+				return errors.New("prepared restore tree must be separate from VM and preparation workspaces")
+			}
+			for _, component := range []string{inputs.Runtime, inputs.OpenAVB, inputs.OpenSEP, inputs.RestoreHelper} {
+				if component != "" && containsPath(inputs.PreparedRestore, component) {
+					return errors.New("prepared restore tree must not contain host components or ROM sources")
+				}
+			}
+			receipt, err := d.obtain(ctx, Image{Directory: inputs.PreparedRestore}, progress)
+			if err != nil {
+				return err
+			}
+			return writeJSON(filepath.Join(work, "prepared.json"), receipt)
+		}
 		image, name := inputs.IPhone, "iphone"
 		if step == "components" {
 			image, name = inputs.CloudOS, "cloudos"
@@ -82,6 +102,10 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 		}
 		return writeJSON(filepath.Join(work, name+".json"), receipt)
 	case "verify":
+		if inputs.PreparedRestore != "" {
+			_, err := verifyPrepared(ctx, work, inputs, inputs.PreparedRestore)
+			return err
+		}
 		phone, cloud, err := verifiedImages(ctx, work)
 		if err != nil {
 			return err
@@ -99,6 +123,9 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 		progress("已验证两份 IPSW 的字节和机型；恢复票据由恢复引擎验证", phone.Bytes+cloud.Bytes, phone.Bytes+cloud.Bytes)
 		return nil
 	case "firmware.build":
+		if inputs.PreparedRestore != "" {
+			return d.adoptPrepared(ctx, r, work, inputs, progress)
+		}
 		return d.buildFirmware(ctx, r, work, inputs, progress)
 	case "restore":
 		return d.restore(ctx, r, work, inputs, progress)
@@ -160,7 +187,11 @@ func (d Driver) createBundle(ctx context.Context, r provision.Record, p Inputs) 
 	if _, err := engine.ReadManifest(p.Runtime); err != nil {
 		return fmt.Errorf("原生引擎清单：%w", err)
 	}
-	for _, path := range []string{engine.NativeExecutable(p.Runtime), p.FirmwareHelper, p.OpenAVB, p.OpenSEP} {
+	components := []string{engine.NativeExecutable(p.Runtime), p.OpenAVB, p.OpenSEP}
+	if p.PreparedRestore == "" {
+		components = append(components, p.FirmwareHelper)
+	}
+	for _, path := range components {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return fmt.Errorf("原生组件不存在或为空：%s", path)
@@ -404,7 +435,18 @@ func verifyBuild(ctx context.Context, work string) error {
 	if receipt.RestoreDirectory != filepath.Join(output, "iPhone_Restore") || len(receipt.Files) != 3 {
 		return errors.New("invalid firmware completion receipt")
 	}
-	for _, name := range []string{"iPhone_Restore/BuildManifest.plist", "iPhone_Restore/Restore.plist", "patch-records.json"} {
+	names := []string{"iPhone_Restore/BuildManifest.plist", "iPhone_Restore/Restore.plist", "patch-records.json"}
+	if receipt.ImportedSHA256 != "" {
+		names[2] = "prepared-source.json"
+		_, hash, err := treeDigest(ctx, receipt.RestoreDirectory)
+		if err != nil {
+			return err
+		}
+		if hash != receipt.ImportedSHA256 {
+			return errors.New("imported restore firmware changed since preparation")
+		}
+	}
+	for _, name := range names {
 		_, hash, err := digestFile(ctx, filepath.Join(output, filepath.FromSlash(name)))
 		if err != nil {
 			return err

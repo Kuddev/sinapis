@@ -18,20 +18,24 @@ import (
 )
 
 func inspectTree(directory, product, board string) (iosbuild.FirmwareInfo, error) {
+	return inspectTreeManifest(directory, "BuildManifest.plist", product, board)
+}
+
+func inspectTreeManifest(directory, name, product, board string) (iosbuild.FirmwareInfo, error) {
 	var info iosbuild.FirmwareInfo
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return info, err
 	}
 	defer root.Close()
-	stat, err := root.Lstat("BuildManifest.plist")
+	stat, err := root.Lstat(name)
 	if err != nil {
 		return info, err
 	}
 	if !stat.Mode().IsRegular() || stat.Size() > 16<<20 {
 		return info, errors.New("extracted BuildManifest is not a bounded regular file")
 	}
-	data, err := root.ReadFile("BuildManifest.plist")
+	data, err := root.ReadFile(name)
 	if err != nil {
 		return info, err
 	}

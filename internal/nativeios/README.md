@@ -63,3 +63,26 @@ Windows 使用同一命令和输入格式，路径改为本机绝对路径，工
 
 固件助手必须支持 `patch-firmware` 和所选版本的完整补丁流程。Windows 的组件助手
 仅提供单个组件命令，尚不能执行这一完整步骤。真实固件处理还需要对应助手的宿主工具。
+
+已有混合、补丁完成的恢复树时，将 `firmware_helper`、`iphone`、`cloudos` 三项替换为
+`prepared_restore`，其余引擎、ROM、恢复工具和机型/版本字段保持上面的格式。例如：
+
+```json
+{
+  "schema": 1,
+  "version": "26.6.2",
+  "model": "iPhone17,3",
+  "runtime": "E:\\Sinapis\\engine",
+  "restore_helper": "E:\\Sinapis\\restore\\sinapis-restore-core.exe",
+  "open_avb": "E:\\Sinapis\\roms\\OpenAVB.bin",
+  "open_sep": "E:\\Sinapis\\roms\\OpenSEP.bin",
+  "prepared_restore": "E:\\Sinapis\\staging\\iPhone_Restore"
+}
+```
+
+该目录包含混合 `BuildManifest.plist`、`Restore.plist`、所有已处理的固件文件和
+原始 `iPhone-BuildManifest.plist`。驱动用原始清单验证 iPhone 机型和用户选择的 iOS 版本，
+用混合清单验证虚拟客体机型；混合清单自身的版本来自 cloudOS。
+输入目录必须专供本任务、与数据目录同盘，且在 VM/任务目录之外。
+驱动会将其移入任务工作区，保存观察到的全树 SHA-256，再执行恢复。后续续跑校验整个目录，
+拒绝文件变更，已经移动但尚未保存完成记录的输入可以续跑。

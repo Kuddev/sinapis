@@ -26,6 +26,7 @@ type Inputs struct {
 	Runtime               string `json:"runtime"`
 	FirmwareHelper        string `json:"firmware_helper"`
 	RestoreHelper         string `json:"restore_helper,omitempty"`
+	PreparedRestore       string `json:"prepared_restore,omitempty"`
 	OpenAVB               string `json:"open_avb"`
 	OpenSEP               string `json:"open_sep"`
 	IPhone                Image  `json:"iphone"`
@@ -100,7 +101,15 @@ func (p Inputs) validate() error {
 	if p.Schema != 1 || p.Model != "iPhone17,3" || p.Version == "" {
 		return errors.New("native preparation requires schema 1 and an explicit iPhone17,3 version")
 	}
-	for _, path := range []string{p.Runtime, p.FirmwareHelper, p.OpenAVB, p.OpenSEP} {
+	paths := []string{p.Runtime, p.OpenAVB, p.OpenSEP}
+	if p.PreparedRestore == "" {
+		paths = append(paths, p.FirmwareHelper)
+	} else {
+		if !absolute(p.PreparedRestore) || p.FirmwareHelper != "" || p.IPhone != (Image{}) || p.CloudOS != (Image{}) {
+			return errors.New("prepared_restore requires a dedicated absolute tree and replaces firmware_helper, iphone and cloudos inputs")
+		}
+	}
+	for _, path := range paths {
 		if !absolute(path) {
 			return errors.New("native component paths must be absolute")
 		}
@@ -112,6 +121,9 @@ func (p Inputs) validate() error {
 		return errors.New("native restore timeout must be at most 24 hours")
 	}
 	for _, image := range []Image{p.IPhone, p.CloudOS} {
+		if p.PreparedRestore != "" {
+			break
+		}
 		choices := 0
 		if image.Path != "" {
 			choices++
