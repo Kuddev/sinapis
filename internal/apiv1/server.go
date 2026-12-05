@@ -23,9 +23,12 @@ type Server struct {
 	pb.UnimplementedAccessServer
 	pb.UnimplementedPoolServer
 	Backend uiapi.Backend
-	Tokens  *Tokens
-	Bus     *eventbus.Bus
-	Audit   *audit.Writer
+	// DisplayBackend may be supplied by the host independently of Backend.
+	// When nil, Backend's optional DisplayBackend implementation is used.
+	DisplayBackend uiapi.DisplayBackend
+	Tokens         *Tokens
+	Bus            *eventbus.Bus
+	Audit          *audit.Writer
 }
 
 type policy struct {

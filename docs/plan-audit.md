@@ -3,6 +3,13 @@
 2026-12-04 最新裁决：原生 Windows/Linux、独立引擎进程和固定版本产物；首发 iOS，性能为基线。
 08 的旧 WSL 首发安排已由用户裁决覆盖。当前 UI 优先 07 §4 设备视图、§6.1 环境检测和未完成入口隐藏。
 
+2026-12-05：桌面使用的 `apiv1.Client` 已接入 `DisplayBackend`，通过本机双向 gRPC
+流接收原生共享内存描述符并发送输入。此次集成 vm3 的精确序号读取、帧租约和会话实现；
+关闭视图后已交付帧仍保持有效，直到客户端归还。协议、权限和后端接入见
+[display-rpc.md](arch/display-rpc.md)。apiv1、framebus、uiapi、hostapp 定向测试通过，
+apiv1 和 framebus 全量 race 通过；
+测试使用真实本机 gRPC、共享映射与合成像素，iOS 客体画面验收继续进行。
+
 - `be872fb`：环境报告时间/耗时/适用引擎/修复说明接口，新增明确的多指能力名。uiapi/apiv1/service/runtimeui 测试通过；RPC字段由vm2接入。
 - 输入映射按单指、多指、键盘实际 capability 分别启用，撤销能力时释放按键/触点。`iPhone17,3` 显示为 iPhone 16，固件请求仍保留 ProductType。app/design/uiapi测试通过。
 - 环境抽屉代码接入报告保留、原生引擎过滤、时间/耗时、原地重检、修复步骤和命令复制；Blocking失败阻止创建。app/design/uiapi回归及环境/能力专项race通过，16张环境fixture截图可导出；真实检测由vm2接入元数据后实测。

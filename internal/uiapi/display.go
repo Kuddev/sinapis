@@ -2,6 +2,7 @@ package uiapi
 
 import (
 	"context"
+	"errors"
 
 	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
 )
@@ -19,6 +20,17 @@ const (
 // the daemon and route human input through the same agent v1 contract as AI.
 type DisplayBackend interface {
 	OpenDisplay(context.Context, DisplayRequest) (DisplaySession, error)
+}
+
+// DisplayBackendFunc connects a host's display opener to the API independently
+// of its general Backend. The session and its frame leases pass through unchanged.
+type DisplayBackendFunc func(context.Context, DisplayRequest) (DisplaySession, error)
+
+func (f DisplayBackendFunc) OpenDisplay(ctx context.Context, request DisplayRequest) (DisplaySession, error) {
+	if f == nil {
+		return nil, errors.New("display backend is not configured")
+	}
+	return f(ctx, request)
 }
 
 type DisplayRequest struct {

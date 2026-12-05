@@ -39,7 +39,11 @@ message DisplayHealth { bool known = 1; bool healthy = 2; float pixels_per_point
 message DisplayInputResult { uint64 request_id = 1; }
 // Closed acknowledges unsubscribe and input cleanup. The stream still accepts
 // Release until all previously delivered lease IDs have been returned.
-message DisplayClosed { string error = 1; }
+message DisplayClosed {
+  string error = 1;
+  // gRPC status code for a failed session; zero denotes a normal close.
+  uint32 code = 2;
+}
 message DisplayServerMessage {
   oneof message {
     DisplayOpened opened = 1;

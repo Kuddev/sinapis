@@ -21,6 +21,7 @@ type Principal struct {
 	ID      string
 	Scopes  []string
 	Expires time.Time
+	revoked chan struct{}
 }
 type Tokens struct {
 	mu      sync.RWMutex
@@ -53,20 +54,27 @@ func (t *Tokens) Issue(id string, scopes ...string) (string, error) {
 	}
 	for key, entry := range t.entries {
 		if time.Now().After(entry.Expires) {
+			if entry.revoked != nil {
+				close(entry.revoked)
+			}
 			delete(t.entries, key)
 		}
 	}
 	if len(t.entries) >= 4096 {
 		return "", errors.New("too many active client sessions")
 	}
-	t.entries[sum] = Principal{ID: id, Scopes: append([]string(nil), scopes...), Expires: time.Now().Add(24 * time.Hour)}
+	t.entries[sum] = Principal{ID: id, Scopes: append([]string(nil), scopes...), Expires: time.Now().Add(24 * time.Hour), revoked: make(chan struct{})}
 	return token, nil
 }
 
 func (t *Tokens) Revoke(token string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.entries, sha256.Sum256([]byte(token)))
+	key := sha256.Sum256([]byte(token))
+	if principal, ok := t.entries[key]; ok && principal.revoked != nil {
+		close(principal.revoked)
+	}
+	delete(t.entries, key)
 }
 
 func (t *Tokens) authenticate(ctx context.Context, method string) (context.Context, error) {
