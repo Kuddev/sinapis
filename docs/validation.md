@@ -38,6 +38,12 @@ RestoreTransport 现保留 reset，向下一次恢复连接返回 driver-reset �
 新增“相同产品号、跨租约重启”回归修复前失败，修复后通过；iosbuild/nativeios/daemon
 三包 race 通过，覆盖模式仲裁、取消、SSH 安装及恢复编排。
 
+真实恢复第七次重试进入 RestoreOS，串口运行 `restored_external`，随后出现
+`not implemented @AppleVirtIOUSBDeviceController.cpp:452` panic。宿主 mux 配置在
+SET_CONFIGURATION 后发送了多余的 SET_INTERFACE(alt=0)，现删除该请求并保留
+描述符校验。新增拒绝多余控制请求的回归修复前失败；修复后 iosbuild/nativeios
+两包 race 通过，Linux x64 CLI 交叉编译通过。
+
 ## 2026-12-05 vm3 原生恢复入口
 
 续作增加 SSH/SFTP 安装编排与正常启动：NVRAM/根快照定向 race 通过，Windows iosbuild

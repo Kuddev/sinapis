@@ -97,9 +97,9 @@ func ConfigureMux(ctx context.Context, usb *VUSB) (MuxUSBIdentity, error) {
 					if _, err := usb.Control(ctx, usbSetup(0, 9, uint16(candidate.Configuration), 0, 0), nil); err != nil {
 						return identity, err
 					}
-					if _, err := usb.Control(ctx, usbSetup(1, 11, 0, uint16(candidate.Interface), 0), nil); err != nil {
-						return identity, err
-					}
+					// SET_CONFIGURATION activates alternate 0. Claiming its
+					// interface is host-only; Apple's virtual controller does
+					// not implement an extra SET_INTERFACE for that alternate.
 					return candidate, nil
 				}
 			}

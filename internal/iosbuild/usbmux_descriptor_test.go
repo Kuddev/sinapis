@@ -3,7 +3,9 @@ package iosbuild
 import (
 	"context"
 	"encoding/binary"
+	"net"
 	"testing"
+	"time"
 )
 
 func TestConfigureMuxUsesGuestDescriptorEndpoints(t *testing.T) {
@@ -12,7 +14,7 @@ func TestConfigureMuxUsesGuestDescriptorEndpoints(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 6; i++ {
+		for i := 0; i < 5; i++ {
 			_, _, payload := readRequest(t, peer)
 			request := payload[1]
 			value := binary.LittleEndian.Uint16(payload[2:])
@@ -29,14 +31,20 @@ func TestConfigureMuxUsesGuestDescriptorEndpoints(t *testing.T) {
 				if value != 3 {
 					t.Error("wrong USB configuration")
 				}
-			case request == 11:
-				if binary.LittleEndian.Uint16(payload[4:]) != 2 {
-					t.Error("wrong USB interface")
-				}
 			default:
 				t.Errorf("unexpected setup: %x", payload)
 			}
 			reply(t, peer, codeData, 0, data)
+		}
+		// SET_CONFIGURATION already selects alternate 0. RestoreOS panics on
+		// SET_INTERFACE for that default alternate, so no further request is valid.
+		_ = peer.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		var extra [6]byte
+		if _, err := peer.Read(extra[:]); err == nil {
+			t.Error("unexpected USB request after default configuration")
+			peer.Close()
+		} else if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+			t.Error(err)
 		}
 	}()
 	identity, err := ConfigureMux(context.Background(), usb)

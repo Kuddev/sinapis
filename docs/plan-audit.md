@@ -14,6 +14,9 @@ iBSS 恢复模式。诊断确认适配层多余的 `SET_INTERFACE(0,0)` 被 iBSS
 恢复连接，使事件线程能识别这类重连。iosbuild/nativeios/daemon 三包 race 通过。
 恢复 C 传输启用 TCP_NODELAY，避免同步 USB 请求的短帧头与负载触发 Nagle/延迟 ACK
 等待；Linux arm64/x64 的 12 项 VUSB 检查通过。
+RestoreOS 已启动；其 USB 控制器因默认 alternate 的 SET_INTERFACE 请求 panic。
+mux 配置现只发送 SET_CONFIGURATION 并使用描述符中的默认端点；新增回归修复前失败，
+修复后 iosbuild/nativeios 两包 race 通过。SSH ramdisk 已在隔离 APFS 环境生成。
 
 2026-12-05 用户要求两位 Astra 并行、先处理耗时核心，以一天内取得真实 iOS 首帧和
 拖入 IPA 后安装、启动、前台确认为推进目标。当前分支负责固件/图形；`mydev vm3` 的
