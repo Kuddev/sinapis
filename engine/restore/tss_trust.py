@@ -41,6 +41,7 @@ def prepare_tss(source, work):
             '\t\t}\n'
             '\t\tcurl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 15L);\n'
             '\t\tcurl_easy_setopt(handle, CURLOPT_TIMEOUT, 60L);\n'
+            '\t\tcurl_easy_setopt(handle, CURLOPT_FAILONERROR, 1L);\n'
             '\t\tcurl_easy_setopt(handle, CURLOPT_ERRORBUFFER, curl_error_message);', 1)
         text = text.replace('curl_easy_perform(handle);',
             'CURLcode transfer_result = curl_easy_perform(handle);', 1)
@@ -48,6 +49,11 @@ def prepare_tss(source, work):
             '\n\t\tif (transfer_result == CURLE_PEER_FAILED_VERIFICATION || '
             'transfer_result == CURLE_SSL_CACERT_BADFILE) {\n'
             '\t\t\terror("TSS certificate verification failed: %s\\n", curl_error_message);\n'
+            '\t\t\tbreak;\n'
+            '\t\t}\n'
+            '\t\tif (transfer_result != CURLE_OK) {\n'
+            '\t\t\terror("TSS transfer failed: %s\\n", curl_error_message);\n'
+            '\t\t\tstatus_code = -1;\n'
             '\t\t\tbreak;\n'
             '\t\t}\n'
             '\n\t\tif (transfer_result == CURLE_OK && strstr(response->content, "MESSAGE=SUCCESS")) {', 1)
@@ -58,4 +64,6 @@ def prepare_tss(source, work):
             '        if (debug_level < 1)\n                return;\n', '') + text[end:]
         text = text.replace('"http://gs.apple.com', '"https://gs.apple.com')
         tss.write_text(text, encoding='utf-8')
-    return 'apple-tss-root-v1-' + pin['sha256']
+    # Cached dependency builds must also change when the source overlay changes.
+    overlay = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    return 'apple-tss-root-v2-' + pin['sha256'] + '-' + overlay

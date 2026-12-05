@@ -3,6 +3,19 @@
 日期：2026-12-04。开发主机为 Linux arm64，Go 1.27.3，没有完整 iOS VM。
 当前 UI 集成使用 Mujica `412bbbb5ba39b33dbe4237688885842cdaa37eaa`。
 
+## 2026-12-05 TSS 响应完整性
+
+截断响应回归在旧构建上失败：正文带 `STATUS=0&MESSAGE=SUCCESS` 时，传输未完成仍
+返回有效 plist。修复后先检查 libcurl 传输结果，HTTP 错误和不完整响应立即失败；依赖
+构建标记包含覆盖脚本摘要，使已有缓存重新编译 libtatsu。
+
+本机 Linux arm64 与测试机 Linux x64 均重新构建依赖和原生恢复工具，分别执行
+`engine/restore/test_tss.py`，五项检查全部通过：正常响应、不可信 TLS 证书、
+Content-Length 截断、缺少终止块的 chunked 传输、携带成功正文的 HTTP 503。
+
+本次读取真实恢复记录：Apple SHSH 票据已取得，iBSS 串口记录进入 recovery mode；
+延长至约 100 秒的宿主重连等待仍在 14:35 失败。真实系统恢复、首帧和 IPA 运行继续验证。
+
 ## 2026-12-05 vm3 原生恢复入口
 
 续作增加 SSH/SFTP 安装编排与正常启动：NVRAM/根快照定向 race 通过，Windows iosbuild

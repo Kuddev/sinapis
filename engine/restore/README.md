@@ -62,6 +62,8 @@ whose DER SHA-256 and official download URL are fixed in `tss-trust.json`.
 The dependency builder validates and embeds that root in libtatsu for ticket
 requests. Peer and hostname checks remain enabled; the host trust store is
 unchanged. Certificate and TSS server errors are visible without debug logging.
+Ticket responses are parsed only after a complete, successful HTTP transfer;
+truncated bodies and HTTP errors fail even if the body contains a success marker.
 
 Device-event waits use vphone-linux's TCG multiplier of 10. For example, iBSS
 reconnection waits up to 100 seconds. `VPHONE_RESTORE_TIMEOUT_SCALE` accepts an
