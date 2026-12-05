@@ -161,12 +161,29 @@ func (m *USBMux) packet() ([]byte, error) {
 	}
 }
 func (m *USBMux) readLoop() {
-	for {
-		packet, err := m.packet()
-		if err != nil {
-			m.fail(err)
-			return
+	// Keep bulk-IN posted independently of TCP processing. Sending an ACK
+	// may wait for bulk-OUT while the guest is completing an IN transfer.
+	// Queue overflow closes the transport instead of stopping IN indefinitely.
+	packets := make(chan []byte, 32)
+	go func() {
+		defer close(packets)
+		for {
+			packet, err := m.packet()
+			if err != nil {
+				m.fail(err)
+				return
+			}
+			select {
+			case packets <- packet:
+			case <-m.ctx.Done():
+				return
+			default:
+				m.fail(errors.New("USB mux 输入处理队列已满"))
+				return
+			}
 		}
+	}()
+	for packet := range packets {
 		// The v2 sender fills this reserved word with 0xfeedface. RestoreOS
 		// does not echo it reliably; usbmuxd also ignores it on receive.
 		m.mu.Lock()

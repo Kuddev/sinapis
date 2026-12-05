@@ -302,6 +302,59 @@ func TestUSBMuxWaitsForAcknowledgementAtWindowLimit(t *testing.T) {
 	}
 }
 
+type pendingReadMuxUSB struct {
+	*simulatedMuxUSB
+	reading atomic.Int32
+}
+
+func (u *pendingReadMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, maximum int) ([]byte, error) {
+	if ep&0x80 != 0 {
+		u.reading.Add(1)
+		defer u.reading.Add(-1)
+		return u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+	}
+	if len(data) >= 36 && binary.BigEndian.Uint32(data) == 6 && data[29] == 0x10 {
+		// The virtual controller may finish an OUT only while an IN is
+		// posted. In particular an ACK must not stop the sole IN reader.
+		for u.reading.Load() == 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-u.done:
+				return nil, net.ErrClosed
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	return u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+}
+
+func TestUSBMuxKeepsInputPendingWhileSendingAcknowledgements(t *testing.T) {
+	usb := &pendingReadMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB()}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	conn, err := mux.DialContext(ctx, 62078)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	want := bytes.Repeat([]byte("restore"), 16<<10)
+	done := make(chan error, 1)
+	go func() { _, err := conn.Write(want); done <- err }()
+	got := make([]byte, len(want))
+	_, readErr := io.ReadFull(conn, got)
+	writeErr := <-done
+	if readErr != nil || writeErr != nil || !bytes.Equal(got, want) {
+		t.Fatalf("duplex stream: read=%v write=%v equal=%v", readErr, writeErr, bytes.Equal(got, want))
+	}
+}
+
 type failedHandshakeUSB struct {
 	done     chan struct{}
 	once     sync.Once
