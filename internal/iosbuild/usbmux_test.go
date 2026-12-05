@@ -181,6 +181,127 @@ func TestUSBMuxAcceptsRestoreOSReservedHeaderWord(t *testing.T) {
 	}
 }
 
+type delayedAckMuxUSB struct {
+	*simulatedMuxUSB
+	request []byte
+}
+
+func (u *delayedAckMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, maximum int) ([]byte, error) {
+	if ep&0x80 == 0 && len(data) >= 36 && binary.BigEndian.Uint32(data) == 6 {
+		tcp := data[16:]
+		if tcp[13] == 0x10 && len(tcp) > 20 {
+			u.request = append(u.request, tcp[20:]...)
+			// RestoreOS can acknowledge only when a complete length-prefixed
+			// request is available to its service. The header is a separate write.
+			if len(u.request) >= 4 && len(u.request) == 4+int(binary.BigEndian.Uint32(u.request)) {
+				local, remote := binary.BigEndian.Uint16(tcp), binary.BigEndian.Uint16(tcp[2:])
+				seq := binary.BigEndian.Uint32(tcp[4:])
+				u.input <- muxTCP(remote, local, 1, seq+uint32(len(tcp)-20), 0x10, u.request)
+			}
+			return nil, nil
+		}
+	}
+	return u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+}
+
+func TestUSBMuxWritesRequestBodyBeforeGuestAcknowledgesHeader(t *testing.T) {
+	usb := &delayedAckMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB()}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	conn, err := mux.DialContext(ctx, 62078)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(250 * time.Millisecond))
+	body := []byte("QueryType")
+	header := make([]byte, 4)
+	binary.BigEndian.PutUint32(header, uint32(len(body)))
+	if n, err := conn.Write(header); err != nil || n != len(header) {
+		t.Fatalf("header write stalled before body: n=%d error=%v", n, err)
+	}
+	if n, err := conn.Write(body); err != nil || n != len(body) {
+		t.Fatalf("body write: n=%d error=%v", n, err)
+	}
+	want := append(header, body...)
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(conn, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("service response: %q error=%v", got, err)
+	}
+}
+
+type windowedMuxUSB struct {
+	*simulatedMuxUSB
+	sent chan int
+}
+
+func (u *windowedMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, maximum int) ([]byte, error) {
+	if ep&0x80 == 0 && len(data) > 36 && binary.BigEndian.Uint32(data) == 6 && data[29] == 0x10 {
+		u.sent <- len(data) - 36
+		return nil, nil
+	}
+	return u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+}
+
+func TestUSBMuxWaitsForAcknowledgementAtWindowLimit(t *testing.T) {
+	usb := &windowedMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB(), sent: make(chan int, 32)}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	conn, err := mux.DialContext(ctx, 62078)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetWriteDeadline(time.Now().Add(time.Second))
+	done := make(chan error, 1)
+	go func() {
+		n, err := conn.Write(make([]byte, 2*muxWindow))
+		if err == nil && n != 2*muxWindow {
+			err = io.ErrShortWrite
+		}
+		done <- err
+	}()
+	for sent := 0; sent < muxWindow; {
+		select {
+		case n := <-usb.sent:
+			sent += n
+			if sent > muxWindow {
+				t.Fatal("sender exceeded the advertised receive window")
+			}
+		case err := <-done:
+			t.Fatalf("sender stopped before filling the window: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	select {
+	case <-usb.sent:
+		t.Fatal("sender ignored the full receive window")
+	case err := <-done:
+		t.Fatalf("write finished with untransmitted bytes: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	usb.input <- muxTCP(62078, conn.(*muxConn).local, 1, muxWindow+1, 0x10, nil)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("window update did not resume the writer")
+	}
+}
+
 type failedHandshakeUSB struct {
 	done     chan struct{}
 	once     sync.Once

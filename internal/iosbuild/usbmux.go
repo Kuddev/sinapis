@@ -408,25 +408,11 @@ func (c *muxConn) Write(p []byte) (int, error) {
 		if err := c.sendTCP(0x10, p[:n]); err != nil {
 			return written, err
 		}
-		c.mu.Lock()
-		target := c.tx
-		c.mu.Unlock()
 		written += n
 		p = p[n:]
-		for {
-			c.mu.Lock()
-			err, deadline, acked := c.err, c.writeDeadline, c.acked
-			c.mu.Unlock()
-			if err != nil {
-				return written, err
-			}
-			if acked == target {
-				break
-			}
-			if err := waitMux(c.wake, deadline); err != nil {
-				return written, err
-			}
-		}
+		// USB already confirms delivery. Wait for TCP acknowledgements only
+		// when the advertised window fills: RestoreOS may withhold its ACK
+		// until the caller writes the body following a four-byte plist header.
 	}
 	return written, nil
 }
