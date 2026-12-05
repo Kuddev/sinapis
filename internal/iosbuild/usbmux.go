@@ -167,10 +167,8 @@ func (m *USBMux) readLoop() {
 			m.fail(err)
 			return
 		}
-		if binary.BigEndian.Uint32(packet[8:]) != 0xfeedface {
-			m.fail(errors.New("USB mux magic 无效"))
-			return
-		}
+		// The v2 sender fills this reserved word with 0xfeedface. RestoreOS
+		// does not echo it reliably; usbmuxd also ignores it on receive.
 		m.mu.Lock()
 		m.rx = binary.BigEndian.Uint16(packet[14:])
 		m.mu.Unlock()

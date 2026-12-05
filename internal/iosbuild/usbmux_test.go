@@ -16,12 +16,13 @@ import (
 )
 
 type simulatedMuxUSB struct {
-	input     chan []byte
-	done      chan struct{}
-	once      sync.Once
-	mu        sync.Mutex
-	sequence  map[uint16]uint32
-	maxPacket int
+	input         chan []byte
+	done          chan struct{}
+	once          sync.Once
+	mu            sync.Mutex
+	sequence      map[uint16]uint32
+	maxPacket     int
+	clearReserved bool
 }
 
 func newSimulatedMuxUSB() *simulatedMuxUSB {
@@ -32,6 +33,9 @@ func (u *simulatedMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, max in
 	if ep&0x80 != 0 {
 		select {
 		case p := <-u.input:
+			if u.clearReserved && len(p) >= 16 && binary.BigEndian.Uint32(p) != 0 {
+				clear(p[8:12])
+			}
 			return p, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -146,6 +150,35 @@ func TestUSBMuxNegotiatesWhileBothDirectionsArePending(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.Close()
+}
+
+func TestUSBMuxAcceptsRestoreOSReservedHeaderWord(t *testing.T) {
+	usb := newSimulatedMuxUSB()
+	usb.clearReserved = true
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	conn, err := mux.DialContext(ctx, 62078)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(time.Second))
+	want := []byte("restore service request")
+	if _, err := conn.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("restored stream = %q, want %q", got, want)
+	}
 }
 
 type failedHandshakeUSB struct {
