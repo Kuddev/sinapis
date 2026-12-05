@@ -30,6 +30,13 @@ const Help = `Sinapis / 芥子 v0.1 开发预览
   sinapis ios health [--endpoint vsock://3:1339] [--timeout 15s]
   sinapis ios install [--endpoint ...] [--launch] [--timeout 10m] FILE.ipa
   sinapis ios launch [--endpoint ...] [--timeout 30s] BUNDLE_ID
+  sinapis ios apps [--endpoint ...] [--filter running] [--limit 100] [--cursor ...]
+  sinapis ios foreground [--endpoint ...]
+  sinapis ios terminate [--endpoint ...] BUNDLE_ID
+  sinapis ios logs [--endpoint ...] [--process NAME] [--seconds 10] [--max-lines 500]
+  sinapis ios crashes [--endpoint ...] [--bundle-id ID] [--limit 100] [--cursor ...]
+  sinapis ios crash [--endpoint ...] GUEST_REPORT_PATH
+  sinapis ios screenshot [--endpoint ...] --output FILE.jpg [--max-dimension 1920]
   sinapis ios bridge [--endpoint vsock://3:1339] [--listen 127.0.0.1:1339]
 
 先启动已有的完整 iOS VM。标志放在 FILE / BUNDLE_ID 之前。
@@ -83,6 +90,10 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	command := args[1]
 	if command == "bridge" {
 		return runBridge(ctx, args[2:], out, errOut)
+	}
+	switch command {
+	case "apps", "foreground", "terminate", "logs", "crashes", "crash", "screenshot":
+		return runDebug(ctx, command, args[2:], out, errOut)
 	}
 	if command != "health" && command != "install" && command != "launch" {
 		return fmt.Errorf("未知 iOS 命令 %q", command)
