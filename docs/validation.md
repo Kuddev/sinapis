@@ -32,6 +32,12 @@ iBSS 枚举、设备添加通知、恢复接口 alternate 选择及选择被拒�
 现在先发布 remove，下次探测再次确认设备后发布 add。新增异步事件消费者回归在旧
 实现上复现错过 remove；修复后 Linux arm64/x64 各 12 项 VUSB 检查通过。
 
+后续真实日志确认 `Loaded iBEC`，宿主仍等待断开：iBSS/iBEC 使用相同 USB 产品号，
+控制器 reset 发生在传输租约内，下一次事件探测只读取同一产品号，漏掉重连。Go 的
+RestoreTransport 现保留 reset，向下一次恢复连接返回 driver-reset 帧，再允许枚举。
+新增“相同产品号、跨租约重启”回归修复前失败，修复后通过；iosbuild/nativeios/daemon
+三包 race 通过，覆盖模式仲裁、取消、SSH 安装及恢复编排。
+
 ## 2026-12-05 vm3 原生恢复入口
 
 续作增加 SSH/SFTP 安装编排与正常启动：NVRAM/根快照定向 race 通过，Windows iosbuild

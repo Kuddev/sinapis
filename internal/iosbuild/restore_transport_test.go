@@ -308,3 +308,47 @@ func TestRestoreTransportArbitratesRecoveryAndRestoreOS(t *testing.T) {
 		t.Fatal("cancel left a transport lease or listener alive")
 	}
 }
+
+func TestRestoreTransportReportsResetBetweenSameModeLeases(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	fixture := &restoreUSBFixture{}
+	transport, err := newRestoreTransport(ctx, fixture.dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.Close()
+	open := func() *VUSB {
+		conn, err := net.Dial("tcp", transport.VUSB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return NewVUSB(conn)
+	}
+	first := open()
+	defer first.Close()
+	setup := usbSetup(0x80, 6, 0x100, 0, 18)
+	if _, err := first.Control(ctx, setup, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The transfer owner can close before the event subscriber polls again.
+	// iBSS and iBEC keep the same product ID, so descriptors alone lose this
+	// controller reset and leave the restore worker waiting for removal.
+	fixture.reset()
+	select {
+	case <-first.Done():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	second := open()
+	_, err = second.Control(ctx, setup, nil)
+	second.Close()
+	if !errors.Is(err, ErrUSBReset) {
+		t.Fatalf("next recovery lease did not observe reset: %v", err)
+	}
+	third := open()
+	defer third.Close()
+	if _, err := third.Control(ctx, setup, nil); err != nil {
+		t.Fatalf("reset was not consumed before reconnect: %v", err)
+	}
+}

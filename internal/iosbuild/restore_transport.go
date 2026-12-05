@@ -19,17 +19,18 @@ import (
 // their complete connection; RestoreOS probing only runs between those leases.
 // The proxy preserves the existing C helper protocol on its VUSB listener.
 type RestoreTransport struct {
-	VUSB, USBMux string
-	ctx          context.Context
-	cancel       context.CancelFunc
-	raw, mux     net.Listener
-	server       USBMuxServer
-	dial         func(context.Context) (net.Conn, error)
-	gate         chan struct{}
-	usb          *VUSB // guarded by gate
-	wg           sync.WaitGroup
-	once         sync.Once
-	muxActive    atomic.Bool
+	VUSB, USBMux  string
+	ctx           context.Context
+	cancel        context.CancelFunc
+	raw, mux      net.Listener
+	server        USBMuxServer
+	dial          func(context.Context) (net.Conn, error)
+	gate          chan struct{}
+	usb           *VUSB // guarded by gate
+	recoveryReset bool  // guarded by gate; retained until the next recovery lease
+	wg            sync.WaitGroup
+	once          sync.Once
+	muxActive     atomic.Bool
 }
 
 func NewRestoreTransport(ctx context.Context, engineEndpoint string) (*RestoreTransport, error) {
@@ -190,6 +191,9 @@ func (t *RestoreTransport) connection() (*VUSB, error) {
 	if t.usb != nil {
 		select {
 		case <-t.usb.Done():
+			if errors.Is(t.usb.failure(), ErrUSBReset) {
+				t.recoveryReset = true
+			}
 			t.usb = nil
 		default:
 			return t.usb, nil
@@ -239,6 +243,14 @@ func (t *RestoreTransport) acceptRecovery() {
 			defer stop()
 			usb, err := t.connection()
 			if err == nil {
+				if t.recoveryReset {
+					// iBSS and iBEC may expose identical descriptors. Retain the
+					// controller's removal across the previous owner's close so
+					// libirecovery's next event probe observes it before adding.
+					t.recoveryReset = false
+					_ = writeRecoveryReply(conn, codeDriverReset, 0, nil)
+					return
+				}
 				finished := make(chan struct{})
 				defer close(finished)
 				go func() {
