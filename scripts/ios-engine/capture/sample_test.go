@@ -7,7 +7,37 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Kuddev/sinapis/internal/framebus"
 )
+
+func TestFrameSampleSeparatesRepeatedPublicationsFromPixelChanges(t *testing.T) {
+	start := time.Unix(100, 0)
+	s := newFrameSample(start, 2*time.Second, 120, 1, 1, 1000)
+	frame := &framebus.Frame{Width: 2, Height: 1, Stride: 12, Pixels: []byte{1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 0, 0}}
+	s.observePixels(frame)
+	observe := func(generation, sequence uint64) {
+		if s.observe(generation, sequence, sequence*1000) {
+			s.observePixels(frame)
+		}
+	}
+	observe(1, 2)
+	frame.Pixels[3], frame.Pixels[8] = 0, 99 // Alpha and row padding are not visible content.
+	observe(1, 3)
+	frame.Pixels[0]++
+	observe(1, 6) // Two coalesced frames cannot be counted as observed changes.
+	observe(2, 1) // A fresh mapping with identical pixels is still unchanged.
+	frame.Width, frame.Height, frame.Stride = 1, 2, 4
+	observe(2, 2) // The same RGB bytes in a different geometry are a change.
+	frame.Pixels[0]++
+	observe(1, 99) // Ignore stale mappings and duplicate notifications.
+	observe(2, 2)
+	s.finish(start.Add(2 * time.Second))
+	if s.PublisherUpdates != 6 || s.ContentChanges != 2 || s.UnchangedFrames != 3 ||
+		s.ChangesPerSecond != 1 || s.UpdatesPerSecond != 3 || s.FramesReceived != 6 {
+		t.Fatalf("publication rate confused with visible changes: %+v", s)
+	}
+}
 
 func TestFrameSampleCountsPublicationsAcrossCoalescingAndRebinds(t *testing.T) {
 	start := time.Unix(100, 0)

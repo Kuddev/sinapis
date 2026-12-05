@@ -96,13 +96,15 @@ func TestCaptureTapRecordsAcknowledgementAndChangedPixels(t *testing.T) {
 			}
 			if change {
 				if err != nil || report.Input.FirstChangeMS == nil || report.Input.AfterSequence != 2 ||
-					report.Input.AfterPNGSHA256 == "" || report.Input.AfterPNGSHA256 == report.PNGSHA256 || report.Sampling.PublisherUpdates != 1 {
+					report.Input.AfterPNGSHA256 == "" || report.Input.AfterPNGSHA256 == report.PNGSHA256 || report.Sampling.PublisherUpdates != 1 ||
+					report.Sampling.ContentChanges != 1 || report.Sampling.ChangesPerSecond <= 0 {
 					t.Fatalf("changed pixels lost: %+v, %+v, %v", report, report.Input, err)
 				}
 				if _, err := os.Stat(filepath.Join(output, "after.png")); err != nil {
 					t.Fatal(err)
 				}
-			} else if err == nil || report.Input.FirstChangeMS != nil || report.Input.AfterPNGSHA256 != "" {
+			} else if err == nil || report.Input.FirstChangeMS != nil || report.Input.AfterPNGSHA256 != "" ||
+				report.Sampling.ContentChanges != 0 || report.Sampling.ChangesPerSecond != 0 {
 				t.Fatalf("QMP acknowledgement claimed a visible response: %+v, %v", report, err)
 			}
 		})

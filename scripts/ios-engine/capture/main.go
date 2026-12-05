@@ -156,9 +156,13 @@ func capture(ctx context.Context, endpoint, bundle, output string, options captu
 				continue
 			}
 			if report.Sampling != nil {
-				report.Sampling.observe(update.Generation, frame.Sequence, frame.TimestampNS)
+				if !report.Sampling.observe(update.Generation, frame.Sequence, frame.TimestampNS) {
+					frame.Release()
+					continue
+				}
+				digest := report.Sampling.observePixels(frame)
 				if probe := report.Input; probe != nil && probe.FirstChangeMS == nil &&
-					(frame.Width != report.Width || frame.Height != report.Height || rgbHash(frame) != baseline) {
+					(frame.Width != report.Width || frame.Height != report.Height || digest != baseline) {
 					elapsed := float64(time.Since(probe.started)) / float64(time.Millisecond)
 					var after captureReport
 					if err := capturePNG(output, "after.png", frame, &after, update.Generation); err != nil {
@@ -179,11 +183,9 @@ func capture(ctx context.Context, endpoint, bundle, output string, options captu
 			if options.SampleDuration > 0 {
 				report.Sampling = newFrameSample(time.Now(), options.SampleDuration, options.FPS,
 					update.Generation, frame.Sequence, frame.TimestampNS)
+				baseline = report.Sampling.observePixels(frame)
 				timer = time.NewTimer(options.SampleDuration)
 				sampled = timer.C
-			}
-			if options.Gesture != nil {
-				baseline = rgbHash(frame)
 			}
 			if err := capturePNG(output, "frame.png", frame, &report, update.Generation); err != nil {
 				return report, err
