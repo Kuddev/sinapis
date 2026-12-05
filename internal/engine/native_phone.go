@@ -120,9 +120,13 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 		case "windows":
 			args = append(args, "-object", fmt.Sprintf("memory-backend-sinapis,id=ram0,size=%dG", memory))
 		case "linux":
-			// The renderer imports QEMU's shared fd. Anonymous RAM avoids a
-			// second guest-sized allocation on the VM's storage volume.
-			args = append(args, "-object", fmt.Sprintf("memory-backend-memfd,id=ram0,size=%dG,share=on", memory))
+			// QEMU's memfd backend does not align mappings to the guest's
+			// 16 KiB pages. Use its aligned file mapper on an inherited memfd.
+			fd, err := strconv.Atoi(strings.TrimPrefix(options.SharedMemory, "/proc/self/fd/"))
+			if err != nil || fd < 3 || options.SharedMemory != "/proc/self/fd/"+strconv.Itoa(fd) {
+				return nil, errors.New("Linux 显示组件需要继承的匿名共享内存文件描述符")
+			}
+			args = append(args, "-object", fmt.Sprintf("memory-backend-file,id=ram0,size=%dG,mem-path=%s,share=on,align=2M", memory, options.SharedMemory))
 		default:
 			if options.SharedMemory == "" || strings.ContainsAny(options.SharedMemory, ",\r\n\x00") {
 				return nil, errors.New("显示组件需要有效的宿主共享内存对象")

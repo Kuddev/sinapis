@@ -29,7 +29,11 @@ func nativeFixture(t *testing.T) vm.Spec {
 func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 	spec := nativeFixture(t)
 	os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":true}}`), 0600)
-	cmd, err := NativeCommand(spec, NativeOptions{QMP: "tcp://127.0.0.1:1337", GuestTransport: "127.0.0.1:9000", USBTransport: "127.0.0.1:9001", SharedMemory: filepath.Join(t.TempDir(), "ram")})
+	shared := filepath.Join(t.TempDir(), "ram")
+	if runtime.GOOS == "linux" {
+		shared = "/proc/self/fd/3"
+	}
+	cmd, err := NativeCommand(spec, NativeOptions{QMP: "tcp://127.0.0.1:1337", GuestTransport: "127.0.0.1:9000", USBTransport: "127.0.0.1:9001", SharedMemory: shared})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +65,8 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 			t.Fatalf("listening channel blocks engine startup: %s", channel)
 		}
 	}
-	if runtime.GOOS == "linux" && (!strings.Contains(joined, "memory-backend-memfd,id=ram0,size=6G,share=on") || strings.Contains(joined, "mem-path=")) {
-		t.Fatal("Linux guest RAM requires disk space instead of anonymous shared memory", joined)
+	if runtime.GOOS == "linux" && !strings.Contains(joined, "memory-backend-file,id=ram0,size=6G,mem-path=/proc/self/fd/3,share=on,align=2M") {
+		t.Fatal("Linux guest RAM is not an aligned inherited memory mapping", joined)
 	}
 	if _, err := NativeCommand(spec, NativeOptions{Headless: true, GuestTransport: "0.0.0.0:9000"}); err == nil {
 		t.Fatal("public channel allowed")

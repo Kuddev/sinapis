@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -22,6 +23,7 @@ type nativeChannels struct {
 	listener net.Listener
 	http     *http.Server
 	client   *guest.Client
+	ram      *os.File
 	mux      *nativevsock.Mux
 	ready    chan struct{}
 	closed   chan struct{}
@@ -39,12 +41,25 @@ func prepareNative(spec *vm.Spec, qmp string) (*exec.Cmd, *nativeChannels, error
 		l.Close()
 		return nil, nil, err
 	}
-	s := &nativeChannels{listener: l, ready: make(chan struct{}), closed: make(chan struct{})}
-	cmd, err := engine.NativeCommand(*spec, engine.NativeOptions{QMP: qmp, GuestTransport: l.Addr().String(), SharedMemory: filepath.Join(spec.Directory, "guest-ram")})
+	ram, ramPath, err := nativeRAM(spec.MemoryGiB, filepath.Join(spec.Directory, "guest-ram"))
 	if err != nil {
 		l.Close()
 		bridge.Close()
 		return nil, nil, err
+	}
+	s := &nativeChannels{listener: l, ram: ram, ready: make(chan struct{}), closed: make(chan struct{})}
+	cmd, err := engine.NativeCommand(*spec, engine.NativeOptions{QMP: qmp, GuestTransport: l.Addr().String(), SharedMemory: ramPath})
+	if err != nil {
+		l.Close()
+		bridge.Close()
+		if ram != nil {
+			ram.Close()
+		}
+		return nil, nil, err
+	}
+	if ram != nil {
+		// The first ExtraFile becomes fd 3. Ownership locks are appended later.
+		cmd.ExtraFiles = append(cmd.ExtraFiles, ram)
 	}
 	spec.Endpoint = "http://" + bridge.Addr().String()
 	s.client = guest.NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -126,6 +141,9 @@ func (s *nativeChannels) Close() {
 			mux.Close()
 		}
 		s.wg.Wait()
+		if s.ram != nil {
+			s.ram.Close()
+		}
 	})
 }
 
