@@ -66,6 +66,8 @@ func route(action string) (policy, bool) {
 		return policy{"Settings", "admin", true}, true
 	case "doctor", "proxy.test":
 		return policy{"Settings", "read", false}, true
+	case "doctor.action":
+		return policy{"Settings", "admin", true}, true
 	case "diagnostics.export", "diagnostics", "path.open":
 		return policy{"Settings", "files", true}, true
 	}

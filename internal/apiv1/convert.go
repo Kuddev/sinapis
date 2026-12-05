@@ -2,9 +2,10 @@ package apiv1
 
 import (
 	"errors"
+	"time"
+
 	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
 	"github.com/Kuddev/sinapis/internal/uiapi"
-	"time"
 )
 
 func nanos(t time.Time) int64 {
@@ -103,14 +104,26 @@ func runtimeUI(v *pb.Engine) uiapi.Runtime {
 	return r
 }
 func check(v uiapi.Check) *pb.Check {
-	r := &pb.Check{Id: v.ID, Name: v.Name, State: v.State, Detail: v.Detail, Fix: v.Fix}
+	r := &pb.Check{Id: v.ID, Name: v.Name, State: v.State, Detail: v.Detail, Fix: v.Fix, Engines: append([]string(nil), v.Engines...), Blocking: v.Blocking}
+	if v.Repair != nil {
+		r.Repair = &pb.CheckRepair{Steps: append([]string(nil), v.Repair.Steps...), Commands: append([]string(nil), v.Repair.Commands...)}
+		if v.Repair.Action != nil {
+			r.Repair.Action = &pb.CheckAction{Id: v.Repair.Action.ID, Available: v.Repair.Action.Available}
+		}
+	}
 	return r
 }
 func checkUI(v *pb.Check) uiapi.Check {
 	if v == nil {
 		return uiapi.Check{}
 	}
-	r := uiapi.Check{ID: v.Id, Name: v.Name, State: v.State, Detail: v.Detail, Fix: v.Fix}
+	r := uiapi.Check{ID: v.Id, Name: v.Name, State: v.State, Detail: v.Detail, Fix: v.Fix, Engines: append([]string(nil), v.Engines...), Blocking: v.Blocking}
+	if v.Repair != nil {
+		r.Repair = &uiapi.CheckRepair{Steps: append([]string(nil), v.Repair.Steps...), Commands: append([]string(nil), v.Repair.Commands...)}
+		if v.Repair.Action != nil {
+			r.Repair.Action = &uiapi.CheckAction{ID: v.Repair.Action.Id, Available: v.Repair.Action.Available}
+		}
+	}
 	return r
 }
 func version(v uiapi.Version) *pb.Version {
@@ -206,7 +219,7 @@ func snapshot(v uiapi.Snapshot) *pb.Snapshot {
 		r.Systems = append(r.Systems, &pb.System{Id: x.ID, Name: x.Name, Engine: x.Engine, Method: x.Method, Detail: x.Detail, Available: x.Available, Resources: resources(x.Resources)})
 	}
 	e := v.Environment
-	r.Environment = &pb.Environment{Os: e.OS, Arch: e.Arch, Cpus: int32(e.CPUs), MemoryGib: e.MemoryGiB, FreeDiskGib: e.FreeDiskGiB, Checked: e.Checked, CpuPercent: e.CPUPercent, MemoryUsedBytes: e.MemoryUsedBytes, DiskTotalBytes: e.DiskTotalBytes, Acceleration: e.Acceleration}
+	r.Environment = &pb.Environment{Os: e.OS, Arch: e.Arch, Cpus: int32(e.CPUs), MemoryGib: e.MemoryGiB, FreeDiskGib: e.FreeDiskGiB, Checked: e.Checked, CpuPercent: e.CPUPercent, MemoryUsedBytes: e.MemoryUsedBytes, DiskTotalBytes: e.DiskTotalBytes, Acceleration: e.Acceleration, CheckedAtUnixNs: nanos(e.CheckedAt), ElapsedNs: int64(e.Elapsed), Engines: append([]string(nil), e.Engines...)}
 	for _, x := range e.Checks {
 		r.Environment.Checks = append(r.Environment.Checks, check(x))
 	}
@@ -227,7 +240,7 @@ func snapshotUI(v *pb.Snapshot) uiapi.Snapshot {
 		r.Systems = append(r.Systems, uiapi.System{ID: x.Id, Name: x.Name, Engine: x.Engine, Method: x.Method, Detail: x.Detail, Available: x.Available, Resources: resourceUI(x.Resources)})
 	}
 	if e := v.Environment; e != nil {
-		r.Environment = uiapi.Environment{OS: e.Os, Arch: e.Arch, CPUs: int(e.Cpus), MemoryGiB: e.MemoryGib, FreeDiskGiB: e.FreeDiskGib, Checked: e.Checked, CPUPercent: e.CpuPercent, MemoryUsedBytes: e.MemoryUsedBytes, DiskTotalBytes: e.DiskTotalBytes, Acceleration: e.Acceleration}
+		r.Environment = uiapi.Environment{OS: e.Os, Arch: e.Arch, CPUs: int(e.Cpus), MemoryGiB: e.MemoryGib, FreeDiskGiB: e.FreeDiskGib, Checked: e.Checked, CPUPercent: e.CpuPercent, MemoryUsedBytes: e.MemoryUsedBytes, DiskTotalBytes: e.DiskTotalBytes, Acceleration: e.Acceleration, CheckedAt: instant(e.CheckedAtUnixNs), Elapsed: time.Duration(e.ElapsedNs), Engines: append([]string(nil), e.Engines...)}
 		for _, x := range e.Checks {
 			r.Environment.Checks = append(r.Environment.Checks, checkUI(x))
 		}

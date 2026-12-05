@@ -71,12 +71,24 @@ message Engine {
   bool can_install = 9; bool can_update = 10; bool can_download = 11;
   map<string, Capability> capabilities = 12;
 }
-message Check { string id = 1; string name = 2; string state = 3; string detail = 4; string fix = 5; }
+message Check {
+  string id = 1; string name = 2; string state = 3; string detail = 4; string fix = 5;
+  repeated string engines = 6; bool blocking = 7; CheckRepair repair = 8;
+}
+message CheckRepair {
+  repeated string steps = 1;
+  // Display/copy only. Commands are never submitted as executable actions.
+  repeated string commands = 2;
+  CheckAction action = 3;
+}
+message CheckAction { string id = 1; bool available = 2; }
 message Environment {
   string os = 1; string arch = 2; int32 cpus = 3;
   uint64 memory_gib = 4; uint64 free_disk_gib = 5;
   repeated Check checks = 6; bool checked = 7; double cpu_percent = 8;
   uint64 memory_used_bytes = 9; uint64 disk_total_bytes = 10; string acceleration = 11;
+  // Actual check completion time and duration. Zero leaves the value unknown.
+  int64 checked_at_unix_ns = 12; int64 elapsed_ns = 13; repeated string engines = 14;
 }
 message Preferences {
   string appearance = 1; string language = 2; bool reduce_motion = 3;
