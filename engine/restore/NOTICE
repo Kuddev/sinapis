@@ -38,3 +38,9 @@ Copyright (c) 2008-2011 Nicolas Haunold
 
 The source manifest includes its full LGPL license and the libimobiledevice-glue
 license for source/binary packaging.
+
+TSS trust uses the public Apple Root CA from Apple's certificate authority:
+https://www.apple.com/certificateauthority/
+The download URL and DER SHA-256 are pinned in tss-trust.json. The dependency
+builder embeds the verified certificate in patched libtatsu source, retained
+in the source package. It does not modify the host's certificate store.

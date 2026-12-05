@@ -6,6 +6,7 @@ OpenSSL, libcurl and zlib development packages. Never installs system packages.
 """
 from pathlib import Path
 import hashlib,json,os,re,shlex,subprocess,sys,tarfile,urllib.request
+from tss_trust import prepare_tss
 
 root=Path(__file__).resolve().parent
 work=Path(sys.argv[1]).resolve();prefix=Path(sys.argv[2]).resolve()
@@ -42,13 +43,11 @@ for name in ['libplist','libimobiledevice-glue','libusbmuxd','libtatsu','libimob
  marker=source/'.sinapis-built'
  marker_value=str(prefix)
  if name=='libtatsu':
-  tss=source/'src/tss.c'
-  text=tss.read_text(encoding='utf-8')
-  text=text.replace('/* disable SSL verification to allow download from untrusted https locations */','/* Sinapis requires authenticated HTTPS ticket requests. */')
-  text=text.replace('curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0);','curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 1L);\n\t\tcurl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 2L);')
-  text=text.replace('"http://gs.apple.com','"https://gs.apple.com')
-  tss.write_text(text,encoding='utf-8')
-  marker_value+='\ntls-verified-v1'
+  # Reapply from the hash-verified archive when the trust pin or patch changes.
+  with tarfile.open(archive) as package:
+   member=next(m for m in package.getmembers() if m.name.endswith('/src/tss.c'))
+   (source/'src/tss.c').write_bytes(package.extractfile(member).read())
+  marker_value+='\n'+prepare_tss(source,work)
  if marker.is_file() and marker.read_text()==marker_value:continue
  if name=='lzfse':
   commands=[['cmake','-S',str(source),'-B',str(source/'build'),'-DCMAKE_BUILD_TYPE=Release','-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DBUILD_SHARED_LIBS=OFF','-DCMAKE_INSTALL_PREFIX='+str(prefix)],['cmake','--build',str(source/'build'),'--parallel','1'],['cmake','--install',str(source/'build')]]

@@ -57,6 +57,12 @@ server. Its seven cases validate the native transport and source overlay, not
 an actual iOS restore. A full restore still needs the RestoreOS usbmux stream,
 TSS tickets, prepared firmware and guest component installation.
 
+TSS HTTPS uses the Apple Root CA published by Apple's certificate authority,
+whose DER SHA-256 and official download URL are fixed in `tss-trust.json`.
+The dependency builder validates and embeds that root in libtatsu for ticket
+requests. Peer and hostname checks remain enabled; the host trust store is
+unchanged. Certificate and TSS server errors are visible without debug logging.
+
 ## Source and licenses
 
 This adapter is LGPL-2.1-or-later. `sources.json` pins the original libirecovery

@@ -54,7 +54,8 @@ def sha(path):
  with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
 manifest={'schema':1,'component':'sinapis-restore','platform':'windows-amd64','ios_restore_verified':False,
  'files':{str(p.relative_to(stage)).replace('\\','/'):sha(p) for p in stage.rglob('*') if p.is_file()},
- 'sources':json.loads((root/'sources.json').read_text()),'dependencies':json.loads((root/'dependencies.json').read_text())}
+ 'sources':json.loads((root/'sources.json').read_text()),'dependencies':json.loads((root/'dependencies.json').read_text()),
+ 'tss_trust':json.loads((root/'tss-trust.json').read_text())}
 (stage/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
 archive=args.output/'sinapis-native-restore-windows-amd64.zip'
 with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
