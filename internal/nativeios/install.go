@@ -266,171 +266,169 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 		if err != nil {
 			return err
 		}
-		bootCtx, stopBoot := context.WithCancel(ctx)
-		bootDone := make(chan error, 1)
-		go func() {
-			bootDone <- iosbuild.RunRestore(bootCtx, iosbuild.RestoreOptions{Helper: inputs.RestoreHelper, RestoreDir: inputs.GuestInstall.RestoreDirectory, CacheDir: filepath.Join(work, "ramdisk-cache"), ECID: bundle.ECID, VUSB: transport.VUSB, USBMux: transport.USBMux, BootRamdisk: true}, func(p iosbuild.RestoreProgress) {
+		return withRamdiskBoot(ctx, func(ctx context.Context) error {
+			return iosbuild.RunRestore(ctx, iosbuild.RestoreOptions{Helper: inputs.RestoreHelper, RestoreDir: inputs.GuestInstall.RestoreDirectory, CacheDir: filepath.Join(work, "ramdisk-cache"), ECID: bundle.ECID, VUSB: transport.VUSB, USBMux: transport.USBMux, BootRamdisk: true}, func(p iosbuild.RestoreProgress) {
 				if p.Log != "" {
 					progress(p.Log, 0, 0)
 				}
 			})
-		}()
-		defer func() { stopBoot(); <-bootDone }()
-		progress("启动 SSH ramdisk，等待客体认证", 0, 0)
-		sshCtx, stopSSH := context.WithTimeout(ctx, 30*time.Minute)
-		defer stopSSH()
-		var client *iosbuild.RamdiskSSH
-		var last error
-		for client == nil {
-			attempt, stop := context.WithTimeout(sshCtx, 30*time.Second)
-			client, last = iosbuild.ConnectRamdiskSSH(ctx, iosbuild.RamdiskSSHOptions{ECID: bundle.ECID, HostKey: key, Password: password, Dial: func(context.Context) (net.Conn, error) { return transport.DialGuest(attempt, bundle.ECID, 22) }})
-			stop()
-			if client != nil {
-				break
-			}
-			timer := time.NewTimer(2 * time.Second)
-			select {
-			case <-sshCtx.Done():
-				timer.Stop()
-				return errors.Join(sshCtx.Err(), last)
-			case <-timer.C:
-			}
-		}
-		defer client.Close()
-		// The SSH image launches Dropbear instead of RestoreOS. Authenticated
-		// SSH establishes this stage even if the boot helper is still waiting.
-		stopBoot()
-		if output, err := client.Run(ctx, "/usr/bin/id", "-u"); err != nil || strings.TrimSpace(string(output)) != "0" {
-			return errors.New("ramdisk did not authenticate as root")
-		}
-		progress("SSH ramdisk 已认证，挂载恢复卷", 0, 0)
-		if _, err := client.Run(ctx, "/bin/bash", "-c", mountGuestVolumes); err != nil {
-			return err
-		}
-		fs, err := client.OpenSFTP(ctx)
-		if err != nil {
-			return err
-		}
-		defer fs.Close()
-		versionData, err := iosbuild.ReadGuestBytes(ctx, fs, "/mnt1/System/Library/CoreServices/SystemVersion.plist", 1<<20)
-		if err != nil {
-			return err
-		}
-		var version struct{ ProductVersion, ProductBuildVersion string }
-		if _, err := plist.Unmarshal(versionData, &version); err != nil {
-			return err
-		}
-		if version.ProductVersion != payload.Version || version.ProductBuildVersion != payload.Build {
-			return errors.New("mounted System version/build differs from the prepared CFW payload")
-		}
-		for _, directory := range payload.Directories {
-			info, err := fs.Stat(ctx, directory.Path)
-			if err == nil && info.Mode&0170000 == 0120000 {
-				target, err := fs.Readlink(ctx, directory.Path)
-				if err != nil {
-					return err
+		}, func(ctx context.Context, stopBoot context.CancelFunc) error {
+			progress("启动 SSH ramdisk，等待客体认证", 0, 0)
+			sshCtx, stopSSH := context.WithTimeout(ctx, 30*time.Minute)
+			defer stopSSH()
+			var client *iosbuild.RamdiskSSH
+			var last error
+			for client == nil {
+				attempt, stop := context.WithTimeout(sshCtx, 30*time.Second)
+				client, last = iosbuild.ConnectRamdiskSSH(ctx, iosbuild.RamdiskSSHOptions{ECID: bundle.ECID, HostKey: key, Password: password, Dial: func(context.Context) (net.Conn, error) { return transport.DialGuest(attempt, bundle.ECID, 22) }})
+				stop()
+				if client != nil {
+					break
 				}
-				if directory.ReplaceSymlinkTarget == "" || target != directory.ReplaceSymlinkTarget {
-					return errors.New("guest directory alias differs from the prepared payload")
-				}
-				if err := fs.Remove(ctx, directory.Path); err != nil {
-					return err
-				}
-			} else if err != nil {
-				var status *iosbuild.SFTPError
-				if !errors.As(err, &status) || status.Code != 2 {
-					return err
+				timer := time.NewTimer(2 * time.Second)
+				select {
+				case <-sshCtx.Done():
+					timer.Stop()
+					return errors.Join(sshCtx.Err(), last)
+				case <-timer.C:
 				}
 			}
-			if err := iosbuild.EnsureGuestDirectory(ctx, fs, directory.Path); err != nil {
+			defer client.Close()
+			// The SSH image launches Dropbear instead of RestoreOS. Authenticated
+			// SSH establishes this stage even if the boot helper is still waiting.
+			stopBoot()
+			if output, err := client.Run(ctx, "/usr/bin/id", "-u"); err != nil || strings.TrimSpace(string(output)) != "0" {
+				return errors.New("ramdisk did not authenticate as root")
+			}
+			progress("SSH ramdisk 已认证，挂载恢复卷", 0, 0)
+			if _, err := client.Run(ctx, "/bin/bash", "-c", mountGuestVolumes); err != nil {
 				return err
 			}
-		}
-		if err := iosbuild.InstallGuestFiles(ctx, filepath.Dir(inputs.GuestInstall.PayloadManifest), payload.Files, fs, client, func(line string) { progress(line, 0, 0) }); err != nil {
-			return err
-		}
-		for _, alias := range payload.Aliases {
-			if parent := path.Dir(alias.Path); parent != "/mnt1" {
-				if err := iosbuild.EnsureGuestDirectory(ctx, fs, parent); err != nil {
+			fs, err := client.OpenSFTP(ctx)
+			if err != nil {
+				return err
+			}
+			defer fs.Close()
+			versionData, err := iosbuild.ReadGuestBytes(ctx, fs, "/mnt1/System/Library/CoreServices/SystemVersion.plist", 1<<20)
+			if err != nil {
+				return err
+			}
+			var version struct{ ProductVersion, ProductBuildVersion string }
+			if _, err := plist.Unmarshal(versionData, &version); err != nil {
+				return err
+			}
+			if version.ProductVersion != payload.Version || version.ProductBuildVersion != payload.Build {
+				return errors.New("mounted System version/build differs from the prepared CFW payload")
+			}
+			for _, directory := range payload.Directories {
+				info, err := fs.Stat(ctx, directory.Path)
+				if err == nil && info.Mode&0170000 == 0120000 {
+					target, err := fs.Readlink(ctx, directory.Path)
+					if err != nil {
+						return err
+					}
+					if directory.ReplaceSymlinkTarget == "" || target != directory.ReplaceSymlinkTarget {
+						return errors.New("guest directory alias differs from the prepared payload")
+					}
+					if err := fs.Remove(ctx, directory.Path); err != nil {
+						return err
+					}
+				} else if err != nil {
+					var status *iosbuild.SFTPError
+					if !errors.As(err, &status) || status.Code != 2 {
+						return err
+					}
+				}
+				if err := iosbuild.EnsureGuestDirectory(ctx, fs, directory.Path); err != nil {
 					return err
 				}
 			}
-			info, err := fs.Stat(ctx, alias.Path)
-			exists := err == nil
-			if err == nil {
-				if info.Mode&0170000 != 0120000 {
-					return errors.New("CFW library alias path is occupied by a non-symlink")
+			if err := iosbuild.InstallGuestFiles(ctx, filepath.Dir(inputs.GuestInstall.PayloadManifest), payload.Files, fs, client, func(line string) { progress(line, 0, 0) }); err != nil {
+				return err
+			}
+			for _, alias := range payload.Aliases {
+				if parent := path.Dir(alias.Path); parent != "/mnt1" {
+					if err := iosbuild.EnsureGuestDirectory(ctx, fs, parent); err != nil {
+						return err
+					}
 				}
-				target, err := fs.Readlink(ctx, alias.Path)
-				if err != nil {
+				info, err := fs.Stat(ctx, alias.Path)
+				exists := err == nil
+				if err == nil {
+					if info.Mode&0170000 != 0120000 {
+						return errors.New("CFW library alias path is occupied by a non-symlink")
+					}
+					target, err := fs.Readlink(ctx, alias.Path)
+					if err != nil {
+						return err
+					}
+					if target == alias.Target {
+						continue
+					}
+					if alias.PreviousTarget == "" || target != alias.PreviousTarget {
+						return errors.New("CFW library alias points to a different target")
+					}
+				} else {
+					var status *iosbuild.SFTPError
+					if !errors.As(err, &status) || status.Code != 2 {
+						return err
+					}
+				}
+				temporary := alias.Path + ".sinapis-alias.partial"
+				if info, err := fs.Stat(ctx, temporary); err == nil {
+					if info.Mode&0170000 != 0120000 {
+						return errors.New("guest alias staging path is occupied")
+					}
+					if err = fs.Remove(ctx, temporary); err != nil {
+						return err
+					}
+				} else {
+					var status *iosbuild.SFTPError
+					if !errors.As(err, &status) || status.Code != 2 {
+						return err
+					}
+				}
+				if _, err := client.Run(ctx, "/bin/ln", "-s", alias.Target, temporary); err != nil {
 					return err
 				}
-				if target == alias.Target {
+				if err := fs.Rename(ctx, temporary, alias.Path, exists); err != nil {
+					return err
+				}
+			}
+			entries, err := fs.ReadDir(ctx, "/mnt7")
+			if err != nil {
+				return err
+			}
+			var gigalocker string
+			for _, entry := range entries {
+				if !strings.HasSuffix(entry.Name, ".gl") {
 					continue
 				}
-				if alias.PreviousTarget == "" || target != alias.PreviousTarget {
-					return errors.New("CFW library alias points to a different target")
+				if entry.Mode&0170000 != 0100000 {
+					return errors.New("gigalocker is not a regular guest file")
 				}
-			} else {
-				var status *iosbuild.SFTPError
-				if !errors.As(err, &status) || status.Code != 2 {
-					return err
+				if entry.Name == "AA.gl" {
+					continue
 				}
-			}
-			temporary := alias.Path + ".sinapis-alias.partial"
-			if info, err := fs.Stat(ctx, temporary); err == nil {
-				if info.Mode&0170000 != 0120000 {
-					return errors.New("guest alias staging path is occupied")
+				if gigalocker != "" {
+					return errors.New("multiple gigalockers require explicit selection")
 				}
-				if err = fs.Remove(ctx, temporary); err != nil {
-					return err
-				}
-			} else {
-				var status *iosbuild.SFTPError
-				if !errors.As(err, &status) || status.Code != 2 {
-					return err
-				}
-			}
-			if _, err := client.Run(ctx, "/bin/ln", "-s", alias.Target, temporary); err != nil {
-				return err
-			}
-			if err := fs.Rename(ctx, temporary, alias.Path, exists); err != nil {
-				return err
-			}
-		}
-		entries, err := fs.ReadDir(ctx, "/mnt7")
-		if err != nil {
-			return err
-		}
-		var gigalocker string
-		for _, entry := range entries {
-			if !strings.HasSuffix(entry.Name, ".gl") {
-				continue
-			}
-			if entry.Mode&0170000 != 0100000 {
-				return errors.New("gigalocker is not a regular guest file")
-			}
-			if entry.Name == "AA.gl" {
-				continue
+				gigalocker = entry.Name
 			}
 			if gigalocker != "" {
-				return errors.New("multiple gigalockers require explicit selection")
+				if err := fs.Rename(ctx, "/mnt7/"+gigalocker, "/mnt7/AA.gl", true); err != nil {
+					return err
+				}
 			}
-			gigalocker = entry.Name
-		}
-		if gigalocker != "" {
-			if err := fs.Rename(ctx, "/mnt7/"+gigalocker, "/mnt7/AA.gl", true); err != nil {
+			receipt.GuestFilesVerified = true
+			if err := writeJSON(name, receipt); err != nil {
 				return err
 			}
-		}
-		receipt.GuestFilesVerified = true
-		if err := writeJSON(name, receipt); err != nil {
-			return err
-		}
-		if _, err := client.Run(ctx, "/bin/bash", "-c", "set -e; /bin/sync; /sbin/umount /mnt2; /sbin/umount /mnt6; /sbin/umount /mnt1; /sbin/umount /mnt7; /bin/sync"); err != nil {
-			return err
-		}
-		return nil
+			if _, err := client.Run(ctx, "/bin/bash", "-c", "set -e; /bin/sync; /sbin/umount /mnt2; /sbin/umount /mnt6; /sbin/umount /mnt1; /sbin/umount /mnt7; /bin/sync"); err != nil {
+				return err
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("native guest installation: %w", err)
