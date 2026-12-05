@@ -60,7 +60,8 @@ vphoned 对应用包重新签名；不需要 Apple 账号。其目标是支持�
 
 ## 主机检查
 
-本项目的检查命令是 `sinapis ipa inspect`。使用绝对路径，因为检查请求可能由 daemon 执行：
+本项目的检查命令是 `sinapis ipa inspect`。检查与安装都支持相对路径，按调用命令时的
+工作目录解析；以下示例使用完整产物路径：
 
 ```sh
 sinapis --json ipa inspect /home/dev/.local/state/sinapis/ipa-sample-omni/artifacts/SinapisHello.ipa

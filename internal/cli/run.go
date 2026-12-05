@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/guest"
@@ -82,7 +83,11 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return apiRun(ctx, "", uiapi.Request{Action: "doctor"}, out, errOut)
 	}
 	if len(args) == 3 && args[0] == "ipa" && args[1] == "inspect" {
-		return apiRun(ctx, "", uiapi.Request{Action: "ipa.inspect", Path: args[2]}, out, errOut)
+		path, err := filepath.Abs(args[2])
+		if err != nil {
+			return fmt.Errorf("解析 IPA 路径: %w", err)
+		}
+		return apiRun(ctx, "", uiapi.Request{Action: "ipa.inspect", Path: path}, out, errOut)
 	}
 	if len(args) < 2 || args[0] != "ios" {
 		return errors.New("未知命令；运行 sinapis help 查看用法")
@@ -134,5 +139,13 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	action := map[string]string{"health": "guest.health", "install": "ipa.install", "launch": "app.launch"}[command]
-	return apiRun(ctx, "", uiapi.Request{Action: action, Endpoint: *endpoint, ID: flags.Arg(0), Path: flags.Arg(0), Launch: launch}, out, errOut)
+	request := uiapi.Request{Action: action, Endpoint: *endpoint, ID: flags.Arg(0), Launch: launch}
+	if command == "install" {
+		path, err := filepath.Abs(flags.Arg(0))
+		if err != nil {
+			return fmt.Errorf("解析 IPA 路径: %w", err)
+		}
+		request.Path = path
+	}
+	return apiRun(ctx, "", request, out, errOut)
 }
