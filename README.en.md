@@ -88,7 +88,6 @@ The guest HTTP endpoint requires an explicit loopback forward configured upstrea
 ```sh
 sinapis recipe list
 sinapis runtime fetch --proxy http://127.0.0.1:7890 ios-vphone-macos
-sinapis runtime fetch macos-reims-windows
 sinapis cache list
 sinapis cache remove SHA256
 ```

@@ -1,7 +1,6 @@
 # Sinapis / 芥子
 
-Independent project: `github.com/Kuddev/sinapis`. Keep the repository private until
-the user explicitly changes its visibility.
+Independent project: `github.com/Kuddev/sinapis`. Independent cross-platform launcher repository.
 
 - Read `docs/architecture.md` and `docs/ui-spec.md` before changing UI boundaries.
   `docs/spec/08-core-plan.md` sets core delivery and release gates, with its opening
@@ -23,7 +22,7 @@ the user explicitly changes its visibility.
   Go heap. IPC carries control; frame transport uses shared memory.
 - Daily launcher builds reuse a pinned engine artifact. Build the engine only
   when its source or build inputs change, in its own workflow. Preserve upstream
-  licenses, attribution and source provenance when adapting reims code.
+  licenses, attribution and source provenance for integrated upstream engines.
 - `internal/app` owns the window model and views. UI state is written on the
   window thread. Workers publish immutable snapshots through the bounded mailbox;
   progress coalesces, final results are retained, and idle UI never polls.
@@ -31,8 +30,7 @@ the user explicitly changes its visibility.
   requests; `service` and `runtimeui` own I/O, and the daemon owns VM lifetime.
 - Shared Mujica changes are authorized on the isolated `sinapis-polish` branch.
   Pin the reviewed commit, record it in `third_party/mujica/source.json`, and vendor
-  its source. Preserve Classic presets and validate Lyt/Pura with temporary module
-  replacements. Do not edit their source checkouts for Sinapis behavior.
+  its source. Preserve Classic presets and keep Sinapis-specific UI changes scoped cleanly.
 - Respect reduced motion, meaningful control names, keyboard focus and the
   performance contracts in `docs/mujica-ui.md`.
 - Runtime capabilities describe implemented operations. State follows actual
