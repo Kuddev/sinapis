@@ -222,6 +222,9 @@ def run_checks(suite):
     for compression in ("none", "lzss", "lzfse"):
         suite.check(f"roundtrip-{compression}",
                     lambda directory, c=compression: roundtrip(suite, directory, c, payload))
+    for payload_size in (1, 2, 3):
+        suite.check(f"roundtrip-lzss-{payload_size}-bytes",
+                    lambda directory, n=payload_size: roundtrip(suite, directory, "lzss", b"x" * n))
     for compression in (None, "none", "lzss", "lzfse"):
         suite.check(f"txm-selector24-{compression or 'raw'}",
                     lambda directory, c=compression: patch_txm(suite, directory, c))

@@ -50,3 +50,7 @@ Build on Linux with Swift 6.4.1 and the dependencies from the dedicated workflow
 ```sh
 SINAPIS_FIRMWARE_BUILD=/absolute/build/path bash engine/firmware/build-linux.sh
 ```
+
+The Linux build also compiles the portable component helper and runs the same
+compression, TXM patch and malformed-input checks as Windows. Its
+`portable-checks.json` report identifies the tested executable and platform.

@@ -94,3 +94,4 @@ jobs:
           path: |
             ${{ runner.temp }}/firmware-package/*.tar.gz
             ${{ runner.temp }}/firmware-package/SHA256SUMS
+            ${{ runner.temp }}/firmware-native/portable-checks.json

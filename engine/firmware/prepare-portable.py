@@ -65,6 +65,10 @@ def stage(work):
     # Reject corrupt compression size claims before allocating a destination.
     decompression = output / 'Vendor/Img4tool/Decompression.swift'
     text = decompression.read_text(encoding='utf-8')
+    # The first token has no previous bytes: a closed 1...0 range traps in Swift.
+    old = 'if maxLen > matchThreshold {'
+    assert text.count(old) == 1
+    text = text.replace(old, 'if maxLen > matchThreshold, maxLookback > 0 {')
     for allocation in ['var output = Data(capacity: expectedSize)', 'var output = Data(count: expectedSize)']:
         assert text.count(allocation) == 1
         text = text.replace(allocation, 'guard expectedSize > 0, expectedSize <= 512 * 1024 * 1024 else {\n'

@@ -25,3 +25,12 @@ if "$binary" patch-firmware --vm-directory "$work/absent-vm"; then
     printf '%s\n' 'Firmware helper accepted a missing VM directory' >&2
     exit 1
 fi
+
+# Exercise the Windows component sources on Linux as well as the full helper CLI.
+python3 "$repo/engine/firmware/prepare-portable.py" "$work"
+cd "$work/portable"
+swift build --build-system swiftbuild --configuration release --jobs 2 \
+    -Xcc "-I$work/deps/include" -Xswiftc "-L$work/deps/lib"
+python3 "$repo/engine/firmware/test_portable.py" \
+    "$work/portable/.build/out/Products/Release-linux-$(uname -m)/sinapis-firmware" \
+    --report "$work/portable-checks.json"
