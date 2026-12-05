@@ -36,6 +36,7 @@ type captureReport struct {
 	Generation           uint64       `json:"generation,omitempty"`
 	UniformFramesSkipped uint64       `json:"uniform_frames_skipped,omitempty"`
 	Sampling             *frameSample `json:"sampling,omitempty"`
+	Input                *inputProbe  `json:"input,omitempty"`
 	PNGSHA256            string       `json:"png_sha256,omitempty"`
 	Error                string       `json:"error,omitempty"`
 }
@@ -73,11 +74,12 @@ type captureOptions struct {
 	WaitForContent bool
 	SampleDuration time.Duration
 	FPS            uint32
+	Tap            *tapPoint
 }
 
-func capturePNG(output string, frame *framebus.Frame, report *captureReport, generation uint64) error {
+func capturePNG(output, name string, frame *framebus.Frame, report *captureReport, generation uint64) error {
 	defer frame.Release()
-	path := filepath.Join(output, "frame.png")
+	path := filepath.Join(output, name)
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -106,6 +108,10 @@ func capture(ctx context.Context, endpoint, bundle, output string, options captu
 	defer func() { err = errors.Join(err, session.Close()) }()
 	var timer *time.Timer
 	var sampled <-chan time.Time
+	var baseline [32]byte
+	var inputDone <-chan tapResult
+	inputCtx, cancelInput := context.WithCancel(ctx)
+	defer cancelInput()
 	defer func() {
 		if timer != nil {
 			timer.Stop()
@@ -118,7 +124,19 @@ func capture(ctx context.Context, endpoint, bundle, output string, options captu
 			return report, ctx.Err()
 		case <-sampled:
 			report.Sampling.Complete = true
+			if report.Input != nil && !report.Input.Acknowledged {
+				return report, errors.New("tap did not finish before sampling ended")
+			}
+			if report.Input != nil && report.Input.FirstChangeMS == nil {
+				return report, errors.New("tap was acknowledged but no changed frame was observed during sampling")
+			}
 			return report, nil
+		case result := <-inputDone:
+			inputDone = nil
+			report.Input.Acknowledged, report.Input.AcknowledgeMS = result.probe.Acknowledged, result.probe.AcknowledgeMS
+			if result.err != nil {
+				return report, result.err
+			}
 		case update, ok := <-session.Updates():
 			if !ok {
 				if ctx.Err() != nil {
@@ -138,6 +156,17 @@ func capture(ctx context.Context, endpoint, bundle, output string, options captu
 			}
 			if report.Sampling != nil {
 				report.Sampling.observe(update.Generation, frame.Sequence, frame.TimestampNS)
+				if probe := report.Input; probe != nil && probe.FirstChangeMS == nil &&
+					(frame.Width != report.Width || frame.Height != report.Height || rgbHash(frame) != baseline) {
+					elapsed := float64(time.Since(probe.started)) / float64(time.Millisecond)
+					var after captureReport
+					if err := capturePNG(output, "after.png", frame, &after, update.Generation); err != nil {
+						return report, err
+					}
+					probe.FirstChangeMS, probe.AfterSequence, probe.AfterTimestampNS = &elapsed, after.Sequence, after.TimestampNS
+					probe.AfterGeneration, probe.AfterPNGSHA256 = after.Generation, after.PNGSHA256
+					continue
+				}
 				frame.Release()
 				continue
 			}
@@ -152,8 +181,21 @@ func capture(ctx context.Context, endpoint, bundle, output string, options captu
 				timer = time.NewTimer(options.SampleDuration)
 				sampled = timer.C
 			}
-			if err := capturePNG(output, frame, &report, update.Generation); err != nil {
+			if options.Tap != nil {
+				baseline = rgbHash(frame)
+			}
+			if err := capturePNG(output, "frame.png", frame, &report, update.Generation); err != nil {
 				return report, err
+			}
+			if options.Tap != nil {
+				now, point := time.Now(), *options.Tap
+				report.Input = newInputProbe(point, now)
+				result := make(chan tapResult, 1)
+				inputDone = result
+				go func() {
+					probe, err := sendTap(inputCtx, session, point, now)
+					result <- tapResult{probe, err}
+				}()
 			}
 			if report.Sampling == nil {
 				return report, nil
@@ -172,6 +214,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	waitForContent := flags.Bool("wait-for-content", false, "skip frames containing only one RGB color while waiting for visible content")
 	sampleDuration := flags.Duration("sample-duration", 0, "observe publisher updates for this duration after the first captured frame")
 	fps := flags.Uint("fps", 120, "publisher rate limit while observing frames (1-240)")
+	tap := flags.String("tap", "", "tap normalized X,Y after capture and save the first changed frame (requires sample-duration)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -181,7 +224,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if *sampleDuration < 0 || *sampleDuration >= *timeout || *fps < 1 || *fps > 240 {
 		return errors.New("sample-duration must be nonnegative and shorter than timeout; fps must be 1-240")
 	}
-	var err error
+	point, err := parseTap(*tap)
+	if err != nil {
+		return err
+	}
+	if point != nil && *sampleDuration <= tapHold {
+		return errors.New("tap requires sample-duration longer than 80ms")
+	}
 	*bundle, err = filepath.Abs(*bundle)
 	if err != nil {
 		return err
@@ -199,7 +248,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	report, err := capture(ctx, *endpoint, *bundle, *output, captureOptions{
-		WaitForContent: *waitForContent, SampleDuration: *sampleDuration, FPS: uint32(*fps),
+		WaitForContent: *waitForContent, SampleDuration: *sampleDuration, FPS: uint32(*fps), Tap: point,
 	})
 	if err != nil {
 		report.Error = err.Error()

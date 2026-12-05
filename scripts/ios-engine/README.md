@@ -105,6 +105,16 @@ render before the publisher's cap. Use an animated guest scene for a throughput
 measurement. Engine timestamps are also retained. Interrupted sampling retains
 the screenshot and partial metrics with `complete: false` and the error.
 
+Add `--tap 0.5,0.6` to send a single touch at normalized guest coordinates after
+the screenshot. It holds the touch for 80 ms, releases it, and saves the first
+visibly changed frame as `after.png`. The report distinguishes QMP acknowledgement
+from a visible response and records both elapsed times from touch submission.
+No changed frame during the sampling interval produces an error. Cancellation
+releases an outstanding touch. Use a static screen with a known target, such as
+the Hello app counter; inspect both images to associate the change with the tap.
+An unrelated animation can also produce a changed frame. The observed delay
+includes frame publication and host receipt, subject to the selected FPS cap.
+
 `frame.png` contains the engine's published pixels. `capture.json` records its
 dimensions, frame sequence, timestamp and PNG SHA-256. A timeout before the first
 accepted frame records the error without creating a screenshot. Capture does

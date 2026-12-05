@@ -23,7 +23,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/framebus"
 )
 
-func captureFixture(t *testing.T, publish, uniform bool) (string, *atomic.Int32) {
+func captureFixture(t *testing.T, publish, uniform bool, inputHook ...func(string, []json.RawMessage) (uint64, error)) (string, *atomic.Int32) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -40,11 +40,15 @@ func captureFixture(t *testing.T, publish, uniform bool) (string, *atomic.Int32)
 		defer conn.Close()
 		encoder, decoder := json.NewEncoder(conn), json.NewDecoder(conn)
 		encoder.Encode(map[string]any{"QMP": map[string]any{}})
+		var path string
 		for {
 			var request struct {
 				ID        uint64
 				Execute   string
-				Arguments struct{ Path string }
+				Arguments struct {
+					Path   string
+					Events []json.RawMessage
+				}
 			}
 			if decoder.Decode(&request) != nil {
 				return
@@ -58,11 +62,23 @@ func captureFixture(t *testing.T, publish, uniform bool) (string, *atomic.Int32)
 				}
 				result = map[string]any{"width": width, "height": height}
 			case "x-sinapis-display-bind":
+				path = request.Arguments.Path
 				if err := publishCapturePixels(request.Arguments.Path, uniform); err != nil {
 					t.Error(err)
 					return
 				}
 				encoder.Encode(map[string]any{"event": "SINAPIS_FRAME", "data": map[string]any{"display": 0, "seq": 1}})
+			case "input-send-event":
+				if len(inputHook) > 0 {
+					sequence, err := inputHook[0](path, request.Arguments.Events)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if sequence > 0 {
+						encoder.Encode(map[string]any{"event": "SINAPIS_FRAME", "data": map[string]any{"display": 0, "seq": sequence}})
+					}
+				}
 			case "x-sinapis-display-unbind":
 				unbound.Add(1)
 			}
