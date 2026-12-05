@@ -242,13 +242,13 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
 	options := daemon.RecoveryOptions{Spec: spec, LogPath: filepath.Join(work, "ramdisk-engine.log"), Prepare: func(ctx context.Context) error {
-		return setBootNVRAM(ctx, bundle.Directory, false)
+		return setBootNVRAM(ctx, bundle.Directory, false, 0)
 	}, Finish: func(ctx context.Context) error {
 		progress("已卸载客体卷，正在准备正常启动的根快照与 NVRAM", 0, 0)
 		if _, err := iosbuild.FlipRootSnapshots(ctx, filepath.Join(bundle.Directory, "Disk.img"), filepath.Join(work, "snapshot-flip.json")); err != nil {
 			return err
 		}
-		if err := setBootNVRAM(ctx, bundle.Directory, true); err != nil {
+		if err := setBootNVRAM(ctx, bundle.Directory, true, bundle.Scale); err != nil {
 			return err
 		}
 		receipt.BootPrepared = true
@@ -437,7 +437,7 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	return nil
 }
 
-func setBootNVRAM(ctx context.Context, directory string, autoBoot bool) error {
+func setBootNVRAM(ctx context.Context, directory string, autoBoot bool, scale int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -449,6 +449,12 @@ func setBootNVRAM(ctx context.Context, directory string, autoBoot bool) error {
 	updated, _, err := iosbuild.ConfigureBootNVRAM(data, autoBoot)
 	if err != nil {
 		return err
+	}
+	if autoBoot {
+		updated, _, err = iosbuild.ConfigureDisplayScaleNVRAM(updated, scale)
+		if err != nil {
+			return err
+		}
 	}
 	file, err := os.CreateTemp(directory, ".nvram-")
 	if err != nil {

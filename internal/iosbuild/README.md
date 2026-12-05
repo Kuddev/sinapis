@@ -10,7 +10,9 @@ It does not invoke WSL, a shell or a host APFS mount.
   explicitly supplied runtime and refuses an existing VM directory. It does not
   write an upstream `.create-state` completion marker.
 - `ConfigureBootNVRAM` validates Apple NVRAM bank checksums before switching
-  auto-boot and clearing restore arguments. `FlipRootSnapshots` renames verified
+  auto-boot and clearing restore arguments. `ConfigureDisplayScaleNVRAM` sets
+  iOS 26's LLB scale to match the selected pixel resolution, requiring exactly
+  one recognized instruction sequence. `FlipRootSnapshots` renames verified
   APFS root-snapshot metadata offline with a durable replay journal; the caller
   holds the stopped VM's ownership lock throughout.
 - `InstallGuestFiles` uploads prepared CFW files through authenticated SFTP,

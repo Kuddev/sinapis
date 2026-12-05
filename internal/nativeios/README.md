@@ -5,6 +5,8 @@ daemon 将 `provision` 请求交给本驱动，顺序建立 VM bundle、取得�
 重试沿用首次选定的输入。提供 `restore_helper` 后，驱动启动独立原生恢复引擎，
 通过 VUSB/usbmux 执行系统恢复。提供 `guest_install` 后继续启动已准备的 SSH ramdisk、
 安装已处理的 CFW 文件、准备根快照/NVRAM，正常启动后等待代理、数据迁移和解锁响应。
+正常启动前会将 iOS 26 的 LLB 缩放设为输入清单中的 `scale`，使 `gfx-res` 的像素尺寸
+对应完整的 393×852 点屏幕。
 
 在已安装原生引擎和 Linux 固件助手的宿主上运行：
 
