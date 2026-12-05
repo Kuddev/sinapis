@@ -88,4 +88,32 @@ probe('sinapis-irecovery-probe',0x123456789,0x123456789,product=0x1281,stall_int
 probe('sinapis-irecovery-probe',0x123456789,0x123456789,product=0x1281,stall_interface=0,events=True)
 probe('sinapis-irecovery-probe',0x123456789,0x123456789,product=0x1283,stall_interface=0)
 probe('sinapis-irecovery-probe',0x123456789,0x123456789,product=0x1283,stall_interface=1,success=False)
-print('11 native virtual-USB probe cases passed')
+
+def transition_probe():
+    listener = socket.socket()
+    listener.bind(('127.0.0.1', 0)); listener.listen(1); listener.settimeout(6)
+    failures = []
+    finished = threading.Event()
+    def serve():
+        try:
+            count = 0
+            while not finished.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except socket.timeout:
+                    return
+                fixture(conn, 0x123456789, product=0x1227 if count == 0 else 0x1281,
+                        stall_interface=0)
+                count += 1
+        except Exception as error:
+            failures.append(error)
+    thread = threading.Thread(target=serve, daemon=True); thread.start()
+    result = subprocess.run([str(BUILD/('sinapis-irecovery-probe'+SUFFIX)),
+        '--transitions', f'127.0.0.1:{listener.getsockname()[1]}', '123456789'],
+        capture_output=True, text=True, timeout=10)
+    finished.set(); thread.join(7); listener.close()
+    assert not thread.is_alive() and not failures, failures
+    assert result.returncode == 0, ('recovery worker missed device removal', result)
+
+transition_probe()
+print('12 native virtual-USB probe cases passed')

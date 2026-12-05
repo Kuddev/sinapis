@@ -120,9 +120,17 @@ static void *sinapis_event_loop(void *opaque) {
             struct irecv_device_info current = client->device_info; memset(&client->device_info, 0, sizeof(client->device_info));
             int next_mode = (int)client->mode; irecv_close(client);
             if (mode != next_mode) {
-                if (mode) sinapis_device_event(ctx, IRECV_DEVICE_REMOVE, mode, &last);
-                sinapis_free_info(&last); last = current; memset(&current, 0, sizeof(current));
-                mode = next_mode; sinapis_device_event(ctx, IRECV_DEVICE_ADD, mode, &last);
+                if (mode) {
+                    /* Restore waits for removal before reconnecting. Publishing
+                     * both callbacks here can replace MODE_UNKNOWN before its
+                     * waiting thread reacquires the device-event mutex. Probe
+                     * the new mode again on the next iteration before adding. */
+                    sinapis_device_event(ctx, IRECV_DEVICE_REMOVE, mode, &last);
+                    mode = 0; sinapis_free_info(&last);
+                } else {
+                    last = current; memset(&current, 0, sizeof(current));
+                    mode = next_mode; sinapis_device_event(ctx, IRECV_DEVICE_ADD, mode, &last);
+                }
             }
             sinapis_free_info(&current);
         } else if (result != IRECV_E_UNKNOWN_ERROR && mode) {

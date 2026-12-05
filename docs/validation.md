@@ -27,6 +27,11 @@ Content-Length 截断、缺少终止块的 chunked 传输、携带成功正文�
 修复后 Linux arm64 与 Linux x64 各 11 项虚拟 USB 检查、8 项恢复入口检查通过，覆盖
 iBSS 枚举、设备添加通知、恢复接口 alternate 选择及选择被拒绝。真实恢复继续重试。
 
+该修复后的真实重试可识别恢复接口，随后报 `Device did not disconnect`。诊断确认
+同一次模式探测连续发布 remove/add，恢复线程重新取得互斥锁时已看不到断开状态。
+现在先发布 remove，下次探测再次确认设备后发布 add。新增异步事件消费者回归在旧
+实现上复现错过 remove；修复后 Linux arm64/x64 各 12 项 VUSB 检查通过。
+
 ## 2026-12-05 vm3 原生恢复入口
 
 续作增加 SSH/SFTP 安装编排与正常启动：NVRAM/根快照定向 race 通过，Windows iosbuild

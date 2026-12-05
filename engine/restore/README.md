@@ -17,6 +17,8 @@ It adds a virtual path when `SINAPIS_VUSB_ENDPOINT=127.0.0.1:PORT` is set:
 - device-event subscriptions require `SINAPIS_VUSB_ECID` as hexadecimal and poll
   only the selected socket while it has no active transfer owner. They emit
   actual add/remove/mode changes and never enumerate physical devices.
+  A mode change reports removal first and verifies the new mode on the next
+  probe before reporting addition, so the restore worker can observe both states.
 - without the endpoint variable the original physical USB implementation remains.
 
 QEMU arguments are separate argv values:
@@ -55,7 +57,7 @@ physical branch links SetupAPI. Go does not link any of these C objects.
 - `sinapis-irecovery-probe --events ...`: verifies virtual device notifications.
 
 The Python test runs both compiled programs against an in-memory USB descriptor
-server. Its eleven cases validate the native transport and source overlay, not
+server. Its twelve cases validate the native transport and source overlay, not
 an actual iOS restore. A full restore still needs the RestoreOS usbmux stream,
 TSS tickets, prepared firmware and guest component installation.
 
