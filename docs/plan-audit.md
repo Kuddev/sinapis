@@ -6,6 +6,7 @@
 - `be872fb`：环境报告时间/耗时/适用引擎/修复说明接口，新增明确的多指能力名。uiapi/apiv1/service/runtimeui 测试通过；RPC字段由vm2接入。
 - 输入映射按单指、多指、键盘实际 capability 分别启用，撤销能力时释放按键/触点。`iPhone17,3` 显示为 iPhone 16，固件请求仍保留 ProductType。app/design/uiapi测试通过。
 - 环境抽屉代码接入报告保留、原生引擎过滤、时间/耗时、原地重检、修复步骤和命令复制；Blocking失败阻止创建。app/design/uiapi回归及环境/能力专项race通过，16张环境fixture截图可导出；真实检测由vm2接入元数据后实测。
+- 2026-12-05，`b766c36`：Windows QEMU 已接入固定 Apple-PV DLL，原生设备初始化、共享节内存、共享帧 publisher、vsock 及移除构建 PATH 后的便携运行通过。Windows/Linux 引擎与三平台启动器 CI 全部成功，下载产物的哈希、报告与源码已核验；[完整记录及产物哈希](validation.md#2026-12-05-windows-apple-pv-引擎集成)。Windows 运行时仍记录 `graphics=false`、`ios_boot_verified=false`，下一步是原生固件置备/恢复与真实客体验证。
 - C1–C8 与 G1–G7 仍待真实 Windows/Linux 客体验证；以下旧核对保留历史时间和证据范围。
 
 ---

@@ -136,3 +136,42 @@ Windows 渲染器独立分支 `sinapis/native-renderer` 的
 [移植检查](https://github.com/Kuddev/sinapis/actions/runs/47318191294) 失败于 POSIX
 内存/通知与窗口接口，已记录具体移植缺口；运行时 `graphics=false`、`ios_boot_verified=false`。
 本机 Rust 编译被终止后，受控构建调度器报告共享内存池没有可分配余量；磁盘剩余约 13 GB。
+
+## 2026-12-05 Windows Apple-PV 引擎集成
+
+引擎代码 `b766c360ccfa9e6fef86c9c02937b097b1b4d4bb` 已推送私有分支
+`sinapis/native-renderer`。Windows 引擎链接固定的 Apple-PV DLL，启用 TCG 下的
+图形设备，并通过独立 Windows section 共享客体内存。渲染器复用
+[已验证产物](https://github.com/Kuddev/sinapis/actions/runs/47347702459)，
+对应源码随引擎产物提供。
+
+- [Windows 引擎 CI](https://github.com/Kuddev/sinapis/actions/runs/47448788553)
+  全部通过：原生编译、真实 Vulkan/Apple-PV 设备初始化、共享节内存、QMP 暂停/继续、
+  C 共享帧 publisher、vsock 双向传输/背压/畸形包/复位，以及便携目录中的再次运行。
+  便携检查的 PATH 仅保留 Windows System32；包内包含 DLL 依赖和 Vulkan loader。
+- [Linux 引擎 CI](https://github.com/Kuddev/sinapis/actions/runs/47448788517)
+  全部通过：编译、C publisher、QMP、vsock、依赖与源码打包，以及移动目录后的
+  Apple-PV 初始化。
+- [三平台启动器 CI](https://github.com/Kuddev/sinapis/actions/runs/47448788442)
+  全部通过：Go 测试、vet、race、Windows/Linux/macOS 原生打包与 CLI/IPC 检查。
+- 本机 6 项 Python 回归、原生 QEMU 自编 A64 客体暂停/继续、C publisher 检查通过。
+  新回归用例复现了渲染器大量输出导致未读取管道阻塞、QMP 握手超时的问题；
+  检查程序现将输出写入临时文件，失败时保留日志尾部，并删除旧成功报告。
+  Vulkan 冷初始化响应限时为 120 秒，初始化后 QMP 响应限时仍为 10 秒。
+
+下载产物后，Windows 的 3 份归档 SHA-256、29 个清单文件、28 个源码文件全部核对通过；
+Linux 的 5 份归档 SHA-256、28 个清单文件、6 个引擎覆盖源码文件全部核对通过。
+共享帧报告中的哈希匹配归档内的原始源码；Windows CRLF 源码与 Git 源码按统一换行核对。
+
+| 运行包 | 大小（字节） | SHA-256 |
+| --- | ---: | --- |
+| `sinapis-engine-ios-windows-amd64-graphics.zip` | 50,512,303 | `d8bb155104d8851dde9158ea1e6f77af6af51072830cc42cb002630fb2a4e6cf` |
+| `sinapis-ios-engine-linux-amd64.tar.gz` | 111,089,394 | `78d2ae78ff286cefc0d537a92d86d5d296495cc4e03d351e45bcbdbc767da9b0` |
+
+Windows CI 使用固定的 Mesa lavapipe 26.3.1 CPU 驱动。提升权限的 CI 进程通过临时
+Vulkan ICD 注册找到驱动，作业结束时已清除注册；运行包使用用户的宿主 Vulkan 驱动。
+
+以上客体均为自编 A64 测试程序，帧 publisher 的像素为测试数据。Apple-PV 报告中的
+显示模式为 `0×0`，Windows 清单记录 `apple_pv_device_verified=true`、
+`graphics=false`、`ios_boot_verified=false`。真实 iOS 主屏、输入、IPA 安装启动与前台
+验证仍待原生固件置备/恢复链路和真实客体测试。产物已上传私有 Actions，尚未发布 Release。
