@@ -50,6 +50,10 @@ SET_CONFIGURATION 后发送了多余的 SET_INTERFACE(alt=0)，现删除该请�
 未配置、已配置、不同配置、截断响应和 STALL 五种情况通过；iosbuild/nativeios
 两包 race 通过。真实恢复另用诊断构建继续定位首次 mux 握手退出的原因。
 
+USB mux 握手专项回归另复现双向等待：客体先准备 IN 回复再确认 OUT 时，串行握手
+直到超时仍未发起接收。现并行执行版本收发，并在发送 setup 前启动接收循环；任一
+方向失败会取消另一个方向并等待其退出。新增回归及 iosbuild/nativeios race 通过。
+
 ## 2026-12-05 vm3 原生恢复入口
 
 续作增加 SSH/SFTP 安装编排与正常启动：NVRAM/根快照定向 race 通过，Windows iosbuild

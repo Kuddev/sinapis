@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,6 +88,103 @@ func muxTCP(remote, local uint16, seq, ack uint32, flags byte, data []byte) []by
 	binary.BigEndian.PutUint16(tcp[14:], 1024)
 	copy(tcp[20:], data)
 	return packet
+}
+
+type duplexHandshakeUSB struct {
+	*simulatedMuxUSB
+	reads       atomic.Uint32
+	versionRead chan struct{}
+	setupRead   chan struct{}
+}
+
+func (u *duplexHandshakeUSB) Bulk(ctx context.Context, ep byte, data []byte, maximum int) ([]byte, error) {
+	if ep&0x80 != 0 {
+		switch u.reads.Add(1) {
+		case 1:
+			close(u.versionRead)
+		case 2:
+			close(u.setupRead)
+		}
+		return u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+	}
+	result, err := u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+	if err != nil {
+		return result, err
+	}
+	var read <-chan struct{}
+	switch binary.BigEndian.Uint32(data) {
+	case 0:
+		read = u.versionRead
+	case 2:
+		read = u.setupRead
+	default:
+		return result, nil
+	}
+	// USB directions progress independently. The guest can prepare its reply
+	// before acknowledging OUT and require an outstanding IN to finish it.
+	select {
+	case <-read:
+		return result, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-u.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func TestUSBMuxNegotiatesWhileBothDirectionsArePending(t *testing.T) {
+	usb := &duplexHandshakeUSB{simulatedMuxUSB: newSimulatedMuxUSB(), versionRead: make(chan struct{}), setupRead: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	conn, err := mux.DialContext(ctx, 62078)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+}
+
+type failedHandshakeUSB struct {
+	done     chan struct{}
+	once     sync.Once
+	failedEP byte
+	err      error
+	finished atomic.Int32
+}
+
+func (u *failedHandshakeUSB) Close() error {
+	u.once.Do(func() { close(u.done) })
+	return nil
+}
+
+func (u *failedHandshakeUSB) Bulk(ctx context.Context, ep byte, _ []byte, _ int) ([]byte, error) {
+	defer u.finished.Add(1)
+	if ep == u.failedEP {
+		return nil, u.err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-u.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func TestUSBMuxHandshakeFailureCancelsOtherDirection(t *testing.T) {
+	for _, ep := range []byte{0x81, 2} {
+		failure := errors.New("handshake transfer failed")
+		usb := &failedHandshakeUSB{done: make(chan struct{}), failedEP: ep, err: failure}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+		if mux != nil || !errors.Is(err, failure) || ctx.Err() != nil || usb.finished.Load() != 2 {
+			t.Errorf("endpoint %x: mux=%v error=%v context=%v finished=%d", ep, mux, err, ctx.Err(), usb.finished.Load())
+		}
+		cancel()
+	}
 }
 
 func TestUSBMuxStreamsMultipleGuestPorts(t *testing.T) {

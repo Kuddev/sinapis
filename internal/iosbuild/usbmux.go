@@ -50,24 +50,32 @@ func NewUSBMux(ctx context.Context, usb BulkUSB, input, output byte) (*USBMux, e
 	binary.BigEndian.PutUint32(version[8:], 2)
 	handshake, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
-	if _, err := usb.Bulk(handshake, output, version, 0); err != nil {
-		m.Close()
-		return nil, err
+	// Keep IN pending while OUT completes, as usbmuxd does with asynchronous
+	// transfers. A guest may deliver its reply before acknowledging the write.
+	sent := make(chan error, 1)
+	go func() {
+		_, err := usb.Bulk(handshake, output, version, 0)
+		if err != nil {
+			m.fail(err)
+		}
+		sent <- err
+	}()
+	response, readErr := usb.Bulk(handshake, input, nil, maxPayload)
+	if readErr != nil {
+		m.fail(readErr)
 	}
-	response, err := usb.Bulk(handshake, input, nil, maxPayload)
-	if err != nil {
-		m.Close()
-		return nil, err
+	if err := errors.Join(<-sent, readErr); err != nil {
+		return nil, fmt.Errorf("USB mux version exchange: %w", err)
 	}
 	if len(response) != 20 || binary.BigEndian.Uint32(response) != 0 || binary.BigEndian.Uint32(response[4:]) != 20 || binary.BigEndian.Uint32(response[8:]) != 2 {
 		m.Close()
 		return nil, errors.New("客体不支持 USB mux v2")
 	}
+	go m.readLoop()
 	if err := m.send(2, []byte{7}); err != nil {
 		m.Close()
 		return nil, err
 	}
-	go m.readLoop()
 	return m, nil
 }
 

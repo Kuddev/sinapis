@@ -19,6 +19,8 @@ mux 配置现只发送 SET_CONFIGURATION 并使用描述符中的默认端点；
 修复后 iosbuild/nativeios 两包 race 通过。SSH ramdisk 已在隔离 APFS 环境生成。
 第八次实测发现握手重试重复设置已激活的 USB 配置，仍会触发控制器 panic；现先查询
 当前配置并复用，查询失败立即返回。五种配置状态回归及 iosbuild/nativeios race 通过。
+USB mux 握手改为双向并行收发，消除客体先回复再确认写入时的等待；失败会取消并回收
+另一个方向。回归在旧实现上超时，修复后的 iosbuild/nativeios race 通过。
 
 2026-12-05 用户要求两位 Astra 并行、先处理耗时核心，以一天内取得真实 iOS 首帧和
 拖入 IPA 后安装、启动、前台确认为推进目标。当前分支负责固件/图形；`mydev vm3` 的
