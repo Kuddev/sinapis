@@ -23,20 +23,21 @@ import (
 )
 
 type captureReport struct {
-	Schema               int       `json:"schema"`
-	Source               string    `json:"source"`
-	QMP                  string    `json:"qmp"`
-	FrameObserved        bool      `json:"frame_observed"`
-	IOSBootVerified      bool      `json:"ios_boot_verified"`
-	CapturedAt           time.Time `json:"captured_at,omitempty"`
-	Width                int       `json:"width,omitempty"`
-	Height               int       `json:"height,omitempty"`
-	Sequence             uint64    `json:"sequence,omitempty"`
-	TimestampNS          uint64    `json:"timestamp_ns,omitempty"`
-	Generation           uint64    `json:"generation,omitempty"`
-	UniformFramesSkipped uint64    `json:"uniform_frames_skipped,omitempty"`
-	PNGSHA256            string    `json:"png_sha256,omitempty"`
-	Error                string    `json:"error,omitempty"`
+	Schema               int          `json:"schema"`
+	Source               string       `json:"source"`
+	QMP                  string       `json:"qmp"`
+	FrameObserved        bool         `json:"frame_observed"`
+	IOSBootVerified      bool         `json:"ios_boot_verified"`
+	CapturedAt           time.Time    `json:"captured_at,omitempty"`
+	Width                int          `json:"width,omitempty"`
+	Height               int          `json:"height,omitempty"`
+	Sequence             uint64       `json:"sequence,omitempty"`
+	TimestampNS          uint64       `json:"timestamp_ns,omitempty"`
+	Generation           uint64       `json:"generation,omitempty"`
+	UniformFramesSkipped uint64       `json:"uniform_frames_skipped,omitempty"`
+	Sampling             *frameSample `json:"sampling,omitempty"`
+	PNGSHA256            string       `json:"png_sha256,omitempty"`
+	Error                string       `json:"error,omitempty"`
 }
 
 // PNG encoding reads the shared pixels while the frame's lease is held.
@@ -68,20 +69,61 @@ func uniformFrame(frame *framebus.Frame) bool {
 	return true
 }
 
-func capture(ctx context.Context, endpoint, bundle, output string, waitForContent bool) (report captureReport, err error) {
+type captureOptions struct {
+	WaitForContent bool
+	SampleDuration time.Duration
+	FPS            uint32
+}
+
+func capturePNG(output string, frame *framebus.Frame, report *captureReport, generation uint64) error {
+	defer frame.Release()
+	path := filepath.Join(output, "frame.png")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	hash := sha256.New()
+	err = png.Encode(io.MultiWriter(file, hash), bgraImage{frame})
+	err = errors.Join(err, file.Close())
+	if err != nil {
+		os.Remove(path)
+		return err
+	}
+	report.FrameObserved, report.CapturedAt = true, time.Now().UTC()
+	report.Width, report.Height = frame.Width, frame.Height
+	report.Sequence, report.TimestampNS, report.Generation = frame.Sequence, frame.TimestampNS, generation
+	report.PNGSHA256 = hex.EncodeToString(hash.Sum(nil))
+	return nil
+}
+
+func capture(ctx context.Context, endpoint, bundle, output string, options captureOptions) (report captureReport, err error) {
 	report = captureReport{Schema: 1, Source: "native-qmp-shared-frame", QMP: endpoint}
 	// Use the daemon's lock namespace so a capture cannot steal an active UI binding.
-	session, err := engine.OpenNativeDisplay(ctx, endpoint, filepath.Join(bundle, ".sinapis-display"), 0, 1, 1)
+	session, err := engine.OpenNativeDisplay(ctx, endpoint, filepath.Join(bundle, ".sinapis-display"), 0, options.FPS, 1)
 	if err != nil {
 		return report, err
 	}
 	defer func() { err = errors.Join(err, session.Close()) }()
+	var timer *time.Timer
+	var sampled <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+			report.Sampling.finish(time.Now())
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return report, ctx.Err()
+		case <-sampled:
+			report.Sampling.Complete = true
+			return report, nil
 		case update, ok := <-session.Updates():
 			if !ok {
+				if ctx.Err() != nil {
+					return report, ctx.Err()
+				}
 				return report, errors.New("native display closed before capture")
 			}
 			if update.Err != nil {
@@ -94,28 +136,28 @@ func capture(ctx context.Context, endpoint, bundle, output string, waitForConten
 			if frame == nil {
 				continue
 			}
-			if waitForContent && uniformFrame(frame) {
+			if report.Sampling != nil {
+				report.Sampling.observe(update.Generation, frame.Sequence, frame.TimestampNS)
+				frame.Release()
+				continue
+			}
+			if options.WaitForContent && uniformFrame(frame) {
 				report.UniformFramesSkipped++
 				frame.Release()
 				continue
 			}
-			defer frame.Release()
-			file, err := os.OpenFile(filepath.Join(output, "frame.png"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-			if err != nil {
+			if options.SampleDuration > 0 {
+				report.Sampling = newFrameSample(time.Now(), options.SampleDuration, options.FPS,
+					update.Generation, frame.Sequence, frame.TimestampNS)
+				timer = time.NewTimer(options.SampleDuration)
+				sampled = timer.C
+			}
+			if err := capturePNG(output, frame, &report, update.Generation); err != nil {
 				return report, err
 			}
-			hash := sha256.New()
-			err = png.Encode(io.MultiWriter(file, hash), bgraImage{frame})
-			err = errors.Join(err, file.Close())
-			if err != nil {
-				os.Remove(filepath.Join(output, "frame.png"))
-				return report, err
+			if report.Sampling == nil {
+				return report, nil
 			}
-			report.FrameObserved, report.CapturedAt = true, time.Now().UTC()
-			report.Width, report.Height = frame.Width, frame.Height
-			report.Sequence, report.TimestampNS, report.Generation = frame.Sequence, frame.TimestampNS, update.Generation
-			report.PNGSHA256 = hex.EncodeToString(hash.Sum(nil))
-			return report, nil
 		}
 	}
 }
@@ -126,13 +168,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	endpoint := flags.String("qmp", "", "running engine's local QMP endpoint")
 	bundle := flags.String("bundle", "", "selected VM bundle directory")
 	output := flags.String("output", "", "new directory for frame.png and capture.json")
-	timeout := flags.Duration("timeout", 10*time.Minute, "maximum wait for the engine's first published frame")
+	timeout := flags.Duration("timeout", 10*time.Minute, "maximum total wait for capture and sampling")
 	waitForContent := flags.Bool("wait-for-content", false, "skip frames containing only one RGB color while waiting for visible content")
+	sampleDuration := flags.Duration("sample-duration", 0, "observe publisher updates for this duration after the first captured frame")
+	fps := flags.Uint("fps", 120, "publisher rate limit while observing frames (1-240)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *endpoint == "" || *bundle == "" || *output == "" || *timeout <= 0 {
 		return errors.New("--qmp, --bundle, --output and a positive timeout are required")
+	}
+	if *sampleDuration < 0 || *sampleDuration >= *timeout || *fps < 1 || *fps > 240 {
+		return errors.New("sample-duration must be nonnegative and shorter than timeout; fps must be 1-240")
 	}
 	var err error
 	*bundle, err = filepath.Abs(*bundle)
@@ -151,7 +198,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	report, err := capture(ctx, *endpoint, *bundle, *output, *waitForContent)
+	report, err := capture(ctx, *endpoint, *bundle, *output, captureOptions{
+		WaitForContent: *waitForContent, SampleDuration: *sampleDuration, FPS: uint32(*fps),
+	})
 	if err != nil {
 		report.Error = err.Error()
 	}

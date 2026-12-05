@@ -200,7 +200,7 @@ func TestCapturePreservesActiveDisplaySession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	_, err = capture(context.Background(), "tcp://127.0.0.1:1", bundle, t.TempDir(), false)
+	_, err = capture(context.Background(), "tcp://127.0.0.1:1", bundle, t.TempDir(), captureOptions{FPS: 120})
 	if !errors.Is(err, filelock.ErrBusy) {
 		t.Fatal("capture ignored an existing display binding", err)
 	}
