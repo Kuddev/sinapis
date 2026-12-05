@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -45,6 +46,9 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 		if arg == "-chardev" && !strings.Contains(cmd.Args[i+1], ",nodelay=on") {
 			t.Fatalf("local protocol channel allows Nagle delays: %s", cmd.Args[i+1])
 		}
+	}
+	if runtime.GOOS == "linux" && (!strings.Contains(joined, "memory-backend-memfd,id=ram0,size=6G,share=on") || strings.Contains(joined, "mem-path=")) {
+		t.Fatal("Linux guest RAM requires disk space instead of anonymous shared memory", joined)
 	}
 	if _, err := NativeCommand(spec, NativeOptions{Headless: true, GuestTransport: "0.0.0.0:9000"}); err == nil {
 		t.Fatal("public channel allowed")

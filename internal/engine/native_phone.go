@@ -110,13 +110,18 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 		if _, err := fmt.Sscanf(strings.TrimSpace(string(resolution)), "%dx%d", &width, &height); err != nil || width < 1 || height < 1 || width > 8192 || height > 8192 {
 			return nil, errors.New("设备显示分辨率无效")
 		}
-		if options.SharedMemory == "" || strings.ContainsAny(options.SharedMemory, ",\r\n\x00") {
-			return nil, errors.New("显示组件需要有效的宿主共享内存对象")
-		}
 		machine += fmt.Sprintf(",gfx-device=apple-gfx-mmio,memory-backend=ram0,gfx-modes=%dx%d@%d", width, height, hz)
-		if runtime.GOOS == "windows" {
+		switch runtime.GOOS {
+		case "windows":
 			args = append(args, "-object", fmt.Sprintf("memory-backend-sinapis,id=ram0,size=%dG", memory))
-		} else {
+		case "linux":
+			// The renderer imports QEMU's shared fd. Anonymous RAM avoids a
+			// second guest-sized allocation on the VM's storage volume.
+			args = append(args, "-object", fmt.Sprintf("memory-backend-memfd,id=ram0,size=%dG,share=on", memory))
+		default:
+			if options.SharedMemory == "" || strings.ContainsAny(options.SharedMemory, ",\r\n\x00") {
+				return nil, errors.New("显示组件需要有效的宿主共享内存对象")
+			}
 			args = append(args, "-object", fmt.Sprintf("memory-backend-file,id=ram0,size=%dG,mem-path=%s,share=on", memory, options.SharedMemory))
 		}
 	}
