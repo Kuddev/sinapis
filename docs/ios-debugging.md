@@ -2,24 +2,31 @@
 
 启动完整 iOS VM 并等待 vphoned 就绪后，可通过原生 CLI 安装、启动、停止应用，
 查看进程与前台状态，采集日志、读取崩溃报告并保存客体截图。
-Linux 默认连接 `vsock://3:1339`；Windows 使用当前 VM 提供的回环端点，
-为以下命令加 `--endpoint http://127.0.0.1:PORT`。标志写在位置参数之前。
+原生 Windows/Linux VM 使用 daemon 分配的回环 HTTP 端点。运行 `sinapis vm list`，
+从目标设备的 `endpoint` 字段取得地址，并为调试命令指定 `--endpoint`。
+使用自定义资料库时，设置与桌面相同的 `SINAPIS_DATA_DIR`。
+以下 shell 示例中的 `GUEST_ENDPOINT` 填写该设备的实际地址；标志写在位置参数之前。
 安装前按 IPA 的 `MinimumOSVersion` 核对运行中客体的实际版本；版本过低或无法确认时，
 在上传前返回原因。桌面拖入安装与 CLI 共用这项检查。
 
 ```sh
-sinapis ios health
+GUEST_ENDPOINT=http://127.0.0.1:PORT
+sinapis ios health --endpoint "$GUEST_ENDPOINT"
 sinapis ipa inspect SinapisHello.ipa
-sinapis ios install --launch SinapisHello.ipa
-sinapis ios apps --filter running
-sinapis ios foreground
-sinapis ios logs --process SinapisHello --seconds 10 --max-lines 500
-sinapis ios crashes --bundle-id dev.sinapis.hello --limit 100
-sinapis ios crash /var/mobile/Library/Logs/CrashReporter/REPORT.ips
-sinapis ios screenshot --output screen.jpg
-sinapis ios terminate dev.sinapis.hello
-sinapis ios launch dev.sinapis.hello
+sinapis ios install --endpoint "$GUEST_ENDPOINT" --launch SinapisHello.ipa
+sinapis ios apps --endpoint "$GUEST_ENDPOINT" --filter running
+sinapis ios foreground --endpoint "$GUEST_ENDPOINT"
+sinapis ios logs --endpoint "$GUEST_ENDPOINT" --process SinapisHello --seconds 10 --max-lines 500
+sinapis ios crashes --endpoint "$GUEST_ENDPOINT" --bundle-id dev.sinapis.hello --limit 100
+sinapis ios crash --endpoint "$GUEST_ENDPOINT" /var/mobile/Library/Logs/CrashReporter/REPORT.ips
+sinapis ios screenshot --endpoint "$GUEST_ENDPOINT" --output screen.jpg
+sinapis ios terminate --endpoint "$GUEST_ENDPOINT" dev.sinapis.hello
+sinapis ios launch --endpoint "$GUEST_ENDPOINT" dev.sinapis.hello
 ```
+
+PowerShell 使用 `$env:GUEST_ENDPOINT = 'http://127.0.0.1:PORT'` 设置地址，
+并将示例中的 `"$GUEST_ENDPOINT"` 替换为 `$env:GUEST_ENDPOINT`。
+Linux 的旧 vphone 适配器可显式使用 `--endpoint vsock://3:1339`。
 
 日志命令采集执行期间的日志，可同时在应用内操作；`--subsystem`、`--category`、
 `--level` 和 `--contains` 在客体过滤后再应用行数限制。每次采集 0.1–60 秒，
