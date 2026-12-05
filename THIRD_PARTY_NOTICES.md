@@ -4,11 +4,11 @@ Sinapis currently contains no Apple guest images, firmware, ROMs or preinstalled
 External virtualization runtimes are not included in the portable launcher archive.
 
 Source dependencies are pinned in `go.mod`, checked by `go.sum`, and vendored
-without modifications so the private Mujica repository is not required during CI.
+for reproducible offline builds and CI.
 
 | Component | License / notice location |
 | --- | --- |
-| Mujica UI, based on Viva | `vendor/github.com/Kuddev/mujica-ui/LICENSE` and `NOTICE`; complete upstream third-party text in `third_party/mujica/THIRD_PARTY_NOTICES.md` |
+| Mujica UI | `vendor/github.com/Kuddev/mujica-ui/LICENSE` and `NOTICE`; complete third-party notices in `third_party/mujica/THIRD_PARTY_NOTICES.md` |
 | purego | `vendor/github.com/ebitengine/purego/LICENSE` |
 | go-winio | `vendor/github.com/Microsoft/go-winio/LICENSE` |
 | go-toml/v2 | `vendor/github.com/pelletier/go-toml/v2/LICENSE` |

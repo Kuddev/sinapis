@@ -1,7 +1,7 @@
 # Sinapis / 芥子
 
-Independent project: `github.com/Kuddev/sinapis`. Do not edit Lyt, Pura or the
-shared Mujica checkout to implement application-specific behavior.
+Independent project: `github.com/Kuddev/sinapis`. Keep application-specific UI
+and behavior inside this repository.
 
 - Read `docs/architecture.md` and `docs/ui-spec.md` before changing UI boundaries.
 - Use Go and native Mujica controls. Keep guest OSes and runtime binaries out of Git.
@@ -16,4 +16,3 @@ shared Mujica checkout to implement application-specific behavior.
   iOS framework or promise native arm64 execution on an x86 host.
 - Test protocol failures, cancellation and malformed IPA files. Mark simulated guest
   tests separately from tests performed with a real VM.
-- Keep the GitHub repository private until the user explicitly changes that decision.

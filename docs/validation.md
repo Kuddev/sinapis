@@ -12,9 +12,6 @@
 - 真实上游包：vphone-cli 2.19.0，46,854,986 字节，SHA-256
   `0a4a7c467e3907e08cb7bb476389598e9e30386568c1ebca4ba4b3fd9070fedb`。
   下载通过；主动中断后第二次从 31,895,861 字节续传并完成校验。
-- 真实上游包：Reims Windows x64 runtime `runtime-2df30ff`，50,610,180 字节，
-  SHA-256 `cd155c15b83de6d3d4534b882016c8a1d1fb7cb01cabd515f3a4902fefc180cd`。
-  下载与校验通过；未在 Linux arm64 上执行 Windows 运行时。
 - 本地 IPC：实际 Unix socket daemon、健康检查、空资料库、重复 daemon 拒绝、关闭：通过。
 - 生命周期：使用真实的合成外部进程实现 QMP，覆盖登记、启动、重复启动拒绝、正常断电请求、
   退出后释放锁、日志读取，以及 supervisor 端关闭锁描述符时子进程继续占有锁：通过。
@@ -39,7 +36,7 @@ macOS GUI 在原生 runner 上启用 CGO 与 Apple SDK，不将 Linux 的 CGO=0
 ## 未完成与未实测
 
 - 新 VM 自动固件下载、DAG 置备、首次启动与可恢复安装；现有 `vm create` 仅登记已有 bundle。
-- macOS Reims / VZ 的 VM 创建与启动（已有固定下载配方不代表此能力已实现）。
+- macOS Virtualization.framework (VZ) 及其他 macOS 运行时的 VM 创建与启动。
 - 真实 QEMU / vphone VM、iOS 主屏、真实 IPA 安装与启动。
 - Windows 原生 UI → WSL CLI / localhost 转发 → 实际 AF_VSOCK → iOS 整条路径。
 - macOS vphone-cli 的 VM 启动与代理端点接入。
