@@ -16,7 +16,16 @@ import (
 
 const tapHold = 80 * time.Millisecond
 
-type tapPoint struct{ X, Y float64 }
+type tapPoint struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+type inputGesture struct {
+	Kind       string
+	Start, End tapPoint
+	Duration   time.Duration
+}
 
 type tapResult struct {
 	probe *inputProbe
@@ -24,10 +33,14 @@ type tapResult struct {
 }
 
 type inputProbe struct {
+	Kind             string    `json:"kind"`
 	X                float64   `json:"x"`
 	Y                float64   `json:"y"`
+	End              *tapPoint `json:"end,omitempty"`
 	SentAt           time.Time `json:"sent_at"`
 	HoldMS           float64   `json:"hold_ms"`
+	RequestedMS      float64   `json:"requested_duration_ms"`
+	EventsAccepted   uint64    `json:"events_acknowledged"`
 	Acknowledged     bool      `json:"acknowledged"`
 	AcknowledgeMS    float64   `json:"acknowledge_ms"`
 	FirstChangeMS    *float64  `json:"first_changed_frame_ms,omitempty"`
@@ -57,32 +70,103 @@ func parseTap(value string) (*tapPoint, error) {
 	return &tapPoint{X: coordinates[0], Y: coordinates[1]}, nil
 }
 
-func newInputProbe(point tapPoint, now time.Time) *inputProbe {
-	return &inputProbe{X: point.X, Y: point.Y, SentAt: now.UTC(), started: now, HoldMS: float64(tapHold / time.Millisecond)}
+func parseGesture(tap, swipe string, duration, sample time.Duration) (*inputGesture, error) {
+	if tap != "" && swipe != "" {
+		return nil, errors.New("select one of tap or swipe")
+	}
+	if swipe != "" {
+		parts := strings.Split(swipe, ",")
+		if len(parts) != 4 {
+			return nil, errors.New("swipe requires normalized X1,Y1,X2,Y2 in [0,1]")
+		}
+		start, err := parseTap(strings.Join(parts[:2], ","))
+		if err != nil {
+			return nil, err
+		}
+		end, err := parseTap(strings.Join(parts[2:], ","))
+		if err != nil {
+			return nil, err
+		}
+		if *start == *end || duration < 50*time.Millisecond || duration > 10*time.Second || sample <= duration {
+			return nil, errors.New("swipe needs distinct points, duration 50ms-10s, and a longer sample-duration")
+		}
+		return &inputGesture{Kind: "swipe", Start: *start, End: *end, Duration: duration}, nil
+	}
+	point, err := parseTap(tap)
+	if err != nil || point == nil {
+		return nil, err
+	}
+	if sample <= tapHold {
+		return nil, errors.New("tap requires sample-duration longer than 80ms")
+	}
+	return &inputGesture{Kind: "tap", Start: *point, End: *point, Duration: tapHold}, nil
 }
 
-func sendTap(ctx context.Context, display *engine.NativeDisplay, point tapPoint, now time.Time) (*inputProbe, error) {
-	probe := newInputProbe(point, now)
-	event := func(sequence uint64, phase agentv1.Touch_Phase) *agentv1.InputEvent {
-		pressure := 0.0
-		if phase == agentv1.Touch_BEGIN {
-			pressure = 1
-		}
-		return &agentv1.InputEvent{Sequence: sequence, Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{
-			Phase: phase, X: point.X, Y: point.Y, Pressure: pressure,
-		}}}
+func newInputProbe(gesture inputGesture, now time.Time) *inputProbe {
+	probe := &inputProbe{Kind: gesture.Kind, X: gesture.Start.X, Y: gesture.Start.Y,
+		SentAt: now.UTC(), started: now, RequestedMS: float64(gesture.Duration) / float64(time.Millisecond)}
+	if gesture.Kind == "tap" {
+		probe.HoldMS = probe.RequestedMS
+	} else {
+		probe.End = &gesture.End
 	}
-	if err := display.SendInput(ctx, []*agentv1.InputEvent{event(1, agentv1.Touch_BEGIN)}); err != nil {
-		return probe, err
-	}
-	timer := time.NewTimer(tapHold)
+	return probe
+}
+
+func waitForInput(ctx context.Context, deadline time.Time) error {
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return probe, ctx.Err() // Closing the display releases the outstanding touch.
+		return ctx.Err()
 	case <-timer.C:
+		return ctx.Err()
 	}
-	if err := display.SendInput(ctx, []*agentv1.InputEvent{event(2, agentv1.Touch_END)}); err != nil {
+}
+
+func sendGesture(ctx context.Context, display *engine.NativeDisplay, gesture inputGesture, now time.Time) (*inputProbe, error) {
+	probe := newInputProbe(gesture, now)
+	send := func(phase agentv1.Touch_Phase, point tapPoint) error {
+		pressure := 0.0
+		if phase != agentv1.Touch_END {
+			pressure = 1
+		}
+		event := &agentv1.InputEvent{Sequence: probe.EventsAccepted + 1, Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{
+			Phase: phase, X: point.X, Y: point.Y, Pressure: pressure,
+		}}}
+		if err := display.SendInput(ctx, []*agentv1.InputEvent{event}); err != nil {
+			return err
+		}
+		probe.EventsAccepted++
+		return nil
+	}
+	if err := send(agentv1.Touch_BEGIN, gesture.Start); err != nil {
+		return probe, err
+	}
+	start := time.Now()
+	if gesture.Kind == "swipe" {
+		// Pace moves at most 60 Hz. Slow QMP responses advance the position
+		// by elapsed time instead of queueing a burst of outdated moves.
+		for {
+			elapsed := time.Since(start)
+			if elapsed >= gesture.Duration {
+				break
+			}
+			next := min(elapsed+time.Second/60, gesture.Duration)
+			if err := waitForInput(ctx, start.Add(next)); err != nil {
+				return probe, err
+			}
+			fraction := min(float64(time.Since(start))/float64(gesture.Duration), 1)
+			point := tapPoint{X: gesture.Start.X + (gesture.End.X-gesture.Start.X)*fraction,
+				Y: gesture.Start.Y + (gesture.End.Y-gesture.Start.Y)*fraction}
+			if err := send(agentv1.Touch_MOVE, point); err != nil {
+				return probe, err
+			}
+		}
+	} else if err := waitForInput(ctx, start.Add(gesture.Duration)); err != nil {
+		return probe, err
+	}
+	if err := send(agentv1.Touch_END, gesture.End); err != nil {
 		return probe, err
 	}
 	probe.Acknowledged = true

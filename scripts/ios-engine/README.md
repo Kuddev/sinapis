@@ -115,6 +115,14 @@ the Hello app counter; inspect both images to associate the change with the tap.
 An unrelated animation can also produce a changed frame. The observed delay
 includes frame publication and host receipt, subject to the selected FPS cap.
 
+Use `--swipe 0.5,0.8,0.5,0.2 --swipe-duration 500ms` instead of `--tap` to
+sample a bounded upward gesture. Swipe duration accepts 50 ms–10 s and must be
+shorter than `--sample-duration`. Moves follow elapsed time at up to 60 Hz;
+slow QMP replies advance the position without queueing outdated moves. The report
+includes the endpoints, requested duration, actual completion time and accepted
+event count. Frame sampling stays active throughout the gesture, and cancellation
+releases the last touch position. Inspect `after.png` for the observed response.
+
 `frame.png` contains the engine's published pixels. `capture.json` records its
 dimensions, frame sequence, timestamp and PNG SHA-256. A timeout before the first
 accepted frame records the error without creating a screenshot. Capture does
