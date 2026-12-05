@@ -11,25 +11,39 @@ import (
 
 func TestConfigureMuxUsesGuestDescriptorEndpoints(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		current   []byte
-		stall     bool
-		wantSet   bool
-		wantError bool
+		name       string
+		current    []byte
+		stall      bool
+		wantSet    bool
+		wantError  bool
+		packetSize uint16
+		badPacket  bool
 	}{
 		{name: "unconfigured", current: []byte{0}, wantSet: true},
 		{name: "already configured", current: []byte{3}},
 		{name: "different configuration", current: []byte{1}, wantSet: true},
 		{name: "truncated configuration", wantError: true},
 		{name: "configuration query rejected", stall: true, wantError: true},
+		{name: "full speed", current: []byte{3}, packetSize: 64},
+		{name: "super speed", current: []byte{3}, packetSize: 1024},
+		{name: "zero packet size", badPacket: true, wantError: true},
+		{name: "invalid packet size", packetSize: 513, badPacket: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			usb, peer := pipeClient(t)
 			config := []byte{9, 2, 32, 0, 1, 3, 0, 0x80, 50, 9, 4, 2, 0, 2, 255, 254, 2, 0, 7, 5, 4, 2, 0, 2, 0, 7, 5, 0x85, 2, 0, 2, 0}
+			packetSize := tc.packetSize
+			if packetSize == 0 && !tc.badPacket {
+				packetSize = 512
+			}
+			binary.LittleEndian.PutUint16(config[22:], packetSize)
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
 				requests := 5
+				if tc.badPacket {
+					requests--
+				}
 				if tc.wantSet {
 					requests++
 				}
@@ -86,7 +100,7 @@ func TestConfigureMuxUsesGuestDescriptorEndpoints(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if identity.Input != 0x85 || identity.Output != 4 || identity.Configuration != 3 || identity.Interface != 2 || identity.Serial != "TEST" || identity.ProductID != 0x12ab {
+			if identity.Input != 0x85 || identity.Output != 4 || identity.OutputPacketSize != packetSize || identity.Configuration != 3 || identity.Interface != 2 || identity.Serial != "TEST" || identity.ProductID != 0x12ab {
 				t.Fatalf("identity=%+v", identity)
 			}
 			<-done

@@ -378,7 +378,7 @@ func (t *RestoreTransport) tryRestoreOS() {
 	if err != nil {
 		return
 	}
-	mux, err := NewUSBMux(t.ctx, usb, identity.Input, identity.Output)
+	mux, err := NewUSBMux(t.ctx, usb, identity.Input, identity.Output, identity.OutputPacketSize)
 	if err != nil {
 		return
 	}

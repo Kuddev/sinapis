@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -42,6 +43,9 @@ func (u *simulatedMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, max in
 		case <-u.done:
 			return nil, net.ErrClosed
 		}
+	}
+	if len(data) == 0 {
+		return nil, nil
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -140,7 +144,7 @@ func TestUSBMuxNegotiatesWhileBothDirectionsArePending(t *testing.T) {
 	usb := &duplexHandshakeUSB{simulatedMuxUSB: newSimulatedMuxUSB(), versionRead: make(chan struct{}), setupRead: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +161,7 @@ func TestUSBMuxAcceptsRestoreOSReservedHeaderWord(t *testing.T) {
 	usb.clearReserved = true
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +190,94 @@ type delayedAckMuxUSB struct {
 	request []byte
 }
 
+// USB ends a transfer on a short packet. RestoreOS rejects mux packets that
+// merge with the next transfer when a full-size packet is missing its ZLP.
+type shortPacketMuxUSB struct {
+	*simulatedMuxUSB
+	packetSize int
+	pending    []byte
+	zlpError   error
+}
+
+func (u *shortPacketMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, maximum int) ([]byte, error) {
+	if ep&0x80 != 0 {
+		return u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+	}
+	if len(data) == 0 && len(u.pending) == 0 {
+		return nil, errors.New("unexpected zero-length transfer")
+	}
+	if len(data) == 0 && u.zlpError != nil {
+		return nil, u.zlpError
+	}
+	u.pending = append(u.pending, data...)
+	if len(data) > 0 && len(data)%u.packetSize == 0 {
+		return nil, nil
+	}
+	packet := u.pending
+	u.pending = nil
+	if len(packet) < 8 || int(binary.BigEndian.Uint32(packet[4:])) != len(packet) {
+		return nil, errors.New("RestoreOS received merged mux packets")
+	}
+	return u.simulatedMuxUSB.Bulk(ctx, ep, packet, maximum)
+}
+
+func TestUSBMuxTerminatesFullUSBPackets(t *testing.T) {
+	for _, packetSize := range []int{64, 512, 1024} {
+		t.Run(fmt.Sprint(packetSize), func(t *testing.T) {
+			usb := &shortPacketMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB(), packetSize: packetSize}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			mux, err := NewUSBMux(ctx, usb, 0x81, 2, uint16(packetSize))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mux.Close()
+			conn, err := mux.DialContext(ctx, 62078)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(time.Second))
+			for _, size := range []int{packetSize - 36, packetSize - 35, 2*muxWindow + 41} {
+				want := bytes.Repeat([]byte{0xa5}, size)
+				done := make(chan error, 1)
+				go func() { _, err := conn.Write(want); done <- err }()
+				got := make([]byte, len(want))
+				_, readErr := io.ReadFull(conn, got)
+				writeErr := <-done
+				if readErr != nil || writeErr != nil || !bytes.Equal(got, want) {
+					t.Fatalf("%d-byte stream: read=%v write=%v equal=%v", size, readErr, writeErr, bytes.Equal(got, want))
+				}
+			}
+		})
+	}
+}
+
+func TestUSBMuxClosesAfterFailedTerminatingPacket(t *testing.T) {
+	failure := errors.New("zero-length transfer failed")
+	usb := &shortPacketMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB(), packetSize: 512, zlpError: failure}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	conn, err := mux.DialContext(ctx, 62078)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if n, err := conn.Write(make([]byte, 512-36)); n != 0 || !errors.Is(err, failure) {
+		t.Fatalf("failed termination: wrote %d, error %v", n, err)
+	}
+	select {
+	case <-mux.Done():
+	default:
+		t.Fatal("failed USB transfer left mux open")
+	}
+}
+
 func (u *delayedAckMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, maximum int) ([]byte, error) {
 	if ep&0x80 == 0 && len(data) >= 36 && binary.BigEndian.Uint32(data) == 6 {
 		tcp := data[16:]
@@ -208,7 +300,7 @@ func TestUSBMuxWritesRequestBodyBeforeGuestAcknowledgesHeader(t *testing.T) {
 	usb := &delayedAckMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB()}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +344,7 @@ func TestUSBMuxWaitsForAcknowledgementAtWindowLimit(t *testing.T) {
 	usb := &windowedMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB(), sent: make(chan int, 32)}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +425,7 @@ func TestUSBMuxKeepsInputPendingWhileSendingAcknowledgements(t *testing.T) {
 	usb := &pendingReadMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB()}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +478,7 @@ func TestUSBMuxHandshakeFailureCancelsOtherDirection(t *testing.T) {
 		failure := errors.New("handshake transfer failed")
 		usb := &failedHandshakeUSB{done: make(chan struct{}), failedEP: ep, err: failure}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		mux, err := NewUSBMux(ctx, usb, 0x81, 2)
+		mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
 		if mux != nil || !errors.Is(err, failure) || ctx.Err() != nil || usb.finished.Load() != 2 {
 			t.Errorf("endpoint %x: mux=%v error=%v context=%v finished=%d", ep, mux, err, ctx.Err(), usb.finished.Load())
 		}
@@ -396,7 +488,7 @@ func TestUSBMuxHandshakeFailureCancelsOtherDirection(t *testing.T) {
 
 func TestUSBMuxStreamsMultipleGuestPorts(t *testing.T) {
 	usb := newSimulatedMuxUSB()
-	mux, err := NewUSBMux(context.Background(), usb, 0x81, 2)
+	mux, err := NewUSBMux(context.Background(), usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +532,7 @@ func TestUSBMuxStreamsMultipleGuestPorts(t *testing.T) {
 
 func TestUSBMuxReadDeadlineAndClose(t *testing.T) {
 	usb := newSimulatedMuxUSB()
-	mux, err := NewUSBMux(context.Background(), usb, 0x81, 2)
+	mux, err := NewUSBMux(context.Background(), usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +579,7 @@ func muxClientRequest(t *testing.T, conn net.Conn, tag uint32, value any) map[st
 
 func TestUSBMuxdPlistConnectCarriesRestoreStream(t *testing.T) {
 	usb := newSimulatedMuxUSB()
-	mux, err := NewUSBMux(context.Background(), usb, 0x81, 2)
+	mux, err := NewUSBMux(context.Background(), usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +631,7 @@ func TestUSBMuxdPlistConnectCarriesRestoreStream(t *testing.T) {
 
 func TestUSBMuxRejectsMalformedGuestFrame(t *testing.T) {
 	usb := newSimulatedMuxUSB()
-	mux, err := NewUSBMux(context.Background(), usb, 0x81, 2)
+	mux, err := NewUSBMux(context.Background(), usb, 0x81, 2, 512)
 	if err != nil {
 		t.Fatal(err)
 	}

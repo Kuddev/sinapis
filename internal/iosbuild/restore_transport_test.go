@@ -60,7 +60,7 @@ func TestUSBMuxServerPublishesModesAndRejectsStaleDevice(t *testing.T) {
 		t.Fatal(response)
 	}
 	attach := func() {
-		mux, err := NewUSBMux(ctx, newSimulatedMuxUSB(), 0x81, 2)
+		mux, err := NewUSBMux(ctx, newSimulatedMuxUSB(), 0x81, 2, 512)
 		if err != nil {
 			t.Fatal(err)
 		}

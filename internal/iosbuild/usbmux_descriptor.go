@@ -11,7 +11,17 @@ import (
 type MuxUSBIdentity struct {
 	Serial                                  string
 	ProductID                               uint16
+	OutputPacketSize                        uint16
 	Input, Output, Interface, Configuration byte
+}
+
+func validBulkPacketSize(size uint16) bool {
+	switch size {
+	case 8, 16, 32, 64, 512, 1024:
+		return true
+	default:
+		return false
+	}
 }
 
 func usbSetup(kind, request byte, value, index, length uint16) [8]byte {
@@ -89,12 +99,17 @@ func ConfigureMux(ctx context.Context, usb *VUSB) (MuxUSBIdentity, error) {
 				if active {
 					candidate.Interface = entry[2]
 					candidate.Input, candidate.Output = 0, 0
+					candidate.OutputPacketSize = 0
 				}
 			} else if kind == 5 && active && size >= 7 && entry[3]&3 == 2 {
 				if entry[2]&0x80 != 0 {
 					candidate.Input = entry[2]
 				} else {
 					candidate.Output = entry[2]
+					candidate.OutputPacketSize = binary.LittleEndian.Uint16(entry[4:])
+					if !validBulkPacketSize(candidate.OutputPacketSize) {
+						return identity, errors.New("客体 USB mux 输出端点包大小无效")
+					}
 				}
 				if candidate.Input&15 != 0 && candidate.Output&15 != 0 {
 					current, err := usb.Control(ctx, usbSetup(0x80, 8, 0, 0, 1), nil)

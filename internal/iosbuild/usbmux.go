@@ -25,25 +25,29 @@ type BulkUSB interface {
 // USBMux carries guest TCP streams over Apple's USB mux protocol v2. Endpoint
 // addresses come from the selected RestoreOS USB configuration descriptor.
 type USBMux struct {
-	usb           BulkUSB
-	input, output byte
-	ctx           context.Context
-	cancel        context.CancelFunc
-	write         sync.Mutex
-	mu            sync.Mutex
-	tx, rx        uint16
-	next          uint16
-	connections   map[uint16]*muxConn
-	pending       []byte
-	err           error
+	usb              BulkUSB
+	input, output    byte
+	outputPacketSize uint16
+	ctx              context.Context
+	cancel           context.CancelFunc
+	write            sync.Mutex
+	mu               sync.Mutex
+	tx, rx           uint16
+	next             uint16
+	connections      map[uint16]*muxConn
+	pending          []byte
+	err              error
 }
 
-func NewUSBMux(ctx context.Context, usb BulkUSB, input, output byte) (*USBMux, error) {
+func NewUSBMux(ctx context.Context, usb BulkUSB, input, output byte, outputPacketSize uint16) (*USBMux, error) {
 	if input&0x80 == 0 || output&0x80 != 0 || input&15 == 0 || output&15 == 0 {
 		return nil, errors.New("USB mux bulk 端点无效")
 	}
+	if !validBulkPacketSize(outputPacketSize) {
+		return nil, errors.New("USB mux bulk 包大小无效")
+	}
 	ctx, cancel := context.WithCancel(ctx)
-	m := &USBMux{usb: usb, input: input, output: output, ctx: ctx, cancel: cancel, next: 1, connections: make(map[uint16]*muxConn), rx: 0xffff}
+	m := &USBMux{usb: usb, input: input, output: output, outputPacketSize: outputPacketSize, ctx: ctx, cancel: cancel, next: 1, connections: make(map[uint16]*muxConn), rx: 0xffff}
 	// The version packet uses the eight-byte v1 header before v2 is negotiated.
 	version := make([]byte, 20)
 	binary.BigEndian.PutUint32(version[4:], 20)
@@ -125,6 +129,11 @@ func (m *USBMux) send(protocol uint32, payload []byte) error {
 	ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
 	defer cancel()
 	_, err := m.usb.Bulk(ctx, m.output, packet, 0)
+	if err == nil && len(packet)%int(m.outputPacketSize) == 0 {
+		// RestoreOS completes its receive on a short USB packet. Keep the ZLP
+		// under the write lock so the next mux packet cannot join this transfer.
+		_, err = m.usb.Bulk(ctx, m.output, nil, 0)
+	}
 	if err != nil {
 		m.fail(err)
 	}
