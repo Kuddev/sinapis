@@ -28,6 +28,10 @@ sinapis-firmware.exe patch-component --component txm --format raw --input txm.ra
 sinapis-firmware.exe im4p-repack --input txm.im4p --payload txm.patched --output txm-new.im4p
 ```
 
+`kernel-cfw` selects the pinned keybag-unlock compatibility patch for iOS 26.6 and
+later 26.x releases, as well as iOS 27. Earlier 26.x targets retain their original
+scalar-count check.
+
 `im4p-create` makes a new container with the specified description and compression
 (`none`, `lzss` or `lzfse`). It does not carry metadata from a previous container;
 restore integration must preserve required PAYP properties and manifests. Encrypted

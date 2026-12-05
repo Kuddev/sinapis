@@ -216,6 +216,33 @@ def kernel_header(commands=b"", count=1, declared=None, cpu=0x0100000C):
                        len(commands) if declared is None else declared, 0, 0) + commands
 
 
+def keystore_kernel():
+    # Synthetic selector-12 count check from the pinned upstream
+    # FirmwarePatcherTests/Kernel/KernelAksUnlockBagTests.swift, with a code cave.
+    words = (0xD503249F, 0xB9402A68, 0x71000D1F, 0x54000140,
+             0x7100111F, 0x54000141, 0xB9405268, 0x35000108,
+             0xF9401268, 0xF9400D09, 0xF100013F, 0x1A9F07F9,
+             0x14000002, 0xD503201F, 0xD503201F, 0xD503201F)
+    code = (b"\xd4" * 32 + struct.pack("<16I", *words) + b"\0" * 32).ljust(0x100, b"\xd4")
+    command = struct.pack("<II16sQQQQiiII", 0x19, 72, b"__TEXT_EXEC",
+                          0xFFFFFE0007004000, len(code), 0x100, len(code), 5, 5, 0, 0)
+    return kernel_header(command).ljust(0x100, b"\0") + code
+
+
+def patch_keystore(suite, directory, version):
+    original = keystore_kernel()
+    (directory / INPUT).write_bytes(original)
+    suite.success(directory, "patch-component", "--component", "kernel-cfw", "--format", "raw",
+                  "--target-os", version, "--quiet", "--input", INPUT, "--output", OUTPUT)
+    expected = bytearray(original)
+    struct.pack_into("<I", expected, 0x130, 0x1400000C)
+    struct.pack_into("<6I", expected, 0x160, 0x7100111F, 0x54000080, 0x7100151F,
+                     0x54000040, 0x17FFFFFB, 0x17FFFFF1)
+    require((directory / OUTPUT).read_bytes() == expected,
+            "Expected only the count-4/count-5 branch and its six-instruction trampoline")
+    require((directory / INPUT).read_bytes() == original, "Kernel patch changed its input")
+
+
 def segment(file_offset=0, file_size=0, vm_address=0x1000, vm_size=0x1000,
             sections=b"", count=None):
     return struct.pack("<II16sQQQQiiII", 0x19, 72 + len(sections), b"__TEXT",
@@ -349,6 +376,12 @@ def run_checks(suite):
             options += ("--target-os", "26.1")
         for name, data in malformed_kernels().items():
             suite.reject(f"{component}-{name}", "patch-component", data, options)
+    for version in ("26.6", "26.6.2", "26.7"):
+        suite.check(f"kernel-cfw-keystore-{version}",
+                    lambda directory, v=version: patch_keystore(suite, directory, v))
+    for version in ("26.5", "126.6"):
+        suite.reject(f"kernel-cfw-keystore-unchanged-{version}", "patch-component", keystore_kernel(),
+                     ("--component", "kernel-cfw", "--format", "raw", "--target-os", version, "--quiet"))
 
 
 def main():
