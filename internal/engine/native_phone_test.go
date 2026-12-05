@@ -27,6 +27,48 @@ func nativeFixture(t *testing.T) vm.Spec {
 	return spec
 }
 
+func TestNativeCommandTranslationSettings(t *testing.T) {
+	settings := map[string][2]string{
+		"VPHONE_TARGET_PAGE_BITS": {"14", "12"},
+		"VPHONE_TLB_RANGE_PAGES":  {"1", "0"},
+		"VPHONE_XPAGE_LINKS":      {"1", "0"},
+		"VPHONE_RET_PREFETCH":     {"2", "0"},
+		"QEMU_TLB_UNSYNCED":       {"2", "0"},
+	}
+	for _, override := range []bool{false, true} {
+		name := "pinned defaults"
+		if override {
+			name = "explicit overrides"
+		}
+		t.Run(name, func(t *testing.T) {
+			for key, values := range settings {
+				value := ""
+				if override {
+					value = values[1]
+				}
+				t.Setenv(key, value)
+			}
+			spec := nativeFixture(t)
+			if err := os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":true}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd, err := NativeCommand(spec, NativeOptions{SharedMemory: "/proc/self/fd/3"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, values := range settings {
+				want := values[0]
+				if override {
+					want = values[1]
+				}
+				if !slices.Contains(cmd.Environ(), key+"="+want) {
+					t.Errorf("native engine missing %s=%s", key, want)
+				}
+			}
+		})
+	}
+}
+
 func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 	t.Setenv("VPHONE_XHCI_NONREMOVABLE", "0")
 	spec := nativeFixture(t)

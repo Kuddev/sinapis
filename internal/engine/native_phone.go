@@ -185,6 +185,20 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 		// iOS accepts the USB touchscreen as its built-in digitizer only when
 		// the fixed QEMU xHCI reports the root ports as non-removable.
 		cmd.Env = append(cmd.Env, "VPHONE_XHCI_NONREMOVABLE=0x1fe")
+		// Match the pinned upstream launcher's translation settings for iOS's
+		// 16 KiB pages. Keep explicit overrides available for comparisons.
+		for _, setting := range []string{
+			"VPHONE_TARGET_PAGE_BITS=14",
+			"VPHONE_TLB_RANGE_PAGES=1",
+			"VPHONE_XPAGE_LINKS=1",
+			"VPHONE_RET_PREFETCH=2",
+			"QEMU_TLB_UNSYNCED=2",
+		} {
+			name, _, _ := strings.Cut(setting, "=")
+			if os.Getenv(name) == "" {
+				cmd.Env = append(cmd.Env, setting)
+			}
+		}
 	}
 	return cmd, nil
 }
