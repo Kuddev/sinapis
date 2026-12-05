@@ -11,7 +11,7 @@ $env:Path = "$Dependencies/bin;$env:Path"
 Push-Location "$Work/portable"
 try {
     swift build --configuration release --jobs 2 `
-        -Xcc "-I$Dependencies/include" -L "$Dependencies/lib"
+        -Xcc "-I$Dependencies/include" -Xswiftc "-L$Dependencies/lib"
     $binary = Get-ChildItem .build -Filter sinapis-firmware.exe -Recurse |
         Where-Object { $_.Directory.Name -match '^release$|^Release-' }
     if (@($binary).Count -ne 1) { throw 'Expected one release firmware executable' }
