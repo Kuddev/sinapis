@@ -16,7 +16,7 @@
 ### F1 统一 API：sinapis.v1
 - **协议与传输**：
   - 使用 protobuf + gRPC。
-  - Windows 走命名管道 `\\.\pipe\sinapis-<用户SID>`，DACL 只授予当前用户。
+  - Windows 走命名管道 `\\.\pipe\sinapis-<用户SID>-<数据目录哈希>`，DACL 只授予当前用户；目录哈希取小写绝对路径的 SHA-256 前 128 位，隔离同一用户的不同资料库。
   - macOS/Linux 走 `<数据目录>/run/sinapis.sock`，权限 0600。
 - **服务划分**：Vms、Tasks、Engines、Devices（AI/代理）、Events、Store、Settings。
 - **客户端规则**：

@@ -5,7 +5,10 @@ commands call protobuf/gRPC services in `api/sinapis/v1/control.proto`.
 `internal/hostapp` assembles the daemon backend; `internal/app` imports neither
 engines nor storage. `--json` returns the protobuf JSON representation of Update.
 The OS-protected IPC endpoint is `run/sinapis.sock` (0600 in a 0700 directory),
-or `\\.\pipe\sinapis-<SID>` with a current-user-only DACL on Windows.
+or `\\.\pipe\sinapis-<SID>-<root-hash>` with a current-user-only DACL on Windows.
+The Windows suffix is the first 128 bits of SHA-256 of the lowercase absolute
+data directory. Each directory has its own endpoint so independent daemons and
+clients cannot connect to another directory's library.
 
 LocalSession authenticates possession of the OS user's local IPC access, then
 issues a 24-hour token. The transport rejects TCP, including loopback TCP.

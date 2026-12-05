@@ -4,20 +4,29 @@ package apiv1
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 )
 
-func address(string) (string, error) {
+func address(root string) (string, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return "", err
 	}
-	return `\\.\pipe\sinapis-` + user.User.Sid.String(), nil
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256([]byte(strings.ToLower(root)))
+	return `\\.\pipe\sinapis-` + user.User.Sid.String() + "-" + hex.EncodeToString(hash[:16]), nil
 }
 func Listen(root string) (net.Listener, error) {
 	path, err := address(root)

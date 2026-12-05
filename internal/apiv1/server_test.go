@@ -73,6 +73,28 @@ func startAPI(t *testing.T) (*Client, *Server, *backendFixture) {
 	})
 	return c, s, fixture
 }
+
+func TestLocalAPIDirectoriesAreIsolated(t *testing.T) {
+	first, _, firstBackend := startAPI(t)
+	second, _, secondBackend := startAPI(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, client := range []*Client{first, second} {
+		if _, err := client.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, client := range []*Client{first, second, second} {
+		if _, err := client.Run(ctx, uiapi.Request{Action: "refresh"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if firstBackend.calls.Load() != 1 || secondBackend.calls.Load() != 2 {
+		t.Fatalf("requests crossed data directories: first=%d second=%d",
+			firstBackend.calls.Load(), secondBackend.calls.Load())
+	}
+}
+
 func TestLocalAPIAuthenticationRoutingAuditAndPartialSuccess(t *testing.T) {
 	c, s, backend := startAPI(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
