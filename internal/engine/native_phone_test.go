@@ -34,7 +34,7 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(cmd.Args, "\n")
-	for _, expected := range []string{"gfx-modes=1290x2796@120", "6,maxcpus=7", "tcg,thread=multi,tb-size=2048", "sinapis-vsock-pci,guest-cid=3,chardev=vsock", "socket,id=vsock,host=127.0.0.1,port=9000,server=off"} {
+	for _, expected := range []string{"gfx-modes=1290x2796@120", "6,maxcpus=7", "tcg,thread=multi,tb-size=2048", "-serial\nstdio", "-monitor\nnone", "sinapis-vsock-pci,guest-cid=3,chardev=vsock", "socket,id=vsock,host=127.0.0.1,port=9000,server=off"} {
 		if !strings.Contains(joined, expected) {
 			t.Fatalf("missing %s: %s", expected, joined)
 		}

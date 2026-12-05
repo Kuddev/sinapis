@@ -96,6 +96,9 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	machine := fmt.Sprintf("vresearch101,ecid=0x%x,sep-rom=%s", ecid, rom)
 	args := []string{"-accel", "tcg,thread=multi,tb-size=2048", "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none", "-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="}
 	if !options.Headless {
+		// The daemon captures stdout in engine.log, including guest boot and
+		// panic diagnostics that QEMU's default virtual console would hide.
+		args = append(args, "-serial", "stdio", "-monitor", "none")
 		manifest, err := ReadManifest(spec.Runtime)
 		if err != nil {
 			return nil, err
