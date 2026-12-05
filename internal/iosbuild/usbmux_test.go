@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,87 @@ import (
 
 	"howett.net/plist"
 )
+
+type orderedMuxUSB struct {
+	*simulatedMuxUSB
+	next    map[uint16]uint32
+	orderMu sync.Mutex
+}
+
+func (u *orderedMuxUSB) Bulk(ctx context.Context, ep byte, data []byte, maximum int) ([]byte, error) {
+	if ep&0x80 == 0 && len(data) >= 36 && binary.BigEndian.Uint32(data) == 6 {
+		tcp := data[16:]
+		local := binary.BigEndian.Uint16(tcp)
+		u.orderMu.Lock()
+		seq := binary.BigEndian.Uint32(tcp[4:])
+		if expected := u.next[local]; seq != expected {
+			u.orderMu.Unlock()
+			return nil, fmt.Errorf("guest expected sequence %d, received %d", expected, seq)
+		}
+		u.next[local] += uint32(len(tcp) - 20)
+		if tcp[13]&2 != 0 {
+			u.next[local]++
+		}
+		u.orderMu.Unlock()
+	}
+	return u.simulatedMuxUSB.Bulk(ctx, ep, data, maximum)
+}
+
+func TestUSBMuxConcurrentReadAcknowledgementsKeepWireSequence(t *testing.T) {
+	previous := runtime.GOMAXPROCS(4)
+	defer runtime.GOMAXPROCS(previous)
+	usb := &orderedMuxUSB{simulatedMuxUSB: newSimulatedMuxUSB(), next: make(map[uint16]uint32)}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	mux, err := NewUSBMux(ctx, usb, 0x81, 2, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	conn, err := mux.DialContext(ctx, 22)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	conn.SetDeadline(deadline)
+	const count = 20000
+	inflight := make(chan struct{}, 8)
+	done := make(chan error, 1)
+	go func() {
+		data := bytes.Repeat([]byte{0x5a}, 64)
+		for range count {
+			select {
+			case inflight <- struct{}{}:
+			case <-ctx.Done():
+				done <- ctx.Err()
+				return
+			}
+			if _, err := conn.Write(data); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	var readErr error
+	n := 0
+	for range count {
+		var data [64]byte
+		var received int
+		received, readErr = io.ReadFull(conn, data[:])
+		n += received
+		if readErr != nil {
+			cancel()
+			break
+		}
+		<-inflight
+	}
+	writeErr := <-done
+	if readErr != nil || writeErr != nil {
+		t.Fatalf("read %d bytes: read=%v write=%v", n, readErr, writeErr)
+	}
+}
 
 type simulatedMuxUSB struct {
 	input         chan []byte

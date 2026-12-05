@@ -275,6 +275,7 @@ type muxConn struct {
 	local, remote               uint16
 	mu                          sync.Mutex
 	writer                      sync.Mutex
+	sender                      sync.Mutex
 	connected                   bool
 	readEOF                     bool
 	tx, ack, acked, window      uint32
@@ -304,6 +305,10 @@ func (c *muxConn) fail(err error) {
 	c.signal()
 }
 func (c *muxConn) sendTCP(flags byte, data []byte) error {
+	// Keep sequence assignment and wire submission in the same order. Reads
+	// publish window updates while a writer can be sending SSH channel data.
+	c.sender.Lock()
+	defer c.sender.Unlock()
 	c.mu.Lock()
 	packet := make([]byte, 20+len(data))
 	binary.BigEndian.PutUint16(packet, c.local)
