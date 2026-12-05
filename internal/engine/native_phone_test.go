@@ -41,6 +41,11 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 	if cmd.Path != NativeExecutable(spec.Runtime) || strings.Contains(joined, "wsl") {
 		t.Fatalf("non-native command: %s", joined)
 	}
+	for i, arg := range cmd.Args {
+		if arg == "-chardev" && !strings.Contains(cmd.Args[i+1], ",nodelay=on") {
+			t.Fatalf("local protocol channel allows Nagle delays: %s", cmd.Args[i+1])
+		}
+	}
 	if _, err := NativeCommand(spec, NativeOptions{Headless: true, GuestTransport: "0.0.0.0:9000"}); err == nil {
 		t.Fatal("public channel allowed")
 	}
