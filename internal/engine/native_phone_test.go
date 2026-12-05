@@ -43,8 +43,22 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 		t.Fatalf("non-native command: %s", joined)
 	}
 	for i, arg := range cmd.Args {
-		if arg == "-chardev" && !strings.Contains(cmd.Args[i+1], ",nodelay=on") {
-			t.Fatalf("local protocol channel allows Nagle delays: %s", cmd.Args[i+1])
+		if arg != "-chardev" {
+			continue
+		}
+		channel := cmd.Args[i+1]
+		if !strings.Contains(channel, ",nodelay=on") {
+			t.Fatalf("local protocol channel allows Nagle delays: %s", channel)
+		}
+		if strings.Contains(channel, ",server=off") {
+			if strings.Contains(channel, ",wait=") {
+				t.Fatalf("QEMU rejects wait on a connecting channel: %s", channel)
+			}
+			if !strings.Contains(channel, ",reconnect-ms=250") {
+				t.Fatalf("guest channel cannot reconnect: %s", channel)
+			}
+		} else if !strings.Contains(channel, ",wait=off") {
+			t.Fatalf("listening channel blocks engine startup: %s", channel)
 		}
 	}
 	if runtime.GOOS == "linux" && (!strings.Contains(joined, "memory-backend-memfd,id=ram0,size=6G,share=on") || strings.Contains(joined, "mem-path=")) {

@@ -55,8 +55,10 @@ func localChardev(id, address string, server bool) (string, error) {
 	}
 	// QEMU defaults to Nagle buffering even on loopback. VUSB acknowledgements
 	// are short request/reply frames and must not wait for delayed TCP ACKs.
-	value := fmt.Sprintf("socket,id=%s,host=%s,port=%d,server=%s,wait=off,nodelay=on", id, ip.String(), n, mode)
-	if !server {
+	value := fmt.Sprintf("socket,id=%s,host=%s,port=%d,server=%s,nodelay=on", id, ip.String(), n, mode)
+	if server {
+		value += ",wait=off"
+	} else {
 		value += ",reconnect-ms=250"
 	}
 	return value, nil
