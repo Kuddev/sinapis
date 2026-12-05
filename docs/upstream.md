@@ -24,10 +24,6 @@
 
 - vphone-cli 核心 bundle：2.19.0，`VPhone-2.19.0.zip`，GitHub release asset digest
   `sha256:0a4a7c467e3907e08cb7bb476389598e9e30386568c1ebca4ba4b3fd9070fedb`，46,854,986 字节。
-- Reims Windows x64：canonical 仓库 `reims-go/reims-vgpu`（原 yxc0915 地址重定向），
-  `runtime-2df30ff`，GitHub asset digest
-  `sha256:cd155c15b83de6d3d4534b882016c8a1d1fb7cb01cabd515f3a4902fefc180cd`，50,610,180 字节。
-
-两个配方都已实际下载并校验。它们只取得上游运行时，不能作为固件置备或客体运行证据。
+该配方已实际下载并校验。它只取得上游运行时，不能作为固件置备或客体运行证据。
 `vphone-linux` 的 release 当前主要是 Apple Silicon Linux 的 KVM 内核，
 不是通用 x64 预编译运行时，因此没有将该 release 伪装成 x64 Linux 可直接运行的下载。

@@ -74,7 +74,6 @@ macOS 使用 [vphone-cli](https://github.com/Lakr233/vphone-cli) 手动准备研
 ```sh
 sinapis recipe list
 sinapis runtime fetch --proxy http://127.0.0.1:7890 ios-vphone-macos
-sinapis runtime fetch macos-reims-windows
 sinapis cache list
 sinapis cache remove SHA256
 ```

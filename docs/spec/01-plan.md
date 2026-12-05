@@ -34,7 +34,6 @@ Astra 你好。用户让我把已确认的方案交给你实现，我只负责�
   - 客体内的 vphoned 走 vsock 1339，提供解锁、启动 App、上传文件。
 - **macOS x86**（Tahoe 26.x 是最后一个 x86 版本）
   - reims-vgpu（steelbrain）：GPL-2.0+ 与 LGPL-3.0+ 二选一；Rust 库静态链接进 QEMU。Windows 用 WHP，Linux 用 KVM。
-  - reims-go（Nwflower，Apache-2.0）是它的 Windows 前端。其中运行时下载、从 Apple 拉安装器、建 VM 的 Go 代码可以参考或复用，在 NOTICE 里注明来源。
 - **macOS arm64**（14–27）
   - Apple Silicon 宿主：Virtualization.framework，Go 绑定用 Code-Hex/vz（MIT）。
   - x86 宿主：走 reims 的 Ambrosia + TCG，很慢。
@@ -64,7 +63,7 @@ Astra 你好。用户让我把已确认的方案交给你实现，我只负责�
 - **首启快照（关键体验）**：第一次进入主屏或桌面后自动保存内存快照，之后从快照恢复，启动从几分钟缩短到几秒。在 TCG 下，这比任何优化都见效快。
 
 ## 4. 今天发布的 v0.1.0-preview（范围严格收敛）
-1. **仓库基础**：骨架、LICENSE、NOTICE。NOTICE 列出 reims-go、reims-vgpu、vphone-cli、vphone-linux、QEMU 的来源和许可。
+1. **仓库基础**：骨架、LICENSE、NOTICE。NOTICE 列出必要上游组件（reims-vgpu、vphone-cli、vphone-linux、QEMU）的来源和许可。
 2. **Doctor**
    - 检查：虚拟化、WHP/Hyper-V、WSL2、GPU/Vulkan、内存、磁盘。
    - 给出修复指引。
@@ -150,7 +149,7 @@ Astra 你好。用户让我把已确认的方案交给你实现，我只负责�
   - 资源配额与电池模式
   - 签名的自动更新
   - 崩溃上报（默认关闭）
-  - 插件市场（参考 reims-go）
+  - 插件市场
 - **合规**
   - 不分发任何 Apple、Google、Microsoft 的文件。
   - App Store 的加密 IPA 无法运行，也不提供解密。

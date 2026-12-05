@@ -10,7 +10,7 @@ func TestBuiltinsArePinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r) < 2 {
+	if len(r) < 1 {
 		t.Fatal("missing runtimes")
 	}
 	for _, recipe := range r {
