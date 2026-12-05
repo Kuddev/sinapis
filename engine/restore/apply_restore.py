@@ -31,6 +31,24 @@ p=out/'Bridge/vphone_restore_bridge.c'
 s=p.read_text(encoding='utf-8')
 s=s.replace('    if (options->shsh_only) {', '    if (options->no_restore) {\n        flags |= FLAG_NO_RESTORE;\n    }\n    if (options->shsh_only) {', 1)
 p.write_text(s,encoding='utf-8')
+# A ramdisk boot uploads the recovery components without reading the system
+# image. Keep checking every other component and retain the full restore gate.
+p=out/'Core/idevicerestore.c'
+s=p.read_text(encoding='utf-8')
+signature='build_identity_check_components_in_ipsw(plist_t build_identity, ipsw_archive_t ipsw)'
+if s.count(signature)!=2:raise SystemExit('restore component checker signature changed')
+s=s.replace(signature,
+            'build_identity_check_components_in_ipsw(plist_t build_identity, ipsw_archive_t ipsw, int flags)')
+s=s.replace('build_identity_check_components_in_ipsw(build_identity, client->ipsw)',
+            'build_identity_check_components_in_ipsw(build_identity, client->ipsw, client->flags)')
+start=s.index('int build_identity_check_components_in_ipsw(', s.index('int build_identity_check_components_in_ipsw(')+1)
+check=s[start:]
+check=check.replace('if (key && node) {',
+                    'if (key && node && !((flags & FLAG_NO_RESTORE) && strcmp(key, "OS") == 0)) {', 1)
+s=s[:start]+check
+s=s.replace('if (needs_os_extraction && !(client->flags & FLAG_SHSHONLY)) {',
+            'if (needs_os_extraction && !(client->flags & (FLAG_SHSHONLY | FLAG_NO_RESTORE))) {')
+p.write_text(s,encoding='utf-8')
 p=out/'config.h';s=p.read_text();s=s.replace('#define _DARWIN_BETTER_REALPATH 1','')
 s+='''
 #ifdef _WIN32

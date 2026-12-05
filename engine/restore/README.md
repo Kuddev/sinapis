@@ -100,6 +100,7 @@ PKG_CONFIG_PATH=/tmp/sinapis-restore-prefix/lib/pkgconfig cmake -S engine/restor
   -DCMAKE_PREFIX_PATH=/tmp/sinapis-restore-prefix
 cmake --build /tmp/sinapis-restore-full-build --parallel 2
 python3 engine/restore/test_core.py /tmp/sinapis-restore-full-build/sinapis-restore-core
+python3 engine/restore/test_components.py /tmp/sinapis-restore-full-build/sinapis-restore-components-probe
 ```
 
 The source overlay replaces Darwin FILE stream swapping and nanosecond clock
@@ -107,6 +108,11 @@ calls with process output capture and a portable monotonic clock. It retains the
 upstream restore implementation, Apple ticket handling and component ordering.
 RestoreOS traffic uses the selected VM's loopback usbmux listener; recovery mode
 uses its virtual-USB socket. Both addresses and the expected ECID are explicit.
+
+`--boot-ramdisk` accepts a prepared recovery tree without its system OS image;
+every other manifest component is still required. Full restore and ticket
+operations keep their complete-source checks. The boot path does not extract
+the system image from a compressed IPSW.
 
 Linux arm64 compilation and linking passed on 2026-12-04. The three argument /
 missing-source cases and seven synthetic virtual-USB probe cases passed. This
