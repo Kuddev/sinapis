@@ -192,3 +192,31 @@ Vulkan ICD 注册找到驱动，作业结束时已清除注册；运行包使用
 显示模式为 `0×0`，Windows 清单记录 `apple_pv_device_verified=true`、
 `graphics=false`、`ios_boot_verified=false`。真实 iOS 主屏、输入、IPA 安装启动与前台
 验证仍待原生固件置备/恢复链路和真实客体测试。产物已上传私有 Actions，尚未发布 Release。
+
+## 2026-12-05 原生固件组件与恢复入口续接
+
+固件组件代码 `3d6f0fc` 在本机 Linux aarch64 使用 Swift 6.4.1 编译，实际运行二进制的
+118 项检查全部通过，覆盖 IM4P 压缩往返、TXM 指令补丁、PAYP/扩展字段保留、iBSS
+重新压缩、异常容器/内核范围及输入输出保护。测试使用合成数据。二进制 SHA-256：
+`00fc85c8c3c454d8216e8a5195cb5ec67825e36dc1a505a044b487e11ca96ce4`。
+
+- `4455577` 修复 Windows Swift 构建参数。上轮
+  [固件 CI](https://github.com/Kuddev/sinapis/actions/runs/47465022205) 的 Linux 作业通过，
+  Windows 作业在 `swift build` 收到未转发的 `-L` 时失败；本轮 PowerShell 语法检查通过，
+  修复后的 Windows 原生构建尚未运行。
+- 首次组件检查为 95 通过、2 失败；两项 LZSS 测试均复现首字节回溯区间 `1...0`
+  导致的进程崩溃。`61f3df6` 修复初始化并补入短输入检查，100 项通过；`3d6f0fc`
+  增加 `im4p-repack` 后 118 项通过。
+- 整模块编译曾被宿主内存压力终止；成功构建使用 SwiftPM native 构建器、单并发、
+  `-Onone -no-whole-module-optimization -disable-batch-mode -num-threads 1`。
+  此结果用于组件功能验证，发行构建的优化和 Windows DLL 打包仍由专用 CI 验证。
+- `9eef11c` 修复同一 Windows 用户的不同数据目录共用 gRPC 管道，避免 CLI 接入其他
+  资料库。apiv1/cli/hostapp 测试、race、vet 和 Windows 测试包交叉编译通过；Windows
+  原生运行待复测。
+- `fade694`、`e51a2da`、`3ecfab7`、`57eecac`、`6ad88ed` 接通可续跑置备、预制恢复树、
+  daemon 独占恢复引擎、DFU ECID 检查、恢复模式切换、成功凭据及有界日志。合入后
+  nativeios/daemon/engine/iosbuild/provision/runtimeui/cli/hostapp/apiv1 九个包测试通过。
+
+当前恢复入口可消费准备好的固件树；Windows 组件助手仍缺完整固件树处理。
+恢复后的 SSH ramdisk/CFW 安装、正常启动就绪、真实画面和 IPA 前台验证继续开发。
+本轮提交保存在服务器开发分支，尚未推送，也没有目标 Windows 同步结果。
