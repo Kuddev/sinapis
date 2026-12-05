@@ -12,6 +12,60 @@ permissions:
   contents: read
 
 jobs:
+  windows-components:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.1-release
+          swift-build: 6.4.1-RELEASE
+          cache: true
+      - name: Build pinned native C dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone --filter=blob:none https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP/firmware-vcpkg"
+          git -C "$env:RUNNER_TEMP/firmware-vcpkg" checkout 82a12286b87933ba253617ab98a0494671317cc3
+          & "$env:RUNNER_TEMP/firmware-vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          & "$env:RUNNER_TEMP/firmware-vcpkg/vcpkg.exe" install --triplet x64-windows `
+            "--x-manifest-root=$env:GITHUB_WORKSPACE/engine/firmware/portable" `
+            "--x-install-root=$env:RUNNER_TEMP/firmware-deps"
+      - name: Build Windows component helper and exercise real transformations
+        shell: pwsh
+        run: |
+          ./engine/firmware/build-windows.ps1 -Work "$env:RUNNER_TEMP/firmware-native" `
+            -Dependencies "$env:RUNNER_TEMP/firmware-deps/x64-windows"
+      - name: Package and verify helper without the build environment
+        shell: pwsh
+        run: |
+          python engine/firmware/package-windows.py --work "$env:RUNNER_TEMP/firmware-native" `
+            --dependencies "$env:RUNNER_TEMP/firmware-deps/x64-windows" `
+            --vcpkg "$env:RUNNER_TEMP/firmware-vcpkg" --output "$env:RUNNER_TEMP/firmware-package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-firmware-windows-amd64
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/firmware-package/*.zip
+            ${{ runner.temp }}/firmware-package/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sinapis-firmware-windows-diagnostics
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/firmware-native/*.json
+            ${{ runner.temp }}/firmware-native/*.txt
+            ${{ runner.temp }}/firmware-vcpkg/buildtrees/**/*.log
   linux-helper:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

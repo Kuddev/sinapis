@@ -1,0 +1,6 @@
+{
+  "name": "sinapis-firmware-dependencies",
+  "version-string": "1",
+  "builtin-baseline": "82a12286b87933ba253617ab98a0494671317cc3",
+  "dependencies": ["openssl", "zlib", "liblzma", "lzfse"]
+}

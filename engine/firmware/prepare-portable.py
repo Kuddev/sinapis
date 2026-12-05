@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Stage the pinned firmware component algorithms for native Windows/Linux."""
+from pathlib import Path
+import re
+import shutil
+import sys
+
+from prepare import fetch_sources
+
+root = Path(__file__).resolve().parent
+
+
+def stage(work):
+    trees = fetch_sources(work)
+    linux = trees['vphone-linux'] / 'linux-create'
+    cli = trees['vphone-cli'] / 'VPhoneExecutable/VPhoneCommand'
+    output = Path(work) / 'portable'
+    if output.exists():
+        raise SystemExit('Portable staging directory already exists: ' + str(output))
+    output.mkdir()
+    shutil.copy2(root / 'portable/Package.swift', output / 'Package.swift')
+    shutil.copytree(root / 'portable/Command', output / 'Command')
+    for name in ['VLCompression', 'Img4OpenSSL']:
+        shutil.copytree(linux / 'Shims' / name, output / 'Shims' / name)
+    shutil.copytree(linux / 'Vendor/Img4tool', output / 'Vendor/Img4tool')
+    patchkit = output / 'Sources/VPhonePatchKit'
+    shutil.copytree(cli / 'VPhonePatchKit', patchkit)
+    # External macOS patch-set loading is outside the component worker contract.
+    # Keep the upstream types and metadata reader, but fail before loading code.
+    bundle = patchkit / 'PatchSet/VPhonePatchSetBundle.swift'
+    overlay = linux / 'overlay/VPhonePatchKit/PatchSet/VPhonePatchSetBundle.swift'
+    text = overlay.read_text(encoding='utf-8')
+    marker = '    public func loadPrincipal() throws -> VPhonePatchSetPrincipal {'
+    assert text.count(marker) == 1
+    text = text[:text.index(marker)] + marker + '\n' + (
+        '        throw VPhonePatchSetError.executableUnloadable(path: url.path, '
+        'reason: "External patch sets are unavailable in the component helper")\n    }\n}\n')
+    bundle.write_text(text.replace('not supported on Linux', 'not supported by the component helper'), encoding='utf-8')
+    patcher = output / 'Sources/FirmwarePatcher'
+    for directory in ['Kernel', 'IBoot', 'TXM', 'SPTM', 'AVPBooter']:
+        shutil.copytree(cli / 'FirmwarePatcher' / directory, patcher / directory)
+    for filename in ['IM4PHandler.swift', 'InPlaceRewrite.swift']:
+        target = patcher / 'Binary' / filename
+        target.parent.mkdir(exist_ok=True)
+        shutil.copy2(cli / 'FirmwarePatcher/Binary' / filename, target)
+    # Retain the exact upstream identifiers without pulling host I/O into the worker.
+    constants = []
+    for name, fields in {
+        'FirmwarePatchSetCatalog': ['proMotionPatch', 'paravirtTask3Patch', 'paravirtGLESPatch', 'paravirtUserClientsPatch'],
+        'FirmwareKernelCustomFirmwarePatchSet': ['tvTPROPagers', 'cssc'],
+    }.items():
+        source = (cli / f'FirmwarePatcher/PatchSets/{name}.swift').read_text(encoding='utf-8')
+        constants.append('enum ' + name + ' {')
+        for field in fields:
+            matches = re.findall(r'public static let ' + field + r' = "[^"]+"', source)
+            assert len(matches) == 1, field
+            constants.append('    ' + matches[0].removeprefix('public '))
+        constants.append('}')
+    (patcher / 'ComponentPatchIdentifiers.swift').write_text('\n'.join(constants) + '\n', encoding='utf-8')
+    dsc = (cli / 'FirmwarePatcher/DyldSharedCache/Patchers/DyldSharedCacheMaxSlidePatcher.swift').read_text(encoding='utf-8')
+    constant = re.findall(r'public static let patchedKernelSharedRegionSize[^\n]+', dsc)
+    assert len(constant) == 1
+    with (patcher / 'ComponentPatchIdentifiers.swift').open('a', encoding='utf-8') as file:
+        file.write('enum DyldSharedCacheMaxSlidePatcher {\n    ' + constant[0] + '\n}\n')
+    # Reject corrupt compression size claims before allocating a destination.
+    decompression = output / 'Vendor/Img4tool/Decompression.swift'
+    text = decompression.read_text(encoding='utf-8')
+    for allocation in ['var output = Data(capacity: expectedSize)', 'var output = Data(count: expectedSize)']:
+        assert text.count(allocation) == 1
+        text = text.replace(allocation, 'guard expectedSize > 0, expectedSize <= 512 * 1024 * 1024 else {\n'
+                            '            throw Img4Error.extractionFailed("Invalid decompressed size (limit 512 MiB)")\n'
+                            '        }\n        ' + allocation)
+    # LZSS previously returned a short result for a truncated stream.
+    assert text.count('return output') == 4
+    text = text.replace('return output', 'guard output.count == expectedSize else {\n'
+                        '            throw Img4Error.extractionFailed("Truncated LZSS payload")\n'
+                        '        }\n        return output', 1)
+    text = text.replace('guard decompressedSize > 0 else {', 'guard decompressedSize == expectedSize else {')
+    decompression.write_text(text, encoding='utf-8')
+    img4 = output / 'Vendor/Img4tool/Img4tool.swift'
+    text = img4.read_text(encoding='utf-8')
+    old = 'if uncompSize > 0 { return Int(uncompSize) }'
+    assert text.count(old) == 1
+    # A negative sentinel reaches the checked decoder without trapping on UInt64 -> Int.
+    text = text.replace(old, 'return uncompSize > 0 && uncompSize <= 512 * 1024 * 1024 ? Int(uncompSize) : -1')
+    old = 'children.count >= 4,\n              let typeStr'
+    assert text.count(old) == 1
+    text = text.replace(old, 'children.count >= 4, element.totalSize == data.count,\n'
+                        '              children[0].tag == DERTag.ia5String,\n'
+                        '              children[1].tag == DERTag.ia5String,\n'
+                        '              children[2].tag == DERTag.ia5String,\n'
+                        '              children[3].tag == DERTag.octetString,\n'
+                        '              !children[3].value.isEmpty,\n'
+                        '              let typeStr')
+    old = 'var payloadData = children[3].value'
+    assert text.count(old) == 1
+    text = text.replace(old, old + '\n        if payloadData.starts(with: Data("complzss".utf8)), payloadData.count <= 376 {\n'
+                        '            throw Img4Error.extractionFailed("Truncated LZSS header")\n        }')
+    img4.write_text(text, encoding='utf-8')
+    (output / 'source-pins.json').write_text((root / 'sources.json').read_text(encoding='utf-8'), encoding='utf-8')
+    print(output)
+    return output
+
+
+if __name__ == '__main__':
+    stage(Path(sys.argv[1]).resolve())
