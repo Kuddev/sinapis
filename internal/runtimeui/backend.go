@@ -39,11 +39,12 @@ type Backend struct {
 	CheckUpdate             func(context.Context) (string, error)
 	Provisioner             provision.Driver
 
-	mu        sync.Mutex
-	records   []vm.Record
-	confirmed bool
-	tasks     map[string]uiapi.Task
-	revision  uint64
+	mu           sync.Mutex
+	records      []vm.Record
+	confirmed    bool
+	tasks        map[string]uiapi.Task
+	preparations map[string]*preparationRun
+	revision     uint64
 }
 
 var _ uiapi.Backend = (*Backend)(nil)

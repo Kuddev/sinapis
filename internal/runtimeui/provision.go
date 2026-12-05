@@ -4,10 +4,84 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 
+	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
+
+type preparationRun struct {
+	mu                  sync.Mutex
+	cancel              context.CancelFunc
+	done                chan struct{}
+	requested, finished bool
+	record              provision.Record
+	cancelErr           error
+}
+
+func (b *Backend) runPreparation(ctx context.Context, store provision.Store, id string, emit func(uiapi.Task)) (provision.Record, error) {
+	key := filepath.Join(store.Root, id)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	run := &preparationRun{cancel: cancel, done: make(chan struct{})}
+	b.mu.Lock()
+	if b.preparations[key] != nil {
+		b.mu.Unlock()
+		return provision.Record{}, filelock.ErrBusy
+	}
+	if b.preparations == nil {
+		b.preparations = make(map[string]*preparationRun)
+	}
+	b.preparations[key] = run
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.preparations, key)
+		b.mu.Unlock()
+		close(run.done)
+	}()
+
+	record, err := store.Run(ctx, id, b.Provisioner, emit)
+	run.mu.Lock()
+	// The worker has released its task and VM locks. Persist cancellation here
+	// even if the requesting client disconnected while engine cleanup ran.
+	if run.requested {
+		var cancelled provision.Record
+		cancelled, run.cancelErr = store.Cancel(context.WithoutCancel(ctx), id)
+		if run.cancelErr == nil {
+			record = cancelled
+		} else {
+			err = errors.Join(err, run.cancelErr)
+		}
+	}
+	run.record, run.finished = record, true
+	run.mu.Unlock()
+	return record, err
+}
+
+func (b *Backend) cancelPreparation(ctx context.Context, store provision.Store, id string) (provision.Record, error) {
+	b.mu.Lock()
+	run := b.preparations[filepath.Join(store.Root, id)]
+	b.mu.Unlock()
+	if run == nil {
+		return store.Cancel(ctx, id)
+	}
+	run.mu.Lock()
+	if run.finished && !run.requested {
+		run.mu.Unlock()
+		return store.Cancel(ctx, id)
+	}
+	run.requested = true
+	run.cancel()
+	run.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return provision.Record{}, ctx.Err()
+	case <-run.done:
+		return run.record, run.cancelErr
+	}
+}
 
 func (b *Backend) taskStore() provision.Store {
 	_, cache, _, _ := b.config()
@@ -21,7 +95,7 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 	if request.Action == "provision" {
 		record, err = store.Create(ctx, request)
 	} else if request.Action == "task.cancel" {
-		record, err = store.Cancel(ctx, request.ID)
+		record, err = b.cancelPreparation(ctx, store, request.ID)
 	} else {
 		record, err = store.Read(request.ID)
 	}
@@ -29,7 +103,7 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 		return uiapi.Event{}, err
 	}
 	if request.Action != "task.cancel" {
-		record, err = store.Run(ctx, record.Task.ID, b.Provisioner, func(task uiapi.Task) {
+		record, err = b.runPreparation(ctx, store, record.Task.ID, func(task uiapi.Task) {
 			if emit != nil {
 				emit(uiapi.Event{Task: &task, Stage: "正在准备设备"})
 			}
