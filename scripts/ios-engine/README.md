@@ -72,7 +72,7 @@ Build the acceptance tool independently of the engine:
 ```sh
 go build -mod=vendor -o sinapis-frame-capture ./scripts/ios-engine/capture
 sinapis-frame-capture --qmp tcp://127.0.0.1:4444 --bundle /data/iPhone \
-  --output /data/capture-001 --timeout 10m
+  --output /data/capture-001 --timeout 10m --wait-for-content
 ```
 
 Use the selected running engine's local QMP endpoint and an existing VM bundle.
@@ -80,6 +80,13 @@ The output directory must be new. The tool uses the production QMP subscription
 and shared-frame reader, holds the frame lease while encoding PNG, then unbinds.
 Close the launcher's device view first: the capture shares its display lock and
 refuses to replace an active view's subscription.
+
+`--wait-for-content` skips frames containing a single RGB color, including a
+black display during boot, until a frame with differing pixels arrives or the
+timeout expires. Each skipped frame releases its shared-memory lease immediately.
+The report records `uniform_frames_skipped`. Omit the flag to capture the first
+published frame regardless of its contents. A logo can satisfy this condition;
+identify the guest screen by inspecting the resulting image.
 
 `frame.png` contains the engine's published pixels. `capture.json` records its
 dimensions, frame sequence, timestamp and PNG SHA-256. A timeout records the error

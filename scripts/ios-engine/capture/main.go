@@ -23,19 +23,20 @@ import (
 )
 
 type captureReport struct {
-	Schema          int       `json:"schema"`
-	Source          string    `json:"source"`
-	QMP             string    `json:"qmp"`
-	FrameObserved   bool      `json:"frame_observed"`
-	IOSBootVerified bool      `json:"ios_boot_verified"`
-	CapturedAt      time.Time `json:"captured_at,omitempty"`
-	Width           int       `json:"width,omitempty"`
-	Height          int       `json:"height,omitempty"`
-	Sequence        uint64    `json:"sequence,omitempty"`
-	TimestampNS     uint64    `json:"timestamp_ns,omitempty"`
-	Generation      uint64    `json:"generation,omitempty"`
-	PNGSHA256       string    `json:"png_sha256,omitempty"`
-	Error           string    `json:"error,omitempty"`
+	Schema               int       `json:"schema"`
+	Source               string    `json:"source"`
+	QMP                  string    `json:"qmp"`
+	FrameObserved        bool      `json:"frame_observed"`
+	IOSBootVerified      bool      `json:"ios_boot_verified"`
+	CapturedAt           time.Time `json:"captured_at,omitempty"`
+	Width                int       `json:"width,omitempty"`
+	Height               int       `json:"height,omitempty"`
+	Sequence             uint64    `json:"sequence,omitempty"`
+	TimestampNS          uint64    `json:"timestamp_ns,omitempty"`
+	Generation           uint64    `json:"generation,omitempty"`
+	UniformFramesSkipped uint64    `json:"uniform_frames_skipped,omitempty"`
+	PNGSHA256            string    `json:"png_sha256,omitempty"`
+	Error                string    `json:"error,omitempty"`
 }
 
 // PNG encoding reads the shared pixels while the frame's lease is held.
@@ -54,7 +55,20 @@ func (b bgraImage) At(x, y int) color.Color {
 	return color.NRGBA{R: p[2], G: p[1], B: p[0], A: p[3]}
 }
 
-func capture(ctx context.Context, endpoint, bundle, output string) (report captureReport, err error) {
+func uniformFrame(frame *framebus.Frame) bool {
+	first := frame.Pixels[:3]
+	for y := 0; y < frame.Height; y++ {
+		for x := 0; x < frame.Width; x++ {
+			p := frame.Pixels[y*frame.Stride+x*4:]
+			if p[0] != first[0] || p[1] != first[1] || p[2] != first[2] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func capture(ctx context.Context, endpoint, bundle, output string, waitForContent bool) (report captureReport, err error) {
 	report = captureReport{Schema: 1, Source: "native-qmp-shared-frame", QMP: endpoint}
 	// Use the daemon's lock namespace so a capture cannot steal an active UI binding.
 	session, err := engine.OpenNativeDisplay(ctx, endpoint, filepath.Join(bundle, ".sinapis-display"), 0, 1, 1)
@@ -78,6 +92,11 @@ func capture(ctx context.Context, endpoint, bundle, output string) (report captu
 			}
 			frame := update.Frame
 			if frame == nil {
+				continue
+			}
+			if waitForContent && uniformFrame(frame) {
+				report.UniformFramesSkipped++
+				frame.Release()
 				continue
 			}
 			defer frame.Release()
@@ -108,6 +127,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	bundle := flags.String("bundle", "", "selected VM bundle directory")
 	output := flags.String("output", "", "new directory for frame.png and capture.json")
 	timeout := flags.Duration("timeout", 10*time.Minute, "maximum wait for the engine's first published frame")
+	waitForContent := flags.Bool("wait-for-content", false, "skip frames containing only one RGB color while waiting for visible content")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -131,7 +151,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	report, err := capture(ctx, *endpoint, *bundle, *output)
+	report, err := capture(ctx, *endpoint, *bundle, *output, *waitForContent)
 	if err != nil {
 		report.Error = err.Error()
 	}

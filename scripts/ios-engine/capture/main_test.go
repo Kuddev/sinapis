@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/color"
 	"image/png"
 	"io"
@@ -22,7 +23,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/framebus"
 )
 
-func captureFixture(t *testing.T, publish bool) (string, *atomic.Int32) {
+func captureFixture(t *testing.T, publish, uniform bool) (string, *atomic.Int32) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -57,7 +58,7 @@ func captureFixture(t *testing.T, publish bool) (string, *atomic.Int32) {
 				}
 				result = map[string]any{"width": width, "height": height}
 			case "x-sinapis-display-bind":
-				if err := publishCapturePixels(request.Arguments.Path); err != nil {
+				if err := publishCapturePixels(request.Arguments.Path, uniform); err != nil {
 					t.Error(err)
 					return
 				}
@@ -82,7 +83,7 @@ func captureFixture(t *testing.T, publish bool) (string, *atomic.Int32) {
 }
 
 // Publish deterministic pixels through the real shared file and production reader.
-func publishCapturePixels(path string) error {
+func publishCapturePixels(path string, uniform bool) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -96,6 +97,10 @@ func publishCapturePixels(path string) error {
 	for y := range 2 {
 		for x := range 3 {
 			copy(pixels[y*stride+x*4:], []byte{byte(30 + x), byte(20 + y), byte(10 + x + y), 255})
+			if uniform {
+				// Padding and alpha may vary without adding visible RGB content.
+				copy(pixels[y*stride+x*4:], []byte{0, 0, 0, byte(128 + x + y)})
+			}
 		}
 	}
 	if _, err := f.WriteAt(pixels, framebus.HeaderBytes); err != nil {
@@ -127,10 +132,10 @@ func readReport(t *testing.T, directory string) captureReport {
 }
 
 func TestCaptureFrameWritesPixelsAndEvidence(t *testing.T) {
-	endpoint, unbound := captureFixture(t, true)
+	endpoint, unbound := captureFixture(t, true, false)
 	bundle := t.TempDir()
 	output := filepath.Join(t.TempDir(), "capture 芥子")
-	args := []string{"--qmp", endpoint, "--bundle", bundle, "--output", output, "--timeout", "2s"}
+	args := []string{"--qmp", endpoint, "--bundle", bundle, "--output", output, "--timeout", "2s", "--wait-for-content"}
 	var stdout bytes.Buffer
 	if err := run(context.Background(), args, &stdout, io.Discard); err != nil {
 		t.Fatal(err)
@@ -168,7 +173,7 @@ func TestCaptureFrameWritesPixelsAndEvidence(t *testing.T) {
 }
 
 func TestCaptureTimeoutDoesNotClaimFrame(t *testing.T) {
-	endpoint, _ := captureFixture(t, false)
+	endpoint, _ := captureFixture(t, false, false)
 	output := filepath.Join(t.TempDir(), "no-frame")
 	err := run(context.Background(), []string{"--qmp", endpoint, "--bundle", t.TempDir(),
 		"--output", output, "--timeout", "100ms"}, io.Discard, io.Discard)
@@ -195,8 +200,36 @@ func TestCapturePreservesActiveDisplaySession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	_, err = capture(context.Background(), "tcp://127.0.0.1:1", bundle, t.TempDir())
+	_, err = capture(context.Background(), "tcp://127.0.0.1:1", bundle, t.TempDir(), false)
 	if !errors.Is(err, filelock.ErrBusy) {
 		t.Fatal("capture ignored an existing display binding", err)
+	}
+}
+
+func TestCaptureWaitForContentSkipsUniformFrame(t *testing.T) {
+	for _, wait := range []bool{false, true} {
+		t.Run(fmt.Sprint(wait), func(t *testing.T) {
+			endpoint, unbound := captureFixture(t, true, true)
+			output := filepath.Join(t.TempDir(), "capture")
+			args := []string{"--qmp", endpoint, "--bundle", t.TempDir(), "--output", output, "--timeout", "300ms"}
+			if wait {
+				args = append(args, "--wait-for-content")
+			}
+			err := run(context.Background(), args, io.Discard, io.Discard)
+			report := readReport(t, output)
+			if wait {
+				if !errors.Is(err, context.DeadlineExceeded) || report.UniformFramesSkipped != 1 || report.FrameObserved {
+					t.Fatalf("uniform frame was accepted: %+v, %v", report, err)
+				}
+				if _, err := os.Stat(filepath.Join(output, "frame.png")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("uniform capture created a screenshot", err)
+				}
+			} else if err != nil || !report.FrameObserved || report.UniformFramesSkipped != 0 {
+				t.Fatalf("default capture rejected uniform pixels: %+v, %v", report, err)
+			}
+			if unbound.Load() != 1 {
+				t.Fatal("capture did not unbind after waiting")
+			}
+		})
 	}
 }
