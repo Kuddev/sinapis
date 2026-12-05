@@ -317,3 +317,30 @@ Vulkan ICD 注册找到驱动，作业结束时已清除注册；运行包使用
 Linux/Windows amd64 CLI、Linux amd64 桌面构建通过；两份 Linux 产物上传 Instabox
 后 SHA-256 一致，新 CLI 的 `ios logs --help` 退出 0。此时 CFW 仍在执行，客体调试实测
 继续等待正常首启。
+
+## 2026-12-06 原生 Linux 正常首启与显示缩放
+
+截至北京时间 02:10，Instabox Linux amd64 上的完整 iOS 客体已正常启动到用户态，
+vphoned 返回 `iPhone OS 26.6.2`、`status: ok`、`setup_pending: true`。
+客体配置为 2 vCPU、4 GiB 内存、393×852 像素，使用原生 QEMU TCG 与 llvmpipe。
+CFW 安装退出 0；正常启动前的根快照切换、auto-boot 设置与 qcow2 检查通过。
+
+- `b306678` 将 `wait=off` 限定于 QEMU socket 监听端。旧客户端参数在真实 QEMU
+  10.2.2 的无客体磁盘探针中退出 1；修复后的连接端与监听端均完成 QMP 握手、退出 0。
+  engine/daemon 两包 race、vet 和 Linux/Windows amd64 CLI 构建通过。
+- `674364d` 在正常启动前将 iOS 26 的 LLB 显示缩放设置为所选 `scale`。实际
+  33,570,816 字节 NVRAM 的独立副本在 1、2、3 倍下均与固定上游工具逐字节一致；
+  1、2 倍仅改变 `0x2fa08` 处的 4 字节指令，3 倍保持原内容。此项对照没有修改运行
+  VM 的 NVRAM。旧正常启动回归失败，修复后通过；iosbuild/nativeios race、vet、
+  Linux amd64 副本检查工具和 Windows amd64 CLI 构建通过。
+- 全包 race 最初暴露 USB 测试 peer 未遵守接收窗口，10 次重复中 2 次溢出。
+  独立提交 `fd1698f` 修正 peer 的分片与等待窗口重开，保留原断言；大包回归连续
+  20 次及随后 iosbuild/nativeios 全包 race 通过。
+
+原生桌面已完成首次引导，实际列出同一 daemon 管理的运行设备。真实客体调试命令中，
+应用列表返回总数 246、首批 100 项和下一页游标；前台查询返回 `verified: false`、
+`pid: 0`、`source: unavailable`。三秒日志请求成功但返回 0 条。
+
+此时首次数据迁移仍未结束，QMP 截图与已读取的共享帧均为纯黑；当前有效帧率尚未
+测得，Hello IPA 尚未安装。首帧、动态输入、桌面拖拽安装、前台确认及带应用操作的
+日志/截图/终止重启继续验收。运行凭据和客体数据保存在仓库之外。
