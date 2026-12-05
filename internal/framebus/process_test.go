@@ -83,12 +83,28 @@ func TestNativeProducerAndZeroCopyReaderAcrossProcesses(t *testing.T) {
 	if first.Pixels[0] != 21 || second.Pixels[0] != 22 || third.Pixels[0] != 23 {
 		t.Fatal("reader lease was torn")
 	}
+	// A remote descriptor can name seq 1 even after seq 3 was published.
+	// Its client pin must remain valid after the server returns its own pin.
+	client, err := b.AcquireSequence(first.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.Sequence != 1 || &client.Pixels[0] != &first.Pixels[0] {
+		t.Fatal("descriptor reader substituted or copied a newer frame")
+	}
 	if err = b.Close(); !errors.Is(err, ErrBusy) {
 		t.Fatal("unmapped pinned frames", err)
 	}
 	first.Release()
+	if seq := produce(24); seq != 3 || client.Pixels[0] != 21 {
+		t.Fatal("producer overwrote the client's retained sequence")
+	}
+	client.Release()
 	if seq := produce(25); seq != 4 {
 		t.Fatal("released slot not reusable", seq)
+	}
+	if frame, err := b.AcquireSequence(1); !errors.Is(err, ErrNoFrame) || frame != nil {
+		t.Fatal("missing sequence substituted the newest slot", err)
 	}
 	second.Release()
 	third.Release()

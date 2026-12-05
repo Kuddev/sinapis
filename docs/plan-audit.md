@@ -4,9 +4,9 @@
 08 的旧 WSL 首发安排已由用户裁决覆盖。当前 UI 优先 07 §4 设备视图、§6.1 环境检测和未完成入口隐藏。
 
 2026-12-05 用户要求两位 Astra 并行、先处理耗时核心，以一天内取得真实 iOS 首帧和
-拖入 IPA 后安装、启动、前台确认为推进目标。主分支负责固件/图形；`mydev vm3` 的
+拖入 IPA 后安装、启动、前台确认为推进目标。当前分支负责固件/图形；`mydev vm3` 的
 `sinapis/native-boot-vm3` 负责恢复、客体组件安装与启动。界面收尾在启动链路之后。
-固件 `3d6f0fc` 的 118 项实际二进制组件检查通过；恢复入口已合入 `6ad88ed`，九个相关
+固件 `b7e0860` 的 123 项实际二进制组件检查通过；恢复入口已合入 `6ad88ed`，九个相关
 Go 包测试通过。[本轮验证与剩余首帧门槛](validation.md#2026-12-05-原生固件组件与恢复入口续接)。
 
 2026-12-05 vm3：复用原生固件/恢复传输与持久化任务，`vm provision` 的恢复步骤已接入
@@ -14,6 +14,13 @@ daemon 持有的 headless 引擎，核对 DFU ECID 后执行原生恢复工具�
 成功要求工具正常退出、QMP 关闭引擎并保存恢复凭据。Linux aarch64 宿主进程与合成协议
 测试、竞争检测通过，Windows amd64 CLI 交叉编译通过。真实恢复、SSH ramdisk 安装和
 iOS 首帧仍待对应固件与目标宿主验证。
+
+2026-12-05：桌面使用的 `apiv1.Client` 已接入 `DisplayBackend`，通过本机双向 gRPC
+流接收原生共享内存描述符并发送输入。此次集成 vm3 的精确序号读取、帧租约和会话实现；
+关闭视图后已交付帧仍保持有效，直到客户端归还。协议、权限和后端接入见
+[display-rpc.md](arch/display-rpc.md)。apiv1、framebus、uiapi、hostapp 定向测试通过，
+apiv1 和 framebus 全量 race 通过；
+测试使用真实本机 gRPC、共享映射与合成像素，iOS 客体画面验收继续进行。
 
 - `be872fb`：环境报告时间/耗时/适用引擎/修复说明接口，新增明确的多指能力名。uiapi/apiv1/service/runtimeui 测试通过；RPC字段由vm2接入。
 - 输入映射按单指、多指、键盘实际 capability 分别启用，撤销能力时释放按键/触点。`iPhone17,3` 显示为 iPhone 16，固件请求仍保留 ProductType。app/design/uiapi测试通过。

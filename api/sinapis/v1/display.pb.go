@@ -672,8 +672,10 @@ func (x *DisplayInputResult) GetRequestId() uint64 {
 // Closed acknowledges unsubscribe and input cleanup. The stream still accepts
 // Release until all previously delivered lease IDs have been returned.
 type DisplayClosed struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Error         string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Error string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	// gRPC status code for a failed session; zero denotes a normal close.
+	Code          uint32 `protobuf:"varint,2,opt,name=code,proto3" json:"code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -713,6 +715,13 @@ func (x *DisplayClosed) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *DisplayClosed) GetCode() uint32 {
+	if x != nil {
+		return x.Code
+	}
+	return 0
 }
 
 type DisplayServerMessage struct {
@@ -899,9 +908,10 @@ const file_api_sinapis_v1_display_proto_rawDesc = "" +
 	"\x10pixels_per_point\x18\x03 \x01(\x02R\x0epixelsPerPoint\"3\n" +
 	"\x12DisplayInputResult\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x01 \x01(\x04R\trequestId\"%\n" +
+	"request_id\x18\x01 \x01(\x04R\trequestId\"9\n" +
 	"\rDisplayClosed\x12\x14\n" +
-	"\x05error\x18\x01 \x01(\tR\x05error\"\xb7\x02\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\rR\x04code\"\xb7\x02\n" +
 	"\x14DisplayServerMessage\x123\n" +
 	"\x06opened\x18\x01 \x01(\v2\x19.sinapis.v1.DisplayOpenedH\x00R\x06opened\x120\n" +
 	"\x05frame\x18\x02 \x01(\v2\x18.sinapis.v1.DisplayFrameH\x00R\x05frame\x123\n" +
