@@ -2,7 +2,8 @@
 
 daemon 将 `provision` 请求交给本驱动，顺序建立 VM bundle、取得固件、校验机型、
 合并 iPhone/cloudOS 恢复树，并调用固定版本的原生固件助手。任务和输入清单持久化，
-重试沿用首次选定的输入。当前执行到固件补丁；恢复、客体安装和首次启动步骤保留等待状态。
+重试沿用首次选定的输入。提供 `restore_helper` 后，驱动启动独立原生恢复引擎，
+通过 VUSB/usbmux 执行系统恢复；客体组件安装和首次启动当前停在具体等待原因。
 
 在已安装原生引擎和 Linux 固件助手的宿主上运行：
 
@@ -21,6 +22,7 @@ sinapis vm provision --data-dir /data/sinapis \
   "model": "iPhone17,3",
   "runtime": "/data/engine",
   "firmware_helper": "/data/firmware/sinapis-firmware",
+  "restore_helper": "/data/restore/sinapis-restore-core",
   "open_avb": "/data/roms/OpenAVB.bin",
   "open_sep": "/data/roms/OpenSEP.bin",
   "iphone": {"path": "/data/downloads/iphone.ipsw"},
@@ -43,6 +45,21 @@ VM 的 `sinapis-bundle.json` 记录所属任务，其他任务不能接管已有
 ZIP 输入重试时重新解包；预解包目录重试时保留补丁器的原始组件和工作文件。
 `sinapis task resume|retry|cancel --data-dir /data/sinapis TASK_ID` 通过 daemon API
 操作持久化任务，`TASK_ID` 来自准备命令返回的任务结果。
+
+恢复会持有 `.sinapis-owner.lock`，拒绝同时启动另一台使用此 bundle 的引擎。
+失败后重试恢复会清空此任务的 `Disk.img`、`nvram.bin` 和 `SEPStorage`，保留大小，
+从 DFU 重新恢复。已有磁盘 overlay 的 bundle 拒绝重置。
+恢复工具成功且引擎完成 QMP 退出后写入 `preparation/<task-id>/restore.json`；
+续跑复核任务、ECID 和固件凭据，成功的恢复不重复执行。
+`recovery-engine.log` 保存最多 8 MiB 串口/引擎诊断，工具进度保存在任务日志。
+恢复默认最多两小时；`restore_timeout_seconds` 可设置为 1–86400 秒。
+取消会终止本次恢复工具和引擎，任务保存为可续跑状态。
+空盘重试和恢复前等待 DFU 沿用
+[vphone-linux 5c4e0ec 的创建流程](https://github.com/YahiaAngelo/vphone-linux/blob/5c4e0ec33c0189ee10d484d965848b3b9d37e39f/setup/create-vm.sh)，
+磁盘与进程所有权由 Go daemon 管理。
+
+Windows 使用同一命令和输入格式，路径改为本机绝对路径，工具名带 `.exe`。
+恢复阶段使用 headless 引擎，因此不会把恢复过程标成图形桌面已就绪。
 
 固件助手必须支持 `patch-firmware` 和所选版本的完整补丁流程。Windows 的组件助手
 仅提供单个组件命令，尚不能执行这一完整步骤。真实固件处理还需要对应助手的宿主工具。

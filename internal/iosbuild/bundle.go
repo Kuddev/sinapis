@@ -189,6 +189,18 @@ type contextReader struct {
 	r   io.Reader
 }
 
+// CreateSparseStorage creates a new empty storage file without replacing an
+// existing path. Callers can atomically publish it while holding the VM lock.
+func CreateSparseStorage(ctx context.Context, path string, size int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(path) || size <= 0 || size > 2048<<30 {
+		return errors.New("sparse storage requires an absolute path and supported size")
+	}
+	return makeSparse(path, size)
+}
+
 func (r *contextReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err

@@ -154,6 +154,18 @@ func QueryState(ctx context.Context, endpoint string) (state MonitorState, err e
 	return state, monitorError(ctx, err)
 }
 
+// Quit closes a temporary recovery engine and flushes its block devices. Normal
+// VM shutdown continues to use the guest shutdown operation.
+func Quit(ctx context.Context, endpoint string) error {
+	m, err := openMonitor(ctx, endpoint)
+	if err != nil {
+		return monitorError(ctx, err)
+	}
+	defer m.close()
+	_, err = m.call("quit")
+	return monitorError(ctx, err)
+}
+
 func Pause(ctx context.Context, endpoint string) (MonitorState, error) {
 	return changeRunState(ctx, endpoint, false)
 }

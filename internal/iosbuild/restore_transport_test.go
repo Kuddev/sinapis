@@ -3,8 +3,10 @@ package iosbuild
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -93,6 +95,7 @@ func TestUSBMuxServerPublishesModesAndRejectsStaleDevice(t *testing.T) {
 }
 
 type restoreUSBFixture struct {
+	serial  string
 	mode    atomic.Uint32
 	dials   atomic.Int32
 	mu      sync.Mutex
@@ -168,7 +171,14 @@ func (f *restoreUSBFixture) serve(ctx context.Context, conn net.Conn) {
 					}
 					data = []byte{18, 1, 0, 2, 0, 0, 0, 64, 0xac, 5, byte(pid), byte(pid >> 8), 0, 1, 1, 2, 3, 1}
 				case payload[1] == 6 && value == 0x303:
-					data = []byte{10, 3, 'T', 0, 'E', 0, 'S', 0, 'T', 0}
+					serial := f.serial
+					if serial == "" {
+						serial = "TEST"
+					}
+					data = []byte{byte(2 + len(serial)*2), 3}
+					for _, c := range []byte(serial) {
+						data = append(data, c, 0)
+					}
 				case payload[1] == 6 && value == 0x200:
 					config := []byte{9, 2, 32, 0, 1, 3, 0, 0x80, 50, 9, 4, 2, 0, 2, 255, 254, 2, 0, 7, 5, 2, 2, 0, 2, 0, 7, 5, 0x81, 2, 0, 2, 0}
 					data = config[:int(binary.LittleEndian.Uint16(payload[6:]))]
@@ -181,6 +191,36 @@ func (f *restoreUSBFixture) serve(ctx context.Context, conn net.Conn) {
 			defer f.writes.Unlock()
 			_ = writeRecoveryReply(conn, code, ep, data)
 		}()
+	}
+}
+
+func TestRestoreWaitRequiresSelectedRecoveryECID(t *testing.T) {
+	for _, serial := range []string{"CPID:6020 ECID:1234", "CPID:6020 ECID:5678", "no-ecid"} {
+		t.Run(serial, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			fixture := &restoreUSBFixture{serial: serial}
+			transport, err := newRestoreTransport(ctx, fixture.dial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer transport.Close()
+			err = transport.WaitRecovery(ctx, 0x1234)
+			switch serial {
+			case "CPID:6020 ECID:1234":
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "CPID:6020 ECID:5678":
+				if err == nil || !strings.Contains(err.Error(), "mismatch") {
+					t.Fatal(err)
+				}
+			default:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

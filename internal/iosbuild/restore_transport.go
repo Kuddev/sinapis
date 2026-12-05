@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 )
 
 // RestoreTransport owns one QEMU VUSB channel. Recovery clients lease it for
@@ -64,10 +68,81 @@ func (t *RestoreTransport) Close() {
 		t.mux.Close()
 		t.wg.Wait()
 		t.server.Detach()
+		<-t.gate
 		if t.usb != nil {
 			t.usb.Close()
 		}
+		t.gate <- struct{}{}
 	})
+}
+
+// WaitRecovery waits for the selected boot ROM to expose its recovery identity.
+// QMP readiness precedes USB readiness; starting the restore helper earlier can
+// exhaust its initial device-discovery timeout while AVPBooter is still booting.
+func (t *RestoreTransport) WaitRecovery(ctx context.Context, ecid uint64) error {
+	if ecid == 0 {
+		return errors.New("recovery requires an explicit ECID")
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.ctx.Done():
+			return t.ctx.Err()
+		case <-t.gate:
+		}
+		actual, err := t.recoveryIdentity(ctx)
+		t.gate <- struct{}{}
+		if err == nil && actual != 0 {
+			if actual != ecid {
+				return fmt.Errorf("recovery ECID mismatch: got %x, expected %x", actual, ecid)
+			}
+			return nil
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-t.ctx.Done():
+			timer.Stop()
+			return t.ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (t *RestoreTransport) recoveryIdentity(ctx context.Context) (uint64, error) {
+	usb, err := t.connection()
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	device, err := usb.Control(ctx, usbSetup(0x80, 6, 0x100, 0, 18), nil)
+	if err != nil {
+		return 0, err
+	}
+	if len(device) != 18 || device[0] != 18 || device[1] != 1 || binary.LittleEndian.Uint16(device[8:]) != 0x5ac || !recoveryProduct(binary.LittleEndian.Uint16(device[10:])) || device[16] == 0 {
+		return 0, errors.New("boot ROM has not exposed a recovery device")
+	}
+	serial, err := usb.Control(ctx, usbSetup(0x80, 6, 0x300|uint16(device[16]), 0x409, 254), nil)
+	if err != nil {
+		return 0, err
+	}
+	if len(serial) < 2 || serial[1] != 3 || int(serial[0]) != len(serial) || len(serial)%2 != 0 {
+		return 0, ErrUSBProtocol
+	}
+	units := make([]uint16, (len(serial)-2)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(serial[2+i*2:])
+	}
+	for _, field := range strings.Fields(string(utf16.Decode(units))) {
+		if value, ok := strings.CutPrefix(field, "ECID:"); ok {
+			return strconv.ParseUint(value, 16, 64)
+		}
+	}
+	return 0, errors.New("recovery device has no ECID")
 }
 
 func (t *RestoreTransport) connection() (*VUSB, error) {

@@ -130,7 +130,7 @@ func TestNativePreparationExecutesFirmwareAndWaitsForRestore(t *testing.T) {
 			t.Fatal(result.Task.Steps)
 		}
 	}
-	if result.Task.Steps[5].State != "waiting" || !strings.Contains(result.Task.Steps[5].Detail, "VUSB/usbmux") {
+	if result.Task.Steps[5].State != "waiting" || !strings.Contains(result.Task.Steps[5].Detail, "restore_helper") {
 		t.Fatal(result.Task.Steps[5])
 	}
 	if _, err := os.Stat(filepath.Join(r.Request.Directory, ".create-state")); !errors.Is(err, os.ErrNotExist) {

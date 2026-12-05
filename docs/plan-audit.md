@@ -3,6 +3,12 @@
 2026-12-04 最新裁决：原生 Windows/Linux、独立引擎进程和固定版本产物；首发 iOS，性能为基线。
 08 的旧 WSL 首发安排已由用户裁决覆盖。当前 UI 优先 07 §4 设备视图、§6.1 环境检测和未完成入口隐藏。
 
+2026-12-05 vm3：复用原生固件/恢复传输与持久化任务，`vm provision` 的恢复步骤已接入
+daemon 持有的 headless 引擎，核对 DFU ECID 后执行原生恢复工具。取消/失败终止该会话；
+成功要求工具正常退出、QMP 关闭引擎并保存恢复凭据。Linux aarch64 宿主进程与合成协议
+测试、竞争检测通过，Windows amd64 CLI 交叉编译通过。真实恢复、SSH ramdisk 安装和
+iOS 首帧仍待对应固件与目标宿主验证。
+
 - `be872fb`：环境报告时间/耗时/适用引擎/修复说明接口，新增明确的多指能力名。uiapi/apiv1/service/runtimeui 测试通过；RPC字段由vm2接入。
 - 输入映射按单指、多指、键盘实际 capability 分别启用，撤销能力时释放按键/触点。`iPhone17,3` 显示为 iPhone 16，固件请求仍保留 ProductType。app/design/uiapi测试通过。
 - 环境抽屉代码接入报告保留、原生引擎过滤、时间/耗时、原地重检、修复步骤和命令复制；Blocking失败阻止创建。app/design/uiapi回归及环境/能力专项race通过，16张环境fixture截图可导出；真实检测由vm2接入元数据后实测。

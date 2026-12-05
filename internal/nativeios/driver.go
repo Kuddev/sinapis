@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Kuddev/sinapis/internal/daemon"
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"github.com/Kuddev/sinapis/internal/provision"
@@ -22,6 +23,8 @@ import (
 type Driver struct {
 	Root, CacheDir, Proxy string
 	Patch                 func(context.Context, iosbuild.FirmwareOptions, func(iosbuild.FirmwareProgress)) error
+	Recovery              func(context.Context, daemon.RecoveryOptions, func(context.Context, string) error) error
+	Restore               func(context.Context, iosbuild.RestoreOptions, func(iosbuild.RestoreProgress)) error
 }
 
 type imageReceipt struct {
@@ -98,10 +101,7 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 	case "firmware.build":
 		return d.buildFirmware(ctx, r, work, inputs, progress)
 	case "restore":
-		if err := verifyBuild(ctx, work); err != nil {
-			return err
-		}
-		return waiting("固件补丁已生成；需要原生恢复进程的 VUSB/usbmux 生命周期接入")
+		return d.restore(ctx, r, work, inputs, progress)
 	case "install":
 		return waiting("需要经所选 VM 的 SSH ramdisk 安装客体组件")
 	case "boot", "setup":

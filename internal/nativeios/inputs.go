@@ -20,17 +20,19 @@ import (
 // Local IPSWs may have no published digest; their observed digest is retained
 // separately. Downloaded objects require an independently supplied SHA-256.
 type Inputs struct {
-	Schema         int    `json:"schema"`
-	Version        string `json:"version"`
-	Model          string `json:"model"`
-	Runtime        string `json:"runtime"`
-	FirmwareHelper string `json:"firmware_helper"`
-	OpenAVB        string `json:"open_avb"`
-	OpenSEP        string `json:"open_sep"`
-	IPhone         Image  `json:"iphone"`
-	CloudOS        Image  `json:"cloudos"`
-	Scale          int    `json:"scale,omitempty"`
-	DisplayHz      int    `json:"display_hz,omitempty"`
+	Schema                int    `json:"schema"`
+	Version               string `json:"version"`
+	Model                 string `json:"model"`
+	Runtime               string `json:"runtime"`
+	FirmwareHelper        string `json:"firmware_helper"`
+	RestoreHelper         string `json:"restore_helper,omitempty"`
+	OpenAVB               string `json:"open_avb"`
+	OpenSEP               string `json:"open_sep"`
+	IPhone                Image  `json:"iphone"`
+	CloudOS               Image  `json:"cloudos"`
+	Scale                 int    `json:"scale,omitempty"`
+	DisplayHz             int    `json:"display_hz,omitempty"`
+	RestoreTimeoutSeconds int    `json:"restore_timeout_seconds,omitempty"`
 }
 
 type Image struct {
@@ -102,6 +104,12 @@ func (p Inputs) validate() error {
 		if !absolute(path) {
 			return errors.New("native component paths must be absolute")
 		}
+	}
+	if p.RestoreHelper != "" && !absolute(p.RestoreHelper) {
+		return errors.New("native restore helper path must be absolute")
+	}
+	if p.RestoreTimeoutSeconds < 0 || p.RestoreTimeoutSeconds > 24*60*60 {
+		return errors.New("native restore timeout must be at most 24 hours")
 	}
 	for _, image := range []Image{p.IPhone, p.CloudOS} {
 		choices := 0
