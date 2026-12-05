@@ -30,6 +30,7 @@ Native VM bundle configuration and VUSB framing follow these MIT-licensed
 vphone-linux files, pinned at 5c4e0ec33c0189ee10d484d965848b3b9d37e39f:
 - setup/lib/make-bundle.py
 - tools/vusb-usbip.py
+- tools/nvram-autoboot.py
 - linux-create/overlay/VPhoneCommand/Firmware/VPhoneCustomFirmwareInstallerLinux.swift
 
 https://github.com/YahiaAngelo/vphone-linux
@@ -38,7 +39,9 @@ The Go implementations are maintained by Sinapis. Upstream authorship and
 licenses remain attributed here. No upstream binary, firmware, private key,
 Apple asset or third-party runtime is included in this package.
 
-FirmwareManifest.swift / VPhoneFirmwarePreparer.swift port, vphone-cli@36bb0e562c0468aca98451c118eef86b2b7084ea:
+FirmwareManifest.swift / VPhoneFirmwarePreparer.swift and
+VPhoneKit/VPhoneCoreKit/Firmware/VPhoneAPFSSnapshot.swift ports,
+vphone-cli@36bb0e562c0468aca98451c118eef86b2b7084ea:
 
 MIT License
 
