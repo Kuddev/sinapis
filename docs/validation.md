@@ -344,3 +344,34 @@ CFW 安装退出 0；正常启动前的根快照切换、auto-boot 设置与 qco
 此时首次数据迁移仍未结束，QMP 截图与已读取的共享帧均为纯黑；当前有效帧率尚未
 测得，Hello IPA 尚未安装。首帧、动态输入、桌面拖拽安装、前台确认及带应用操作的
 日志/截图/终止重启继续验收。运行凭据和客体数据保存在仓库之外。
+
+## 2026-12-06 原生 Linux 真实首帧与迁移完成
+
+Instabox Linux amd64，固定引擎 `b766c36`，2 vCPU / 4 GiB / 32 GiB，QEMU TCG、
+llvmpipe，393×852 像素。同一磁盘完成 CFW 审核、快照准备后正常启动；以下时间为北京时间。
+
+- `75a7f8a` 将正常启动串口接入已有引擎日志。旧参数回归失败，修复后 engine/daemon
+  race、vet 和 Linux/Windows amd64 CLI 构建通过；固定 QEMU 无盘探针确认 `serial0=stdio`。
+- `51c6ea1` 使用带尺寸封印的匿名 memfd，经继承文件描述符交给
+  `memory-backend-file,align=2M`。实际 4 GiB 映射满足 2 MiB 对齐；GPU 任务线程和
+  Metal 绘制调用出现。旧 4 KiB 对齐地址不满足渲染器 `whole_pages` 的 16 KiB 条件。
+  子进程共享写回、禁止缩放、engine/daemon race、vet 与 Linux CLI 构建通过。
+  Windows CLI 首次并行链接被终止，降低并发后构建通过。
+- 02:29:41 通过原生 QMP 共享帧取得 Apple 标志与迁移进度条；02:36:57 取得锁屏，
+  两张 PNG 均已实际查看。前一张 SHA-256 为
+  `4ab96d169585fc3986a3728a80938a26d61d4933f81a5579feaa01c3bec352c8`，
+  后一张为 `b79211704665b540db718b3a4b4678a9490c00273fcc55088475c5a9ed20165c`。
+- 首次 10.0007 秒采样收到 796 帧、795 次后续发布，79.494 次发布/秒，序号无缺口。
+  采集器记录的是共享帧发布频率；动态应用渲染帧率尚待变化画面实测。
+- `setup.status` 确认 `data_migration_done=true`。设置请求返回 502 后，读回确认
+  `setup_done=true`、`pending=false`、版本 11。首次解锁返回锁屏未及时消失，未计通过。
+
+锁屏曾以 3 倍缩放显示为 131×284 点，元素明显溢出。NVRAM 指令与运行客体
+`IODeviceTree:/chosen/display-scale` 均已确认是 1；上游 MobileGestalt 缓存机制会保留
+首次启动时的值。已读回并保留 10,049 字节旧缓存，再将客体缓存改名备份；正常关机
+日志确认 APFS 全卷卸载及 `ApplePSCI - system off`，随后复用同一 daemon/VM 重启。
+缓存刷新后的尺寸、解锁、动态输入、Hello IPA 与调试验收继续执行。
+
+原始截图、采样 JSON、响应和日志保存在仓库外的 `evidence/normal-first-boot`。
+缓存机制依据固定上游
+[GuestMobileGestaltCache.swift](https://github.com/Lakr233/vphone-cli/blob/1316940501398ea279f960ee7d838f93885730d4/VPhoneDaemon/Daemon/GuestMobileGestaltCache.swift)。
