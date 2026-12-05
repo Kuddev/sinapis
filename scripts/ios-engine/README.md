@@ -64,3 +64,26 @@ restore traffic can use loopback IPC instead of USB/IP.
 QMP `stop`/`cont` preserve the live process and RAM. They do not save state to
 disk. The current apple-gfx device blocks migration, so memory snapshot restore
 must remain unavailable until the graphics device implements state migration.
+
+## Capture a running guest frame
+
+Build the acceptance tool independently of the engine:
+
+```sh
+go build -mod=vendor -o sinapis-frame-capture ./scripts/ios-engine/capture
+sinapis-frame-capture --qmp tcp://127.0.0.1:4444 --bundle /data/iPhone \
+  --output /data/capture-001 --timeout 10m
+```
+
+Use the selected running engine's local QMP endpoint and an existing VM bundle.
+The output directory must be new. The tool uses the production QMP subscription
+and shared-frame reader, holds the frame lease while encoding PNG, then unbinds.
+Close the launcher's device view first: the capture shares its display lock and
+refuses to replace an active view's subscription.
+
+`frame.png` contains the engine's published pixels. `capture.json` records its
+dimensions, frame sequence, timestamp and PNG SHA-256. A timeout records the error
+without creating a screenshot. Capture does not change runtime capabilities;
+`ios_boot_verified` remains false because a frame alone does not identify the
+foreground app or establish guest-agent readiness. Keep actual guest captures
+outside Git; the tool's automated tests use synthetic pixels.
