@@ -4,15 +4,22 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"time"
 )
 
 // BridgeHandler exposes only the protocol surface the launcher currently uses.
 // The caller must bind its HTTP server to a loopback address.
 func (c *Client) BridgeHandler() http.Handler {
 	target, _ := url.Parse(c.base)
+	transport := c.transport.Clone()
+	// A log capture can wait 60 seconds before sending headers. Keep a second
+	// connection available for control requests while that capture is running.
+	transport.ResponseHeaderTimeout = max(transport.ResponseHeaderTimeout, 70*time.Second)
+	transport.MaxConnsPerHost = max(transport.MaxConnsPerHost, 2)
+	transport.DisableKeepAlives = true
 	proxy := &httputil.ReverseProxy{
 		Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(target); r.Out.Host = target.Host },
-		Transport: c.transport,
+		Transport: transport,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// No browser origin is required by the native desktop or CLI. Refuse web

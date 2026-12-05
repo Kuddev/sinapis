@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestBridgePreservesUploadAndRPC(t *testing.T) {
@@ -60,5 +61,95 @@ func TestBridgePreservesUploadAndRPC(t *testing.T) {
 		if resp.StatusCode != tc.status {
 			t.Errorf("status %d, want %d", resp.StatusCode, tc.status)
 		}
+	}
+}
+
+func TestBridgeKeepsLogCaptureOpen(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(20 * time.Millisecond):
+			io.WriteString(w, `{"id":1,"result":{"entries":[],"count":0,"truncated":false}}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	backend, err := New(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	backend.transport.ResponseHeaderTimeout = time.Millisecond
+	bridge := httptest.NewServer(backend.BridgeHandler())
+	defer bridge.Close()
+	client, err := New(bridge.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Logs(context.Background(), LogOptions{Seconds: .1, MaxLines: 1, Level: "all"}); err != nil {
+		t.Fatal(err)
+	}
+	if backend.transport.ResponseHeaderTimeout != time.Millisecond {
+		t.Fatal("bridge changed the backend client's timeout")
+	}
+}
+
+func TestBridgeAllowsControlDuringLogCapture(t *testing.T) {
+	capturing := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.Method == "logs.syslog" {
+			close(capturing)
+			<-r.Context().Done()
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": request.ID, "result": map[string]bool{"ok": true}})
+	}))
+	defer upstream.Close()
+	backend, err := New(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	bridge := httptest.NewServer(backend.BridgeHandler())
+	defer bridge.Close()
+	client, err := New(bridge.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Logs(ctx, LogOptions{Seconds: 60, MaxLines: 1, Level: "all"})
+		done <- err
+	}()
+	select {
+	case <-capturing:
+	case <-time.After(time.Second):
+		t.Fatal("log capture never reached the guest")
+	}
+	controlCtx, controlCancel := context.WithTimeout(context.Background(), time.Second)
+	defer controlCancel()
+	_, controlErr := client.RPC(controlCtx, "apps.launch", map[string]string{"bundle_id": "dev.sinapis.hello"})
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("cancelled log capture succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Error("log capture did not stop after cancellation")
+	}
+	if controlErr != nil {
+		t.Fatalf("control request waited for log capture: %v", controlErr)
 	}
 }
