@@ -254,6 +254,11 @@ def run_checks(suite):
         "truncated-length": b"\x30\x82\x01",
         "oversized-der": b"\x30\x84\xff\xff\xff\xff",
         "truncated-body": im4p(TXM)[:-1],
+        "trailing-bytes": im4p(TXM) + b"\0",
+        "empty-payload": im4p(b""),
+        "wrong-payload-tag": der(0x30, der(0x16, b"IM4P") + der(0x16, b"trst")
+                                 + der(0x16, b"fixture") + der(0x16, TXM)),
+        "truncated-lzss-header": im4p(b"complzss"),
         "missing-fields": der(0x30, der(0x16, b"IM4P")),
         "wrong-magic": im4p(TXM).replace(b"IM4P", b"BAD!", 1),
         "wrong-fourcc": im4p(TXM, fourcc=b"bad"),

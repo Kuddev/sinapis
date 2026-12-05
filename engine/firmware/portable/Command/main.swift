@@ -119,7 +119,7 @@ struct PatchComponent: ParsableCommand {
         case .kernelBase: patcher = KernelPatcher(data: payload, verbose: !quiet)
         case .kernelCFW:
             let kernel = KernelCustomFirmwarePatcher(data: payload, verbose: !quiet)
-            kernel.applyIOS27 = targetOS!.hasPrefix("27.")
+            kernel.applyIOS27 = VPhoneVersion(targetOS!)!.major == 27
             kernel.applyParavirtUserClients = !kernel.applyIOS27
             patcher = kernel
         }
