@@ -18,6 +18,7 @@ static void pause_ms(void) { Sleep(1); }
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -105,6 +106,10 @@ int sinapis_vusb_open(sinapis_vusb **out,const char *endpoint,unsigned timeout_m
 #endif
  sinapis_vusb *v=(sinapis_vusb*)calloc(1,sizeof(*v));if(!v)return SINAPIS_USB_IO;
  v->socket=socket(AF_INET,SOCK_STREAM,0);if(v->socket==BAD_SOCKET){free(v);return SINAPIS_USB_IO;}
+ /* Each synchronous USB transfer sends a short header before its payload.
+  * Nagle plus delayed ACK otherwise inserts a TCP timer into every request. */
+ int no_delay=1;
+ if(setsockopt(v->socket,IPPROTO_TCP,TCP_NODELAY,(const char*)&no_delay,sizeof(no_delay))!=0){sinapis_vusb_close(v);return SINAPIS_USB_IO;}
 #ifdef _WIN32
  u_long nonblock=1;ioctlsocket(v->socket,FIONBIO,&nonblock);
 #else

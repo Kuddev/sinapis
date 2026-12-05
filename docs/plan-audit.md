@@ -12,6 +12,8 @@ iBSS 恢复模式。诊断确认适配层多余的 `SET_INTERFACE(0,0)` 被 iBSS
 移除，下次探测再次确认后报告加入。两台 Linux 主机的 12 项 VUSB 检查通过。
 真实启动已到 iBEC；iBSS/iBEC 使用同一产品号，Go 传输层现将控制器 reset 保留到下一次
 恢复连接，使事件线程能识别这类重连。iosbuild/nativeios/daemon 三包 race 通过。
+恢复 C 传输启用 TCP_NODELAY，避免同步 USB 请求的短帧头与负载触发 Nagle/延迟 ACK
+等待；Linux arm64/x64 的 12 项 VUSB 检查通过。
 
 2026-12-05 用户要求两位 Astra 并行、先处理耗时核心，以一天内取得真实 iOS 首帧和
 拖入 IPA 后安装、启动、前台确认为推进目标。当前分支负责固件/图形；`mydev vm3` 的
