@@ -45,8 +45,12 @@ entry('irecv_error_t irecv_usb_set_configuration(irecv_client_t client, int conf
     }''')
 entry('irecv_error_t irecv_usb_set_interface(irecv_client_t client, int usb_interface, int usb_alt_interface)', '''\tif (client && client->sinapis_usb) {
         if (usb_interface < 0 || usb_interface > 255 || usb_alt_interface < 0 || usb_alt_interface > 255) return IRECV_E_INVALID_INPUT;
-        int result = sinapis_vusb_control(client->sinapis_usb, 1, 11, (uint16_t)usb_alt_interface, (uint16_t)usb_interface, NULL, 0, USB_TIMEOUT);
-        if (result < 0) return IRECV_E_USB_INTERFACE;
+        /* Upstream only claims interface 0 on the host. iBSS stalls an
+         * unnecessary SET_INTERFACE request for its default alternate. */
+        if (usb_interface != 0 || usb_alt_interface != 0) {
+            int result = sinapis_vusb_control(client->sinapis_usb, 1, 11, (uint16_t)usb_alt_interface, (uint16_t)usb_interface, NULL, 0, USB_TIMEOUT);
+            if (result < 0) return IRECV_E_USB_INTERFACE;
+        }
         client->usb_interface = usb_interface; client->usb_alt_interface = usb_alt_interface;
         return IRECV_E_SUCCESS;
     }''')

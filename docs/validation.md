@@ -16,6 +16,17 @@ Content-Length 截断、缺少终止块的 chunked 传输、携带成功正文�
 本次读取真实恢复记录：Apple SHSH 票据已取得，iBSS 串口记录进入 recovery mode；
 延长至约 100 秒的宿主重连等待仍在 14:35 失败。真实系统恢复、首帧和 IPA 运行继续验证。
 
+## 2026-12-05 iBSS 恢复接口认领
+
+真实 Linux x64 重试记录显示设备描述符已变为 `05ac:1281`，随后适配层发出的
+`SET_INTERFACE(0,0)` 每次返回 USB STALL。固定上游 `libirecovery` 对接口 0 只执行
+宿主端认领，不发送该控制请求；原生虚拟适配层现采用相同语义，非默认 alternate 的
+请求与失败处理继续生效。
+
+新增拒绝默认接口请求的回归在修复前失败，探针返回 `IRECV_E_USB_CONFIGURATION`。
+修复后 Linux arm64 与 Linux x64 各 11 项虚拟 USB 检查、8 项恢复入口检查通过，覆盖
+iBSS 枚举、设备添加通知、恢复接口 alternate 选择及选择被拒绝。真实恢复继续重试。
+
 ## 2026-12-05 vm3 原生恢复入口
 
 续作增加 SSH/SFTP 安装编排与正常启动：NVRAM/根快照定向 race 通过，Windows iosbuild

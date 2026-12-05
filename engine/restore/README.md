@@ -11,7 +11,9 @@ It adds a virtual path when `SINAPIS_VUSB_ENDPOINT=127.0.0.1:PORT` is set:
 
 - `irecv_open_with_ecid` requires a nonzero expected ECID and checks the guest's
   descriptor and serial before returning the client.
-- control, bulk, reset, configuration and interface calls use the chardev.
+- control, bulk, reset, configuration and alternate-interface calls use the
+  chardev. Claiming default interface 0 requires no guest control request,
+  matching upstream's host-only claim and iBSS's supported USB requests.
 - device-event subscriptions require `SINAPIS_VUSB_ECID` as hexadecimal and poll
   only the selected socket while it has no active transfer owner. They emit
   actual add/remove/mode changes and never enumerate physical devices.
@@ -53,7 +55,7 @@ physical branch links SetupAPI. Go does not link any of these C objects.
 - `sinapis-irecovery-probe --events ...`: verifies virtual device notifications.
 
 The Python test runs both compiled programs against an in-memory USB descriptor
-server. Its seven cases validate the native transport and source overlay, not
+server. Its eleven cases validate the native transport and source overlay, not
 an actual iOS restore. A full restore still needs the RestoreOS usbmux stream,
 TSS tickets, prepared firmware and guest component installation.
 

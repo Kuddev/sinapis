@@ -19,7 +19,7 @@ def read_exact(sock, count):
         data.extend(part)
     return bytes(data)
 
-def fixture(sock, actual_ecid, malformed=False):
+def fixture(sock, actual_ecid, malformed=False, product=0x1227, stall_interface=None):
     with sock:
         sock.settimeout(5)
         while True:
@@ -34,7 +34,7 @@ def fixture(sock, actual_ecid, malformed=False):
                 sock.sendall(struct.pack('<I', 65537))
                 return
             if request == 6 and value == 0x100:
-                data = struct.pack('<BBHBBBBHHHBBBB',18,1,0x200,0,0,0,64,0x5ac,0x1227,0x100,1,2,3,1)
+                data = struct.pack('<BBHBBBBHHHBBBB',18,1,0x200,0,0,0,64,0x5ac,product,0x100,1,2,3,1)
             elif request == 6 and value >> 8 == 3:
                 text = f'CPID:8020 CPRV:11 CPFM:03 SCEP:01 BDID:0C ECID:{actual_ecid:016X} IBFL:3C SRTG:[iBoot-TEST]'
                 if value & 255 == 1:
@@ -42,20 +42,24 @@ def fixture(sock, actual_ecid, malformed=False):
                 encoded = text.encode('utf-16-le')
                 data = bytes([len(encoded)+2,3])+encoded
             elif request in (9,11) and not (request_type & 0x80):
+                if request == 11 and index == stall_interface:
+                    sock.sendall(struct.pack('<IBB', 2, 2, 0))
+                    continue
                 data = b''
             else:
                 raise AssertionError((request_type,request,value,index,wanted))
             data = data[:wanted]
             sock.sendall(struct.pack('<IBB',len(data)+2,1,0)+data)
 
-def probe(binary, expected, actual, *, malformed=False, success=True, events=False):
+def probe(binary, expected, actual, *, malformed=False, success=True, events=False,
+          product=0x1227, stall_interface=None):
     listener = socket.socket()
     listener.bind(('127.0.0.1',0)); listener.listen(1)
     endpoint=f'127.0.0.1:{listener.getsockname()[1]}'
     failures=[]
     def serve():
         try:
-            conn,_=listener.accept();fixture(conn,actual,malformed)
+            conn,_=listener.accept();fixture(conn,actual,malformed,product,stall_interface)
         except Exception as error:
             failures.append(error)
     thread=threading.Thread(target=serve,daemon=True);thread.start()
@@ -70,11 +74,18 @@ def probe(binary, expected, actual, *, malformed=False, success=True, events=Fal
     assert (result.returncode==0)==success,(result.returncode,result.stdout,result.stderr)
     if success:
         record=json.loads(result.stdout)
-        assert int(record['ecid'],16)==expected and record['usb_product']==0x1227
+        assert int(record['ecid'],16)==expected and record['usb_product']==product
 
 for executable in ['sinapis-restore','sinapis-irecovery-probe']:
     probe(executable,0x123456789,0x123456789)
     probe(executable,0x123456789,0xabcdef,success=False)
     probe(executable,0x123456789,0x123456789,malformed=True,success=False)
 probe('sinapis-irecovery-probe',0x123456789,0x123456789,events=True)
-print('7 native virtual-USB probe cases passed')
+# iBSS exposes recovery interface 0 without accepting SET_INTERFACE(0, 0).
+# Claiming that interface is a host operation; only alternate interfaces need
+# a USB control transfer. A refused alternate selection must still fail.
+probe('sinapis-irecovery-probe',0x123456789,0x123456789,product=0x1281,stall_interface=0)
+probe('sinapis-irecovery-probe',0x123456789,0x123456789,product=0x1281,stall_interface=0,events=True)
+probe('sinapis-irecovery-probe',0x123456789,0x123456789,product=0x1283,stall_interface=0)
+probe('sinapis-irecovery-probe',0x123456789,0x123456789,product=0x1283,stall_interface=1,success=False)
+print('11 native virtual-USB probe cases passed')
