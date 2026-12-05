@@ -282,3 +282,31 @@ Vulkan ICD 注册找到驱动，作业结束时已清除注册；运行包使用
 当前恢复入口可消费准备好的固件树；Windows 组件助手仍缺完整固件树处理。
 恢复后的 SSH ramdisk/CFW 安装、正常启动就绪、真实画面和 IPA 前台验证继续开发。
 本轮提交保存在服务器开发分支，尚未推送，也没有目标 Windows 同步结果。
+
+## 2026-12-05 IPA 安装预检与基础调试
+
+- `49be904`：CLI 提供应用列表、前台查询、停止、日志采集、崩溃列表/内容和 JPEG 截图。
+  guest/cli 两包 race 与 vet 通过；日志时长、超时、截断与截图内容校验使用协议测试。
+- `99bc834`：IPA 上传前通过 `device.info` 核对真实客体版本。版本不足、缺失或异常的
+  七种场景在旧实现均继续上传；修复后 workflow/service/cli 三包 race、
+  workflow/service vet 通过。UI 与 CLI 使用同一安装工作流。
+- `2ef9828`：检查与安装将相对 IPA 路径按客户端工作目录解析。真实本机 gRPC 回归的
+  三个相对路径场景在修复前失败，修复后 cli 全包 race、vet 通过。
+- `2d2410e`：MIT 许可的原生 arm64 UIKit 样例，Bundle ID `dev.sinapis.hello`，最低
+  iOS 15.0；采用 Linux Clang/LLD 构建。源代码和构建方法见 `samples/hello/`。
+
+`2ef9828` 的 Linux/Windows amd64 CLI 与 Linux amd64 桌面程序均构建成功。
+两个 Linux 程序上传 Instabox 后 SHA-256 与本机构建一致；桌面程序的 CLI 帮助退出 0。
+主机上的隔离 daemon 以 `/` 为工作目录，CLI 在样例目录执行
+`ipa inspect SinapisHello.ipa`，退出 0，返回正确的 Bundle ID、最低版本和 9,623 字节大小。
+该次检查完成后测试 daemon 正常退出。
+
+| 产物 | SHA-256 |
+| --- | --- |
+| `SinapisHello.ipa` | `9db55303eeb190db3520370a2054722674afe013dc204a2c1e5b06cd33264432` |
+| Linux amd64 CLI | `36beb435bdb31e4bc64405759915cb6ca551a8fe00105dd9ad0394d988245724` |
+| Windows amd64 CLI | `eb91d8502f061a95c3423b9ed598d15ee1ba3b25079e77646f553c4ce0ac0145` |
+| Linux amd64 桌面 | `8a59963f68e37aa285473e0236daa37c1e6a1b95146b5113519b7631dcf625e4` |
+
+当次真实 iOS 客体仍在安装系统组件。IPA 安装/前台运行、桌面拖拽、客体日志与截图、
+真实帧率尚待正常图形首启后验收。上述构建与主机检查保存在开发环境，未推送或发布。
