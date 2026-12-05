@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +28,7 @@ func nativeFixture(t *testing.T) vm.Spec {
 }
 
 func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
+	t.Setenv("VPHONE_XHCI_NONREMOVABLE", "0")
 	spec := nativeFixture(t)
 	os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":true}}`), 0600)
 	shared := filepath.Join(t.TempDir(), "ram")
@@ -67,6 +69,9 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 	}
 	if runtime.GOOS == "linux" && !strings.Contains(joined, "memory-backend-file,id=ram0,size=6G,mem-path=/proc/self/fd/3,share=on,align=2M") {
 		t.Fatal("Linux guest RAM is not an aligned inherited memory mapping", joined)
+	}
+	if !slices.Contains(cmd.Environ(), "VPHONE_XHCI_NONREMOVABLE=0x1fe") {
+		t.Fatal("iOS cannot recognize the USB touchscreen as a built-in digitizer")
 	}
 	if _, err := NativeCommand(spec, NativeOptions{Headless: true, GuestTransport: "0.0.0.0:9000"}); err == nil {
 		t.Fatal("public channel allowed")

@@ -181,5 +181,10 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	cmd := exec.Command(NativeExecutable(spec.Runtime), args...)
 	cmd.Dir = spec.Directory
 	cmd.Env = append(os.Environ(), "REIMS_VGPU_WINDOW=0", "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name, "REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz))
+	if !options.Headless {
+		// iOS accepts the USB touchscreen as its built-in digitizer only when
+		// the fixed QEMU xHCI reports the root ports as non-removable.
+		cmd.Env = append(cmd.Env, "VPHONE_XHCI_NONREMOVABLE=0x1fe")
+	}
 	return cmd, nil
 }
