@@ -23,6 +23,7 @@ def stage(work):
     for name in ['VLCompression', 'Img4OpenSSL']:
         shutil.copytree(linux / 'Shims' / name, output / 'Shims' / name)
     shutil.copytree(linux / 'Vendor/Img4tool', output / 'Vendor/Img4tool')
+    shutil.copytree(root / 'portable/Img4tool', output / 'Vendor/Img4tool', dirs_exist_ok=True)
     patchkit = output / 'Sources/VPhonePatchKit'
     shutil.copytree(cli / 'VPhonePatchKit', patchkit)
     # External macOS patch-set loading is outside the component worker contract.

@@ -5,7 +5,7 @@ vphone-linux portability shims in a separate native process. Go owns downloads,
 VM lifetime, progress, cancellation, restore transport and installation.
 
 The Linux helper contains the upstream preparation and patch commands. The Windows
-component helper exposes `im4p-create`, `im4p-extract` and `patch-component` for TXM,
+component helper exposes `im4p-create`, `im4p-extract`, `im4p-repack` and `patch-component` for TXM,
 iBSS, iBEC and base/CFW kernels. Both run as native processes. Complete Windows IPSW
 assembly, mounted filesystem patching and guest restore remain separate integration
 work. Builds download source code; guest firmware is supplied by the caller.
@@ -25,7 +25,7 @@ decompressed payloads are limited to 512 MiB. Example:
 ```powershell
 sinapis-firmware.exe im4p-extract --input txm.im4p --output txm.raw
 sinapis-firmware.exe patch-component --component txm --format raw --input txm.raw --output txm.patched
-sinapis-firmware.exe im4p-create --fourcc trxm --input txm.patched --output txm-new.im4p
+sinapis-firmware.exe im4p-repack --input txm.im4p --payload txm.patched --output txm-new.im4p
 ```
 
 `im4p-create` makes a new container with the specified description and compression
@@ -33,6 +33,11 @@ sinapis-firmware.exe im4p-create --fourcc trxm --input txm.patched --output txm-
 restore integration must preserve required PAYP properties and manifests. Encrypted
 IM4P inputs are rejected. Synthetic component checks are recorded separately from
 real firmware preparation and restore in the runtime manifest.
+
+Use `im4p-repack` after patching an existing component. It keeps the original FourCC,
+description and encoded PAYP/extension fields, replaces the compression record,
+and writes iBSS with LZFSE as required by the pinned boot pipeline. Other components
+are written uncompressed. Both input files and existing outputs are preserved.
 
 Build on Windows with the pinned Swift toolchain, an x64 MSVC developer shell,
 Python 3.12 or newer and the vcpkg dependencies:

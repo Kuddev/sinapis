@@ -8,7 +8,7 @@ struct FirmwareCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "sinapis-firmware",
         abstract: "Native firmware component processing",
-        subcommands: [PatchComponent.self, IM4PCreate.self, IM4PExtract.self]
+        subcommands: [PatchComponent.self, IM4PCreate.self, IM4PExtract.self, IM4PRepack.self]
     )
 }
 
@@ -20,12 +20,7 @@ struct Files: ParsableArguments {
     var outputURL: URL { URL(fileURLWithPath: output).standardizedFileURL.resolvingSymlinksInPath() }
 
     mutating func validate() throws {
-        let attributes = try FileManager.default.attributesOfItem(atPath: inputURL.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? NSNumber, size.int64Value > 0,
-              size.int64Value <= 512 * 1024 * 1024 else {
-            throw ValidationError("Input must be a nonempty regular file no larger than 512 MiB")
-        }
+        try Self.validateInput(inputURL)
         guard inputURL != outputURL else { throw ValidationError("Input and output must differ") }
         guard !FileManager.default.fileExists(atPath: outputURL.path) else {
             throw ValidationError("Output already exists")
@@ -33,6 +28,15 @@ struct Files: ParsableArguments {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: outputURL.deletingLastPathComponent().path, isDirectory: &isDirectory),
               isDirectory.boolValue else { throw ValidationError("Output directory does not exist") }
+    }
+
+    static func validateInput(_ url: URL) throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber, size.int64Value > 0,
+              size.int64Value <= 512 * 1024 * 1024 else {
+            throw ValidationError("Input must be a nonempty regular file no larger than 512 MiB")
+        }
     }
 
     func read() throws -> Data { try Data(contentsOf: inputURL) }
@@ -78,6 +82,27 @@ struct IM4PExtract: ParsableCommand {
     @OptionGroup var files: Files
     mutating func run() throws {
         try files.write(decodeContainer(files.read()).payload())
+    }
+}
+
+struct IM4PRepack: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "im4p-repack", abstract: "Replace an IM4P payload, preserving its metadata")
+    @OptionGroup var files: Files
+    @Option(help: "Patched raw payload file, up to 512 MiB.") var payload: String
+
+    var payloadURL: URL { URL(fileURLWithPath: payload).standardizedFileURL.resolvingSymlinksInPath() }
+
+    mutating func validate() throws {
+        try Files.validateInput(payloadURL)
+        guard payloadURL != files.outputURL else { throw ValidationError("Payload and output must differ") }
+    }
+
+    mutating func run() throws {
+        let original = try decodeContainer(files.read())
+        // Match the pinned boot pipeline: the boot ROM requires LZFSE for iBSS.
+        let compression = original.fourcc == "ibss" ? "lzfse" : nil
+        let rebuilt = try original.replacingPayload(Data(contentsOf: payloadURL), compression: compression)
+        try files.write(rebuilt.data)
     }
 }
 

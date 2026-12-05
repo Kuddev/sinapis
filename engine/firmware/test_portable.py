@@ -70,14 +70,14 @@ def read_der(data):
     return data[0], data[offset:end], data[end:]
 
 
-def container_fields(data):
+def container_fields(data, fourcc=b"trst"):
     tag, body, rest = read_der(data)
     require(tag == 0x30 and not rest, "Expected exactly one IM4P sequence")
     fields = []
     while body:
         tag, value, body = read_der(body)
         fields.append((tag, value))
-    require(fields[:3] == [(0x16, b"IM4P"), (0x16, b"trst"),
+    require(fields[:3] == [(0x16, b"IM4P"), (0x16, fourcc),
                            (0x16, DESCRIPTION.encode("ascii"))], "IM4P metadata changed")
     require(len(fields) >= 4 and fields[3][0] == 4, "Missing IM4P octet payload")
     return fields
@@ -122,12 +122,14 @@ class Suite:
         result = self.invoke(directory, *arguments)
         require(result.returncode == 0, self.diagnostic(result))
 
-    def reject(self, name, command, payload, options=(), existing=False, same=False):
+    def reject(self, name, command, payload, options=(), existing=False, same=False, extra_files=None):
         def action(directory):
             if payload is not None:
                 (directory / INPUT).write_bytes(payload)
             if existing:
                 (directory / OUTPUT).write_bytes(b"preserve existing output\x00\xff")
+            for name, data in (extra_files or {}).items():
+                (directory / name).write_bytes(data)
             output = INPUT if same else OUTPUT
             before = snapshot(directory)
             result = self.invoke(directory, command, "--input", INPUT, "--output", output, *options)
@@ -180,6 +182,35 @@ def patch_txm(suite, directory, compression):
     require((directory / INPUT).read_bytes() == TXM, "Patching modified the raw fixture")
 
 
+def repack(suite, directory, compression, fourcc):
+    (directory / INPUT).write_bytes(TXM)
+    suite.success(directory, "im4p-create", "-i", INPUT, "-o", "原始.im4p",
+                  "--fourcc", fourcc, "--description", DESCRIPTION, "--compression", compression)
+    tag, body, rest = read_der((directory / "原始.im4p").read_bytes())
+    require(tag == 0x30 and not rest, "Invalid original fixture")
+    payp = der(0xA0, der(0x30, der(0x16, b"PAYP") + der(0x31, integer(0x1000))))
+    extension = der(0xA1, der(4, b"Preserve unknown extension with PAYP marker"))
+    original = der(0x30, body + payp + extension)
+    (directory / "原始.im4p").write_bytes(original)
+    # A different length catches a stale LZFSE uncompressed-size record.
+    replacement = PATCHED_TXM * 17 + b"PAYP"
+    (directory / "补丁.bin").write_bytes(replacement)
+    suite.success(directory, "im4p-repack", "-i", "原始.im4p", "--payload", "补丁.bin", "-o", OUTPUT)
+    rebuilt = (directory / OUTPUT).read_bytes()
+    fields = container_fields(rebuilt, fourcc.encode("ascii"))
+    require(rebuilt.endswith(payp + extension), "Repacking changed encoded extension fields")
+    if fourcc == "ibss":
+        require(fields[3][1].startswith((b"bvx-", b"bvx1", b"bvx2", b"bvxn")), "iBSS requires LZFSE")
+        require(len(fields) == 7 and fields[4] == (0x30, integer(1) + integer(len(replacement))),
+                "Repacking left stale or duplicate compression metadata")
+    else:
+        require(len(fields) == 6 and fields[3] == (4, replacement), "Expected an uncompressed replacement")
+    suite.success(directory, "im4p-extract", "-i", OUTPUT, "-o", "提取.bin")
+    require((directory / "提取.bin").read_bytes() == replacement, "Repacked payload mismatch")
+    require((directory / "原始.im4p").read_bytes() == original, "Repacking changed the original")
+    require((directory / "补丁.bin").read_bytes() == replacement, "Repacking changed the raw payload")
+
+
 def kernel_header(commands=b"", count=1, declared=None, cpu=0x0100000C):
     return struct.pack("<8I", 0xFEEDFACF, cpu, 0, 2, count,
                        len(commands) if declared is None else declared, 0, 0) + commands
@@ -228,6 +259,30 @@ def run_checks(suite):
     for compression in (None, "none", "lzss", "lzfse"):
         suite.check(f"txm-selector24-{compression or 'raw'}",
                     lambda directory, c=compression: patch_txm(suite, directory, c))
+    for fourcc in ("trxm", "ibss"):
+        for compression in ("none", "lzss", "lzfse"):
+            suite.check(f"repack-{fourcc}-{compression}",
+                        lambda directory, c=compression, tag=fourcc: repack(suite, directory, c, tag))
+
+    repack_options = ("--payload", "补丁.bin")
+    replacement = {"补丁.bin": PATCHED_TXM}
+    for name, data in {
+        "missing": None, "empty": b"", "malformed": b"\x30\x00",
+        "encrypted": im4p(TXM, extra=der(4, b"keybag")),
+        "misplaced-keybag": im4p(TXM, extra=der(0xA0, b"") + der(4, b"keybag")),
+        "unsupported-compression": im4p(TXM, extra=der(0x30, integer(2) + integer(len(TXM)))),
+        "invalid-compression-tags": im4p(TXM, extra=der(0x30, der(4, b"\x01") + integer(len(TXM)))),
+    }.items():
+        suite.reject(f"repack-{name}", "im4p-repack", data, repack_options, extra_files=replacement)
+    suite.reject("repack-missing-payload", "im4p-repack", im4p(TXM), repack_options)
+    suite.reject("repack-empty-payload", "im4p-repack", im4p(TXM), repack_options,
+                 extra_files={"补丁.bin": b""})
+    suite.reject("repack-existing-output", "im4p-repack", im4p(TXM), repack_options,
+                 existing=True, extra_files=replacement)
+    suite.reject("repack-same-path", "im4p-repack", im4p(TXM), repack_options,
+                 same=True, extra_files=replacement)
+    suite.reject("repack-output-is-payload", "im4p-repack", im4p(TXM), ("--payload", OUTPUT),
+                 extra_files={OUTPUT: PATCHED_TXM})
 
     txm_options = ("--component", "txm", "--format", "raw", "--quiet")
     for component in ("txm", "ibss", "ibec", "kernel-base", "kernel-cfw"):

@@ -101,7 +101,7 @@ def main():
         'schema': 1, 'platform': 'windows-amd64', 'component': 'sinapis-firmware-components',
         'sources': pins, 'swift': '6.4.1',
         'vcpkg': json.loads((root / 'portable/vcpkg.json').read_text(encoding='utf-8')),
-        'operations': ['im4p-create', 'im4p-extract', 'patch-component'],
+        'operations': ['im4p-create', 'im4p-extract', 'im4p-repack', 'patch-component'],
         'components': ['txm', 'ibss', 'ibec', 'kernel-base', 'kernel-cfw'],
         'synthetic_component_checks_verified': True, 'relocated_runtime_verified': True,
         'firmware_prepare_verified': False, 'firmware_restore_verified': False,
