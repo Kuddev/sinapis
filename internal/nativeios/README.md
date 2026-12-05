@@ -116,13 +116,15 @@ Cryptex、共享缓存和 guest dylibs。上传器不生成这些内容。下面
 已完成 CFW 的原生 VM 可直接走已有登记/启动入口：
 
 ```sh
-sinapis vm create --data-dir DATA --engine sinapis-ios --directory BUNDLE --runtime ENGINE
+sinapis vm create --data-dir DATA --engine sinapis-ios --directory BUNDLE --runtime ENGINE --memory-gib 4 --cpus 4 --cid 3
 sinapis vm start --data-dir DATA VM_ID
 sinapis vm list --data-dir DATA
 ```
 
 登记不会重做恢复或清空磁盘。daemon 将进程创建显示为 starting，客体健康检查成功后转为
-running 并开放 IPA 安装能力；运行中设备的 Endpoint 可用于 `sinapis ios install --endpoint ENDPOINT --launch APP.ipa`。
+running 并开放 IPA 安装能力，首次健康等待最多四十五分钟；运行中设备的 Endpoint 可用于
+`sinapis ios install --endpoint ENDPOINT --launch APP.ipa`。Windows/Linux 的默认引擎为
+`sinapis-ios`，登记参数会保留指定的 CID、CPU 和内存。
 
 安装总时限两小时，SSH 就绪最多等待三十分钟；正常首启和数据迁移各最多四十五分钟。
 `install.json` 分别记录文件校验与磁盘启动准备，`boot.json` 分别记录 guest-ready、迁移和

@@ -196,19 +196,28 @@ func (b *Backend) upsert(record vm.Record) {
 }
 
 func (b *Backend) register(ctx context.Context, controller Controller, request uiapi.Request) (uiapi.Event, error) {
+	engine := request.Engine
+	if engine == "" {
+		engine = "sinapis-ios"
+		if runtime.GOOS == "darwin" {
+			engine = "vphone-cli"
+		}
+	}
 	cid := request.GuestCID
 	if cid == 0 {
 		cid = 3
 	}
 	endpoint := request.Endpoint
-	if endpoint == "" {
+	if endpoint == "" && engine != "sinapis-ios" {
 		endpoint = guest.DefaultEndpoint()
 	}
-	client, err := guest.New(endpoint)
-	if err != nil {
-		return uiapi.Event{}, err
+	if endpoint != "" {
+		client, err := guest.New(endpoint)
+		if err != nil {
+			return uiapi.Event{}, err
+		}
+		client.Close()
 	}
-	client.Close()
 	u, _ := url.Parse(endpoint)
 	if u.Scheme == "vsock" {
 		n, err := strconv.ParseUint(u.Hostname(), 10, 32)
@@ -223,16 +232,9 @@ func (b *Backend) register(ctx context.Context, controller Controller, request u
 	if cid < 3 || cid == ^uint32(0) {
 		return uiapi.Event{}, errors.New("设备CID应为3至4294967294")
 	}
-	engine := "vphone-linux"
-	if runtime.GOOS == "darwin" {
-		engine = "vphone-cli"
-	}
-	if request.Engine != "" {
-		engine = request.Engine
-	}
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	spec, err := controller.Create(bounded, vm.Spec{Name: request.Name, Engine: engine, Directory: request.Directory, Runtime: request.Runtime, CID: cid, Endpoint: endpoint})
+	spec, err := controller.Create(bounded, vm.Spec{Name: request.Name, Engine: engine, Directory: request.Directory, Runtime: request.Runtime, CID: cid, Endpoint: endpoint, CPUs: request.Resources.CPUs, MemoryGiB: request.Resources.MemoryGiB, DiskGiB: request.Resources.DiskGiB, System: request.System, Version: request.Version, Model: request.Model})
 	if err != nil {
 		return uiapi.Event{}, err
 	}

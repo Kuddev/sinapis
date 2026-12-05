@@ -135,6 +135,19 @@ func TestLifecycleAndRegistrationUseController(t *testing.T) {
 	}
 }
 
+func TestNativeRegistrationPreservesSelectedCIDAndResources(t *testing.T) {
+	b := testBackend(t)
+	fake := &fakeController{}
+	b.Controller = fake
+	_, err := b.Run(context.Background(), uiapi.Request{Action: "register", Engine: uiapi.NativeIOSEngine, Name: "prepared iOS", Directory: "/vm", Runtime: "/runtime", GuestCID: 19, System: "ios", Resources: uiapi.Resources{CPUs: 6, MemoryGiB: 4, DiskGiB: 64}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.created.CID != 19 || fake.created.Endpoint != "" || fake.created.CPUs != 6 || fake.created.MemoryGiB != 4 || fake.created.DiskGiB != 64 {
+		t.Fatal("native registration changed caller-selected identity or resources", fake.created)
+	}
+}
+
 func fixtureRecipe(data []byte, url string) recipes.Recipe {
 	hash := sha256.Sum256(data)
 	return recipes.Recipe{ID: "test-runtime", Name: "Test runtime", Kind: "ios", Host: runtime.GOOS, Arch: runtime.GOARCH, Artifacts: []store.Artifact{{ID: "archive", Name: "runtime.bin", Version: "1", URLs: []string{url}, SHA256: hex.EncodeToString(hash[:]), Size: int64(len(data))}}}

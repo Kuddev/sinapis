@@ -30,15 +30,15 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	noStart := flags.Bool("no-start", false, "只连接已有 daemon，不自动启动")
 	name := flags.String("name", "iOS", "设备名称")
 	directory := flags.String("directory", "", "已有完整 iOS VM bundle 的目录")
-	runtimePath := flags.String("runtime", "", "已构建 vphone-linux 的目录或 vphone-cli 可执行文件")
-	defaultEngine := "vphone-linux"
-	if runtime.GOOS == "windows" {
-		defaultEngine = "sinapis-ios"
-	}
+	runtimePath := flags.String("runtime", "", "原生引擎或 vphone-linux 目录，或 vphone-cli 可执行文件")
+	defaultEngine := "sinapis-ios"
 	if runtime.GOOS == "darwin" {
 		defaultEngine = "vphone-cli"
 	}
-	engine := flags.String("engine", defaultEngine, "vphone-linux / vphone-cli")
+	engine := flags.String("engine", defaultEngine, "sinapis-ios / vphone-linux / vphone-cli")
+	cpus := flags.Int("cpus", 4, "登记 VM 的客体 CPU 数")
+	memory := flags.Int("memory-gib", 4, "登记 VM 的客体内存 GiB")
+	disk := flags.Int("disk-gib", 64, "登记 VM 的客体磁盘 GiB")
 	endpoint := flags.String("endpoint", "", "宿主连接客体的vsock或回环HTTP地址")
 	cid := flags.Uint("cid", 3, "唯一的客体 vsock CID")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -63,6 +63,8 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if command == "create" {
 		var err error
 		request.Action = "register"
+		request.System = "ios"
+		request.Resources = uiapi.Resources{CPUs: *cpus, MemoryGiB: *memory, DiskGiB: *disk}
 		request.Directory, err = filepath.Abs(*directory)
 		if err != nil {
 			return err

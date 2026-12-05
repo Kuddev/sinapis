@@ -61,38 +61,9 @@ func (m *Manager) WaitReady(ctx context.Context, id string) (vm.Record, error) {
 // Bootstrap checks end on readiness, process exit, or a finite timeout. There
 // is no idle polling once the native guest has explicitly reported success.
 func (m *Manager) awaitNativeReady(p *process) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
-	go func() {
-		select {
-		case <-p.channels.closed:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	select {
-	case <-p.channels.ready:
-	case <-ctx.Done():
-		return
-	}
-	delay := 500 * time.Millisecond
-	for {
-		probe, stop := context.WithTimeout(ctx, 3*time.Second)
-		_, err := p.channels.client.Health(probe)
-		stop()
-		if err == nil {
-			m.confirmNativeReady(p)
-			return
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		delay = min(5*time.Second, delay*2)
-	}
+	_, _ = m.WaitReady(ctx, p.record.ID)
 }
 
 func (m *Manager) confirmNativeReady(p *process) {
