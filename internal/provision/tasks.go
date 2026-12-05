@@ -342,6 +342,17 @@ func (s Store) Run(ctx context.Context, id string, driver Driver, emit func(uiap
 				if update.ID != "" && update.ID != step.ID {
 					return
 				}
+				if update.Detail != "" && update.Detail != step.Detail {
+					sequence := uint64(1)
+					if n := len(r.Task.Logs); n > 0 {
+						sequence = r.Task.Logs[n-1].Sequence + 1
+					}
+					r.Task.Logs = append(r.Task.Logs, uiapi.Log{Sequence: sequence, At: time.Now().UTC(), Text: update.Detail})
+					if len(r.Task.Logs) > 500 {
+						copy(r.Task.Logs, r.Task.Logs[len(r.Task.Logs)-500:])
+						r.Task.Logs = r.Task.Logs[:500]
+					}
+				}
 				step.Bytes, step.Total, step.Rate, step.ETA, step.Detail = update.Bytes, update.Total, update.Rate, update.ETA, update.Detail
 				if time.Since(last) >= 100*time.Millisecond {
 					last = time.Now()
@@ -361,7 +372,7 @@ func (s Store) Run(ctx context.Context, id string, driver Driver, emit func(uiap
 				step.State = "waiting"
 				r.Task.CanResume = true
 				r.Task.CanRetry = false
-				step.Detail = "等待（即将支持）"
+				step.Detail = err.Error()
 			}
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				r.Task.State = "paused"

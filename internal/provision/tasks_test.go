@@ -3,6 +3,7 @@ package provision
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -83,5 +84,29 @@ func TestObserverCannotMutatePersistedTask(t *testing.T) {
 	got, err := s.Read(r.Task.ID)
 	if err != nil || got.Task.Steps[0].State != "completed" {
 		t.Fatalf("mutated checkpoint %+v %v", got, err)
+	}
+}
+
+func TestFailedPreparationRetainsBoundedDiagnosticTail(t *testing.T) {
+	s, r := testTask(t)
+	want := errors.New("authored firmware failure")
+	_, err := s.Run(context.Background(), r.Task.ID, driverFunc(func(ctx context.Context, r Record, id string, emit func(uiapi.Step)) error {
+		for i := 0; i < 700; i++ {
+			update := uiapi.Step{ID: id, Detail: fmt.Sprintf("firmware diagnostic %d", i)}
+			emit(update)
+			emit(update)
+		}
+		return want
+	}), nil)
+	if !errors.Is(err, want) {
+		t.Fatal(err)
+	}
+	saved, err := s.Read(r.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := saved.Task.Logs
+	if saved.Task.State != "failed" || len(logs) != 500 || logs[0].Text != "firmware diagnostic 200" || logs[499].Text != "firmware diagnostic 699" || logs[499].Sequence != 700 || logs[499].At.IsZero() {
+		t.Fatalf("diagnostic tail was lost: %+v", saved.Task)
 	}
 }

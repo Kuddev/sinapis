@@ -20,6 +20,9 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return errors.New("用法：sinapis vm create|start|stop|list|log")
 	}
 	command := args[0]
+	if command == "provision" {
+		return runProvision(ctx, args[1:], out, errOut)
+	}
 	flags := flag.NewFlagSet("vm "+command, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	root := flags.String("data-dir", "", "资料库与 daemon 数据目录")

@@ -30,6 +30,22 @@ func apiClientRun(ctx context.Context, c *apiv1.Client, request uiapi.Request, o
 		return err
 	}
 	event, err := c.Run(ctx, request, func(e uiapi.Event) {
+		if e.Task != nil {
+			for _, step := range e.Task.Steps {
+				if step.State != "running" {
+					continue
+				}
+				fmt.Fprint(errOut, step.Name)
+				if step.Detail != "" {
+					fmt.Fprint(errOut, ": ", step.Detail)
+				}
+				if step.Total > 0 {
+					fmt.Fprintf(errOut, " %d/%d", step.Bytes, step.Total)
+				}
+				fmt.Fprintln(errOut)
+				return
+			}
+		}
 		if e.Stage != "" {
 			fmt.Fprintf(errOut, "%s %d/%d\n", e.Stage, e.Bytes, e.Total)
 		}
@@ -38,7 +54,7 @@ func apiClientRun(ctx context.Context, c *apiv1.Client, request uiapi.Request, o
 		if writeErr := encode(out, json.RawMessage(event.ResultJSON)); writeErr != nil {
 			return writeErr
 		}
-	} else if err == nil || event.Installed {
+	} else if err == nil || event.Installed || event.Task != nil {
 		if writeErr := encode(out, event); writeErr != nil {
 			return writeErr
 		}

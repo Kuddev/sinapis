@@ -1,0 +1,417 @@
+package nativeios
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/Kuddev/sinapis/internal/engine"
+	"github.com/Kuddev/sinapis/internal/iosbuild"
+	"github.com/Kuddev/sinapis/internal/provision"
+	"github.com/Kuddev/sinapis/internal/store"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+)
+
+// Driver is owned by the daemon. Inputs are pinned into the task workspace on
+// its first run; subsequent retries do not silently consume a changed recipe.
+type Driver struct {
+	Root, CacheDir, Proxy string
+	Patch                 func(context.Context, iosbuild.FirmwareOptions, func(iosbuild.FirmwareProgress)) error
+}
+
+type imageReceipt struct {
+	Directory        bool   `json:"directory,omitempty"`
+	Path             string `json:"path"`
+	Bytes            int64  `json:"bytes"`
+	ObservedSHA256   string `json:"observed_sha256"`
+	ChecksumVerified bool   `json:"checksum_verified"`
+}
+
+type buildReceipt struct {
+	RestoreDirectory string            `json:"restore_directory"`
+	Files            map[string]string `json:"files"`
+}
+
+func waiting(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", provision.ErrWaiting, fmt.Sprintf(format, args...))
+}
+
+func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, emit func(uiapi.Step)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if r.Request.System != "ios" || (r.Request.Engine != "" && r.Request.Engine != uiapi.NativeIOSEngine) {
+		return waiting("当前准备驱动只提供原生 iOS")
+	}
+	id, err := hex.DecodeString(r.Task.ID)
+	if err != nil || len(id) != 16 || !absolute(d.Root) || !absolute(d.CacheDir) {
+		return errors.New("invalid native task workspace")
+	}
+	work := filepath.Join(d.Root, "preparation", r.Task.ID)
+	if err := os.MkdirAll(work, 0700); err != nil {
+		return err
+	}
+	inputs, err := d.inputs(r, work)
+	if err != nil {
+		return err
+	}
+	progress := func(detail string, n, total int64) {
+		if emit != nil {
+			emit(uiapi.Step{ID: step, Detail: detail, Bytes: n, Total: total})
+		}
+	}
+	switch step {
+	case "engine":
+		return d.createBundle(ctx, r, inputs)
+	case "firmware", "components":
+		image, name := inputs.IPhone, "iphone"
+		if step == "components" {
+			image, name = inputs.CloudOS, "cloudos"
+		}
+		receipt, err := d.obtain(ctx, image, progress)
+		if err != nil {
+			return err
+		}
+		return writeJSON(filepath.Join(work, name+".json"), receipt)
+	case "verify":
+		phone, cloud, err := verifiedImages(ctx, work)
+		if err != nil {
+			return err
+		}
+		phoneInfo, err := inspectImage(phone, inputs.Model, "")
+		if err != nil {
+			return err
+		}
+		if phoneInfo.Version != inputs.Version {
+			return errors.New("iPhone IPSW 版本与所选配方不符")
+		}
+		if _, err = inspectImage(cloud, "", "vphone600ap"); err != nil {
+			return err
+		}
+		progress("已验证两份 IPSW 的字节和机型；恢复票据由恢复引擎验证", phone.Bytes+cloud.Bytes, phone.Bytes+cloud.Bytes)
+		return nil
+	case "firmware.build":
+		return d.buildFirmware(ctx, r, work, inputs, progress)
+	case "restore":
+		if err := verifyBuild(ctx, work); err != nil {
+			return err
+		}
+		return waiting("固件补丁已生成；需要原生恢复进程的 VUSB/usbmux 生命周期接入")
+	case "install":
+		return waiting("需要经所选 VM 的 SSH ramdisk 安装客体组件")
+	case "boot", "setup":
+		return waiting("恢复和客体组件安装完成后，才能由 daemon 启动并验证客体代理")
+	default:
+		return fmt.Errorf("unknown native iOS step %q", step)
+	}
+}
+
+func (d Driver) inputs(r provision.Record, work string) (Inputs, error) {
+	var p Inputs
+	pin := filepath.Join(work, "inputs.json")
+	err := readJSON(pin, &p)
+	if errors.Is(err, os.ErrNotExist) {
+		path := r.Request.Path
+		if path == "" {
+			path = filepath.Join(d.Root, "engines", "sinapis-ios", "provision.json")
+		}
+		if !absolute(path) {
+			return p, errors.New("native preparation inputs path must be absolute")
+		}
+		if err = readJSON(path, &p); errors.Is(err, os.ErrNotExist) {
+			return p, waiting("缺少原生引擎和固件输入清单：%s", path)
+		}
+		if err != nil {
+			return p, err
+		}
+		if p.Scale == 0 {
+			p.Scale = 1
+		}
+		if p.DisplayHz == 0 {
+			p.DisplayHz = engine.DefaultDisplayHz
+		}
+		if err = p.validate(); err != nil {
+			return p, err
+		}
+		if p.Model != r.Request.Model || p.Version != r.Request.Version {
+			return p, errors.New("native preparation inputs do not match the selected model/version")
+		}
+		if err = writeJSON(pin, p); err != nil {
+			return p, err
+		}
+	} else if err != nil {
+		return p, err
+	}
+	if err = p.validate(); err != nil {
+		return p, err
+	}
+	if p.Model != r.Request.Model || p.Version != r.Request.Version {
+		return p, errors.New("pinned native inputs do not match this task")
+	}
+	return p, nil
+}
+
+func (d Driver) createBundle(ctx context.Context, r provision.Record, p Inputs) error {
+	if _, err := engine.ReadManifest(p.Runtime); err != nil {
+		return fmt.Errorf("原生引擎清单：%w", err)
+	}
+	for _, path := range []string{engine.NativeExecutable(p.Runtime), p.FirmwareHelper, p.OpenAVB, p.OpenSEP} {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("原生组件不存在或为空：%s", path)
+		}
+	}
+	cid := r.Request.GuestCID
+	if cid == 0 {
+		cid = 3
+	}
+	options := iosbuild.BundleOptions{TaskID: r.Task.ID, Directory: r.Request.Directory, Model: p.Model, CPUs: r.Request.Resources.CPUs, MemoryGiB: r.Request.Resources.MemoryGiB, DiskGiB: r.Request.Resources.DiskGiB, Scale: p.Scale, DisplayHz: p.DisplayHz, CID: cid, OpenAVB: p.OpenAVB, OpenSEP: p.OpenSEP}
+	if _, err := os.Lstat(options.Directory); errors.Is(err, os.ErrNotExist) {
+		_, err = iosbuild.CreateBundle(ctx, options)
+		return err
+	}
+	var bundle iosbuild.Bundle
+	if err := readJSON(filepath.Join(options.Directory, "sinapis-bundle.json"), &bundle); err != nil {
+		return fmt.Errorf("已有 VM 目录不能归属于此准备任务：%w", err)
+	}
+	if bundle.TaskID != r.Task.ID || bundle.Directory != options.Directory || bundle.Model != p.Model || bundle.CPUs != options.CPUs || bundle.MemoryGiB != options.MemoryGiB || bundle.DiskGiB != options.DiskGiB || bundle.CID != cid || bundle.Scale != p.Scale || bundle.DisplayHz != p.DisplayHz || bundle.ECID == 0 {
+		return errors.New("已有 VM 属于其他任务或资源配置不符，未覆盖")
+	}
+	ecid, err := os.ReadFile(filepath.Join(options.Directory, "ecid"))
+	if err != nil {
+		return err
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(string(ecid)), 0, 64)
+	if err != nil || n != bundle.ECID {
+		return errors.New("准备任务 ECID 不符")
+	}
+	for name, source := range map[string]string{"OpenAVB.bin": p.OpenAVB, "OpenSEP.bin": p.OpenSEP} {
+		_, want, err := digestFile(ctx, source)
+		if err != nil {
+			return err
+		}
+		_, got, err := digestFile(ctx, filepath.Join(options.Directory, name))
+		if err != nil {
+			return err
+		}
+		if want != got {
+			return fmt.Errorf("prepared ROM changed: %s", name)
+		}
+	}
+	for name, size := range map[string]int64{"Disk.img": int64(bundle.DiskGiB) << 30, "nvram.bin": 33570816, "SEPStorage": 512 << 10} {
+		info, err := os.Stat(filepath.Join(options.Directory, name))
+		if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+			return fmt.Errorf("prepared storage changed: %s", name)
+		}
+	}
+	return nil
+}
+
+func (d Driver) obtain(ctx context.Context, source Image, progress func(string, int64, int64)) (imageReceipt, error) {
+	if source.Directory != "" {
+		n, hash, err := treeDigest(ctx, source.Directory)
+		if err != nil {
+			return imageReceipt{}, err
+		}
+		progress("已检查预解包固件目录", n, n)
+		return imageReceipt{Directory: true, Path: source.Directory, Bytes: n, ObservedSHA256: hash}, nil
+	}
+	if source.Object != nil {
+		cache, err := store.New(d.CacheDir, d.Proxy)
+		if err != nil {
+			return imageReceipt{}, err
+		}
+		defer cache.Close()
+		result, err := cache.Fetch(ctx, *source.Object, func(p store.Progress) { progress(p.Stage, p.Bytes, p.Total) })
+		if err != nil {
+			return imageReceipt{}, err
+		}
+		return imageReceipt{Path: result.Path, Bytes: result.Bytes, ObservedSHA256: result.SHA256, ChecksumVerified: true}, nil
+	}
+	n, hash, err := digestFile(ctx, source.Path)
+	if err != nil {
+		return imageReceipt{}, err
+	}
+	if source.SHA256 != "" && !strings.EqualFold(source.SHA256, hash) {
+		return imageReceipt{}, errors.New("local IPSW SHA-256 mismatch")
+	}
+	progress("本地 IPSW 字节已检查", n, n)
+	return imageReceipt{Path: source.Path, Bytes: n, ObservedSHA256: hash, ChecksumVerified: source.SHA256 != ""}, nil
+}
+
+func verifiedImages(ctx context.Context, work string) (imageReceipt, imageReceipt, error) {
+	var images [2]imageReceipt
+	for i, name := range []string{"iphone", "cloudos"} {
+		if err := readJSON(filepath.Join(work, name+".json"), &images[i]); err != nil {
+			return images[0], images[1], err
+		}
+		n, hash, err := imageDigest(ctx, images[i])
+		if err != nil {
+			return images[0], images[1], err
+		}
+		if n != images[i].Bytes || hash != images[i].ObservedSHA256 {
+			return images[0], images[1], fmt.Errorf("%s IPSW changed since the saved checkpoint", name)
+		}
+	}
+	return images[0], images[1], nil
+}
+
+func inspectImage(image imageReceipt, product, board string) (iosbuild.FirmwareInfo, error) {
+	if image.Directory {
+		return inspectTree(image.Path, product, board)
+	}
+	return iosbuild.InspectIPSW(image.Path, product, board)
+}
+
+func imageDigest(ctx context.Context, image imageReceipt) (int64, string, error) {
+	if image.Directory {
+		return treeDigest(ctx, image.Path)
+	}
+	return digestFile(ctx, image.Path)
+}
+
+func (d Driver) buildFirmware(ctx context.Context, r provision.Record, work string, p Inputs, progress func(string, int64, int64)) error {
+	if _, err := os.Stat(filepath.Join(work, "firmware")); err == nil {
+		return verifyBuild(ctx, work)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := d.createBundle(ctx, r, p); err != nil {
+		return err
+	}
+	var phone, cloud imageReceipt
+	if err := readJSON(filepath.Join(work, "iphone.json"), &phone); err != nil {
+		return err
+	}
+	if err := readJSON(filepath.Join(work, "cloudos.json"), &cloud); err != nil {
+		return err
+	}
+	stage := filepath.Join(work, "firmware.partial")
+	adopting := phone.Directory || cloud.Directory
+	if !adopting {
+		if err := os.RemoveAll(stage); err != nil {
+			return err
+		}
+		defer os.RemoveAll(stage)
+	}
+	if err := os.MkdirAll(stage, 0700); err != nil {
+		return err
+	}
+	var ready struct {
+		TaskID string `json:"task_id"`
+	}
+	readyPath := filepath.Join(stage, "sources.json")
+	err := readJSON(readyPath, &ready)
+	if errors.Is(err, os.ErrNotExist) {
+		for _, item := range []struct {
+			image                imageReceipt
+			name, product, board string
+		}{{phone, "iPhone_Restore", p.Model, ""}, {cloud, "CloudOS", "", "vphone600ap"}} {
+			destination := filepath.Join(stage, item.name)
+			if item.image.Directory {
+				current := item.image
+				if _, err := os.Lstat(destination); err == nil {
+					current.Path = destination
+				}
+				n, hash, err := imageDigest(ctx, current)
+				if err != nil {
+					return err
+				}
+				if n != item.image.Bytes || hash != item.image.ObservedSHA256 {
+					return errors.New("extracted firmware changed since its checkpoint")
+				}
+				if _, err := inspectImage(current, item.product, item.board); err != nil {
+					return err
+				}
+				if current.Path != destination {
+					if current.Path == r.Request.Directory || strings.HasPrefix(stage, current.Path+string(filepath.Separator)) {
+						return errors.New("firmware staging directory contains the VM or task workspace")
+					}
+					if err := os.Rename(current.Path, destination); err != nil {
+						return fmt.Errorf("adopt extracted firmware on the same filesystem: %w", err)
+					}
+				}
+			} else {
+				if err := os.RemoveAll(destination); err != nil {
+					return err
+				}
+				extracted, err := iosbuild.ExtractIPSW(ctx, item.image.Path, destination, item.product, item.board, "", func(n, total int64) { progress("解包 "+item.name, n, total) })
+				if err != nil {
+					return err
+				}
+				if extracted.ObservedSHA256 != item.image.ObservedSHA256 {
+					return errors.New("IPSW changed while preparing firmware")
+				}
+			}
+		}
+		ready.TaskID = r.Task.ID
+		if err = writeJSON(readyPath, ready); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if ready.TaskID != r.Task.ID {
+		return errors.New("firmware staging belongs to a different task")
+	}
+	if _, err = iosbuild.MergeRestoreTree(ctx, filepath.Join(stage, "iPhone_Restore"), filepath.Join(stage, "CloudOS"), func(name string) { progress("合并 "+name, 0, 0) }); err != nil {
+		return err
+	}
+	for _, name := range []string{"config.plist", "OpenAVB.bin", "OpenSEP.bin"} {
+		if err := copyComponent(ctx, filepath.Join(r.Request.Directory, name), filepath.Join(stage, name)); err != nil {
+			return err
+		}
+	}
+	patch := d.Patch
+	if patch == nil {
+		patch = iosbuild.RunFirmware
+	}
+	records := filepath.Join(stage, "patch-records.json")
+	if err = os.Remove(records); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err = patch(ctx, iosbuild.FirmwareOptions{Helper: p.FirmwareHelper, VMDirectory: stage, RecordsPath: records, Preset: "standard"}, func(p iosbuild.FirmwareProgress) { progress(p.Log, 0, 0) }); err != nil {
+		return err
+	}
+	output := filepath.Join(work, "firmware")
+	if _, err = os.Lstat(output); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("prepared firmware output already exists without a completion receipt; retained for inspection")
+	}
+	receipt := buildReceipt{RestoreDirectory: filepath.Join(output, "iPhone_Restore"), Files: map[string]string{}}
+	for _, name := range []string{"iPhone_Restore/BuildManifest.plist", "iPhone_Restore/Restore.plist", "patch-records.json"} {
+		_, hash, err := digestFile(ctx, filepath.Join(stage, filepath.FromSlash(name)))
+		if err != nil {
+			return err
+		}
+		receipt.Files[name] = hash
+	}
+	if err = writeJSON(filepath.Join(stage, "completion.json"), receipt); err != nil {
+		return err
+	}
+	return os.Rename(stage, output)
+}
+
+func verifyBuild(ctx context.Context, work string) error {
+	var receipt buildReceipt
+	output := filepath.Join(work, "firmware")
+	if err := readJSON(filepath.Join(output, "completion.json"), &receipt); err != nil {
+		return err
+	}
+	if receipt.RestoreDirectory != filepath.Join(output, "iPhone_Restore") || len(receipt.Files) != 3 {
+		return errors.New("invalid firmware completion receipt")
+	}
+	for _, name := range []string{"iPhone_Restore/BuildManifest.plist", "iPhone_Restore/Restore.plist", "patch-records.json"} {
+		_, hash, err := digestFile(ctx, filepath.Join(output, filepath.FromSlash(name)))
+		if err != nil {
+			return err
+		}
+		if hash != receipt.Files[name] {
+			return fmt.Errorf("prepared firmware receipt mismatch: %s", name)
+		}
+	}
+	return nil
+}

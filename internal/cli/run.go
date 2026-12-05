@@ -20,7 +20,9 @@ const Help = `Sinapis / 芥子 v0.1 开发预览
   sinapis doctor
   sinapis daemon [--data-dir DIR]
   sinapis vm create --directory BUNDLE --runtime RUNTIME --name NAME [--cid 3]
+  sinapis vm provision --inputs INPUTS.json --directory NEW_BUNDLE --version VERSION
   sinapis vm list|start|stop|log [--data-dir DIR] [VM_ID]
+  sinapis task resume|retry|cancel [--data-dir DIR] TASK_ID
   sinapis recipe list
   sinapis runtime fetch [--cache DIR] [--proxy URL] RECIPE
   sinapis cache list|remove [--cache DIR] [SHA256]
@@ -62,6 +64,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	if args[0] == "vm" {
 		return runVM(ctx, args[1:], out, errOut)
+	}
+	if args[0] == "task" {
+		return runTask(ctx, args[1:], out, errOut)
 	}
 	if args[0] == "cache" {
 		return runCache(ctx, args[1:], out, errOut)

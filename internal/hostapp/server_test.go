@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,5 +55,15 @@ func TestDaemonKeepsExplicitExistingDataRoot(t *testing.T) {
 	event, err := client.Run(ctx, uiapi.Request{Action: "refresh"}, nil)
 	if err != nil || len(event.Snapshot.Devices) != 1 {
 		t.Fatal(event, err)
+	}
+	inputs := filepath.Join(root, "native-inputs.json")
+	event, err = client.Run(ctx, uiapi.Request{
+		Action: "provision", Engine: uiapi.NativeIOSEngine, System: "ios",
+		Name: "Native preparation", Model: "iPhone17,3", Version: "26.6.2",
+		Directory: filepath.Join(root, "new-bundle"), Path: inputs,
+		Resources: uiapi.Resources{CPUs: 2, MemoryGiB: 4, DiskGiB: 16},
+	}, nil)
+	if err != nil || event.Task == nil || event.Task.State != "waiting" || !strings.Contains(event.Task.Error, inputs) {
+		t.Fatalf("daemon did not invoke the native driver with the RPC inputs: %+v, %v", event.Task, err)
 	}
 }

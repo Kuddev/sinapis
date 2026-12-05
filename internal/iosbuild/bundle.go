@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 const BundleSchema = 2
 
 type BundleOptions struct {
+	TaskID                   string
 	Directory                string
 	Model                    string
 	CPUs, MemoryGiB, DiskGiB int
@@ -29,6 +31,7 @@ type BundleOptions struct {
 }
 
 type Bundle struct {
+	TaskID                   string `json:"task_id,omitempty"`
 	Directory                string `json:"directory"`
 	ECID                     uint64 `json:"ecid"`
 	Model                    string `json:"model"`
@@ -48,6 +51,11 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 	}
 	if o.DisplayHz < 30 || o.DisplayHz > 240 {
 		return result, errors.New("显示刷新率必须介于 30 和 240 Hz")
+	}
+	if o.TaskID != "" {
+		if raw, err := hex.DecodeString(o.TaskID); err != nil || len(raw) != 16 {
+			return result, errors.New("准备任务 ID 无效")
+		}
 	}
 	if !filepath.IsAbs(o.Directory) || strings.ContainsAny(o.Directory, ",\r\n\x00") {
 		return result, errors.New("VM 目录必须为不含逗号或控制字符的绝对路径")
@@ -114,7 +122,7 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 			return result, fmt.Errorf("%s：%w", name, err)
 		}
 	}
-	result = Bundle{Directory: o.Directory, ECID: ecid, Model: o.Model, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB, Scale: o.Scale, DisplayHz: o.DisplayHz, CID: o.CID}
+	result = Bundle{TaskID: o.TaskID, Directory: o.Directory, ECID: ecid, Model: o.Model, CPUs: o.CPUs, MemoryGiB: o.MemoryGiB, DiskGiB: o.DiskGiB, Scale: o.Scale, DisplayHz: o.DisplayHz, CID: o.CID}
 	data, err = json.Marshal(result)
 	if err != nil {
 		return Bundle{}, err

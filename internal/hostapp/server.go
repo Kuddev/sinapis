@@ -66,6 +66,7 @@ func Serve(ctx context.Context, root string) error {
 		}
 	}
 	runtime := runtimeui.New(control.Options{DataDir: root}, filepath.Join(root, "store"), "")
+	runtime.EnableNativeProvisioning()
 	admission := &scheduler.Admission{}
 	var managersMu sync.Mutex
 	managers := make(map[string]*daemon.Manager)
