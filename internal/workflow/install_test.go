@@ -36,10 +36,11 @@ func TestInstallProtocolAndFailures(t *testing.T) {
 		want                         []string
 		installed, launched, wantErr bool
 	}{
-		{"success", "", []string{"upload", "apps.install", "apps.launch"}, true, true, false},
-		{"upload failure", "upload", []string{"upload"}, false, false, true},
-		{"install failure", "apps.install", []string{"upload", "apps.install"}, false, false, true},
-		{"launch failure", "apps.launch", []string{"upload", "apps.install", "apps.launch"}, true, false, true},
+		{"success", "", []string{"device.info", "upload", "apps.install", "apps.launch"}, true, true, false},
+		{"version failure", "device.info", []string{"device.info"}, false, false, true},
+		{"upload failure", "upload", []string{"device.info", "upload"}, false, false, true},
+		{"install failure", "apps.install", []string{"device.info", "upload", "apps.install"}, false, false, true},
+		{"launch failure", "apps.launch", []string{"device.info", "upload", "apps.install", "apps.launch"}, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := testfixture.IPA(t, plist.BinaryFormat)
@@ -93,6 +94,9 @@ func TestInstallProtocolAndFailures(t *testing.T) {
 					return
 				}
 				result := installAcknowledgement("dev.sinapis.example")
+				if request.Method == "device.info" {
+					result = json.RawMessage(`{"ios_version":"27.0.1"}`)
+				}
 				if request.Method == "apps.launch" {
 					result = json.RawMessage(`{"pid":42,"frontmost_verified":true}`)
 				}
@@ -136,7 +140,10 @@ func (g *lateDrainGuest) Upload(_ context.Context, _ string, r io.Reader, n int6
 	_, err := io.CopyN(io.Discard, r, n)
 	return err
 }
-func (g *lateDrainGuest) RPC(context.Context, string, any) (json.RawMessage, error) {
+func (g *lateDrainGuest) RPC(_ context.Context, method string, _ any) (json.RawMessage, error) {
+	if method == "device.info" {
+		return json.RawMessage(`{"ios_version":"27.0.1"}`), nil
+	}
 	return installAcknowledgement("dev.sinapis.example"), nil
 }
 
@@ -159,6 +166,7 @@ func TestUploadProgressEndsBeforeInstallationReturns(t *testing.T) {
 
 type scriptedGuest struct {
 	install, launch json.RawMessage
+	deviceInfo      json.RawMessage
 	calls           []string
 	afterInstall    func()
 }
@@ -171,6 +179,12 @@ func (g *scriptedGuest) Upload(_ context.Context, _ string, reader io.Reader, _ 
 
 func (g *scriptedGuest) RPC(_ context.Context, method string, _ any) (json.RawMessage, error) {
 	g.calls = append(g.calls, method)
+	if method == "device.info" {
+		if g.deviceInfo != nil {
+			return g.deviceInfo, nil
+		}
+		return json.RawMessage(`{"ios_version":"27.0.1"}`), nil
+	}
 	if method == "apps.install" {
 		if g.afterInstall != nil {
 			g.afterInstall()
@@ -188,13 +202,13 @@ func TestInstallResultEvidence(t *testing.T) {
 		warning, wantErr           bool
 		calls                      int
 	}{
-		{"wrong app", installAcknowledgement("dev.sinapis.other"), nil, false, false, false, false, true, 2},
-		{"null install", json.RawMessage(`null`), nil, false, false, false, false, true, 2},
-		{"empty install", json.RawMessage(`{}`), nil, false, false, false, false, true, 2},
-		{"null launch", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`null`), true, false, false, false, true, 3},
-		{"unconfirmed launch", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":0,"frontmost_verified":false}`), true, false, false, false, true, 3},
-		{"process started", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":22,"frontmost_verified":false,"warning":"foreground unavailable"}`), true, true, false, true, false, 3},
-		{"foreground verified", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":22,"frontmost_verified":true}`), true, true, true, false, false, 3},
+		{"wrong app", installAcknowledgement("dev.sinapis.other"), nil, false, false, false, false, true, 3},
+		{"null install", json.RawMessage(`null`), nil, false, false, false, false, true, 3},
+		{"empty install", json.RawMessage(`{}`), nil, false, false, false, false, true, 3},
+		{"null launch", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`null`), true, false, false, false, true, 4},
+		{"unconfirmed launch", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":0,"frontmost_verified":false}`), true, false, false, false, true, 4},
+		{"process started", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":22,"frontmost_verified":false,"warning":"foreground unavailable"}`), true, true, false, true, false, 4},
+		{"foreground verified", installAcknowledgement("dev.sinapis.example"), json.RawMessage(`{"pid":22,"frontmost_verified":true}`), true, true, true, false, false, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := &scriptedGuest{install: tc.install, launch: tc.launch}
@@ -214,7 +228,7 @@ func TestCancelAfterInstallKeepsPartialSuccess(t *testing.T) {
 	g := &scriptedGuest{install: installAcknowledgement("dev.sinapis.example"), afterInstall: cancel}
 	p := testfixture.File(t, testfixture.IPA(t, plist.XMLFormat))
 	result, err := Install(ctx, g, p, true, nil)
-	if !errors.Is(err, context.Canceled) || !result.Installed || result.Launched || len(g.calls) != 2 {
+	if !errors.Is(err, context.Canceled) || !result.Installed || result.Launched || len(g.calls) != 3 {
 		t.Fatalf("result=%+v calls=%v error=%v", result, g.calls, err)
 	}
 }

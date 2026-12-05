@@ -167,6 +167,9 @@ func TestGuestInspectionInstallationAndForegroundWarning(t *testing.T) {
 				return
 			}
 			var result any = guest.LaunchResult{PID: 42, Warning: "foreground unconfirmed"}
+			if req.Method == "device.info" {
+				result = map[string]string{"ios_version": "27.0.1"}
+			}
 			if req.Method == "apps.install" {
 				result = guest.InstallResult{BundleID: "dev.sinapis.example", BundlePath: "/Applications/Example.app", Method: "install", Registration: "User", Plugins: []json.RawMessage{}, UnregisteredPlugins: []json.RawMessage{}}
 			}

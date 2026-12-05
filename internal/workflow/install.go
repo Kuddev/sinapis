@@ -62,6 +62,9 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 	if err != nil {
 		return result, err
 	}
+	if err := checkMinimumIOS(ctx, client, result.App.MinimumOS); err != nil {
+		return result, err
+	}
 	var suffix [16]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return result, err

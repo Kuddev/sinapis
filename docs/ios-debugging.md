@@ -4,6 +4,8 @@
 查看进程与前台状态，采集日志、读取崩溃报告并保存客体截图。
 Linux 默认连接 `vsock://3:1339`；Windows 使用当前 VM 提供的回环端点，
 为以下命令加 `--endpoint http://127.0.0.1:PORT`。标志写在位置参数之前。
+安装前按 IPA 的 `MinimumOSVersion` 核对运行中客体的实际版本；版本过低或无法确认时，
+在上传前返回原因。桌面拖入安装与 CLI 共用这项检查。
 
 ```sh
 sinapis ios health
