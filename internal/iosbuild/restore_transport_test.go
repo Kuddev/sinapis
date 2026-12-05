@@ -229,7 +229,8 @@ func TestRestoreWaitRequiresSelectedRecoveryECID(t *testing.T) {
 func TestRestoreTransportArbitratesRecoveryAndRestoreOS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	fixture := &restoreUSBFixture{}
+	serial := "0000FE01-0000000000001234"
+	fixture := &restoreUSBFixture{serial: serial + strings.Repeat("\x00", 15)}
 	transport, err := newRestoreTransport(ctx, fixture.dial)
 	if err != nil {
 		t.Fatal(err)
@@ -267,6 +268,9 @@ func TestRestoreTransportArbitratesRecoveryAndRestoreOS(t *testing.T) {
 	attached := readMuxEvent(t, muxClient)
 	if attached["MessageType"] != "Attached" {
 		t.Fatal(attached)
+	}
+	if properties := attached["Properties"].(map[string]any); properties["SerialNumber"] != serial {
+		t.Fatal("RestoreOS serial padding was advertised", properties)
 	}
 	stream, err := net.Dial("tcp", transport.USBMux)
 	if err != nil {

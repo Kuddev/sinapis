@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"unicode/utf16"
 )
 
@@ -46,7 +47,9 @@ func ConfigureMux(ctx context.Context, usb *VUSB) (MuxUSBIdentity, error) {
 	for i := range units {
 		units[i] = binary.LittleEndian.Uint16(serial[2+i*2:])
 	}
-	identity.Serial = string(utf16.Decode(units))
+	// RestoreOS pads its fixed-size serial descriptor with UTF-16 NULs.
+	// Only remove trailing padding; embedded control characters remain invalid.
+	identity.Serial = strings.TrimRight(string(utf16.Decode(units)), "\x00")
 	if identity.Serial == "" {
 		return identity, errors.New("客体 USB 序列号为空")
 	}
