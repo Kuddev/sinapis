@@ -16,6 +16,8 @@ else()
 endif()
 add_executable(sinapis-restore probe.c)
 target_link_libraries(sinapis-restore PRIVATE sinapis_vusb)
+add_executable(sinapis-restore-timeout-probe timeout_probe.c)
+target_include_directories(sinapis-restore-timeout-probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/compat)
 
 set(SINAPIS_RESTORE_SOURCES "" CACHE PATH "Directory prepared by stage_sources.py")
 if(SINAPIS_RESTORE_SOURCES)

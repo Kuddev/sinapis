@@ -63,6 +63,11 @@ The dependency builder validates and embeds that root in libtatsu for ticket
 requests. Peer and hostname checks remain enabled; the host trust store is
 unchanged. Certificate and TSS server errors are visible without debug logging.
 
+Device-event waits use vphone-linux's TCG multiplier of 10. For example, iBSS
+reconnection waits up to 100 seconds. `VPHONE_RESTORE_TIMEOUT_SCALE` accepts an
+integer from 1 to 100; invalid values retain 10. The owning Go task's cancellation
+and total deadline also stop the restore process.
+
 ## Source and licenses
 
 This adapter is LGPL-2.1-or-later. `sources.json` pins the original libirecovery

@@ -44,3 +44,7 @@ https://www.apple.com/certificateauthority/
 The download URL and DER SHA-256 are pinned in tss-trust.json. The dependency
 builder embeds the verified certificate in patched libtatsu source, retained
 in the source package. It does not modify the host's certificate store.
+
+The TCG device-event timeout multiplier follows linux-create/overlay/
+MobileRestoreCore/Core/vphone_linux_timeout.h in the same pinned vphone-linux
+commit. The Sinapis implementation bounds numeric overrides and multiplication.

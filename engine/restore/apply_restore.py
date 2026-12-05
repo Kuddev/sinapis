@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create a portable standalone copy of pinned MobileRestoreCore sources."""
 from pathlib import Path
-import hashlib,json,sys
+import hashlib,json,re,sys
 root=Path(__file__).resolve().parent
 src=Path(sys.argv[1]);out=Path(sys.argv[2]);out.mkdir(parents=True,exist_ok=True)
 manifest=json.loads((root/'sources.json').read_text())
@@ -85,4 +85,15 @@ for relative in ['Transfer/download.c', 'Transfer/restore.c']:
   s=s.replace('if (response.length > 0) {', 'if (transfer_result == CURLE_OK && response.length > 0) {')
   s=s.replace('} else {\n\t\tres = -1;\n\t}', '} else {\n\t\tfree(response.content);\n\t\tres = -1;\n\t}')
   s=s.replace('if ((sz == 0) ||', 'if (transfer_result != CURLE_OK || (sz == 0) ||')
+ p.write_text(s,encoding='utf-8')
+
+# Device re-enumeration and RestoreOS boot take longer under TCG than hardware.
+# Scale only upstream device-event waits; socket and HTTP deadlines stay bounded.
+for relative, expected in [('Core/idevicerestore.c', 8), ('Recovery/dfu.c', 4), ('Recovery/recovery.c', 1)]:
+ p=out/relative
+ s=p.read_text(encoding='utf-8')
+ s=s.replace('#include "idevicerestore.h"', '#include "idevicerestore.h"\n#include "sinapis_timeout.h"', 1)
+ s,count=re.subn(r'(cond_wait_timeout\(&client->device_event_cond, &client->device_event_mutex, )(\d+)(\))',
+  r'\1sinapis_restore_timeout_ms(\2)\3',s)
+ if count!=expected:raise SystemExit('restore timeout sites changed: '+relative)
  p.write_text(s,encoding='utf-8')
