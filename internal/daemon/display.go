@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/Kuddev/sinapis/internal/engine"
+	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
@@ -22,6 +25,10 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 		return nil, errors.New("设备没有可连接的原生显示进程")
 	}
 	qmp, done := p.qmp, p.done
+	var guestClient *guest.Client
+	if p.channels != nil {
+		guestClient = p.channels.client
+	}
 	m.mu.Unlock()
 	caps := engine.Capabilities(spec.Engine, spec.Runtime)
 	if !caps["console.embed"].Available {
@@ -33,7 +40,7 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 		cancel()
 		return nil, err
 	}
-	s := &displaySession{native: native, updates: make(chan uiapi.DisplayUpdate, 1), ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), caps: caps}
+	s := &displaySession{native: native, guest: guestClient, updates: make(chan uiapi.DisplayUpdate, 1), ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), caps: caps}
 	go func() {
 		select {
 		case <-done:
@@ -46,12 +53,15 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 }
 
 type displaySession struct {
-	native  *engine.NativeDisplay
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	updates chan uiapi.DisplayUpdate
-	caps    map[string]uiapi.Capability
+	native     *engine.NativeDisplay
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	updates    chan uiapi.DisplayUpdate
+	caps       map[string]uiapi.Capability
+	guest      *guest.Client
+	inputMu    sync.Mutex
+	inputReady bool
 }
 
 func (s *displaySession) Updates() <-chan uiapi.DisplayUpdate { return s.updates }
@@ -62,7 +72,43 @@ func (s *displaySession) Send(ctx context.Context, input uiapi.DisplayInput) err
 	if !s.caps[uiapi.InputTouch].Available {
 		return errors.New("此引擎产物尚未验证触摸输入")
 	}
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	if !s.inputReady {
+		if s.guest == nil {
+			return errors.New("客体触屏通道尚未就绪")
+		}
+		if err := prepareTouchscreen(ctx, s.guest.NativeTouchscreenReady, s.native.ReconnectTouchscreen); err != nil {
+			return err
+		}
+		s.inputReady = true
+	}
 	return s.native.SendInput(ctx, input.Events)
+}
+
+func prepareTouchscreen(ctx context.Context, ready func(context.Context) (bool, error), reconnect func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	available, err := ready(ctx)
+	if err != nil || available {
+		return err
+	}
+	if err := reconnect(ctx); err != nil {
+		return err
+	}
+	for {
+		available, err = ready(ctx)
+		if err != nil || available {
+			return err
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 func (s *displaySession) Close() error {
 	s.cancel()
