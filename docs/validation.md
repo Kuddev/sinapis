@@ -3,6 +3,42 @@
 更新至 2026-12-06。开发主机为 Linux arm64、Go 1.27.4；真实 iOS 验收使用独立 Linux amd64 主机。
 当前 Mujica 固定为 `22fcf4ba44133b8d4387479c9794163e3a30cb75`，历史记录保留各自版本。
 
+## 2026-12-06 晚间：Windows 续装、性能与验收准备
+
+- `a2b64f7`：SFTP 读取使用 16 个在途请求、32 KiB 分块，按 ID 重排并填补短读取。
+  并行读取和关闭错误两个用例在旧实现失败；修复后相关包 race 通过。覆盖 EOF 后数据、
+  重复/未知 ID、超长/畸形响应、取消、输出错误及后续调用流对齐。
+- `3b50246`：`task attach-install` 经 Tasks API 的 install 权限绑定输入，持有任务及 VM 锁，
+  复核完成步骤、恢复回执、固件摘要和 payload，备份旧输入并原子固定内容摘要。
+  正向测试确认恢复回执和磁盘标记未变，续跑从 install 开始；并发、取消、不同输入、
+  旧回执和缺失 bundle 均拒绝。CLI 通过真实本地 gRPC 传递调用方绝对路径。
+- `5eb3189`：使用 SFTP 顺序设置 root 所有者/组及权限，保留 set-ID 位，避免每文件启动
+  两个客体进程。属性失败保留原件，重试仍核对已完成文件的权限。后续检查还修复了
+  SFTP 写入关闭错误被忽略的问题；旧用例复现，修复后 iosbuild/nativeios race 与 vet 通过。
+- `0607cbc`：验收脚本分开执行续装和 IPA 验证，记录耗时、退出状态、标准输出/错误；
+  waiting、部分安装成功和错误前台均记为未通过，截图要求小于 1 MiB。
+- `8e80929`：实际 Windows 打包失败于 vendor 缺少 `mujica-ui/tools/winres`；加入 tools
+  导入并从原固定 `22fcf4b` 重新生成 vendor，唯一源码增量为 winres。实际 PE 图标/版本
+  写入及后续打包成功。`a54a0aa` 加入可选验收脚本、帧采集器、源码提交及 dirty 状态。
+- `db19132`：Hello 构建原先把 `ld64.lld` 符号链接解析成通用 `lld`，`--version` 即失败。
+  保留调用名称后原生 Clang/LLD 编译成功，IPA 为 9623 bytes，SHA-256
+  `9db55303eeb190db3520370a2054722674afe013dc204a2c1e5b06cd33264432`，与已有验证版一致。
+- `0ebdd78`：包内 CLI/IPC 冒烟统一使用隔离的受控 daemon，覆盖 Windows GUI/CLI 两入口，
+  失败保留具体 stderr。本机 Linux 二进制运行通过；旧 Windows doctor 的本机复测待验收。
+
+实际检查：Linux arm64 的 `go test -mod=vendor -p 1 ./...`、`go vet -mod=vendor -p 1 ./...`
+和 `go test -race -mod=vendor -p 1 ./...` 全部通过。最终 SFTP 关闭改动另行完成
+iosbuild/nativeios 两包 race/vet。`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test
+-mod=vendor -p 1 -exec /bin/true ./...` 全部编译通过，`/bin/true` 只作编译出口，未执行 Windows 测试。
+验收脚本 6 项、打包冒烟脚本 2 项通过；Linux 实际 daemon、doctor、recipe 和 IPA inspect 通过。
+
+2 MiB、每响应延迟 5 ms 的读取基准三组结果：串行 343.97–352.45 ms、5.95–6.10 MB/s；
+窗口读取 31.20–31.50 ms、66.58–67.22 MB/s。真实 Windows 的 6.4 GB CFW、首帧和
+Settings 动态帧率按 [验收说明](windows-acceptance-20261207.md) 记录。
+
+验收 ZIP 的 CRC、完整文件清单/摘要、GUI/CLI/帧采集器 x64 PE 及子系统已核验。
+编译产物和 Hello IPA 保存在服务器，开发提交尚未 push，Windows 尚未同步。
+
 ## 2026-12-06 Windows 客体准备入口：服务器接续
 
 从 `origin/fix/windows-component-install` 的统一交接 `9134d50` 接续，开发分支为

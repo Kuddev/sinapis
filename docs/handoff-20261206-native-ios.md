@@ -1,5 +1,22 @@
 # Windows 原生 iOS 接续记录 · 2026-12-06
 
+## 服务器晚间续作：2026-12-07 验收入口
+
+本地分支 `fix/windows-guest-preparation-20261206` 已补齐 `prepare-guest → task attach-install →
+task resume`，并准备 [Windows 续装与验收说明](windows-acceptance-20261207.md)。
+`attach-install` 通过现有 daemon 控制目录操作配置中的 E 盘任务，备份原输入并保留完成的恢复。
+因此下方第 5 节的输入绑定改为使用正式命令，不再手工修改 `inputs.json`。
+
+性能改动包括 SFTP 16 请求窗口读回、短读取/乱序处理及 SFTP 所有者/权限设置。5 ms 延迟
+的 2 MiB 协议基准由串行约 344–352 ms 降至约 31 ms；真实 Windows 上传、首启和帧率
+由明天验收记录。已修复 Windows 图标工具 vendor 缺失和 Hello 构建器链接器名称问题。
+
+Linux arm64 整仓 test/vet/race 通过，Windows amd64 整仓测试程序交叉编译通过；
+验收与打包冒烟脚本共 8 项测试通过，真实 Linux daemon/doctor/IPA 检查通过。
+Windows 验收 ZIP 已构建并核对 CRC、文件摘要及三个 x64 PE；Hello IPA 重建摘要与原验证版本相同。
+原 Windows 现场仍在 `E:\Sinapis`，服务器未执行真实续装、首帧或 IPA 前台验收。
+开发提交均保存在服务器本地分支，尚未 push。
+
 更新时间：2026-12-06 22:15，Asia/Shanghai。用户明确选择“先保存现场，完成代码推送，开机后续跑”。安装现场与本轮 UI/性能工作在关机前合并；服务器迁移说明保留供后续使用。
 
 服务器接续补充：已在 `/home/dev/projects/sinapis-windows-iteration-20261206` 拉取
@@ -176,7 +193,7 @@ rcodesign 0.29.0 对某些带 scope 的参数把 Windows `E:` 当成 scope 分�
    新清单与其 `guest-prepared-*` 目录一起保留。成功输出的文件数和字节数表示准备完成；
    实际客体安装从下一步开始。
 
-5. **接入既有任务。** 先备份 task inputs，再补 `guest_install` 的已准备 SSH restore tree、固定公钥文件、密码文件路径和最终 payload 路径；不得更换完成恢复的磁盘或固件凭据。该输入目前尚无 install-inputs.json 固定记录，后续第一次正式安装会建立它。
+5. **接入既有任务。** 将已准备 SSH restore tree、固定公钥文件、密码文件路径和最终 payload 路径保存为单独安装输入，通过新版 `task attach-install --inputs INSTALL.json TASK_ID` 绑定。该命令备份原输入并固定内容摘要，保留已完成恢复的磁盘和凭据。具体命令见顶部验收入口。
 6. **更新实际运行副本。** `E:/Sinapis/bin/sinapis-ui-v4-integrated.exe` 已包含安装修复及 Mujica v4，Windows 构建通过；正式启动前仍应按最新 HEAD 构建 GUI/CLI。未复制到桌面安装目录，也未重启旧 daemon。旧桌面进程是 18:09 的版本。停止无任务的旧 UI/daemon、保留安装文件备份、更新后重新启动，确认加载恢复/ramdisk 转译参数及 SFTP 修改。引擎的 GEXIT 优化是独立产物，另查 CI 后安装。
 7. **只续跑安装。** 使用既有 `task retry/resume` 入口；检查日志确实沿用完成的恢复，然后完成 SSH 上传、读回、原子替换、根快照和 NVRAM 准备。以 `install.json` 中 `GuestFilesVerified`、`BootPrepared` 为证据，不手写成功状态。
 8. **正常启动和首帧。** 用生产 daemon 正常图形路径，记录实际 GPU/renderer 日志。等待 vphoned 健康响应、数据迁移、解锁；通过现有 framebus/capture 路径取真实帧。截图先保存，确认每张低于 1,048,576 bytes 后再读取，默认处理目标不超过 1,000,000 bytes。
