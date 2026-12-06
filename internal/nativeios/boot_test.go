@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,7 +54,13 @@ func (c *bootControllerFixture) WaitReady(context.Context, string) (vm.Record, e
 }
 
 func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
-	d, _, r, _ := fixture(t)
+	d, _, r, inputs := fixture(t)
+	// Exercise normalization even on hosts whose temporary directory has no
+	// symlink or alternate spelling. Retries must identify the same runtime.
+	inputs.Runtime += string(os.PathSeparator) + "."
+	if err := writeJSON(r.Request.Path, inputs); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.RunStep(context.Background(), r, "engine", nil); err != nil {
 		t.Fatal(err)
 	}
