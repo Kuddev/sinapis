@@ -86,6 +86,47 @@ func TestCancellation(t *testing.T) {
 	}
 }
 
+func TestAppRPCWaitsForResultWithinCallerDeadline(t *testing.T) {
+	for _, method := range []string{"apps.install", "apps.launch"} {
+		t.Run(method, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct{ ID uint64 }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					return
+				}
+				select {
+				case <-time.After(30 * time.Millisecond):
+					json.NewEncoder(w).Encode(map[string]any{"id": request.ID, "result": map[string]bool{"ok": true}})
+				case <-r.Context().Done():
+				}
+			}))
+			defer srv.Close()
+			client, err := New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			client.transport.ResponseHeaderTimeout = time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			for range 2 {
+				if _, err := client.RPC(ctx, method, map[string]string{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if client.transport.ResponseHeaderTimeout != time.Millisecond {
+				t.Fatal("long operation changed unrelated request timeouts")
+			}
+			short, stop := context.WithTimeout(context.Background(), 5*time.Millisecond)
+			defer stop()
+			if _, err := client.RPC(short, method, map[string]string{}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("caller deadline not retained: %v", err)
+			}
+		})
+	}
+}
+
 func TestRedirectNotFollowed(t *testing.T) {
 	called := false
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))

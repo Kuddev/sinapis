@@ -47,11 +47,7 @@ func (c *Client) Logs(ctx context.Context, options LogOptions) (json.RawMessage,
 	}
 	// A 60-second capture may not send response headers until it has finished.
 	// Keep the longer deadline local to this request, without racing other RPCs.
-	transport := c.transport.Clone()
-	transport.ResponseHeaderTimeout = time.Duration(options.Seconds*float64(time.Second)) + 10*time.Second
-	httpClient := *c.http
-	httpClient.Transport = transport
-	scoped := &Client{http: &httpClient, transport: transport, base: c.base}
+	scoped := c.withHeaderTimeout(time.Duration(options.Seconds*float64(time.Second)) + 10*time.Second)
 	defer scoped.Close()
 	return scoped.debugResult(ctx, "logs.syslog", options, "entries", "count", "truncated")
 }

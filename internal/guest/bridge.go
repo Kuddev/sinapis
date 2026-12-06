@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"time"
 )
 
 // BridgeHandler exposes only the protocol surface the launcher currently uses.
@@ -12,9 +11,9 @@ import (
 func (c *Client) BridgeHandler() http.Handler {
 	target, _ := url.Parse(c.base)
 	transport := c.transport.Clone()
-	// A log capture can wait 60 seconds before sending headers. Keep a second
-	// connection available for control requests while that capture is running.
-	transport.ResponseHeaderTimeout = max(transport.ResponseHeaderTimeout, 70*time.Second)
+	// Installs and cold launches send headers only when complete. Keep the
+	// operation budget and a second connection for concurrent control requests.
+	transport.ResponseHeaderTimeout = max(transport.ResponseHeaderTimeout, maxOperationTimeout)
 	transport.MaxConnsPerHost = max(transport.MaxConnsPerHost, 2)
 	transport.DisableKeepAlives = true
 	proxy := &httputil.ReverseProxy{

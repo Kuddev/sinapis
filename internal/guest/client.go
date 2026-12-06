@@ -18,7 +18,10 @@ import (
 	"time"
 )
 
-const maxReplyBytes = 4 << 20
+const (
+	maxReplyBytes       = 4 << 20
+	maxOperationTimeout = 10 * time.Minute
+)
 
 type Client struct {
 	http      *http.Client
@@ -31,7 +34,7 @@ type Client struct {
 // vsock stream. Callers must bind it to one VM before exposing the bridge.
 func NewWithDialer(dial func(context.Context, string, string) (net.Conn, error)) *Client {
 	t := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10, MaxConnsPerHost: 1, ForceAttemptHTTP2: false, DialContext: dial}
-	h := &http.Client{Transport: t, Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	h := &http.Client{Transport: t, Timeout: maxOperationTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &Client{http: h, transport: t, base: "http://localhost"}
 }
 
@@ -92,11 +95,19 @@ func New(endpoint string) (*Client, error) {
 	default:
 		return nil, errors.New("客体地址应为 vsock://CID:PORT 或 http://127.0.0.1:PORT")
 	}
-	h := &http.Client{Transport: t, Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	h := &http.Client{Transport: t, Timeout: maxOperationTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &Client{http: h, transport: t, base: base}, nil
 }
 
 func (c *Client) Close() { c.transport.CloseIdleConnections() }
+
+func (c *Client) withHeaderTimeout(timeout time.Duration) *Client {
+	transport := c.transport.Clone()
+	transport.ResponseHeaderTimeout = timeout
+	httpClient := *c.http
+	httpClient.Transport = transport
+	return &Client{http: &httpClient, transport: transport, base: c.base}
+}
 
 func (c *Client) request(ctx context.Context, method, path, contentType string, body io.Reader, size int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
@@ -175,7 +186,14 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	data, err := c.request(ctx, http.MethodPost, "/v1/rpc", "application/json", bytes.NewReader(body), int64(len(body)))
+	requestClient := c
+	if method == "apps.install" || method == "apps.launch" {
+		// A cold install or launch can take longer than the ordinary header
+		// timeout. The caller's deadline and total HTTP limit still apply.
+		requestClient = c.withHeaderTimeout(maxOperationTimeout)
+		defer requestClient.Close()
+	}
+	data, err := requestClient.request(ctx, http.MethodPost, "/v1/rpc", "application/json", bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return nil, err
 	}
