@@ -48,7 +48,7 @@ func TestTaskCLIResumesPersistedNativePreparation(t *testing.T) {
 	input := filepath.Join(root, "inputs.json")
 	r, err := store.Create(ctx, uiapi.Request{Action: "provision", System: "ios", Engine: uiapi.NativeIOSEngine,
 		Name: "CLI preparation", Model: "iPhone17,3", Version: "26.6.2", Directory: filepath.Join(root, "VM"),
-		Path: input, Resources: uiapi.Resources{CPUs: 2, MemoryGiB: 4, DiskGiB: uiapi.MinIOSDiskGiB}})
+		Path: input, Resources: uiapi.Resources{CPUs: 2, MemoryGiB: 4, DiskGiB: 16}})
 	if err != nil {
 		t.Fatal(err)
 	}

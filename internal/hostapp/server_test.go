@@ -61,7 +61,7 @@ func TestDaemonKeepsExplicitExistingDataRoot(t *testing.T) {
 		Action: "provision", Engine: uiapi.NativeIOSEngine, System: "ios",
 		Name: "Native preparation", Model: "iPhone17,3", Version: "26.6.2",
 		Directory: filepath.Join(root, "new-bundle"), Path: inputs,
-		Resources: uiapi.Resources{CPUs: 2, MemoryGiB: 4, DiskGiB: uiapi.MinIOSDiskGiB},
+		Resources: uiapi.Resources{CPUs: 2, MemoryGiB: 4, DiskGiB: 16},
 	}, nil)
 	if err != nil || event.Task == nil || event.Task.State != "waiting" || !strings.Contains(event.Task.Error, inputs) {
 		t.Fatalf("daemon did not invoke the native driver with the RPC inputs: %+v, %v", event.Task, err)
