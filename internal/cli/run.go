@@ -28,6 +28,7 @@ const Help = `Sinapis / 芥子 v0.1 开发预览
   sinapis runtime fetch [--cache DIR] [--proxy URL] RECIPE
   sinapis cache list|remove [--cache DIR] [SHA256]
   sinapis ipa inspect FILE.ipa
+  sinapis ios prepare-guest --payload BULK.json --originals DIR --firmware-helper EXE --donor IM4P --output PAYLOAD.json
   sinapis ios health [--endpoint vsock://3:1339] [--timeout 15s]
   sinapis ios install [--endpoint ...] [--launch] [--timeout 10m] FILE.ipa
   sinapis ios launch [--endpoint ...] [--timeout 30s] BUNDLE_ID
@@ -95,6 +96,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	command := args[1]
 	if command == "bridge" {
 		return runBridge(ctx, args[2:], out, errOut)
+	}
+	if command == "prepare-guest" {
+		return runPrepareGuest(ctx, args[2:], out, errOut)
 	}
 	switch command {
 	case "apps", "foreground", "terminate", "logs", "crashes", "crash", "screenshot":

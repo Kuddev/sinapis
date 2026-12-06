@@ -115,6 +115,39 @@ Cryptex、共享缓存和 guest dylibs。上传器不生成这些内容。下面
 `aliases` 可为绝对或相对 System 路径；替换已有别名需声明 `previous_target`，目标必须由
 文件集提供。每个文件上传后读回并核对哈希，再原子替换；重试跳过已经匹配的文件。
 
+### 补齐已提取的 iOS 26.6.2 文件集
+
+`ios prepare-guest` 为 iPhone17,3 / 26.6.2 / 23G90 的基础 CFW 清单补入 Preboot、
+seputil、launchd_cache_loader 和 mobileactivationd。基础清单须已包含处理和签名完成的
+launchd、vphoned、LaunchDaemon/launchd 缓存、GPU bundle，以及所需的 Cryptex 和 dylib。
+这四个待处理文件不应预先出现在基础清单中。
+
+`--originals` 目录保存从同一已恢复客体读取的原件，保留 `mnt1/…`、`mnt6/…` 路径，
+包括 SystemVersion.plist。程序从 `mnt6/*/usr/standalone/firmware/devicetree.img4`
+选择唯一原件；多份候选需先整理成该客体的独立原件目录。
+`--donor` 指向原始 iPhone17,3 DeviceTree IM4P，固件助手须支持 `patch-preboot`
+和 `patch-guest-executable`。
+
+```powershell
+.\sinapisctl.exe ios prepare-guest `
+  --payload 'E:\Sinapis\guest-preparation\cfw\bulk-payload.json' `
+  --originals 'E:\Sinapis\guest-preparation\guest-original' `
+  --firmware-helper 'E:\Sinapis\firmware\sinapis-firmware.exe' `
+  --donor 'E:\Sinapis\firmware-stage\DeviceTree.d47ap.im4p' `
+  --output 'E:\Sinapis\guest-preparation\cfw\payload.json'
+```
+
+路径按实际组件位置替换。输出必须是与基础清单同目录的新文件；目录所在文件系统须支持
+硬链接（Windows NTFS 支持）。该命令在本机处理文件，无需运行 daemon 或 VM。
+基础文件沿用相对路径；新文件、原件副本和 `preparation.json` 保存在同目录下新建的
+`guest-prepared-*` 目录。该目录须随最终清单保留。
+
+成功时标准输出返回清单路径、记录路径、实际 Preboot 目标、总文件数和总字节数；
+助手日志写入标准错误。四项替换的 `previous_sha256` 来自原件副本，最终清单通过安装器
+共用的完整性校验后才发布。处理失败或取消时清理本次生成目录，已有清单继续保留。
+将返回的清单路径填入既有任务的 `guest_install.payload_manifest`，其余接续步骤见
+[Windows 交接](../../docs/handoff-20261206-native-ios.md#5-下次按此顺序推进到真实画面)。
+
 已完成 CFW 的原生 VM 可直接走已有登记/启动入口：
 
 ```sh

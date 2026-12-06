@@ -20,13 +20,20 @@ func CheckInstallPayload(ctx context.Context, directory string, payload InstallP
 	if err := checkPayloadLayout(payload); err != nil {
 		return err
 	}
+	if err := checkInstallComponents(payload); err != nil {
+		return err
+	}
+	return iosbuild.CheckGuestFiles(ctx, directory, payload.Files)
+}
+
+func checkInstallComponents(payload InstallPayload) error {
 	required := []string{
 		"/mnt1/sbin/launchd", "/mnt1/usr/bin/vphoned",
 		"/mnt1/System/Library/LaunchDaemons/vphoned.plist",
 		"/mnt1/System/Library/xpc/launchd.plist",
 		"/mnt1/System/Library/Extensions/AppleParavirtGPUMetalIOGPUFamily.bundle/AppleParavirtGPUMetalIOGPUFamily",
 	}
-	if version == "26.6.2" {
+	if payload.Version == "26.6.2" {
 		required = append(required, "/mnt1/usr/libexec/seputil", "/mnt1/usr/libexec/launchd_cache_loader", "/mnt1/usr/libexec/mobileactivationd")
 	}
 	present := make(map[string]bool, len(payload.Files))
@@ -43,7 +50,7 @@ func CheckInstallPayload(ctx context.Context, directory string, payload InstallP
 	if !preboot {
 		return errors.New("prepared CFW payload needs preboot files")
 	}
-	return iosbuild.CheckGuestFiles(ctx, directory, payload.Files)
+	return nil
 }
 
 func checkPayloadLayout(payload InstallPayload) error {

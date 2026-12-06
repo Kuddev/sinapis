@@ -85,9 +85,13 @@ func FirmwareCommand(ctx context.Context, o FirmwareOptions) (*exec.Cmd, error) 
 // return establishes patcher completion; restore and guest readiness are later
 // operations owned by the VM lifecycle.
 func RunFirmware(ctx context.Context, o FirmwareOptions, emit func(FirmwareProgress)) error {
+	return runFirmwareProcess(ctx, func(ctx context.Context) (*exec.Cmd, error) { return FirmwareCommand(ctx, o) }, emit)
+}
+
+func runFirmwareProcess(ctx context.Context, command func(context.Context) (*exec.Cmd, error), emit func(FirmwareProgress)) error {
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd, err := FirmwareCommand(child, o)
+	cmd, err := command(child)
 	if err != nil {
 		return err
 	}
