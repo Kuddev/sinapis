@@ -80,7 +80,10 @@ def stage(work):
         manifest[start:end] + '}\n', encoding='utf-8')
     target = patcher / 'CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift'
     target.parent.mkdir(parents=True)
-    shutil.copy2(cli / 'FirmwarePatcher/CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift', target)
+    # 原生 Apple-PV 只输出一个显示面；沿用固定 Linux 上游的次显示节点修正。
+    shutil.copy2(linux / 'overlay/FirmwarePatcher/CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift', target)
+    shutil.copy2(linux / 'overlay/FirmwarePatcher/DeviceTree/DeviceTreeGuestDevicePatches.swift',
+                 patcher / 'DeviceTree/DeviceTreeGuestDevicePatches.swift')
     guest = patcher / 'CustomFirmware'
     shutil.copytree(cli / 'FirmwarePatcher/CustomFirmware/ExecutablePatches/Jetsam', guest / 'Jetsam')
     for name in ['CustomFirmwareInjectDylib.swift', 'CustomFirmwareMachOCodeSignature.swift']:

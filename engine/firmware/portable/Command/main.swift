@@ -8,7 +8,7 @@ struct FirmwareCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "sinapis-firmware",
         abstract: "Native firmware component processing",
-        subcommands: [PatchFirmware.self, PatchComponent.self, PatchLaunchd.self, PatchDyld.self, IM4PCreate.self, IM4PExtract.self, IM4PRepack.self]
+        subcommands: [PatchFirmware.self, PatchComponent.self, PatchLaunchd.self, PatchDyld.self, PatchPreboot.self, IM4PCreate.self, IM4PExtract.self, IM4PRepack.self]
     )
 }
 
