@@ -1,7 +1,72 @@
 # 验证记录
 
-日期：2026-12-04。开发主机为 Linux arm64，Go 1.27.3，没有完整 iOS VM。
-当前 UI 集成使用 Mujica `412bbbb5ba39b33dbe4237688885842cdaa37eaa`。
+更新至 2026-12-06。开发主机为 Linux arm64、Go 1.27.4；真实 iOS 验收使用独立 Linux amd64 主机。
+当前 Mujica 固定为 `fb58488518712547b74e18d5406b5e0a9e3cf9aa`，历史记录保留各自版本。
+
+
+## 2026-12-06 实际滑动、IPA 与调试
+
+Instabox：4 个逻辑 CPU、约 8 GiB 内存和 4 GiB swap；VM 为 2 vCPU / 4 GiB / 32 GiB，
+TCG、llvmpipe，393×852、显示模式 120 Hz。使用已有 iOS 26.6.2 bundle 正常启动。
+
+| 真实 Settings 操作 | 10 秒内容变化率 | 共享帧发布率 | 输入后首次内容变化 |
+| --- | ---: | ---: | ---: |
+| 上滑 8 秒，尾部继续采集 2 秒 | 9.9984 FPS | 10.3983/s | 512.126 ms |
+| 下滑 8 秒，尾部继续采集 2 秒 | 21.6972 FPS | 21.9972/s | 317.815 ms |
+
+两轮均无序号缺口或映射重绑；滑动前后截图已查看，Settings 列表确实移动。第二轮两条
+TCG vCPU 线程各占约 93.2% 和 94.0% 单核，四条 llvmpipe 线程合计约 41.3% 单核，
+主要瓶颈在客体 CPU 转译。120 FPS 尚未通过。`UIScreen.maximumFramesPerSecond=120`
+是显示能力；此前 79.49 次共享帧发布/秒保留为历史传输采样，不作为动态应用帧率。
+
+真实功能与修复：
+
+- Auto-Lock Never 的两项值均为 2147483647，正常重启后仍有效；`ec1c1de` 在完成
+  setup 前设置并读回确认。系统报告 `setup_pending=false`。
+- Hello IPA 已安装、启动并确认前台；`98ab97b` 的真实 GUI 点击后画面为 `Taps: 3`。
+  触屏恢复使用原内置 USB 2.1 端口，避免新增 root hub 被 iOS 判为可移除设备。
+- 前次 Hello 冷启动测得 24.9639 秒。随后一次 VM 重启后的首次启动请求在 90 秒超时，
+  后续查询确认应用已在前台，PID 382；这轮不能记作 25 秒启动。
+- 应用列表、前台查询、截图、崩溃列表和日志五项 CLI 调试已实际返回成功；日志包含
+  Hello 进程的真实记录。一次 `ui.tree` 请求在 30 秒超时。
+- `3d8d37b` 将首个输入期限设为 7 秒，后续仍为 2 秒，覆盖实测 2.067 秒的首次触屏枚举。
+  两个 2.2 秒初始化回归在旧实现失败，修复后 app/apiv1/daemon/uiapi 定向 race 通过。
+- `84a9970` 接受真实安装回复的 `registration:"user"`，继续限制为 User/System 两类；
+  小写 User/System 回归在旧实现失败，guest/workflow race 通过。原始重装请求耗时
+  5.31985 秒、HTTP 200，旧版本错误来自响应校验。
+- `028f31a` 固定 Mujica `fb58488`：拖放选择数据改用独立 X11 连接，保留窗口唤醒；
+  XdndFinished 的 action 写入正确字段。真实 Xvfb 拖放回归在旧实现失败，修复后
+  普通/race 与 Linux platform vet 通过。框架全包仍有 5 项旧基线失败，分别涉及
+  剪贴板 NUL、两项字体、图层顺序和窗口图标，原基线日志已逐项对照。
+- 部署 `028f31a` 后正常停止 VM 用时 17.208 秒；同一 bundle 重启后，真实桌面拖入
+  Hello IPA 完成安装和启动，前台查询返回 `dev.sinapis.hello`、PID 503、`verified=true`。
+  从拖入到完成未再施加窗口输入，结果自动出现。首次 GUI 点击得到 `Taps: 1`，随后
+  两次点击达到 `Taps: 3`，会话未断开；对应截图均已实际查看。
+- 新版 CLI 的应用列表、前台、截图、崩溃列表、停止、重新启动和日志均返回成功。
+  停止确认 PID 503 已结束，用时 2.243 秒；重新启动用时 10.434 秒，前台确认新 PID 622，
+  GUI 计数重置为 0。5 秒日志采集返回 12 条 Hello 记录；崩溃列表为空。
+- GUI 点击文本框后，客体 `input.type` 返回 `unicode_hid`、发送 17 个字符；后续真实
+  393×852 截图确认 `hello sinapis 123` 已进入文本框。该验证使用客体文本 RPC，
+  原生设备视图的宿主物理键盘透传仍未启用。
+- Sinapis 全量 `go test -mod=vendor -p 1 ./...` 和 `go vet -mod=vendor -p 1 ./...` 通过。
+
+本轮原始证据位于测试机仓库外 `performance-20261206/`，含 `settings-swipe-120-1/`、
+`settings-swipe-120-2/`、`debug-98ab97b/` 与 `deploy-028f31a/`。开发机审图和构建验证记录
+位于 `~/.local/state/sinapis/release-acceptance-20261206/`。
+
+## 2026-12-06 Windows 原生测试包
+
+`bfcaf09` 的 Windows ZIP 改为包含原生 `sinapisctl.exe`。`c10bdb2` 在已有构建门禁之后
+声明画面、共享帧和触摸能力；`ios_boot_verified` 仍为 false，Windows 真实客体验收由用户执行。
+完整 IPSW 组装和文件系统置备尚未闭环，操作手册使用准备好的 VM bundle。
+
+原生引擎测试包复用 `b766c36` 二进制，复核原包哈希、30 个清单文件和 7 份 Windows
+原生验证报告，所有 QEMU/渲染器/DLL 字节保持不变。C 源码的报告哈希按 Windows CRLF
+检出形式核对，源码与 `b766c36` 相同。6 项打包/显示门禁 Python 测试通过。
+
+- 文件：`sinapis-engine-ios-windows-amd64-test.zip`，50,752,584 字节。
+- SHA-256：`b6990c6a364daa31445228fe4d7b33ed7b64b3b6162f7637fbb8986bd9accbda`。
+- 清单附原包哈希、引擎源码提交、能力修订提交和真实 Windows iOS 验收状态。
 
 ## 2026-12-05 TSS 响应完整性
 
