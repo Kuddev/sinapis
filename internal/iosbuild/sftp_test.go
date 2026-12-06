@@ -273,3 +273,25 @@ func TestSFTPAttributesCarryOwnerGroupAndMode(t *testing.T) {
 		}
 	}
 }
+
+func TestSFTPWritePropagatesCloseFailure(t *testing.T) {
+	s := sftpFixture(t, func(c net.Conn) {
+		_, id, _ := readSFTP(t, c)
+		sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("h")))
+		kind, id, _ := readSFTP(t, c)
+		if kind != sftpSetstat {
+			t.Error("expected empty file permissions")
+		}
+		sendStatus(t, c, id, sftpOK)
+		kind, id, _ = readSFTP(t, c)
+		if kind != sftpClose {
+			t.Error("expected file close")
+		}
+		sendStatus(t, c, id, 4)
+	})
+	err := s.WriteFile(context.Background(), "/mnt1/empty.partial", strings.NewReader(""), 0, 0644)
+	var status *SFTPError
+	if !errors.As(err, &status) || status.Code != 4 {
+		t.Fatal("write close failure was discarded", err)
+	}
+}

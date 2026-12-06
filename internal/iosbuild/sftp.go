@@ -440,7 +440,7 @@ func (s *SFTP) setFileAttributes(ctx context.Context, name string, attributes []
 // WriteFile uses exclusive create, preserving an existing guest file. A patch
 // pipeline writes a sibling temporary file and explicitly renames it after its
 // checksum and ownership are verified.
-func (s *SFTP) WriteFile(ctx context.Context, name string, source io.Reader, size int64, mode uint32) error {
+func (s *SFTP) WriteFile(ctx context.Context, name string, source io.Reader, size int64, mode uint32) (err error) {
 	if size < 0 || mode&^uint32(07777) != 0 {
 		return errors.New("客体写入大小或权限无效")
 	}
@@ -451,7 +451,7 @@ func (s *SFTP) WriteFile(ctx context.Context, name string, source io.Reader, siz
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = s.closeHandle(cleanup, handle)
+		err = errors.Join(err, s.closeHandle(cleanup, handle))
 	}()
 	buffer := make([]byte, 32<<10)
 	var offset int64
