@@ -27,7 +27,8 @@
 - 完整包测试中的 `TestFirstBootWaitsForGuestAndCompletesSetupFromResponses` 在当前 Windows 会话返回 `Access is denied`；未修改的 `30e0966` 独立工作树也复现同一处零启动调用失败。
 - `TestRestoreTransportReportsResetBetweenSameModeLeases` 曾在并行包测试中收到 Windows 连接重置；原始基线单独执行通过。没有为此改动无关恢复协议代码。
 - Windows 包缺少完整 `patch-firmware`、恢复及客体安装准备组件；现有 portable firmware 工具仅支持组件级命令。此前 Linux 已完成真实主屏、Hello IPA 前台和点击验证，详见 `validation.md` 顶部。
-- 下一验收是复用已验证的 Linux VM 产物，在 Windows 原生引擎取得真实首屏，并安装、启动和点击 Hello IPA。下载与模拟协议测试不能代替该验收。
+- Windows 固件工具构建失败已定位到 Capstone C enum 的 Int32/UInt32 导入差异。源码生成阶段已加入 18 处明确转换并成功执行；该修正尚未完成 Windows Swift 编译验证。
+- 用户明确要求下一验收从 Windows 新建设备入口按正常流程自动获取全部组件，完成固件准备、恢复、安装、首次启动和 Hello IPA 运行；不复用 Linux 已置备 VM。下载与模拟协议测试不能代替该验收。
 
 ## 上游依据
 
