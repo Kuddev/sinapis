@@ -16,7 +16,9 @@ def stage_userland(cli: Path, patcher: Path, root: Path):
         'IOMFBForceKern', 'IOMFBSwapEnd', 'MaxSlide', 'LSDEmbeddedReg', 'XPCLWCR', 'LockdownMode',
     ]]
     for name in names:
-        text = (source / name).read_text(encoding='utf-8').replace('import CryptoKit', 'import Crypto')
+        text = (source / name).read_text(encoding='utf-8').replace('import CryptoKit', '')
+        text = text.replace('Data(SHA256.hash(data: pageData))', 'try portableSHA256(data: pageData)')
+        text = text.replace('Data(SHA256.hash(data: page))', 'try portableSHA256(data: page)')
         if name == 'DyldSharedCacheUndoLog.swift':
             # Windows 文件属性能保留普通文件/符号链接检查，不将 lstat 的 POSIX ABI 带入移植层。
             old = '''                var metadata = stat()
@@ -40,5 +42,5 @@ def stage_userland(cli: Path, patcher: Path, root: Path):
         dest = target / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding='utf-8')
-    for name in ['DyldSharedCacheSymbolResolver.swift', 'PortablePool.swift']:
+    for name in ['DyldSharedCacheSymbolResolver.swift', 'PortablePool.swift', 'PortableDigest.swift']:
         shutil.copy2(root / 'portable/FirmwarePatcher' / name, target / name)

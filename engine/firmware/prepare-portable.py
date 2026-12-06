@@ -23,6 +23,7 @@ def stage(work):
     shutil.copytree(root / 'portable/Command', output / 'Command')
     for name in ['VLCompression', 'Img4OpenSSL']:
         shutil.copytree(linux / 'Shims' / name, output / 'Shims' / name)
+    shutil.copytree(root / 'portable/SinapisDigest', output / 'Shims/SinapisDigest')
     shutil.copytree(linux / 'Vendor/Img4tool', output / 'Vendor/Img4tool')
     shutil.copytree(root / 'portable/Img4tool', output / 'Vendor/Img4tool', dirs_exist_ok=True)
     patchkit = output / 'Sources/VPhonePatchKit'
@@ -84,8 +85,10 @@ def stage(work):
     shutil.copytree(cli / 'FirmwarePatcher/CustomFirmware/ExecutablePatches/Jetsam', guest / 'Jetsam')
     for name in ['CustomFirmwareInjectDylib.swift', 'CustomFirmwareMachOCodeSignature.swift']:
         text = (cli / 'FirmwarePatcher/CustomFirmware' / name).read_text(encoding='utf-8')
-        # swift-crypto 的跨平台实现包含 Windows，算法和上游调用保持一致。
-        (guest / name).write_text(text.replace('import CryptoKit', 'import Crypto'), encoding='utf-8')
+        text = text.replace('import CryptoKit', '')
+        text = text.replace('SHA256.byteCount', '32')
+        text = text.replace('Data(SHA256.hash(data: data[range]))', 'try portableSHA256(data: data[range])')
+        (guest / name).write_text(text, encoding='utf-8')
     for filename in ['IM4PHandler.swift', 'InPlaceRewrite.swift']:
         target = patcher / 'Binary' / filename
         target.parent.mkdir(exist_ok=True)
