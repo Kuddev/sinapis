@@ -15,6 +15,10 @@ import (
 
 // Re-execute this test binary as a native helper on every supported host.
 func TestMain(m *testing.M) {
+	if mode := os.Getenv("SINAPIS_APFS_TEST_MODE"); mode != "" {
+		apfsTestProcess(mode)
+		os.Exit(0)
+	}
 	if mode := os.Getenv("SINAPIS_RESTORE_TEST_MODE"); mode != "" {
 		restoreTestProcess(mode)
 		os.Exit(0)

@@ -67,6 +67,8 @@ def main():
     args = parser.parse_args()
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    if args.target == 'windows' and not shutil.which('x86_64-pc-cygwin-gcc'):
+        raise SystemExit('Win64 LKL requires its LP64 compiler; run tools/lkl/scripts/win64-toolchain.sh from the pinned LKL source')
     kernel = prepare(work)
     output = work / ('build-' + args.target)
     output.mkdir(exist_ok=True)
@@ -76,8 +78,9 @@ def main():
     destination = work / ('sinapis-apfs.exe' if args.target == 'windows' else 'sinapis-apfs')
     run([cross+'gcc', '-O2', '-Wall', '-Wextra', '-Werror',
          '-isystem', output/'tools/lkl/include', '-isystem', kernel/'tools/lkl/include',
+         *(['-isystem', kernel/'tools/lkl/include/mingw32'] if cross else []),
          ROOT/'helper.c', output/'tools/lkl/liblkl.a',
-         *(['-lws2_32', '-static'] if cross else ['-lpthread', '-lrt']), '-o', destination])
+         *(['-municode', '-lws2_32', '-static'] if cross else ['-lpthread', '-lrt']), '-o', destination])
     print(destination)
 
 

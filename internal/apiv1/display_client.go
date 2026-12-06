@@ -52,8 +52,14 @@ type remoteDisplay struct {
 var _ uiapi.DisplayBackend = (*Client)(nil)
 
 func (c *Client) OpenDisplay(ctx context.Context, request uiapi.DisplayRequest) (uiapi.DisplaySession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	conn, token, err := c.connect(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	// Subscription cancellation sends Close; it must not kill the RPC that

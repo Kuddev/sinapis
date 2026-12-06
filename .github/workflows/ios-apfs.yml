@@ -19,9 +19,19 @@ jobs:
       - name: Install native and Windows cross compilers
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ make flex bison bc libssl-dev gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+          sudo apt-get install -y gcc g++ make flex bison bc libssl-dev gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 apfsprogs
       - name: Build APFS worker for Linux
         run: python3 engine/apfs/build.py --work "$RUNNER_TEMP/apfs" --target linux
+      - name: Exercise native Linux image operations
+        run: |
+          truncate -s 512M "$RUNNER_TEMP/apfs/empty.apfs"
+          /usr/sbin/mkapfs "$RUNNER_TEMP/apfs/empty.apfs"
+          python3 engine/apfs/test_helper.py --helper "$RUNNER_TEMP/apfs/sinapis-apfs" --image "$RUNNER_TEMP/apfs/empty.apfs"
+      - name: Install the pinned LKL Win64 toolchain
+        env:
+          MSYS_CROSS_PREFIX: ${{ runner.temp }}/msys-cross
+          BINUTILS_PREFIX: ${{ runner.temp }}/lkl-binutils
+        run: sh "$RUNNER_TEMP/apfs/lkl/tools/lkl/scripts/win64-toolchain.sh"
       - name: Build APFS worker for Windows
         run: python3 engine/apfs/build.py --work "$RUNNER_TEMP/apfs" --target windows
       - uses: actions/upload-artifact@v4
@@ -31,3 +41,26 @@ jobs:
           path: |
             ${{ runner.temp }}/apfs/sinapis-apfs
             ${{ runner.temp }}/apfs/sinapis-apfs.exe
+            ${{ runner.temp }}/apfs/empty.apfs
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sinapis-apfs-check-diagnostics
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/apfs/sinapis-apfs
+            ${{ runner.temp }}/apfs/sinapis-apfs.exe
+            ${{ runner.temp }}/apfs/empty.apfs
+
+  windows-test:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sinapis-apfs-build-check
+          path: build/apfs-check
+      - name: Exercise native Windows image operations
+        run: python engine/apfs/test_helper.py --helper build/apfs-check/sinapis-apfs.exe --image build/apfs-check/empty.apfs

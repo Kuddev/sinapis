@@ -13,6 +13,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
+#include <wchar.h>
 #else
 #include <unistd.h>
 #endif
@@ -140,23 +141,23 @@ static int session(int writable) {
 
 static void log_kernel(const char *message, int size) { fwrite(message, 1, size, stderr); }
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t **argv) {
+    if (argc != 4 || wcscmp(argv[1], L"session") || (wcscmp(argv[3], L"read") && wcscmp(argv[3], L"write"))) {
+        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write\n"); return 2;
+    }
+    const int writable = !wcscmp(argv[3], L"write");
+    struct lkl_disk disk = {0};
+    _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
+    disk.handle = CreateFileW(argv[2], GENERIC_READ | (writable ? GENERIC_WRITE : 0), 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (disk.handle == INVALID_HANDLE_VALUE) { fprintf(stderr, "cannot open image: %lu\n", GetLastError()); return 1; }
+#else
 int main(int argc, char **argv) {
     if (argc != 4 || strcmp(argv[1], "session") || (strcmp(argv[3], "read") && strcmp(argv[3], "write"))) {
         fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write\n"); return 2;
     }
     const int writable = !strcmp(argv[3], "write");
     struct lkl_disk disk = {0};
-#ifdef _WIN32
-    _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
-    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, argv[2], -1, NULL, 0);
-    if (!length) return 2;
-    wchar_t *filename = calloc(length, sizeof(*filename));
-    if (!filename) return 2;
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, argv[2], -1, filename, length);
-    disk.handle = CreateFileW(filename, GENERIC_READ | (writable ? GENERIC_WRITE : 0), 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    free(filename);
-    if (disk.handle == INVALID_HANDLE_VALUE) { fprintf(stderr, "cannot open image: %lu\n", GetLastError()); return 1; }
-#else
     disk.fd = open(argv[2], (writable ? O_RDWR : O_RDONLY) | O_NOFOLLOW);
     if (disk.fd < 0) { perror("open image"); return 1; }
 #endif

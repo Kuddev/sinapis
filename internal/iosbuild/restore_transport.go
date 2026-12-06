@@ -243,14 +243,6 @@ func (t *RestoreTransport) acceptRecovery() {
 			defer stop()
 			usb, err := t.connection()
 			if err == nil {
-				if t.recoveryReset {
-					// iBSS and iBEC may expose identical descriptors. Retain the
-					// controller's removal across the previous owner's close so
-					// libirecovery's next event probe observes it before adding.
-					t.recoveryReset = false
-					_ = writeRecoveryReply(conn, codeDriverReset, 0, nil)
-					return
-				}
 				finished := make(chan struct{})
 				defer close(finished)
 				go func() {
@@ -281,6 +273,16 @@ func (t *RestoreTransport) serveRecovery(conn net.Conn, usb *VUSB) error {
 		payload := make([]byte, n)
 		if _, err := io.ReadFull(conn, payload); err != nil {
 			return err
+		}
+		if t.recoveryReset {
+			// Drain this request before replying: closing with unread bytes
+			// can turn the reset notification into a TCP RST on Windows.
+			// A disconnected client must leave removal for the next probe.
+			if err := writeRecoveryReply(conn, codeDriverReset, 0, nil); err != nil {
+				return err
+			}
+			t.recoveryReset = false
+			return ErrUSBReset
 		}
 		// Bound every operation independently; a missing reply invalidates VUSB
 		// so it cannot be consumed by a subsequent recovery client.
