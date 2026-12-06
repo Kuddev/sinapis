@@ -54,10 +54,14 @@ for source in sorted(set(packages.values())):
 repo = Path(__file__).resolve().parents[2]
 manifest = json.loads((repo / 'scripts/ios-engine/sources.json').read_text(encoding='utf-8'))
 manifest['platform'] = 'linux-amd64'
-manifest['capabilities'].update(graphics=True, frames_shm=True, input_touch=False, ios_boot_verified=False)
+manifest['capabilities'].update(graphics=True, frames_shm=True, input_touch=True, ios_boot_verified=False)
 manifest['capability_status']['graphics'] = {
     'state': 'implemented',
-    'verification': 'Apple-PV Vulkan initialization and native F7 publisher tests; iOS display pending',
+    'verification': 'Apple-PV Vulkan and native F7 publisher; Linux iOS 26.6.2 display verified with engine b766c36.',
+}
+manifest['capability_status']['input_touch'] = {
+    'state': 'implemented',
+    'verification': 'QMP absolute touch through the built-in USB touchscreen; Linux iOS 26.6.2 GUI clicks verified with launcher 98ab97b.',
 }
 manifest['system_libraries'] = packages
 manifest['files'] = {}

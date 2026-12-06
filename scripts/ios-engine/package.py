@@ -132,8 +132,16 @@ def main():
         subprocess.run(command, cwd=stage, env=clean_env, check=True)
     sources['renderer'] = pins['renderer']
     sources['test_driver'] = pins['test_driver']
-    sources['capabilities']['apple_pv_device_verified'] = True
-    sources['capability_status']['graphics']['reason'] = 'Apple-PV initializes on Windows Vulkan; real iOS frame output remains pending.'
+    sources['capabilities'].update(apple_pv_device_verified=True, graphics=True,
+                                   frames_shm=True, input_touch=True)
+    sources['capability_status']['graphics'] = {
+        'state': 'implemented',
+        'verification': 'Native Windows Apple-PV initialization, shared frame publisher and relocated-package gates passed; real iOS validation pending.',
+    }
+    sources['capability_status']['input_touch'] = {
+        'state': 'implemented',
+        'verification': 'QMP absolute touch through the built-in USB touchscreen; real iOS GUI clicks verified on Linux, Windows guest validation pending.',
+    }
     sources['files'] = {p.name: digest(p) for p in stage.iterdir() if p.is_file()}
     sources['patches'] = {p.name: digest(p) for p in (args.repo / 'scripts/ios-engine/patches').glob('*.patch')}
     sources['msys2_packages'] = subprocess.check_output(['pacman', '-Q'], text=True).splitlines()
