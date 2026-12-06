@@ -34,6 +34,7 @@ type Controller interface {
 type Backend struct {
 	Options                 control.Options
 	CacheDir, Proxy, Mirror string
+	Network                 store.Options
 	Controller              Controller
 	ControllerFor           func(control.Options) Controller
 	Catalog                 func() ([]recipes.Recipe, error)
@@ -65,6 +66,7 @@ func (b *Backend) Configure(settings uiapi.Settings) {
 	}
 	b.Options.WSLDistro, b.Options.WSLHelper = settings.WSLDistro, settings.WSLHelper
 	b.Proxy, b.Mirror = settings.Proxy, settings.Mirror
+	b.Network = store.Options{ProxyMode: settings.ProxyMode, Proxy: settings.Proxy, ProxyHost: settings.ProxyHost, ProxyPort: settings.ProxyPort, Connections: settings.DownloadConcurrency, LimitMBps: settings.LimitMBps}
 	if settings.DataDir != "" {
 		b.CacheDir = filepath.Join(settings.DataDir, "store")
 	}
@@ -171,8 +173,8 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 	case "catalog":
 		versions, listErr := catalog.Bundled(request.System, runtime.GOOS, runtime.GOARCH)
 		if listErr == nil && request.ID == "refresh" {
-			_, cacheDir, proxy, _ := b.config()
-			cache, proxyErr := store.New(cacheDir, proxy)
+			_, cacheDir, _, _ := b.config()
+			cache, proxyErr := b.downloadCache(cacheDir, "")
 			if proxyErr != nil {
 				listErr = proxyErr
 			} else {

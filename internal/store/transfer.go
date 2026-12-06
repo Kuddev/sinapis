@@ -38,7 +38,8 @@ func parseRange(value string) (start, end, total int64, err error) {
 	return
 }
 
-func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Artifact, source string, m *partial, resumed *int64, notify func(string, int64, int64, int64)) error {
+func (c *Cache) transferSequential(ctx context.Context, f *os.File, disk *cacheFiles, a Artifact, source string, m *partial, resumed *int64, notify func(string, int64, int64, int64)) error {
+	limiter := &downloadLimiter{bytesPerSecond: c.LimitBytesPerSecond}
 	for range 1024 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -106,7 +107,9 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Ar
 				resp.Body.Close()
 				return errors.New("续传区间长度与配方或响应不符")
 			}
-			if m.URL == source && changedValidator(*m, resp.Header) {
+			responseIdentity := partial{ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}
+			unboundSource := a.SHA256 == "" && offset > 0 && (entityValidator(*m) == "" || entityValidator(*m) != entityValidator(responseIdentity))
+			if m.URL == source && (changedValidator(*m, resp.Header) || unboundSource) {
 				resp.Body.Close()
 				m.Invalid = true
 				if err := disk.writeMetadata(*m); err != nil {
@@ -157,7 +160,7 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Ar
 		if length >= 0 {
 			limit = min(limit, length)
 		}
-		n, copyErr := io.CopyBuffer(writer, io.LimitReader(resp.Body, limit+1), make([]byte, 64<<10))
+		n, copyErr := io.CopyBuffer(&chunkWriter{ctx: ctx, out: writer, limiter: limiter, update: func(int64) {}}, io.LimitReader(resp.Body, limit+1), make([]byte, 64<<10))
 		closeErr := resp.Body.Close()
 		syncErr := f.Sync()
 		if n > limit {

@@ -17,6 +17,8 @@ type nativeProvisioner struct{ backend *Backend }
 func (d nativeProvisioner) RunStep(ctx context.Context, r provision.Record, step string, emit func(uiapi.Step)) error {
 	options, cache, proxy, _ := d.backend.config()
 	driver := nativeios.Driver{Root: options.DataDir, CacheDir: cache, Proxy: proxy}
+	network := d.backend.downloadOptions()
+	driver.DownloadOptions = &network
 	if controller, ok := d.backend.controller(options).(nativeios.BootController); ok {
 		driver.Controller = controller
 	}

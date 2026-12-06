@@ -18,6 +18,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/daemon"
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
+	"github.com/Kuddev/sinapis/internal/nativecomponents"
 	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -27,6 +28,8 @@ import (
 // its first run; subsequent retries do not silently consume a changed recipe.
 type Driver struct {
 	Root, CacheDir, Proxy string
+	DownloadOptions       *store.Options
+	InstallComponents     func(context.Context, func(store.Progress)) (nativecomponents.WindowsBase, error)
 	HTTPClient            *http.Client
 	CheckSpace            func(string, uint64) error
 	Patch                 func(context.Context, iosbuild.FirmwareOptions, func(iosbuild.FirmwareProgress)) error
@@ -101,6 +104,12 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 			return err
 		}
 		if inputs.CatalogID != "" {
+			if runtime.GOOS == "windows" || d.InstallComponents != nil {
+				inputs, err = d.installWindowsComponents(ctx, work, inputs, progress)
+				if err != nil {
+					return err
+				}
+			}
 			if err := checkEngine(inputs.Runtime); err != nil {
 				return err
 			}
@@ -166,6 +175,12 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 		progress("已验证两份 IPSW 的字节和机型；恢复票据由恢复引擎验证", phone.Bytes+cloud.Bytes, phone.Bytes+cloud.Bytes)
 		return nil
 	case "firmware.build":
+		if inputs.CatalogID != "" && (runtime.GOOS == "windows" || d.InstallComponents != nil) {
+			inputs, err = d.installWindowsComponents(ctx, work, inputs, progress)
+			if err != nil {
+				return err
+			}
+		}
 		if inputs.PreparedRestore != "" {
 			return d.adoptPrepared(ctx, r, work, inputs, progress)
 		}
@@ -301,7 +316,7 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 		return imageReceipt{Directory: true, Path: source.Directory, Bytes: n, ObservedSHA256: hash}, nil
 	}
 	if source.Object != nil {
-		cache, err := store.New(d.CacheDir, d.Proxy)
+		cache, err := d.downloadCache()
 		if err != nil {
 			return imageReceipt{}, err
 		}
@@ -313,7 +328,7 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 		return imageReceipt{Path: result.Path, Bytes: result.Bytes, ObservedSHA256: result.SHA256, ChecksumVerified: true}, nil
 	}
 	if source.URL != "" {
-		cache, err := store.New(d.CacheDir, d.Proxy)
+		cache, err := d.downloadCache()
 		if err != nil {
 			return imageReceipt{}, err
 		}

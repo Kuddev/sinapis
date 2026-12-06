@@ -119,5 +119,5 @@ func (c *Cache) Remove(hash string) error {
 			return err
 		}
 	}
-	return nil
+	return disk.RemoveAll(disk.name + ".chunks")
 }

@@ -2,6 +2,7 @@ package nativecomponents
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 
 	"github.com/Kuddev/sinapis/internal/store"
@@ -16,9 +17,22 @@ type WindowsBase struct {
 	OpenSEP       string
 }
 
-func (i Installer) EnsureWindowsBase(ctx context.Context, emit func(store.Progress)) (WindowsBase, error) {
+func (i Installer) EnsureWindowsBase(ctx context.Context, packages []Package, emit func(store.Progress)) (WindowsBase, error) {
 	var result WindowsBase
-	for _, p := range WindowsPackages() {
+	needed := map[string]bool{"ios-engine": true, "ios-restore": true, "ios-boot-roms": true}
+	if len(packages) != len(needed) {
+		return result, errors.New("Windows component plan requires engine, restore and boot ROM packages")
+	}
+	for _, p := range packages {
+		if !needed[p.ID] || p.Platform != "windows-amd64" {
+			return result, errors.New("invalid Windows component plan")
+		}
+		delete(needed, p.ID)
+		if _, err := p.key(); err != nil {
+			return result, err
+		}
+	}
+	for _, p := range packages {
 		installed, err := i.Ensure(ctx, p, emit)
 		if err != nil {
 			return WindowsBase{}, err

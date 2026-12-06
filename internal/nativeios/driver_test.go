@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,9 @@ import (
 	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
+	"github.com/Kuddev/sinapis/internal/nativecomponents"
 	"github.com/Kuddev/sinapis/internal/provision"
+	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"howett.net/plist"
 )
@@ -321,6 +324,9 @@ func (r firmwareTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func TestWizardSelectionDownloadsBeforeMissingFirmwareTools(t *testing.T) {
+	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || runtime.GOARCH != "amd64" {
+		t.Skip("native catalog requires a Windows or Linux amd64 host")
+	}
 	d, s, previous, local := fixture(t)
 	versions, err := catalog.Bundled("ios", "windows", "amd64")
 	if err != nil {
@@ -330,6 +336,9 @@ func TestWizardSelectionDownloadsBeforeMissingFirmwareTools(t *testing.T) {
 	runtimeDir := filepath.Join(d.Root, "engines", "sinapis-ios")
 	write(t, filepath.Join(runtimeDir, "manifest.json"), []byte(`{"schema":1}`))
 	write(t, engine.NativeExecutable(runtimeDir), []byte("synthetic executable"))
+	d.InstallComponents = func(context.Context, func(store.Progress)) (nativecomponents.WindowsBase, error) {
+		return nativecomponents.WindowsBase{Runtime: runtimeDir, RestoreHelper: filepath.Join(runtimeDir, "restore.exe"), OpenAVB: local.OpenAVB, OpenSEP: local.OpenSEP}, nil
+	}
 	phone, err := os.ReadFile(local.IPhone.Path)
 	if err != nil {
 		t.Fatal(err)

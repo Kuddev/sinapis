@@ -46,12 +46,9 @@ func (b *Backend) download(ctx context.Context, request uiapi.Request, emit func
 	}
 	recipe := *selected
 	recipe.Artifacts = append([]store.Artifact(nil), recipe.Artifacts...)
-	_, cacheDir, proxy, mirror := b.config()
+	_, cacheDir, _, mirror := b.config()
 	if request.CacheDir != "" {
 		cacheDir = request.CacheDir
-	}
-	if request.Proxy != "" {
-		proxy = request.Proxy
 	}
 	if request.Mirror != "" {
 		mirror = request.Mirror
@@ -62,7 +59,7 @@ func (b *Backend) download(ctx context.Context, request uiapi.Request, emit func
 		}
 		recipe.Artifacts[0].URLs = append([]string{mirror}, recipe.Artifacts[0].URLs...)
 	}
-	cache, err := store.New(cacheDir, proxy)
+	cache, err := b.downloadCache(cacheDir, request.Proxy)
 	if err != nil {
 		return uiapi.Event{}, err
 	}

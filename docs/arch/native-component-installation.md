@@ -19,8 +19,10 @@ passes validation. Cancellation or an invalid new package preserves the previous
 version. A failed replacement rollback retains recovery files and reports their
 location.
 
-The package APIs return installed paths for the provisioning driver. Wiring them
-into the creation flow follows integration of the Windows preparation changes.
+The native Windows creation flow installs these packages in the engine step and
+saves their paths in the task inputs. The build step also performs this check
+when resuming tasks created before automatic component installation. Each task
+pins its package plan before downloading, preserving versions across retries.
 Complete Windows firmware preparation and guest payload generation still need
 their own implementations and verified packages.
 
@@ -30,6 +32,8 @@ their own implementations and verified packages.
   cover nested ZIPs, DLL repair, cancellation, retries, hash/platform mismatch,
   duplicate and unsafe paths, symlinks and concurrent installation.
 - The component test executable cross-compiled for Windows amd64.
+- Integration tests verify installed paths and preservation of the component
+  plan after an interrupted installation.
 - The live download test installed the actual pinned Windows engine artifact
   (380,071,282 bytes), restore artifact (8,209,780 bytes), and both ROMs with their
   notices. SHA-256, extraction, runtime manifests and reuse verification passed.

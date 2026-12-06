@@ -34,7 +34,7 @@ type fakeController struct {
 }
 
 func TestWizardCatalogIsOfflineAndMetadataRefreshUsesConfiguredProxy(t *testing.T) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || runtime.GOARCH != "amd64" {
 		t.Skip("native catalog host")
 	}
 	b := New(control.Options{}, t.TempDir(), "invalid-proxy")
