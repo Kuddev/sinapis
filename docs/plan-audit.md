@@ -17,6 +17,14 @@ Windows [原生构建](https://github.com/Kuddev/sinapis/actions/runs/4763615685
 30% 崩溃点，串口确认 `Loaded iBSS`、`Loaded iBEC`。完整 RestoreOS 恢复继续验证，
 尚无本轮 Windows 首屏或 IPA 成功结果。
 
+同轮 ASR 续验：RestoreOS 已完成分区和格式化，首次系统镜像校验失败。
+GDB 在 `asr_send_validation_packet_info` 确认声明长度为 0，实际文件为
+8,187,281,408 字节；生成的 Windows 二进制调用 `fstat64i32`，且忽略失败。
+`333c67d` 启用 64 位文件长度、检查 stat 错误，并以 `_fseeki64/_ftelli64`
+保持 FILE 缓冲和逻辑偏移一致。Windows [构建 47639145766](https://github.com/Kuddev/sinapis/actions/runs/47639145766)
+共 39 项原生检查通过，包含 5 GiB 稀疏文件长度及跨 4 GiB 的定位读取；新工具已安装，
+当前任务从恢复步骤继续实测。APFS helper 的低映像基址链接修复 `2e17201` 单独构建中。
+
 2026-12-06 Windows 下载续验：并发上限改为 16，使用有界滑动窗口持续分配分块，
 保留中断分块的已接收前缀并校验后续传。总速度按全部连接整秒新增字节计算；
 修复下载数字双层叠字、进度弹簧超调、摘要扫描回退和窗口激活刷新旧任务进度。
