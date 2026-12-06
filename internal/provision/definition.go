@@ -117,7 +117,7 @@ func builtinDefinition(system string) Definition {
 	steps := recipe(system)
 	d := Definition{Schema: "recipe.v1", ID: "builtin-" + system, HostOS: []string{runtime.GOOS}, HostArch: []string{runtime.GOARCH}, Minimum: uiapi.Resources{CPUs: 1, MemoryGiB: 1, DiskGiB: 16}}
 	if system == "ios" {
-		d.Minimum.DiskGiB = uiapi.MinIOSDiskGiB
+		d.Minimum.DiskGiB = uiapi.MinDiskGiB
 	}
 	for i, step := range steps {
 		kind := "engine.run"

@@ -63,8 +63,8 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 	if r.Request.System != "ios" || (r.Request.Engine != "" && r.Request.Engine != uiapi.NativeIOSEngine) {
 		return waiting("当前准备驱动只提供原生 iOS")
 	}
-	if r.Request.Resources.DiskGiB < uiapi.MinIOSDiskGiB || r.Request.Resources.DiskGiB > uiapi.MaxDiskGiB {
-		return fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB", uiapi.MinIOSDiskGiB, uiapi.MaxDiskGiB)
+	if r.Request.Resources.DiskGiB < uiapi.MinDiskGiB || r.Request.Resources.DiskGiB > uiapi.MaxDiskGiB {
+		return fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB", uiapi.MinDiskGiB, uiapi.MaxDiskGiB)
 	}
 	id, err := hex.DecodeString(r.Task.ID)
 	if err != nil || len(id) != 16 || !absolute(d.Root) || !absolute(d.CacheDir) {

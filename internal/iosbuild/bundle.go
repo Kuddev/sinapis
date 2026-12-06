@@ -64,8 +64,8 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 	if o.Model != "iPhone17,3" {
 		return result, errors.New("原生准备目前支持 iPhone17,3")
 	}
-	if o.DiskGiB < uiapi.MinIOSDiskGiB || o.DiskGiB > uiapi.MaxDiskGiB {
-		return result, fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB", uiapi.MinIOSDiskGiB, uiapi.MaxDiskGiB)
+	if o.DiskGiB < uiapi.MinDiskGiB || o.DiskGiB > uiapi.MaxDiskGiB {
+		return result, fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB", uiapi.MinDiskGiB, uiapi.MaxDiskGiB)
 	}
 	if o.CPUs < 1 || o.CPUs > 64 || o.MemoryGiB < 1 || o.MemoryGiB > 128 || o.Scale < 1 || o.Scale > 3 || o.CID < 3 || o.CID == ^uint32(0) {
 		return result, errors.New("VM 资源、显示比例或 CID 参数无效")

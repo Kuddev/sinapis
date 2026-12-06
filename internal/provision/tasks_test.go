@@ -79,11 +79,11 @@ func TestWaitingAndConcurrentOwnership(t *testing.T) {
 
 func TestCreateChecksDiskCapacityAndPersistsCustomCapacity(t *testing.T) {
 	s, initial := testTask(t)
-	for _, size := range []int{0, 63, 64, 96, 2048, 2049} {
+	for _, size := range []int{-1, 0, 1, 8, 16, 32, 63, 64, 96, 2048, 2049} {
 		r := initial.Request
 		r.Resources.DiskGiB, r.Directory = size, ""
 		created, err := s.Create(context.Background(), r)
-		valid := size >= uiapi.MinIOSDiskGiB && size <= uiapi.MaxDiskGiB
+		valid := size > 0 && size <= 2048
 		if !valid {
 			if err == nil || !strings.Contains(err.Error(), "磁盘容量") {
 				t.Fatal(size, err)

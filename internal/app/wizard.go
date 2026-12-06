@@ -165,7 +165,7 @@ func (m *Model) canAdvance() bool {
 
 func (m *Model) validDisk() bool {
 	v := float64(m.form.Disk.Value)
-	return v >= uiapi.MinIOSDiskGiB && v <= uiapi.MaxDiskGiB && v == math.Trunc(v)
+	return v >= uiapi.MinDiskGiB && v <= uiapi.MaxDiskGiB && v == math.Trunc(v)
 }
 func (m *Model) systemGallery(c ui.C) {
 	ui.Text(c, m.tr("系统")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
@@ -306,13 +306,13 @@ func (m *Model) diskField(c ui.C) {
 	if ui.TextField(c, &m.form.DiskText, m.tr("磁盘容量 (GiB)"), strconv.Itoa(design.DefaultDisk)).FillWidth().Changed() {
 		value, err := strconv.Atoi(strings.TrimSpace(m.form.DiskText))
 		m.form.Disk.Value = -1
-		if err == nil && value >= uiapi.MinIOSDiskGiB && value <= uiapi.MaxDiskGiB {
+		if err == nil && value >= uiapi.MinDiskGiB && value <= uiapi.MaxDiskGiB {
 			m.form.Disk.Value = float32(value)
 		}
 	}
-	ui.Wrap(c, m.tr("最低 64 GiB · 开发建议 128 GiB · 最大 2048 GiB。磁盘按实际写入增长，不会立即占满设定容量。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
+	ui.Wrap(c, m.tr("容量由你指定，支持 1–2048 GiB。磁盘按实际写入增长；系统和应用所需空间取决于所选版本。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
 	if !m.validDisk() {
-		ui.Wrap(c, m.tr("请输入 64–2048 之间的整数容量（GiB）。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.ErrorText)
+		ui.Wrap(c, m.tr("请输入 1–2048 之间的整数容量（GiB）。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.ErrorText)
 	}
 }
 func (m *Model) confirmProvision(c ui.C) {

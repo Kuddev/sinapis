@@ -13,7 +13,7 @@ func TestNativeBundleResourcesAndSparseDisk(t *testing.T) {
 	base := t.TempDir()
 	rom := filepath.Join(base, "rom.bin")
 	os.WriteFile(rom, []byte("synthetic-rom"), 0600)
-	options := BundleOptions{Directory: filepath.Join(base, "phone"), Model: "iPhone17,3", CPUs: 4, MemoryGiB: 4, DiskGiB: 96, Scale: 2, CID: 4, OpenAVB: rom, OpenSEP: rom}
+	options := BundleOptions{Directory: filepath.Join(base, "phone"), Model: "iPhone17,3", CPUs: 4, MemoryGiB: 4, DiskGiB: 32, Scale: 2, CID: 4, OpenAVB: rom, OpenSEP: rom}
 	result, err := CreateBundle(context.Background(), options)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestNativeBundleResourcesAndSparseDisk(t *testing.T) {
 	if config["schemaVersion"] != uint64(2) || config["cpuCount"] != uint64(4) || config["memorySize"] != uint64(4<<30) {
 		t.Fatalf("resources=%+v", config)
 	}
-	if stat, err := os.Stat(filepath.Join(result.Directory, "Disk.img")); err != nil || stat.Size() != 96<<30 || result.DiskGiB != 96 {
+	if stat, err := os.Stat(filepath.Join(result.Directory, "Disk.img")); err != nil || stat.Size() != 32<<30 || result.DiskGiB != 32 {
 		t.Fatalf("disk=%v %v", stat, err)
 	}
 	if data, err := os.ReadFile(filepath.Join(result.Directory, "gfx-res")); err != nil || string(data) != "786x1704\n" {

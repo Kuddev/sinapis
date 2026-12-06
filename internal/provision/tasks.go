@@ -94,8 +94,8 @@ func (s Store) Create(ctx context.Context, r uiapi.Request) (Record, error) {
 	return s.CreateRecipe(ctx, r, builtinDefinition(r.System))
 }
 func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Definition) (Record, error) {
-	if r.System == "ios" && (r.Resources.DiskGiB < uiapi.MinIOSDiskGiB || r.Resources.DiskGiB > uiapi.MaxDiskGiB) {
-		return Record{}, fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB；最低容量用于系统恢复和基本开发空间", uiapi.MinIOSDiskGiB, uiapi.MaxDiskGiB)
+	if r.System == "ios" && (r.Resources.DiskGiB < uiapi.MinDiskGiB || r.Resources.DiskGiB > uiapi.MaxDiskGiB) {
+		return Record{}, fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB", uiapi.MinDiskGiB, uiapi.MaxDiskGiB)
 	}
 	ordered, err := definition.Ordered()
 	if err != nil {
@@ -118,7 +118,7 @@ func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Def
 	if r.Directory != "" && (!filepath.IsAbs(r.Directory) || strings.ContainsAny(r.Directory, "\r\n\x00,")) {
 		return Record{}, errors.New("设备位置必须是有效的绝对路径")
 	}
-	if r.Resources.CPUs < 1 || r.Resources.CPUs > 64 || r.Resources.MemoryGiB < 1 || r.Resources.MemoryGiB > 128 || r.Resources.DiskGiB < 16 || r.Resources.DiskGiB > 2048 {
+	if r.Resources.CPUs < 1 || r.Resources.CPUs > 64 || r.Resources.MemoryGiB < 1 || r.Resources.MemoryGiB > 128 || r.Resources.DiskGiB < uiapi.MinDiskGiB || r.Resources.DiskGiB > uiapi.MaxDiskGiB {
 		return Record{}, errors.New("设备资源配置无效")
 	}
 	if r.Version == "" {

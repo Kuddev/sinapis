@@ -18,8 +18,8 @@ type Resources struct {
 	DiskGiB   int `json:"disk_gib"`
 }
 
-// 新建设备沿用上游 64 GiB 默认容量，为系统恢复和开发保留空间。
-const MinIOSDiskGiB = 64
+// 稀疏磁盘容量由用户指定；默认值和宿主准备空间不能作为客体容量下限。
+const MinDiskGiB = 1
 const MaxDiskGiB = 2048
 
 type Device struct {

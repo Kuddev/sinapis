@@ -91,19 +91,19 @@ func TestWizardDiskInputBoundsAndDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			click(t, d, "磁盘容量 (GiB)")
-			for _, input := range []string{"63", "64.5", "2049", "96"} {
+			for _, input := range []string{"0", "-1", "32.5", "2049", "16", "32"} {
 				if err = d.SelectText(0, len(m.form.DiskText)); err != nil {
 					t.Fatal(err)
 				}
 				if err = d.Type(input); err != nil {
 					t.Fatal(err)
 				}
-				if m.canAdvance() != (input == "96") {
+				if m.canAdvance() != (input == "16" || input == "32") {
 					t.Fatalf("capacity %q accepted=%t", input, m.canAdvance())
 				}
 			}
 			m.setPreset("流畅")
-			if m.form.Disk.Value != 96 || m.form.DiskText != "96" {
+			if m.form.Disk.Value != 32 || m.form.DiskText != "32" {
 				t.Fatal("performance preset overwrote storage")
 			}
 			if dir := os.Getenv("SINAPIS_STORAGE_SCREENSHOTS"); dir != "" {
@@ -124,7 +124,7 @@ func TestWizardDiskInputBoundsAndDispatch(t *testing.T) {
 			click(t, d, "创建设备")
 			select {
 			case request := <-recorder.requests:
-				if request.Resources.DiskGiB != 96 {
+				if request.Resources.DiskGiB != 32 {
 					t.Fatal(request)
 				}
 			case <-time.After(time.Second):
