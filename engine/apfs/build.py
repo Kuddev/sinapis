@@ -80,7 +80,8 @@ def main():
          '-isystem', output/'tools/lkl/include', '-isystem', kernel/'tools/lkl/include',
          *(['-isystem', kernel/'tools/lkl/include/mingw32'] if cross else []),
          ROOT/'helper.c', output/'tools/lkl/liblkl.a',
-         *(['-municode', '-lws2_32', '-static'] if cross else ['-lpthread', '-lrt']), '-o', destination])
+         # 沿用 LKL nt64_host 的低映像基址，使弱符号到零地址的 REL32 重定位仍在范围内。
+         *(['-municode', '-lws2_32', '-static', '-Wl,--image-base,0x10000000'] if cross else ['-lpthread', '-lrt']), '-o', destination])
     print(destination)
 
 
