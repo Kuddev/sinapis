@@ -3,7 +3,7 @@ import PackageDescription
 
 #if os(Windows)
 let crypto = "libcrypto"
-let zlib = "zlib"
+let zlib = "libz"
 #else
 let crypto = "crypto"
 let zlib = "z"
