@@ -81,20 +81,26 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 	var previousTime time.Time
 	var previousBytes int64
 	var previousDetail string
+	var rate float64
 	progress := func(detail string, n, total int64) {
 		if emit != nil {
 			update := uiapi.Step{ID: step, Detail: detail, Bytes: n, Total: total}
 			now := time.Now()
-			if seconds := now.Sub(previousTime).Seconds(); previousDetail == detail && !previousTime.IsZero() && seconds > 0 && n > previousBytes {
-				update.Rate = float64(n-previousBytes) / seconds
-				if total > n {
-					seconds := float64(total-n) / update.Rate
-					if seconds < float64(math.MaxInt64)/float64(time.Second) {
-						update.ETA = time.Duration(seconds * float64(time.Second))
-					}
+			if previousDetail != detail || previousTime.IsZero() || n < previousBytes {
+				previousTime, previousBytes, rate = now, n, 0
+			} else if seconds := now.Sub(previousTime).Seconds(); seconds >= 1 {
+				// n 是全部连接的累计有效字节；按整秒采样，避免相邻事件挤在一起制造虚高瞬时速度。
+				rate = float64(n-previousBytes) / seconds
+				previousTime, previousBytes = now, n
+			}
+			previousDetail = detail
+			update.Rate = rate
+			if rate > 0 && total > n {
+				seconds := float64(total-n) / rate
+				if seconds < float64(math.MaxInt64)/float64(time.Second) {
+					update.ETA = time.Duration(seconds * float64(time.Second))
 				}
 			}
-			previousTime, previousBytes, previousDetail = now, n, detail
 			emit(update)
 		}
 	}
@@ -342,6 +348,8 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 			label := "下载 Apple 固件"
 			if p.Stage == "verify" {
 				label = "计算并记录本地文件摘要"
+				// 摘要扫描不重新下载字节，下载进度保持已收到的完整长度。
+				p.Bytes = p.Total
 			}
 			if p.Stage == "complete" {
 				label = "固件文件已下载"

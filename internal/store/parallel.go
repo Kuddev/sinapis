@@ -32,9 +32,8 @@ func entityValidator(m partial) string {
 	return ""
 }
 
-// Parallel batches keep at most Connections chunks on disk. The main .part is
-// always a contiguous prefix, so switching back to one connection remains safe.
-// Completed chunks have receipts and survive cancellation; partial chunks retry.
+// 网络下载和顺序写入流水执行；最多保留两倍连接数的分块，防止慢块拖空整批连接。
+// 主 .part 始终是连续前缀；未拼接分块（含中断的部分块）以摘要和实体版本绑定续传。
 func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Artifact, source string, m *partial, resumed *int64, notify func(string, int64, int64, int64)) error {
 	if c.Connections > 1 && !m.Invalid {
 		if handled, err := c.transferParallel(ctx, f, disk, a, source, m, resumed, notify); handled || err != nil {
@@ -116,7 +115,7 @@ func (c *Cache) transferParallel(ctx context.Context, f *os.File, disk *cacheFil
 	if m.Chunks == nil {
 		m.Chunks = map[int64]rangeChunk{}
 	}
-	if len(m.Chunks) > 8 {
+	if len(m.Chunks) > 32 {
 		return true, errors.New("invalid download chunk checkpoint")
 	}
 	if err = disk.writeMetadata(*m); err != nil {
@@ -135,97 +134,127 @@ func (c *Cache) transferParallel(ctx context.Context, f *os.File, disk *cacheFil
 		return true, err
 	}
 	defer chunks.Close()
+	for begin := range m.Chunks {
+		if begin < offset {
+			delete(m.Chunks, begin)
+			_ = chunks.Remove(strconv.FormatInt(begin, 10))
+		}
+	}
+	transferCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
 	limiter := &downloadLimiter{bytesPerSecond: c.LimitBytesPerSecond}
-	for offset < total {
-		if err = ctx.Err(); err != nil {
-			return true, err
+	type completedChunk struct {
+		begin int64
+		piece rangeChunk
+		err   error
+	}
+	done := make(chan completedChunk, c.Connections)
+	ready := make(map[int64]rangeChunk)
+	var progressMu sync.Mutex
+	received := offset
+	var last time.Time
+	update := func(delta int64) {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		received += delta
+		if time.Since(last) >= 100*time.Millisecond {
+			notify("download", received, total, *resumed)
+			last = time.Now()
 		}
-		// A crash after appending a chunk may leave its now-redundant receipt.
-		for begin := range m.Chunks {
-			if begin < offset {
-				delete(m.Chunks, begin)
-				_ = chunks.Remove(strconv.FormatInt(begin, 10))
-			}
+	}
+	var failure error
+	fail := func(err error) {
+		if failure == nil && err != nil {
+			failure = err
+			cancel()
 		}
-		batch, cancel := context.WithCancel(ctx)
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		var failure error
-		var received int64
-		var last time.Time
-		var starts []int64
-		cursor := offset
-		for worker := 0; worker < c.Connections && cursor < total; worker++ {
+	}
+	cursor, active := offset, 0
+	buffer := make([]byte, 64<<10)
+	for cursor < total || active > 0 {
+		for failure == nil && active < c.Connections && cursor < total && cursor < offset+int64(2*c.Connections)*chunkBytes {
 			begin := cursor
 			size := min(chunkBytes-begin%chunkBytes, total-begin)
-			starts = append(starts, begin)
-			cursor += size
-			mu.Lock()
 			cached, have := m.Chunks[begin]
-			mu.Unlock()
+			cursor += size
+			active++
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				update := func(delta int64) {
-					mu.Lock()
-					defer mu.Unlock()
-					received += delta
-					if time.Since(last) >= 100*time.Millisecond {
-						notify("download", offset+received, total, *resumed)
-						last = time.Now()
-					}
-				}
-				result, fetchErr := c.fetchChunk(batch, chunks, source, validator, total, begin, size, cached, have, limiter, update)
-				mu.Lock()
-				defer mu.Unlock()
-				if fetchErr == nil {
-					m.Chunks[begin] = result
-					fetchErr = disk.writeMetadata(*m)
-				}
-				if fetchErr != nil && failure == nil {
-					failure = fetchErr
-					cancel()
-				}
+				piece, err := c.fetchChunk(transferCtx, chunks, source, validator, total, begin, size, cached, have, limiter, update)
+				done <- completedChunk{begin, piece, err}
 			}()
 		}
-		wg.Wait()
-		cancel()
+		if active == 0 {
+			break
+		}
+		result := <-done
+		active--
+		// 即使已取消，也先保存各连接已落盘的前缀；下次从块内断点继续。
+		if result.piece.Bytes > 0 {
+			m.Chunks[result.begin] = result.piece
+			fail(disk.writeMetadata(*m))
+		}
+		fail(result.err)
 		if failure != nil {
-			if errors.Is(failure, errRangeIgnored) {
-				m.Invalid = true
-				return false, disk.writeMetadata(*m)
-			}
-			return true, failure
+			continue
 		}
-		for _, begin := range starts {
-			piece := m.Chunks[begin]
-			name := strconv.FormatInt(begin, 10)
-			r, err := chunks.Open(name)
-			if err != nil {
-				return true, err
+		ready[result.begin] = result.piece
+		var committed []int64
+		for {
+			piece, ok := ready[offset]
+			if !ok {
+				break
 			}
-			n, err := io.CopyBuffer(f, io.LimitReader(r, piece.Bytes), make([]byte, 64<<10))
+			r, openErr := chunks.Open(strconv.FormatInt(offset, 10))
+			if openErr != nil {
+				fail(openErr)
+				break
+			}
+			n, copyErr := io.CopyBuffer(f, io.LimitReader(r, piece.Bytes), buffer)
 			r.Close()
-			if err != nil {
-				return true, err
+			if copyErr == nil && n != piece.Bytes {
+				copyErr = io.ErrUnexpectedEOF
 			}
-			if n != piece.Bytes {
-				return true, io.ErrUnexpectedEOF
+			if copyErr != nil {
+				fail(copyErr)
+				break
 			}
-			if err = f.Sync(); err != nil {
-				return true, err
-			}
+			committed = append(committed, offset)
+			delete(ready, offset)
 			offset += n
-			delete(m.Chunks, begin)
-			if err = disk.writeMetadata(*m); err != nil {
-				return true, err
+		}
+		if len(committed) > 0 && failure == nil {
+			fail(f.Sync())
+			if failure == nil {
+				for _, begin := range committed {
+					delete(m.Chunks, begin)
+				}
+				fail(disk.writeMetadata(*m))
 			}
-			if err = chunks.Remove(name); err != nil {
-				return true, err
+			if failure == nil {
+				for _, begin := range committed {
+					fail(chunks.Remove(strconv.FormatInt(begin, 10)))
+				}
 			}
 		}
-		notify("download", offset, total, *resumed)
 	}
+	wg.Wait()
+	if failure != nil {
+		if errors.Is(failure, errRangeIgnored) {
+			m.Invalid = true
+			return false, disk.writeMetadata(*m)
+		}
+		return true, failure
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	if offset != total {
+		return true, io.ErrUnexpectedEOF
+	}
+	notify("download", offset, total, *resumed)
 	chunks.Close()
 	if err = disk.RemoveAll(directory); err != nil {
 		return true, err
@@ -239,7 +268,7 @@ func (c *Cache) fetchChunk(ctx context.Context, root *os.Root, source, validator
 		if !info.Mode().IsRegular() {
 			return rangeChunk{}, errors.New("download chunk is not a regular file")
 		}
-		if have && cached.Bytes == size && info.Size() == size {
+		if have && cached.Bytes > 0 && cached.Bytes <= size && info.Size() == cached.Bytes {
 			f, err := root.Open(name)
 			if err != nil {
 				return rangeChunk{}, err
@@ -249,16 +278,26 @@ func (c *Cache) fetchChunk(ctx context.Context, root *os.Root, source, validator
 			if err != nil {
 				return rangeChunk{}, err
 			}
-			if n == size && hash == cached.SHA256 {
-				update(size)
-				return cached, nil
+			if n == cached.Bytes && hash == cached.SHA256 {
+				update(n)
+				if n == size {
+					return cached, nil
+				}
+			} else {
+				cached = rangeChunk{}
 			}
+		} else {
+			cached = rangeChunk{}
 		}
-		if err = root.Remove(name); err != nil {
-			return rangeChunk{}, err
+		if cached.Bytes == 0 {
+			if err = root.Remove(name); err != nil {
+				return rangeChunk{}, err
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return rangeChunk{}, err
+	} else {
+		cached = rangeChunk{}
 	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -267,68 +306,72 @@ func (c *Cache) fetchChunk(ctx context.Context, root *os.Root, source, validator
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return rangeChunk{}, ctx.Err()
+				return cached, ctx.Err()
 			case <-timer.C:
 			}
 		}
-		var received int64
-		result, err := c.fetchChunkOnce(ctx, root, source, validator, total, begin, size, limiter, func(n int64) { received += n; update(n) })
+		result, err := c.fetchChunkOnce(ctx, root, source, validator, total, begin, size, cached, limiter, update)
+		cached = result
 		if err == nil {
 			return result, nil
 		}
-		update(-received)
 		lastErr = err
 		if errors.Is(err, errRangeIgnored) || ctx.Err() != nil {
-			return rangeChunk{}, err
+			return cached, err
 		}
 	}
-	return rangeChunk{}, fmt.Errorf("下载分块 %d 失败（已重试）：%w", begin, lastErr)
+	return cached, fmt.Errorf("下载分块 %d 失败（已重试）：%w", begin, lastErr)
 }
 
-func (c *Cache) fetchChunkOnce(ctx context.Context, root *os.Root, source, validator string, total, begin, size int64, limiter *downloadLimiter, update func(int64)) (rangeChunk, error) {
+func (c *Cache) fetchChunkOnce(ctx context.Context, root *os.Root, source, validator string, total, begin, size int64, cached rangeChunk, limiter *downloadLimiter, update func(int64)) (rangeChunk, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if err != nil {
-		return rangeChunk{}, err
+		return cached, err
 	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", begin, begin+size-1))
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", begin+cached.Bytes, begin+size-1))
 	req.Header.Set("If-Range", validator)
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := c.Client.Do(req)
 	if err != nil {
-		return rangeChunk{}, err
+		return cached, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
-		return rangeChunk{}, errRangeIgnored
+		return cached, errRangeIgnored
 	}
 	if resp.StatusCode != http.StatusPartialContent {
-		return rangeChunk{}, fmt.Errorf("range request returned HTTP %d", resp.StatusCode)
+		return cached, fmt.Errorf("range request returned HTTP %d", resp.StatusCode)
 	}
 	first, last, length, err := parseRange(resp.Header.Get("Content-Range"))
 	current := partial{ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}
-	if err != nil || first != begin || last != begin+size-1 || length != total || entityValidator(current) != validator || (resp.ContentLength >= 0 && resp.ContentLength != size) {
-		return rangeChunk{}, errors.New("分块区间或来源版本不符")
+	remaining := size - cached.Bytes
+	if err != nil || first != begin+cached.Bytes || last != begin+size-1 || length != total || entityValidator(current) != validator || (resp.ContentLength >= 0 && resp.ContentLength != remaining) {
+		return cached, errors.New("分块区间或来源版本不符")
 	}
 	name := strconv.FormatInt(begin, 10)
-	if info, err := root.Lstat(name + ".part"); err == nil && !info.Mode().IsRegular() {
+	if info, err := root.Lstat(name); err == nil && (!info.Mode().IsRegular() || info.Size() != cached.Bytes) {
 		return rangeChunk{}, errors.New("partial chunk is not a regular file")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return rangeChunk{}, err
 	}
-	f, err := root.OpenFile(name+".part", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return rangeChunk{}, err
 	}
 	defer f.Close()
-	defer root.Remove(name + ".part")
 	hash := sha256.New()
-	w := chunkWriter{ctx: ctx, out: io.MultiWriter(f, hash), limiter: limiter, update: update}
-	n, err := io.CopyBuffer(&w, io.LimitReader(resp.Body, size+1), make([]byte, 64<<10))
-	if err != nil {
+	if _, err := io.CopyN(hash, f, cached.Bytes); err != nil {
 		return rangeChunk{}, err
 	}
-	if n != size {
-		return rangeChunk{}, io.ErrUnexpectedEOF
+	w := chunkWriter{ctx: ctx, out: io.MultiWriter(f, hash), limiter: limiter, update: update}
+	n, copyErr := io.CopyBuffer(&w, io.LimitReader(resp.Body, remaining+1), make([]byte, 64<<10))
+	if n > remaining {
+		f.Close()
+		_ = root.Remove(name)
+		return rangeChunk{}, errors.New("range body exceeds the requested chunk")
+	}
+	if copyErr == nil && n != remaining {
+		copyErr = io.ErrUnexpectedEOF
 	}
 	if err = f.Sync(); err != nil {
 		return rangeChunk{}, err
@@ -336,10 +379,7 @@ func (c *Cache) fetchChunkOnce(ctx context.Context, root *os.Root, source, valid
 	if err = f.Close(); err != nil {
 		return rangeChunk{}, err
 	}
-	if err = root.Rename(name+".part", name); err != nil {
-		return rangeChunk{}, err
-	}
-	return rangeChunk{Bytes: size, SHA256: hex.EncodeToString(hash.Sum(nil))}, nil
+	return rangeChunk{Bytes: cached.Bytes + n, SHA256: hex.EncodeToString(hash.Sum(nil))}, copyErr
 }
 
 type chunkWriter struct {

@@ -24,7 +24,7 @@ func normalizeUISettings(s uiapi.Settings) uiapi.Settings {
 	choose("close_behavior", &s.CloseBehavior, []string{"exit", "tray"}, "exit")
 	choose("proxy_mode", &s.ProxyMode, []string{"none", "system", "manual"}, "system")
 	choose("download_source", &s.DownloadSource, []string{"apple", "auto"}, "auto")
-	if s.DownloadConcurrency < 1 || s.DownloadConcurrency > 8 {
+	if s.DownloadConcurrency < 1 || s.DownloadConcurrency > 16 {
 		slog.Warn("using default for invalid UI preference", "field", "download_concurrency")
 		s.DownloadConcurrency = 4
 	}

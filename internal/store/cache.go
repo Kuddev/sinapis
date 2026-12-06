@@ -105,7 +105,7 @@ func NewWithOptions(root string, options Options) (*Cache, error) {
 	if options.Connections == 0 {
 		options.Connections = 4
 	}
-	if options.Connections < 1 || options.Connections > 8 || options.LimitMBps < 0 || options.LimitMBps > 100000 {
+	if options.Connections < 1 || options.Connections > 16 || options.LimitMBps < 0 || options.LimitMBps > 100000 {
 		return nil, errors.New("下载并发数或限速无效")
 	}
 	if root == "" {
