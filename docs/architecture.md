@@ -14,8 +14,11 @@ Sinapis 是 Go + Mujica 原生启动器，提供窗口、CLI 和独立 daemon。
 原计划的 WSL 发行版不再是主路线。所有外部上游组件的署名、许可与来源
 均随分发保留。Sinapis 的设备模型、生命周期和任务契约服务于多个客体系统。
 
-Go 负责界面、daemon、CLI、下载校验、任务流水线与宿主 API。自研 CPU 转译使用 Rust，
-设备模型先复用 QEMU C，图形组件复用 Rust 实现。引擎是单独的本机进程，通过 QMP、
+Go 负责界面、daemon、CLI、下载校验、任务流水线与宿主 API。2026-12-06 用户明确保留
+QEMU TCG，不重新实现 ARM64→x64 JIT/DBT；设备模型复用 QEMU C，图形复用已接入的
+reims-vgpu / metal2vulkan Rust 实现。性能改进集中于已有 GPU 卸载、转译与 TLB 优化、
+宿主原生准备和有证据的热点，细节见 [原生性能接入](native-performance.md)。
+引擎是单独的本机进程，通过 QMP、
 本地 socket 或命名管道接收控制；画面使用共享内存。Go 不通过 cgo 链接引擎；客体 RAM
 归引擎进程管理，不进入 Go 堆。进程分离不免除所复用组件的许可义务。
 

@@ -1,13 +1,13 @@
 # Windows 原生 iOS 接续记录 · 2026-12-06
 
-更新时间：2026-12-06 22:11，Asia/Shanghai。用户要求停止执行、保存现场，随后转到服务器继续开发。
+更新时间：2026-12-06 22:15，Asia/Shanghai。用户明确选择“先保存现场，完成代码推送，开机后续跑”。安装现场与本轮 UI/性能工作在关机前合并；服务器迁移说明保留供后续使用。
 
 **当前结论：系统恢复已经完成，可以复用；客体组件尚未安装，正常启动、第一帧与 IPA 尚未验收。** 本次停止时没有 QEMU、恢复工具、固件处理器或 APFS 助手进程运行。不要把已经完成的恢复重新做一遍。
 
 ## 1. 接续入口
 
 - 仓库：`Kuddev/sinapis`，分支 `fix/windows-component-install`。
-- 本轮最后生产代码提交：`eeb4bf41974521fe5e4965426cf679dd9cf6af9c`。
+- 安装代码提交：`eeb4bf41974521fe5e4965426cf679dd9cf6af9c`；已合入 UI `43b760e` / `55baec5` 与性能 `ebee2e1`。以分支最新 HEAD 为接续入口。
 - 本机源码：`D:\temp_build\sinapis`。
 - 任务 ID：`71ba9740ed0ba27b166bc7a337321dde`。
 - 本机数据根目录：`E:\Sinapis\data`；VM：`E:\Sinapis\VMs\iPhone16`。
@@ -164,7 +164,7 @@ rcodesign 0.29.0 对某些带 scope 的参数把 Windows `E:` 当成 scope 分�
 3. **完成本机准备。** 用真实原件和 iPhone DeviceTree donor 运行 `patch-preboot --target-os 26.6.2`；对 seputil、launchd-cache-loader、mobileactivationd 分别运行 `patch-guest-executable --target-os 26.6.2`。各命令接受 `--input`、`--output`，输出必须是新文件。保留签名页重算结果和原件。
 4. **生成最终 payload。** 在 bulk 清单上补齐上述文件、对应客体目标和 `previous_sha256`。Preboot 目标从本次已读取的实际路径取得，不能写死成测试里的 `/mnt6/uuid/boot/DeviceTree.img4`。检查权限、目录顺序及所有别名的最终目标。
 5. **接入既有任务。** 先备份 task inputs，再补 `guest_install` 的已准备 SSH restore tree、固定公钥文件、密码文件路径和最终 payload 路径；不得更换完成恢复的磁盘或固件凭据。该输入目前尚无 install-inputs.json 固定记录，后续第一次正式安装会建立它。
-6. **更新实际运行副本。** 本轮已构建 `build/windows-amd64/sinapis.exe` 和 `sinapisctl.exe`，但未复制到桌面安装目录，也未重启旧 daemon。桌面进程仍是 18:09 启动的旧版本。停止无任务的旧 UI/daemon、保留安装文件备份、更新后重新启动，确认新进程加载恢复/ramdisk 转译参数及 SFTP 修改。
+6. **更新实际运行副本。** `E:/Sinapis/bin/sinapis-ui-v4-integrated.exe` 已包含安装修复及 Mujica v4，Windows 构建通过；正式启动前仍应按最新 HEAD 构建 GUI/CLI。未复制到桌面安装目录，也未重启旧 daemon。旧桌面进程是 18:09 的版本。停止无任务的旧 UI/daemon、保留安装文件备份、更新后重新启动，确认加载恢复/ramdisk 转译参数及 SFTP 修改。引擎的 GEXIT 优化是独立产物，另查 CI 后安装。
 7. **只续跑安装。** 使用既有 `task retry/resume` 入口；检查日志确实沿用完成的恢复，然后完成 SSH 上传、读回、原子替换、根快照和 NVRAM 准备。以 `install.json` 中 `GuestFilesVerified`、`BootPrepared` 为证据，不手写成功状态。
 8. **正常启动和首帧。** 用生产 daemon 正常图形路径，记录实际 GPU/renderer 日志。等待 vphoned 健康响应、数据迁移、解锁；通过现有 framebus/capture 路径取真实帧。截图先保存，确认每张低于 1,048,576 bytes 后再读取，默认处理目标不超过 1,000,000 bytes。
 9. **IPA 验收。** 使用 Sinapis Hello 等项目样本，分别记录 Installed、Launched、FrontmostVerified，不把安装响应或进程创建当成前台可用。
@@ -211,21 +211,29 @@ gh run view 47657919596 --repo Kuddev/sinapis
 
 仓库为私有，使用服务器现有凭据认证；不要复制本机 Codex 或 GitHub 令牌进入项目。
 
-## 7. 性能结论及尚未合并的其他工作
+## 7. 已合并的 UI 与性能工作
 
-- 已接入 QEMU Apple-PV → reims-vgpu → metal2vulkan；本机 Vulkan 设备枚举/创建成功，真实 iOS 第一帧和实际选卡仍未验证。
+- 已接入 QEMU Apple-PV → reims-vgpu → metal2vulkan。本轮自编 ROM 的真实图形初始化日志明确选择 NVIDIA RTX 5060 Laptop，section memory、Apple-PV 和 QMP pause/resume 通过。真实 iOS 第一帧仍待验证。
 - 恢复及 ramdisk 五项转译参数已由旧提交 `b000c75` 修正；本轮 Go 临时工具使用新源码，旧桌面 daemon 没有加载新代码。
 - 固定引擎已有 FP/Neon native codegen、DC ZVA 内联清零、AES-NI 路径；不能重复认领为本轮新功能。
-- 固定源码已有 GXF MMU index 区分。PAC helper 是否在当前 CPU 配置下走 noop，要结合 `aa64_pauth_noop` 特性及 TB flags 判断；仅看到 pauth_helper.c 的 QARMA 实现不能推出当前客体正在承担该成本。
+- 固定源码已有 GXF MMU index 区分、SPRR 同值免刷、x86 fence 策略。已核实 apple-gxf 默认 pauth-noop=true，PAUTH_ACTIVE 不开启，大部分 PAC/AUT 跳过 helper；PACGA 仍执行。未新增认证放宽，也不把默认 NOOP 计为本轮提速。
 - 本轮确实减少了模拟客体工作：SystemOS AEA 解包、APFS 文件读取、launchd 和签名都在 Windows 本机完成；没有重写 JIT/DBT，没有加入新的 Rust CPU translator。
 - SFTP 写入流水线已有针对性测试，真实 6.4 GB 上传及串行读回的耗时尚缺；CPU/GPU/PAC/TLB 的收益倍数均未本机测量。
 - 下一轮首帧之前不扩展 HLE、内存屏障或 GPU 桥架构。首帧之后再按实际热点比较 shader cache、GPU readback、内存压力、TB cache 和磁盘 I/O。
 
-其他线程状态：
+本轮提交与验证：
 
 | 工作树 | 本轮核验到的状态 |
 |---|---|
-| `D:\temp_build\sinapis-performance-20261206` / `perf/native-hotpaths-20261206` | `107afd9` 检查点，最后检查时工作区干净，没有看到新的性能实现提交；未合并 |
-| `D:\temp_build\sinapis-mujica-v4` / `sinapis/mujica-v4` | `dcba62b` 基线；早先核验有 go.mod/go.sum、app/design、mujica source pin 和新测试的未提交改动；本轮未修改、验证、提交或合并 |
+| `D:\temp_build\sinapis-performance-20261206` / `perf/native-hotpaths-20261206` | `ebee2e1` 已推送并合入：关闭 GXF 诊断时跳过客体文本读取；hardware Vulkan 核验模式；保留真实 renderer 日志 |
+| `D:\temp_build\mujica-ui` / `sinapis-polish` | `22fcf4b` 已推送；七个相关包测试及 vet 通过，临时测试构建使用 `-buildvcs=false` |
+| `D:\temp_build\sinapis-mujica-v4` / `sinapis/mujica-v4` | `43b760e` / `55baec5` 已推送：正式 vendor、Choice/Reveal/HoverWithin、主题及架构文档；与安装代码合并后全仓 `go test -mod=vendor ./...` 通过，Windows GUI 构建通过 |
 
-用户曾提出接续 Mujica UI 完善并更新 Sinapis UI 架构。最新优先级改为首帧，随后又明确关机停止；该 UI 工作保留为待办，不能把另一工作树的未提交修改算作本分支已 push 的成果。
+Mujica v4 浅深 150% 原生离屏图已检查，位于 `E:/Sinapis/restore-debug/ui-v4-20261206`；
+连续六帧操作矩形、菜单保持和跨页侧栏由已有测试验证。完整宿主窗口与真实客体图形验收未执行。
+
+性能补丁通过固定上游 `git apply --check`，硬件 probe 和现有 smoke harness 测试通过。
+包含 GEXIT 修改的新 Windows 引擎 CI [47659242549](https://github.com/Kuddev/sinapis/actions/runs/47659242549)
+关机收尾时仍在运行；接手后核对最终结论与归档哈希，再替换旧引擎。
+本机 GPU 验证用的是已部署旧引擎，因此不算新 GEXIT 补丁的运行验证。
+GPU 报告与选卡日志在 `E:/Sinapis/restore-debug/performance-20261206`，未测量端到端提速倍数。
