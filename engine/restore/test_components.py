@@ -8,6 +8,12 @@ import tempfile
 binary = str(Path(sys.argv[1]).resolve())
 cases = 0
 
+for mode in ['progress-cleanup', 'progress-update', 'progress-tag']:
+    result = subprocess.run([binary, mode], capture_output=True, text=True,
+                            encoding='utf-8', timeout=10)
+    assert result.returncode == 0, result
+    cases += 1
+
 def check(directory, mode, expected):
     global cases
     result = subprocess.run([binary, str(directory), mode],
@@ -31,4 +37,4 @@ with tempfile.TemporaryDirectory() as directory:
         check(tree, 'restore', 1)
         (tree / name).write_bytes(b'synthetic component')
 
-print(f'{cases} native restore component validation cases passed')
+print(f'{cases} native restore component/progress validation cases passed')

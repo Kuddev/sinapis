@@ -77,7 +77,8 @@ if(SINAPIS_FULL_RESTORE)
   target_link_libraries(sinapis-restore-core PRIVATE sinapis_restore_core)
   add_executable(sinapis-restore-components-probe components_probe.c)
   target_include_directories(sinapis-restore-components-probe PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR}/restore/Core ${CMAKE_CURRENT_BINARY_DIR}/restore/Transfer)
+    ${CMAKE_CURRENT_BINARY_DIR}/restore/Core ${CMAKE_CURRENT_BINARY_DIR}/restore/Transfer
+    ${CMAKE_CURRENT_BINARY_DIR}/restore/Recovery)
   target_link_libraries(sinapis-restore-components-probe PRIVATE sinapis_restore_core)
   add_executable(sinapis-restore-download-probe download_probe.c)
   target_include_directories(sinapis-restore-download-probe PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/restore/Transfer)

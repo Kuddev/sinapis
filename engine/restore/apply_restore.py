@@ -62,6 +62,18 @@ s+='''
 '''
 p.write_text(s)
 
+# DFU 切换先清理客户端，再注册传输进度；Windows 的临界区必须在首次加锁前初始化。
+# 三个入口共享上游 thread_once，既支持提前清理，也保留并发回调的初始化顺序。
+p=out/'Core/common.c'
+s=p.read_text(encoding='utf-8')
+for signature in ['uint32_t progress_get_next_tag(void)',
+                  'void finalize_progress(uint32_t tag)',
+                  'void set_progress(uint32_t tag, double progress)']:
+ before=signature+'\n{\n\tmutex_lock(&prog_mutex);'
+ if s.count(before)!=1:raise SystemExit('restore progress entry changed: '+signature)
+ s=s.replace(before,signature+'\n{\n\tthread_once(&progress_info_once, _init_progress_info);\n\tmutex_lock(&prog_mutex);',1)
+p.write_text(s,encoding='utf-8')
+
 # Darwin's nanosecond clock is not available on Linux or Windows. The restore
 # transfer rate limiter requires a monotonic source in all three environments.
 p=out/'Transfer/asr.c'

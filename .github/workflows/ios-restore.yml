@@ -56,6 +56,7 @@ jobs:
           cmake --build "$build_dir" --parallel 2
           python engine/restore/test_probe.py "$build_dir"
           python engine/restore/test_core.py "$build_dir/sinapis-restore-core.exe"
+          python engine/restore/test_components.py "$build_dir/sinapis-restore-components-probe.exe"
           python engine/restore/test_download.py "$build_dir/sinapis-restore-download-probe.exe"
           python engine/restore/package.py --build "$build_dir" --prefix "$prefix_dir" \
             --system-prefix "$(cygpath -m "$MINGW_PREFIX")" --deps "$deps_dir" --sources "$source_dir" --output "$(cygpath -m "$RUNNER_TEMP/sinapis-restore-package")"
