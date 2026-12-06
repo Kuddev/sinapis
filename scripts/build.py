@@ -86,6 +86,8 @@ def main():
                    "licenses/mujica/THIRD_PARTY_NOTICES.md"),
                   (ROOT / "third_party/go/LICENSE", "licenses/go/LICENSE"),
                   (ROOT / "third_party/go/PATENTS", "licenses/go/PATENTS")])
+    for source in (ROOT / "third_party/firmware-catalog").glob("*.LICENSE"):
+        files.append((source, f"licenses/firmware-catalog/{source.name}"))
     manifest = {"version": VERSION, "commit": subprocess.check_output(["git", "rev-parse", "HEAD"],cwd=ROOT,text=True).strip(), "target": target, "contains_guest_images": False,
                 "go": subprocess.check_output([go, "version"], text=True).strip(),
                 "files": {name: {"bytes": source.stat().st_size,

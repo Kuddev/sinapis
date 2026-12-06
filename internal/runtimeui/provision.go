@@ -117,7 +117,7 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 	// Waiting is a persisted, actionable task state, not a completed recipe.
 	if errors.Is(err, provision.ErrWaiting) {
 		err = nil
-		stage = "设备准备任务已建立"
+		stage = "设备准备暂停，需要补齐组件"
 	}
 	event := uiapi.Event{Task: &task, Stage: stage, Detail: task.Error}
 	if ctx.Err() == nil {

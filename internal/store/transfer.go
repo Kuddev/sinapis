@@ -117,6 +117,15 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Ar
 			length, total = end-begin+1, size
 		case http.StatusRequestedRangeNotSatisfiable:
 			resp.Body.Close()
+			if a.SHA256 == "" {
+				// 416 不能证明旧片段完整；只有独立期望哈希能验证这个分支。
+				// 来源实体可能已变短，下一次从头取，绝不发布旧实体的前缀。
+				m.Invalid = true
+				if err := disk.writeMetadata(*m); err != nil {
+					return err
+				}
+				return errors.New("下载源拒绝续传；部分固件尚未提交，重试将重新下载")
+			}
 			size, err := unsatisfiedRangeSize(resp.Header.Get("Content-Range"))
 			if err != nil || offset == 0 || size != offset || (a.Size > 0 && size != a.Size) {
 				return errors.New("服务器拒绝续传，部分文件与源文件长度不符")

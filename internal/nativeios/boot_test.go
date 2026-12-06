@@ -67,11 +67,12 @@ func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
 	}
 	controller := &bootControllerFixture{}
 	d.Controller = controller
-	if err := d.RunStep(context.Background(), r, "boot", nil); err == nil {
+	bootErr := d.RunStep(context.Background(), r, "boot", nil)
+	if bootErr == nil {
 		t.Fatal("accepted start counted as ready")
 	}
 	if controller.starts != 1 {
-		t.Fatal(controller.starts)
+		t.Fatalf("start calls=%d, boot error=%v", controller.starts, bootErr)
 	}
 	controller.ready = true
 	if err := d.RunStep(context.Background(), r, "boot", nil); err != nil {

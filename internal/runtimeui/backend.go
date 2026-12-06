@@ -14,6 +14,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/control"
 	"github.com/Kuddev/sinapis/internal/provision"
+	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
 	"github.com/Kuddev/sinapis/recipes"
@@ -168,11 +169,25 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		request.ID = strings.TrimPrefix(request.ID, "runtime:")
 		event, err = b.download(ctx, request, emit)
 	case "catalog":
-		versions, listErr := catalog.List(ctx, request.System, runtime.GOOS, runtime.GOARCH)
+		versions, listErr := catalog.Bundled(request.System, runtime.GOOS, runtime.GOARCH)
+		if listErr == nil && request.ID == "refresh" {
+			_, cacheDir, proxy, _ := b.config()
+			cache, proxyErr := store.New(cacheDir, proxy)
+			if proxyErr != nil {
+				listErr = proxyErr
+			} else {
+				defer cache.Close()
+				versions, listErr = catalog.New(cache.Client).Metadata(ctx, versions)
+			}
+		}
 		err = listErr
 		if err == nil {
 			event.Stage = "版本目录已更新"
 			for _, version := range versions {
+				if version.MetadataError != "" || version.PCC.MetadataError != "" {
+					event.Stage = "版本目录可用，下载信息暂未完整读取"
+					event.Detail = "部分下载大小暂不可用；可以在设置中检查代理后重新读取。"
+				}
 				bytes, _ := version.DownloadBytes()
 				event.Versions = append(event.Versions, uiapi.Version{ID: version.ID, Name: version.Name, Model: version.Model, URL: version.URL, SHA256: version.SHA256, Bytes: bytes, Recommended: version.Recommended})
 			}

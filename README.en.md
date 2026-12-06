@@ -30,8 +30,11 @@ These native Mujica screenshots use UI fixtures for devices and task progress.
 - Pinned TOML runtime recipes, SHA-256 caching, resumable downloads, mirrors,
   HTTP(S)/SOCKS5 proxies and cache cleanup.
 
-The creation UI can query supported iOS versions and configure resources. Automated
-firmware preparation and restore are not connected yet. macOS Reims/VZ lifecycle,
+The creation UI reads supported device/firmware pairings offline and accepts sparse
+disks from 64 to 2048 GiB. Native preparation downloads and resumes both Apple images,
+checks their identities, and preserves them when complete preparation components are
+missing. Windows preparation from original IPSWs through first boot remains incomplete.
+See [the repair and validation record](docs/windows-creation-fixes.md). macOS Reims/VZ lifecycle,
 full VM saved state, embedded display and MCP are also pending. Existing VM/IPA
 paths have protocol and process-test coverage; real iOS execution still needs
 validation on a supported host.

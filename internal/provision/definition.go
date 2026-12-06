@@ -116,6 +116,9 @@ func (d Definition) Compatible(os, arch string, resources uiapi.Resources) bool 
 func builtinDefinition(system string) Definition {
 	steps := recipe(system)
 	d := Definition{Schema: "recipe.v1", ID: "builtin-" + system, HostOS: []string{runtime.GOOS}, HostArch: []string{runtime.GOARCH}, Minimum: uiapi.Resources{CPUs: 1, MemoryGiB: 1, DiskGiB: 16}}
+	if system == "ios" {
+		d.Minimum.DiskGiB = uiapi.MinIOSDiskGiB
+	}
 	for i, step := range steps {
 		kind := "engine.run"
 		switch step.ID {

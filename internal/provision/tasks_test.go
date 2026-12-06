@@ -77,6 +77,29 @@ func TestWaitingAndConcurrentOwnership(t *testing.T) {
 	}
 }
 
+func TestCreateChecksDiskCapacityAndPersistsCustomCapacity(t *testing.T) {
+	s, initial := testTask(t)
+	for _, size := range []int{0, 63, 64, 96, 2048, 2049} {
+		r := initial.Request
+		r.Resources.DiskGiB, r.Directory = size, ""
+		created, err := s.Create(context.Background(), r)
+		valid := size >= uiapi.MinIOSDiskGiB && size <= uiapi.MaxDiskGiB
+		if !valid {
+			if err == nil || !strings.Contains(err.Error(), "磁盘容量") {
+				t.Fatal(size, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(size, err)
+		}
+		saved, err := s.Read(created.Task.ID)
+		if err != nil || saved.Request.Resources.DiskGiB != size || saved.Request.Directory != filepath.Join(filepath.Dir(s.Root), "vms", created.Task.ID) {
+			t.Fatal(saved, err)
+		}
+	}
+}
+
 func TestObserverCannotMutatePersistedTask(t *testing.T) {
 	s, r := testTask(t)
 	_, err := s.Run(context.Background(), r.Task.ID, driverFunc(func(context.Context, Record, string, func(uiapi.Step)) error { return nil }), func(task uiapi.Task) { task.Steps[0].State = "poison" })

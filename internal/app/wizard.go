@@ -7,7 +7,11 @@ import (
 	"github.com/Kuddev/mujica-ui/ui"
 	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"math"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 var wizardSteps = []string{"选择设备", "配置", "确认"}
@@ -22,6 +26,7 @@ func (m *Model) openWizard(system string) {
 		e.started = false
 	}
 	m.form.CPU.Value, m.form.Memory.Value, m.form.Disk.Value = design.DefaultCPU, design.DefaultMemory, design.DefaultDisk
+	m.form.DiskText = strconv.Itoa(design.DefaultDisk)
 	if system != "" {
 		m.chooseSystem(system)
 		m.form.Step = 1
@@ -32,6 +37,7 @@ func (m *Model) chooseSystem(system string) {
 	m.form.System = system
 	m.form.Versions = nil
 	m.form.Version = ""
+	m.form.Model = ""
 	if system == "ios" {
 		m.form.Name = "iPhone"
 	} else {
@@ -80,7 +86,7 @@ func (m *Model) newDevice(c ui.C) {
 		})
 	}, func() {
 		if ui.Button(c, m.tr("取消")).Ghost().Clicked() {
-			c.After(func() { m.form.Open = false })
+			c.After(m.closeWizard)
 		}
 		ui.Spacer(c)
 		if m.form.Step > 0 && ui.Button(c, m.tr("上一步")).Outline().Disabled(m.busy).Clicked() {
@@ -90,12 +96,12 @@ func (m *Model) newDevice(c ui.C) {
 			if ui.Button(c, m.tr("下一步")).Solid().Disabled(!m.canAdvance() || m.busy).Clicked() {
 				c.After(func() {
 					m.form.Step++
-					if m.form.Step == 1 {
+					if m.form.Step == 1 && len(m.form.Versions) == 0 {
 						m.run(uiapi.Request{Action: "catalog", System: m.form.System})
 					}
 				})
 			}
-		} else if ui.Button(c, m.tr("创建设备")).Solid().Disabled(!m.form.Accepted || m.form.Name == "" || m.form.Version == "" || m.busy || m.blockingEnvironmentCheck() != nil).Clicked() {
+		} else if ui.Button(c, m.tr("创建设备")).Solid().Disabled(!m.form.Accepted || m.form.Name == "" || !m.canAdvance() || m.busy || m.blockingEnvironmentCheck() != nil).Clicked() {
 			c.After(func() {
 				request := uiapi.Request{Action: "provision", System: m.form.System, Name: m.form.Name, Version: m.form.Version, Model: m.form.Model, Directory: m.form.Directory, Resources: uiapi.Resources{CPUs: int(m.form.CPU.Value), MemoryGiB: int(m.form.Memory.Value), DiskGiB: int(m.form.Disk.Value)}}
 				m.run(request)
@@ -104,6 +110,23 @@ func (m *Model) newDevice(c ui.C) {
 			})
 		}
 	})
+	c.After(func() {
+		if !m.form.Open {
+			m.closeWizard()
+		}
+	})
+}
+
+func (m *Model) closeWizard() {
+	m.form.Open = false
+	if m.busy && m.lastRequest.Action == "catalog" {
+		if m.cancelTask != nil {
+			m.cancelTask()
+		}
+		// 丢弃已关闭向导的迟到结果，让重新打开能立即发起自己的请求。
+		m.operation++
+		m.busy, m.cancelTask = false, nil
+	}
 }
 func (m *Model) stepper(c ui.C) {
 	ui.Row(c).FillWidth().Height(design.StepperHeight).Gap(design.S8).Items(ui.Center).Children(func() {
@@ -137,12 +160,17 @@ func (m *Model) canAdvance() bool {
 	if m.form.Step == 0 {
 		return releasedSystem(m.form.System)
 	}
-	return m.form.Version != "" && m.form.CPU.Value >= 1 && m.form.Memory.Value >= 1
+	return m.form.Version != "" && m.form.CPU.Value >= 1 && m.form.Memory.Value >= 1 && m.validDisk()
+}
+
+func (m *Model) validDisk() bool {
+	v := float64(m.form.Disk.Value)
+	return v >= uiapi.MinIOSDiskGiB && v <= uiapi.MaxDiskGiB && v == math.Trunc(v)
 }
 func (m *Model) systemGallery(c ui.C) {
 	ui.Text(c, m.tr("系统")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 	ui.Row(c).FillWidth().Gap(design.S16).Children(func() { m.selectTile(c, "ios", m.form.System == "ios", false) })
-	ui.Wrap(c, m.tr("需要 Windows 11 或 Linux · 16 GB 内存 · 剩余磁盘 80 GB 以上")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
+	ui.Wrap(c, m.tr("需要 Windows 11 或 Linux · 16 GB 内存 · 准备位置至少可用 60 GiB，建议 100 GiB")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
 }
 func (m *Model) selectTile(c ui.C, system string, selected, advance bool) {
 	name, description, download, estimate := "iPhone", "真实 iOS 26 · 可安装 .ipa 应用", "约 15 GB", "首次约 2–3 小时"
@@ -218,19 +246,25 @@ func (m *Model) versionPicker(c ui.C) {
 		}
 		if len(models) > 0 {
 			ui.Select(c, &m.form.Model, models, modelName).FillWidth().Label(m.tr("机型"))
+			ui.Wrap(c, m.tr("当前原生准备支持 iPhone 16；这里只列出已核验的机型和系统组合。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
 		} else {
 			ui.Text(c, m.tr("正在读取机型")).FontSize(design.FontSmall).Color(m.palette.Tertiary)
 		}
 	}
+	if len(m.form.Versions) > 0 && ui.Button(c, m.tr("刷新下载信息")).Link().Disabled(m.busy).Clicked() {
+		m.callCatalog(c)
+	}
 	if m.failed {
 		ui.Wrap(c, m.detail).FillWidth().FontSize(design.FontCaption).Color(m.palette.ErrorText)
+	} else if m.lastRequest.Action == "catalog" && m.detail != "" {
+		ui.Wrap(c, m.detail).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
 	}
 }
 func (m *Model) fieldLabel(c ui.C, label string) {
 	ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Weight(gfx.WeightSemibold)
 }
 func (m *Model) callCatalog(c ui.C) {
-	c.After(func() { m.run(uiapi.Request{Action: "catalog", System: m.form.System}) })
+	c.After(func() { m.run(uiapi.Request{Action: "catalog", ID: "refresh", System: m.form.System}) })
 }
 func (m *Model) resourcePicker(c ui.C) {
 	m.fieldLabel(c, "性能")
@@ -261,8 +295,25 @@ func (m *Model) resourcePicker(c ui.C) {
 		ui.Slider(c, &m.form.CPU).Range(1, float32(cpu)).Step(1).FillWidth().Label(m.tr("处理器"))
 		ui.Slider(c, &m.form.Memory).Range(1, float32(memory)).Step(1).FillWidth().Label(m.tr("内存"))
 	}
+	m.diskField(c)
 	m.fieldLabel(c, "存储位置")
-	ui.TextField(c, &m.form.Directory, m.tr("存储位置"), m.settings.DataDir).FillWidth().Mono()
+	ui.TextField(c, &m.form.Directory, m.tr("存储位置"), filepath.Join(m.settings.DataDir, "vms")).FillWidth().Mono()
+	ui.Wrap(c, m.tr("留空时自动建立独立设备目录；开始准备前会检查数据位置和设备位置的可用空间。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
+}
+
+func (m *Model) diskField(c ui.C) {
+	m.fieldLabel(c, "磁盘容量")
+	if ui.TextField(c, &m.form.DiskText, m.tr("磁盘容量 (GiB)"), strconv.Itoa(design.DefaultDisk)).FillWidth().Changed() {
+		value, err := strconv.Atoi(strings.TrimSpace(m.form.DiskText))
+		m.form.Disk.Value = -1
+		if err == nil && value >= uiapi.MinIOSDiskGiB && value <= uiapi.MaxDiskGiB {
+			m.form.Disk.Value = float32(value)
+		}
+	}
+	ui.Wrap(c, m.tr("最低 64 GiB · 开发建议 128 GiB · 最大 2048 GiB。磁盘按实际写入增长，不会立即占满设定容量。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
+	if !m.validDisk() {
+		ui.Wrap(c, m.tr("请输入 64–2048 之间的整数容量（GiB）。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.ErrorText)
+	}
 }
 func (m *Model) confirmProvision(c ui.C) {
 	if check := m.blockingEnvironmentCheck(); check != nil {
@@ -273,13 +324,20 @@ func (m *Model) confirmProvision(c ui.C) {
 	}
 	ui.Column(c).FillWidth().Pad(design.S16).Radius(design.RLG).Background(m.palette.Surface2).Children(func() {
 		m.property(c, "设备", m.form.Name)
-		m.property(c, "系统", m.form.Version)
+		version := m.form.Version
+		for _, v := range m.form.Versions {
+			if v.ID == version {
+				version = v.Name
+				break
+			}
+		}
+		m.property(c, "系统", version)
 		m.property(c, "处理器", fmt.Sprintf("%.0f 核", m.form.CPU.Value))
 		m.property(c, "内存", fmt.Sprintf("%.0f GB", m.form.Memory.Value))
-		m.property(c, "磁盘", fmt.Sprintf("%.0f GB · 按需增长", m.form.Disk.Value))
+		m.property(c, "磁盘", fmt.Sprintf("%.0f GiB · 按需增长", m.form.Disk.Value))
 		dir := m.form.Directory
 		if dir == "" {
-			dir = m.settings.DataDir
+			dir = filepath.Join(m.settings.DataDir, "vms") + m.tr("（自动建立设备目录）")
 		}
 		m.property(c, "位置", dir)
 	})

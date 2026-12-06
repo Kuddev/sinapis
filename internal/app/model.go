@@ -30,6 +30,7 @@ type wizard struct {
 	Step                         int
 	System, Name, Version, Model string
 	Directory                    string
+	DiskText                     string
 	Versions                     []uiapi.Version
 	CPU, Memory, Disk            ui.SliderState
 	Accepted                     bool
@@ -343,7 +344,7 @@ func (m *Model) accept(msg message) {
 		m.applyTheme()
 		m.reindex()
 	}
-	if e.Versions != nil {
+	if e.Versions != nil && m.form.Open && m.lastRequest.Action == "catalog" && m.lastRequest.System == m.form.System {
 		m.form.Versions = e.Versions
 		if len(e.Versions) > 0 && m.form.Version == "" {
 			selected := e.Versions[0]
@@ -398,7 +399,7 @@ func (m *Model) accept(msg message) {
 		if m.lastRequest.Action == "settings" {
 			m.settingsSaved = true
 			m.savedAt = m.now
-		} else if m.notifyCompletion() {
+		} else if m.notifyCompletion() && (e.Task == nil || e.Task.State == "completed" || e.Task.State == "complete") {
 			m.toasts.Show(m.tr(m.status), m.detail, ui.ToastSuccess)
 		}
 		if m.lastRequest.Action == "runtime" || m.lastRequest.Action == "provision" {

@@ -18,6 +18,10 @@ type Resources struct {
 	DiskGiB   int `json:"disk_gib"`
 }
 
+// 新建设备沿用上游 64 GiB 默认容量，为系统恢复和开发保留空间。
+const MinIOSDiskGiB = 64
+const MaxDiskGiB = 2048
+
 type Device struct {
 	RuntimePath                                           string
 	GuestCID                                              uint32

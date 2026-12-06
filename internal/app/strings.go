@@ -12,6 +12,14 @@ func (m *Model) tr(s string) string {
 }
 
 var english = map[string]string{
+	"需要 Windows 11 或 Linux · 16 GB 内存 · 准备位置至少可用 60 GiB，建议 100 GiB": "Requires Windows 11 or Linux, 16 GB memory, and 60 GiB free for preparation (100 GiB recommended)",
+	"当前原生准备支持 iPhone 16；这里只列出已核验的机型和系统组合。":                          "Native preparation currently supports iPhone 16. Only verified device and system pairings are listed.",
+	"刷新下载信息": "Refresh download details",
+	"留空时自动建立独立设备目录；开始准备前会检查数据位置和设备位置的可用空间。": "Leave blank to create a separate device directory automatically. Free space at both locations is checked before preparation.",
+	"磁盘容量 (GiB)": "Disk capacity (GiB)",
+	"最低 64 GiB · 开发建议 128 GiB · 最大 2048 GiB。磁盘按实际写入增长，不会立即占满设定容量。": "Minimum 64 GiB; 128 GiB recommended for development; maximum 2048 GiB. Storage grows as data is written, without allocating the entire capacity immediately.",
+	"请输入 64–2048 之间的整数容量（GiB）。":                                    "Enter a whole number from 64 to 2048 GiB.",
+	"（自动建立设备目录）":         " (device directory created automatically)",
 	"查看环境检测":             "View environment checks",
 	"尚未检测环境":             "Environment has not been checked",
 	"正在检查环境…":            "Checking environment…",

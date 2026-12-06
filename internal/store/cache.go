@@ -142,12 +142,13 @@ func (c *Cache) Path(hash string) (string, error) {
 }
 
 type partial struct {
-	SHA256       string `json:"sha256"`
-	URL          string `json:"url"`
-	ETag         string `json:"etag,omitempty"`
-	LastModified string `json:"last_modified,omitempty"`
-	Total        int64  `json:"total"`
-	Invalid      bool   `json:"invalid,omitempty"`
+	SHA256         string `json:"sha256"`
+	URL            string `json:"url"`
+	ETag           string `json:"etag,omitempty"`
+	LastModified   string `json:"last_modified,omitempty"`
+	Total          int64  `json:"total"`
+	Invalid        bool   `json:"invalid,omitempty"`
+	ObservedSHA256 string `json:"observed_sha256,omitempty"`
 }
 
 func (c *Cache) Fetch(ctx context.Context, a Artifact, update func(Progress)) (Result, error) {

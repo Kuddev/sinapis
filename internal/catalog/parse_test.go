@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -106,9 +107,12 @@ func TestRedirectCannotChangeFirmwareOrigin(t *testing.T) {
 }
 
 func TestPinnedSourceRedirectIsRejected(t *testing.T) {
-	calls := 0
+	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
+		if !strings.Contains(r.URL.Path, LinuxCommit) && !strings.Contains(r.URL.Path, CLICommit) {
+			t.Errorf("redirect was requested: %s", r.URL.Path)
+		}
 		w.Header().Set("Location", "https://raw.githubusercontent.com/other/repo/main/catalog")
 		w.WriteHeader(http.StatusFound)
 	}))
@@ -118,7 +122,7 @@ func TestPinnedSourceRedirectIsRejected(t *testing.T) {
 	if _, err := client.List(context.Background(), "ios", "linux", "amd64"); err == nil {
 		t.Fatal("pinned source followed changed revision")
 	}
-	if calls != 1 {
-		t.Fatalf("redirect was requested: %d calls", calls)
+	if calls.Load() != 2 {
+		t.Fatalf("expected only the two pinned sources: %d calls", calls.Load())
 	}
 }
