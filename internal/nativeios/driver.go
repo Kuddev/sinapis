@@ -5,14 +5,20 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/daemon"
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
+	"github.com/Kuddev/sinapis/internal/nativecomponents"
 	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -22,6 +28,10 @@ import (
 // its first run; subsequent retries do not silently consume a changed recipe.
 type Driver struct {
 	Root, CacheDir, Proxy string
+	DownloadOptions       *store.Options
+	InstallComponents     func(context.Context, func(store.Progress)) (nativecomponents.WindowsBase, error)
+	HTTPClient            *http.Client
+	CheckSpace            func(string, uint64) error
 	Patch                 func(context.Context, iosbuild.FirmwareOptions, func(iosbuild.FirmwareProgress)) error
 	Recovery              func(context.Context, daemon.RecoveryOptions, func(context.Context, string) error) error
 	Restore               func(context.Context, iosbuild.RestoreOptions, func(iosbuild.RestoreProgress)) error
@@ -53,6 +63,9 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 	if r.Request.System != "ios" || (r.Request.Engine != "" && r.Request.Engine != uiapi.NativeIOSEngine) {
 		return waiting("当前准备驱动只提供原生 iOS")
 	}
+	if r.Request.Resources.DiskGiB < uiapi.MinDiskGiB || r.Request.Resources.DiskGiB > uiapi.MaxDiskGiB {
+		return fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB", uiapi.MinDiskGiB, uiapi.MaxDiskGiB)
+	}
 	id, err := hex.DecodeString(r.Task.ID)
 	if err != nil || len(id) != 16 || !absolute(d.Root) || !absolute(d.CacheDir) {
 		return errors.New("invalid native task workspace")
@@ -65,13 +78,50 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 	if err != nil {
 		return err
 	}
+	var previousTime time.Time
+	var previousBytes int64
+	var previousDetail string
+	var rate float64
 	progress := func(detail string, n, total int64) {
 		if emit != nil {
-			emit(uiapi.Step{ID: step, Detail: detail, Bytes: n, Total: total})
+			update := uiapi.Step{ID: step, Detail: detail, Bytes: n, Total: total}
+			now := time.Now()
+			if previousDetail != detail || previousTime.IsZero() || n < previousBytes {
+				previousTime, previousBytes, rate = now, n, 0
+			} else if seconds := now.Sub(previousTime).Seconds(); seconds >= 1 {
+				// n 是全部连接的累计有效字节；按整秒采样，避免相邻事件挤在一起制造虚高瞬时速度。
+				rate = float64(n-previousBytes) / seconds
+				previousTime, previousBytes = now, n
+			}
+			previousDetail = detail
+			update.Rate = rate
+			if rate > 0 && total > n {
+				seconds := float64(total-n) / rate
+				if seconds < float64(math.MaxInt64)/float64(time.Second) {
+					update.ETA = time.Duration(seconds * float64(time.Second))
+				}
+			}
+			emit(update)
 		}
 	}
 	switch step {
 	case "engine":
+		if err := d.checkSpace(r); err != nil {
+			return err
+		}
+		if inputs.CatalogID != "" {
+			if runtime.GOOS == "windows" || d.InstallComponents != nil {
+				inputs, err = d.installWindowsComponents(ctx, work, inputs, progress)
+				if err != nil {
+					return err
+				}
+			}
+			if err := checkEngine(inputs.Runtime); err != nil {
+				return err
+			}
+			progress("原生引擎已找到；按所选版本准备固件下载", 0, 0)
+			return nil
+		}
 		return d.createBundle(ctx, r, inputs)
 	case "firmware", "components":
 		if inputs.PreparedRestore != "" {
@@ -87,7 +137,7 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 					return errors.New("prepared restore tree must not contain host components or ROM sources")
 				}
 			}
-			receipt, err := d.obtain(ctx, Image{Directory: inputs.PreparedRestore}, progress)
+			receipt, err := d.obtain(ctx, Image{Directory: inputs.PreparedRestore}, "", progress)
 			if err != nil {
 				return err
 			}
@@ -97,7 +147,7 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 		if step == "components" {
 			image, name = inputs.CloudOS, "cloudos"
 		}
-		receipt, err := d.obtain(ctx, image, progress)
+		receipt, err := d.obtain(ctx, image, filepath.Join(work, "downloads", name+".ipsw"), progress)
 		if err != nil {
 			return err
 		}
@@ -118,12 +168,25 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 		if phoneInfo.Version != inputs.Version {
 			return errors.New("iPhone IPSW 版本与所选配方不符")
 		}
-		if _, err = inspectImage(cloud, "", "vphone600ap"); err != nil {
+		cloudInfo, err := inspectImage(cloud, "", "vphone600ap")
+		if err != nil {
 			return err
+		}
+		if inputs.CatalogID != "" {
+			v, err := catalog.Resolve(r.Request.System, runtime.GOOS, runtime.GOARCH, inputs.Model, inputs.CatalogID)
+			if err != nil || phoneInfo.Build != v.Build || cloudInfo.Build != v.PCCBuild {
+				return errors.New("固件 build 与所选 iOS / cloudOS 配对不符")
+			}
 		}
 		progress("已验证两份 IPSW 的字节和机型；恢复票据由恢复引擎验证", phone.Bytes+cloud.Bytes, phone.Bytes+cloud.Bytes)
 		return nil
 	case "firmware.build":
+		if inputs.CatalogID != "" && (runtime.GOOS == "windows" || d.InstallComponents != nil) {
+			inputs, err = d.installWindowsComponents(ctx, work, inputs, progress)
+			if err != nil {
+				return err
+			}
+		}
 		if inputs.PreparedRestore != "" {
 			return d.adoptPrepared(ctx, r, work, inputs, progress)
 		}
@@ -154,7 +217,10 @@ func (d Driver) inputs(r provision.Record, work string) (Inputs, error) {
 			return p, errors.New("native preparation inputs path must be absolute")
 		}
 		if err = readJSON(path, &p); errors.Is(err, os.ErrNotExist) {
-			return p, waiting("缺少原生引擎和固件输入清单：%s", path)
+			if r.Request.Path != "" {
+				return p, waiting("找不到指定的原生准备清单：%s", path)
+			}
+			p, err = d.catalogInputs(r)
 		}
 		if err != nil {
 			return p, err
@@ -168,7 +234,7 @@ func (d Driver) inputs(r provision.Record, work string) (Inputs, error) {
 		if err = p.validate(); err != nil {
 			return p, err
 		}
-		if p.Model != r.Request.Model || p.Version != r.Request.Version {
+		if !matchesSelection(p, r) {
 			return p, errors.New("native preparation inputs do not match the selected model/version")
 		}
 		if err = writeJSON(pin, p); err != nil {
@@ -180,7 +246,7 @@ func (d Driver) inputs(r provision.Record, work string) (Inputs, error) {
 	if err = p.validate(); err != nil {
 		return p, err
 	}
-	if p.Model != r.Request.Model || p.Version != r.Request.Version {
+	if !matchesSelection(p, r) {
 		return p, errors.New("pinned native inputs do not match this task")
 	}
 	return p, nil
@@ -197,7 +263,7 @@ func (d Driver) createBundle(ctx context.Context, r provision.Record, p Inputs) 
 	for _, path := range components {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return fmt.Errorf("原生组件不存在或为空：%s", path)
+			return waiting("已保留固件下载；当前引擎包缺少完整准备组件：%s。请安装含完整固件生成工具与启动 ROM 的原生组件包后继续。", path)
 		}
 	}
 	cid := r.Request.GuestCID
@@ -246,7 +312,7 @@ func (d Driver) createBundle(ctx context.Context, r provision.Record, p Inputs) 
 	return nil
 }
 
-func (d Driver) obtain(ctx context.Context, source Image, progress func(string, int64, int64)) (imageReceipt, error) {
+func (d Driver) obtain(ctx context.Context, source Image, destination string, progress func(string, int64, int64)) (imageReceipt, error) {
 	if source.Directory != "" {
 		n, hash, err := treeDigest(ctx, source.Directory)
 		if err != nil {
@@ -256,7 +322,7 @@ func (d Driver) obtain(ctx context.Context, source Image, progress func(string, 
 		return imageReceipt{Directory: true, Path: source.Directory, Bytes: n, ObservedSHA256: hash}, nil
 	}
 	if source.Object != nil {
-		cache, err := store.New(d.CacheDir, d.Proxy)
+		cache, err := d.downloadCache()
 		if err != nil {
 			return imageReceipt{}, err
 		}
@@ -266,6 +332,40 @@ func (d Driver) obtain(ctx context.Context, source Image, progress func(string, 
 			return imageReceipt{}, err
 		}
 		return imageReceipt{Path: result.Path, Bytes: result.Bytes, ObservedSHA256: result.SHA256, ChecksumVerified: true}, nil
+	}
+	if source.URL != "" {
+		cache, err := d.downloadCache()
+		if err != nil {
+			return imageReceipt{}, err
+		}
+		defer cache.Close()
+		if d.HTTPClient != nil {
+			client := *d.HTTPClient
+			cache.Client = &client
+		}
+		cache.Client.CheckRedirect = appleRedirect
+		update := func(p store.Progress) {
+			label := "下载 Apple 固件"
+			if p.Stage == "verify" {
+				label = "计算并记录本地文件摘要"
+				// 摘要扫描不重新下载字节，下载进度保持已收到的完整长度。
+				p.Bytes = p.Total
+			}
+			if p.Stage == "complete" {
+				label = "固件文件已下载"
+			}
+			progress(label, p.Bytes, p.Total)
+		}
+		var result store.Result
+		if source.SHA256 != "" {
+			result, err = cache.Fetch(ctx, store.Artifact{ID: filepath.Base(destination), URLs: []string{source.URL}, SHA256: source.SHA256}, update)
+		} else {
+			result, err = cache.DownloadSource(ctx, source.URL, destination, update)
+		}
+		if err != nil {
+			return imageReceipt{}, err
+		}
+		return imageReceipt{Path: result.Path, Bytes: result.Bytes, ObservedSHA256: result.SHA256, ChecksumVerified: source.SHA256 != ""}, nil
 	}
 	n, hash, err := digestFile(ctx, source.Path)
 	if err != nil {

@@ -3,6 +3,46 @@
 2026-12-04 最新裁决：原生 Windows/Linux、独立引擎进程和固定版本产物；首发 iOS，性能为基线。
 08 的旧 WSL 首发安排已由用户裁决覆盖。当前 UI 优先 07 §4 设备视图、§6.1 环境检测和未完成入口隐藏。
 
+2026-12-06 Windows 恢复崩溃续验：真实任务在取得 SHSH 票据后停于阶段 1 的 30%。
+本机 GDB 确认 `dfu_client_free → finalize_progress → RtlEnterCriticalSection`，
+首次传输注册之前的清理访问了未初始化的 `prog_mutex`；上游
+[idevicerestore #798](https://github.com/libimobiledevice/idevicerestore/issues/798)
+记录了相同的锁生命周期问题。`0e58eff` 使清理、更新和分配进度编号三个入口共享
+`thread_once` 初始化，并在已有原生组件检查中覆盖各入口的首次调用。
+Windows [原生构建](https://github.com/Kuddev/sinapis/actions/runs/47636156853) 的
+12 项 VUSB、8 项恢复入口、15 项组件/进度、3 项下载失败检查全部通过；
+本机组件安装及恢复传输测试通过。固定产物 8,210,722 字节，SHA-256 为
+`0927992885ece5f6801a5b421ae4250f57a7e3476991425d1eaaf78930ebf0b5`。
+原任务已换用该工具，并更新至包含 USB 重连修复的 Windows 启动器；真实恢复越过
+30% 崩溃点，串口确认 `Loaded iBSS`、`Loaded iBEC`。完整 RestoreOS 恢复继续验证，
+尚无本轮 Windows 首屏或 IPA 成功结果。
+
+同轮 ASR 续验：RestoreOS 已完成分区和格式化，首次系统镜像校验失败。
+GDB 在 `asr_send_validation_packet_info` 确认声明长度为 0，实际文件为
+8,187,281,408 字节；生成的 Windows 二进制调用 `fstat64i32`，且忽略失败。
+`333c67d` 启用 64 位文件长度、检查 stat 错误，并以 `_fseeki64/_ftelli64`
+保持 FILE 缓冲和逻辑偏移一致。Windows [构建 47639145766](https://github.com/Kuddev/sinapis/actions/runs/47639145766)
+共 39 项原生检查通过，包含 5 GiB 稀疏文件长度及跨 4 GiB 的定位读取；新工具已安装，
+当前任务从恢复步骤继续实测。APFS helper 的低映像基址链接修复 `2e17201` 单独构建中。
+
+2026-12-06 Windows 下载续验：并发上限改为 16，使用有界滑动窗口持续分配分块，
+保留中断分块的已接收前缀并校验后续传。总速度按全部连接整秒新增字节计算；
+修复下载数字双层叠字、进度弹簧超调、摘要扫描回退和窗口激活刷新旧任务进度。
+Windows 五包 test/vet 通过；16 路并发、慢块期间补充请求、块内中断续传、
+实时快照与数字中间帧回归通过。Apple 实际断点为 7,784,628,224 字节，
+部署后的续传吞吐量和完整镜像校验继续实测。
+
+2026-12-06 后续：首次启动路径匹配、Windows USB 重连通知与显示会话取消已修复；
+APFS Go 调用层完成，Linux 原生镜像 7 项检查通过。Windows APFS 工具继续验证，
+自动 SSH 恢复盘/CFW 准备尚未接入。三平台原生全量测试通过，Windows 包内 doctor
+冒烟失败仍待排查。[提交与验证结果](validation.md#2026-12-06-windows-准备链路续作)。
+
+2026-12-06 Windows 本机续验：按用户要求取消客体磁盘的 64 GiB 硬下限，支持
+1–2048 GiB 自定义整数容量，保留宿主准备空间的独立检查。Windows amd64 上
+`provision/iosbuild/nativeios/cli/hostapp/app` 六包测试通过：界面接受 16/32 GiB，
+32 GiB 经创建请求传入后端，任务持久化保留容量，实际稀疏文件逻辑长度为 32 GiB。
+这些结果验证容量传递和本机协议；真实 iOS 恢复、首帧和 IPA 运行继续执行。
+
 2026-12-06 续验：Linux 已显示真实 iOS 26.6.2、安装并运行 Hello，GUI 三次点击确认，
 应用列表/前台/截图/日志/崩溃列表调试通过。Settings 持续滑动在 2 vCPU 下实测为
 10.0 和 21.7 FPS，首次变化约 512 和 318 ms；4 vCPU 对照为 14.7 和 18.4 FPS，

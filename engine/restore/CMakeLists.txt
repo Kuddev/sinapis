@@ -66,6 +66,8 @@ if(SINAPIS_FULL_RESTORE)
     ${CMAKE_CURRENT_BINARY_DIR}/restore/Firmware/Containers ${CMAKE_CURRENT_BINARY_DIR}/restore/Firmware/Images
     ${CMAKE_CURRENT_SOURCE_DIR}/compat ${LZFSE_INCLUDE_DIR})
   target_compile_definitions(sinapis_restore_core PRIVATE HAVE_CONFIG_H=1 IDEVICERESTORE_NOMAIN=1 _DEFAULT_SOURCE=1)
+  # Windows 的默认 stat 仍只有 32 位长度；恢复镜像超过 4 GiB，公开头的布局也必须一致。
+  target_compile_definitions(sinapis_restore_core PUBLIC _FILE_OFFSET_BITS=64)
   target_link_directories(sinapis_restore_core PUBLIC ${RESTORE_DEPS_STATIC_LIBRARY_DIRS})
   target_link_libraries(sinapis_restore_core PUBLIC sinapis_irecovery PkgConfig::RESTORE_DEPS OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB ${LZFSE_LIBRARY})
   if(WIN32)
@@ -77,7 +79,8 @@ if(SINAPIS_FULL_RESTORE)
   target_link_libraries(sinapis-restore-core PRIVATE sinapis_restore_core)
   add_executable(sinapis-restore-components-probe components_probe.c)
   target_include_directories(sinapis-restore-components-probe PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR}/restore/Core ${CMAKE_CURRENT_BINARY_DIR}/restore/Transfer)
+    ${CMAKE_CURRENT_BINARY_DIR}/restore/Core ${CMAKE_CURRENT_BINARY_DIR}/restore/Transfer
+    ${CMAKE_CURRENT_BINARY_DIR}/restore/Recovery)
   target_link_libraries(sinapis-restore-components-probe PRIVATE sinapis_restore_core)
   add_executable(sinapis-restore-download-probe download_probe.c)
   target_include_directories(sinapis-restore-download-probe PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/restore/Transfer)

@@ -3,6 +3,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $Work = [IO.Path]::GetFullPath($Work)
 $Dependencies = [IO.Path]::GetFullPath($Dependencies)
+foreach ($library in @('libz.lib', 'libcrypto.lib', 'lzfse.lib', 'lzma.lib')) {
+    if (-not (Test-Path -LiteralPath "$Dependencies/lib/$library" -PathType Leaf)) {
+        throw "Missing pinned firmware link dependency: $library"
+    }
+}
 python "$PSScriptRoot/prepare-portable.py" $Work
 $version = (swift --version) -join "`n"
 if ($version -notmatch 'Swift version 6\.4\.1') { throw "Unexpected toolchain: $version" }

@@ -47,8 +47,11 @@ type Result struct {
 }
 
 type Cache struct {
-	Root   string
-	Client *http.Client
+	Root                string
+	Client              *http.Client
+	Connections         int
+	LimitBytesPerSecond int64
+	chunkBytes          int64
 }
 
 func validateURL(value string) error {
@@ -91,6 +94,20 @@ func (a Artifact) Validate() error {
 
 // New honors the standard proxy environment unless an explicit proxy is supplied.
 func New(root, proxy string) (*Cache, error) {
+	return NewWithOptions(root, Options{Proxy: proxy, Connections: 1})
+}
+
+func NewWithOptions(root string, options Options) (*Cache, error) {
+	proxy, err := ProxyFor(options)
+	if err != nil {
+		return nil, err
+	}
+	if options.Connections == 0 {
+		options.Connections = 4
+	}
+	if options.Connections < 1 || options.Connections > 16 || options.LimitMBps < 0 || options.LimitMBps > 100000 {
+		return nil, errors.New("下载并发数或限速无效")
+	}
 	if root == "" {
 		base, err := os.UserCacheDir()
 		if err != nil {
@@ -102,19 +119,9 @@ func New(root, proxy string) (*Cache, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true,
+	transport := &http.Transport{Proxy: proxy, DisableCompression: true,
 		DialContext: dialDownload, TLSHandshakeTimeout: 15 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 2}
-	if proxy != "" {
-		u, err := url.Parse(proxy)
-		if err != nil {
-			return nil, fmt.Errorf("解析代理：%w", err)
-		}
-		if u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
-			return nil, errors.New("代理应为 http、https、socks5 或 socks5h 地址")
-		}
-		transport.Proxy = http.ProxyURL(u)
-	}
+		ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: options.Connections, MaxConnsPerHost: options.Connections}
 	client := &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("下载重定向过多")
@@ -127,7 +134,7 @@ func New(root, proxy string) (*Cache, error) {
 		}
 		return nil
 	}}
-	return &Cache{Root: abs, Client: client}, nil
+	return &Cache{Root: abs, Client: client, Connections: options.Connections, LimitBytesPerSecond: int64(options.LimitMBps) * 1000000}, nil
 }
 
 func (c *Cache) Close() { c.Client.CloseIdleConnections() }
@@ -142,12 +149,14 @@ func (c *Cache) Path(hash string) (string, error) {
 }
 
 type partial struct {
-	SHA256       string `json:"sha256"`
-	URL          string `json:"url"`
-	ETag         string `json:"etag,omitempty"`
-	LastModified string `json:"last_modified,omitempty"`
-	Total        int64  `json:"total"`
-	Invalid      bool   `json:"invalid,omitempty"`
+	SHA256         string               `json:"sha256"`
+	URL            string               `json:"url"`
+	ETag           string               `json:"etag,omitempty"`
+	LastModified   string               `json:"last_modified,omitempty"`
+	Total          int64                `json:"total"`
+	Invalid        bool                 `json:"invalid,omitempty"`
+	ObservedSHA256 string               `json:"observed_sha256,omitempty"`
+	Chunks         map[int64]rangeChunk `json:"chunks,omitempty"`
 }
 
 func (c *Cache) Fetch(ctx context.Context, a Artifact, update func(Progress)) (Result, error) {

@@ -107,15 +107,15 @@ func TestSettingsDownloadStepperStopsAtBounds(t *testing.T) {
 	if !minus.Disabled {
 		t.Fatal("minimum decrement is enabled")
 	}
-	for range 7 {
+	for range 15 {
 		click(t, d, "增加同时下载数")
 	}
 	plus, _ := a11yHighestHit(d.Snapshot(), "增加同时下载数")
-	if m.settings.DownloadConcurrency != 8 || !plus.Disabled {
+	if m.settings.DownloadConcurrency != 16 || !plus.Disabled {
 		t.Fatal("stepper exceeds maximum")
 	}
 	click(t, d, "减少同时下载数")
-	if m.settings.DownloadConcurrency != 7 {
+	if m.settings.DownloadConcurrency != 15 {
 		t.Fatal("stepper did not decrement")
 	}
 }

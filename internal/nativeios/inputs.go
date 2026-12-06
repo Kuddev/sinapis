@@ -13,13 +13,15 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/store"
 )
 
 // Inputs names previously installed native components and the selected firmware.
 // Local IPSWs may have no published digest; their observed digest is retained
-// separately. Downloaded objects require an independently supplied SHA-256.
+// separately. Pinned objects require an independently supplied SHA-256.
 type Inputs struct {
+	CatalogID             string         `json:"catalog_id,omitempty"`
 	Schema                int            `json:"schema"`
 	Version               string         `json:"version"`
 	Model                 string         `json:"model"`
@@ -39,6 +41,7 @@ type Inputs struct {
 
 type Image struct {
 	Path string `json:"path,omitempty"`
+	URL  string `json:"url,omitempty"`
 	// Directory is a dedicated extracted IPSW staging tree. It is moved into
 	// the task workspace for merging and patching; it must share its filesystem.
 	Directory string          `json:"directory,omitempty"`
@@ -147,8 +150,14 @@ func (p Inputs) validate() error {
 		if image.Object != nil {
 			choices++
 		}
+		if image.URL != "" {
+			choices++
+			if err := catalog.ValidateImageURL(image.URL); err != nil {
+				return err
+			}
+		}
 		if choices != 1 {
-			return errors.New("firmware must select one IPSW, staging directory or pinned download object")
+			return errors.New("firmware must select one IPSW, staging directory, Apple source or pinned download object")
 		}
 		if image.Path != "" && !absolute(image.Path) {
 			return errors.New("local IPSW path must be absolute")

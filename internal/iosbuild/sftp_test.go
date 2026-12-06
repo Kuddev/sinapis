@@ -122,7 +122,7 @@ func TestSFTPReadlinkPreservesGuestAlias(t *testing.T) {
 }
 
 func TestSFTPWriteUsesExclusiveCreateAndExactPayload(t *testing.T) {
-	content := strings.Repeat("payload", 8000)
+	content := strings.Repeat("payload", 100000)
 	var received bytes.Buffer
 	s := sftpFixture(t, func(c net.Conn) {
 		kind, id, body := readSFTP(t, c)
@@ -134,16 +134,23 @@ func TestSFTPWriteUsesExclusiveCreateAndExactPayload(t *testing.T) {
 		}
 		sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("h")))
 		for received.Len() < len(content) {
-			kind, id, body = readSFTP(t, c)
-			p = packetReader{data: body}
-			_ = p.bytes()
-			offset := p.u64()
-			data := p.bytes()
-			if kind != sftpWrite || offset != uint64(received.Len()) {
-				t.Error("invalid write offset")
+			var pending []uint32
+			for len(pending) < sftpWriteWindow && received.Len() < len(content) {
+				kind, id, body = readSFTP(t, c)
+				p = packetReader{data: body}
+				_ = p.bytes()
+				offset := p.u64()
+				data := p.bytes()
+				if kind != sftpWrite || offset != uint64(received.Len()) || len(data) > 32<<10 {
+					t.Error("invalid write offset or packet size")
+				}
+				received.Write(data)
+				pending = append(pending, id)
 			}
-			received.Write(data)
-			sendStatus(t, c, id, sftpOK)
+			// 收齐一批再逆序确认，证明既没有逐块等待，也不依赖回复顺序。
+			for i := len(pending) - 1; i >= 0; i-- {
+				sendStatus(t, c, pending[i], sftpOK)
+			}
 		}
 		kind, id, _ = readSFTP(t, c)
 		if kind != sftpSetstat {
@@ -161,6 +168,26 @@ func TestSFTPWriteUsesExclusiveCreateAndExactPayload(t *testing.T) {
 	}
 	if received.String() != content {
 		t.Fatal("file data changed")
+	}
+}
+
+func TestSFTPWriteBatchRejectsFailedAndDuplicateReplies(t *testing.T) {
+	for _, duplicate := range []bool{false, true} {
+		t.Run(map[bool]string{false: "guest error", true: "duplicate ID"}[duplicate], func(t *testing.T) {
+			s := sftpFixture(t, func(c net.Conn) {
+				_, first, _ := readSFTP(t, c)
+				_, second, _ := readSFTP(t, c)
+				sendStatus(t, c, first, sftpOK)
+				if duplicate {
+					sendStatus(t, c, first, sftpOK)
+				} else {
+					sendStatus(t, c, second, 3)
+				}
+			})
+			if err := s.writeBatch(context.Background(), [][]byte{[]byte("first"), []byte("second")}); err == nil {
+				t.Fatal("invalid batch was accepted")
+			}
+		})
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -82,6 +83,112 @@ func TestInterruptedDownloadResumesAndReusesVerifiedCache(t *testing.T) {
 	defer mu.Unlock()
 	if requests != 2 || ranges[1] != "bytes=100000-" {
 		t.Fatalf("requests=%d ranges=%v", requests, ranges)
+	}
+}
+
+func TestSourceDownloadResumesWithoutClaimingPublisherChecksum(t *testing.T) {
+	for _, validator := range []bool{true, false} {
+		t.Run(fmt.Sprint(validator), func(t *testing.T) {
+			data := bytes.Repeat([]byte("official-source-"), 20000)
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if validator {
+					w.Header().Set("ETag", `"stable"`)
+				}
+				if requests == 1 {
+					w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+					w.Write(data[:100000])
+					return
+				}
+				if validator {
+					if r.Header.Get("Range") != "bytes=100000-" || r.Header.Get("If-Range") != `"stable"` {
+						t.Error("missing bound resume", r.Header)
+					}
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes 100000-%d/%d", len(data)-1, len(data)))
+					w.Header().Set("Content-Length", fmt.Sprint(len(data)-100000))
+					w.WriteHeader(http.StatusPartialContent)
+					w.Write(data[100000:])
+				} else {
+					if r.Header.Get("Range") != "" {
+						t.Error("unbound source was resumed")
+					}
+					w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+					w.Write(data)
+				}
+			}))
+			defer server.Close()
+			c := cache(t)
+			path := filepath.Join(t.TempDir(), "iphone.ipsw")
+			if _, err := c.DownloadSource(context.Background(), server.URL, path, nil); err == nil {
+				t.Fatal("partial response accepted")
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("partial source published")
+			}
+			result, err := c.DownloadSource(context.Background(), server.URL, path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := artifact(data).SHA256
+			if result.SHA256 != want || result.Bytes != int64(len(data)) {
+				t.Fatal(result)
+			}
+			entries, err := c.List()
+			if err != nil || len(entries) != 0 {
+				t.Fatal("source was published as verified CAS", entries, err)
+			}
+			result, err = c.DownloadSource(context.Background(), server.URL, path, nil)
+			if err != nil || !result.Reused || requests != 2 {
+				t.Fatal(result, err, requests)
+			}
+			if err := os.WriteFile(path, []byte("changed after download"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.DownloadSource(context.Background(), server.URL, path, nil); err == nil {
+				t.Fatal("changed saved firmware accepted")
+			}
+		})
+	}
+}
+
+func TestSourceDownloadRejects416AndRestartsChangedEntity(t *testing.T) {
+	old, current := bytes.Repeat([]byte("old"), 200), bytes.Repeat([]byte("new"), 100)
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch requests {
+		case 1:
+			w.Header().Set("ETag", `"old"`)
+			w.Header().Set("Content-Length", fmt.Sprint(len(old)))
+			w.Write(old[:len(current)])
+		case 2:
+			w.Header().Set("ETag", `"new"`)
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(current)))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		default:
+			if r.Header.Get("Range") != "" {
+				t.Error("changed entity was resumed")
+			}
+			w.Header().Set("ETag", `"new"`)
+			w.Header().Set("Content-Length", fmt.Sprint(len(current)))
+			w.Write(current)
+		}
+	}))
+	defer server.Close()
+	c := cache(t)
+	path := filepath.Join(t.TempDir(), "iphone.ipsw")
+	for range 2 {
+		if _, err := c.DownloadSource(context.Background(), server.URL, path, nil); err == nil {
+			t.Fatal("truncated old entity was accepted")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("partial source published")
+		}
+	}
+	result, err := c.DownloadSource(context.Background(), server.URL, path, nil)
+	if err != nil || result.ResumedFrom != 0 || result.SHA256 != artifact(current).SHA256 {
+		t.Fatal(result, err)
 	}
 }
 

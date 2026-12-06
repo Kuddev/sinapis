@@ -29,3 +29,21 @@ func TestNativeReportUsesSelectedVolumeWithoutLegacyRequirements(t *testing.T) {
 		t.Fatal(report.Next)
 	}
 }
+
+func TestRequireDiskSpaceChecksSelectedAncestor(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "new-device")
+	for _, check := range InspectDirectory(directory).Checks {
+		if check.Resource != "disk" {
+			continue
+		}
+		if err := RequireDiskSpace(directory, 0); err != nil {
+			t.Fatal(err)
+		}
+		err := RequireDiskSpace(directory, (check.Bytes>>30)+1)
+		if err == nil || !strings.Contains(err.Error(), directory) || !strings.Contains(err.Error(), "磁盘空间不足") {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatal("target volume was not measured")
+}

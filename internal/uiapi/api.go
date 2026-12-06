@@ -18,6 +18,10 @@ type Resources struct {
 	DiskGiB   int `json:"disk_gib"`
 }
 
+// 稀疏磁盘容量由用户指定；默认值和宿主准备空间不能作为客体容量下限。
+const MinDiskGiB = 1
+const MaxDiskGiB = 2048
+
 type Device struct {
 	RuntimePath                                           string
 	GuestCID                                              uint32

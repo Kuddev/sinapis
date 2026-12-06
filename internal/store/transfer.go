@@ -38,7 +38,8 @@ func parseRange(value string) (start, end, total int64, err error) {
 	return
 }
 
-func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Artifact, source string, m *partial, resumed *int64, notify func(string, int64, int64, int64)) error {
+func (c *Cache) transferSequential(ctx context.Context, f *os.File, disk *cacheFiles, a Artifact, source string, m *partial, resumed *int64, notify func(string, int64, int64, int64)) error {
+	limiter := &downloadLimiter{bytesPerSecond: c.LimitBytesPerSecond}
 	for range 1024 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -106,7 +107,9 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Ar
 				resp.Body.Close()
 				return errors.New("续传区间长度与配方或响应不符")
 			}
-			if m.URL == source && changedValidator(*m, resp.Header) {
+			responseIdentity := partial{ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}
+			unboundSource := a.SHA256 == "" && offset > 0 && (entityValidator(*m) == "" || entityValidator(*m) != entityValidator(responseIdentity))
+			if m.URL == source && (changedValidator(*m, resp.Header) || unboundSource) {
 				resp.Body.Close()
 				m.Invalid = true
 				if err := disk.writeMetadata(*m); err != nil {
@@ -117,6 +120,15 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Ar
 			length, total = end-begin+1, size
 		case http.StatusRequestedRangeNotSatisfiable:
 			resp.Body.Close()
+			if a.SHA256 == "" {
+				// 416 不能证明旧片段完整；只有独立期望哈希能验证这个分支。
+				// 来源实体可能已变短，下一次从头取，绝不发布旧实体的前缀。
+				m.Invalid = true
+				if err := disk.writeMetadata(*m); err != nil {
+					return err
+				}
+				return errors.New("下载源拒绝续传；部分固件尚未提交，重试将重新下载")
+			}
 			size, err := unsatisfiedRangeSize(resp.Header.Get("Content-Range"))
 			if err != nil || offset == 0 || size != offset || (a.Size > 0 && size != a.Size) {
 				return errors.New("服务器拒绝续传，部分文件与源文件长度不符")
@@ -148,7 +160,7 @@ func (c *Cache) transfer(ctx context.Context, f *os.File, disk *cacheFiles, a Ar
 		if length >= 0 {
 			limit = min(limit, length)
 		}
-		n, copyErr := io.CopyBuffer(writer, io.LimitReader(resp.Body, limit+1), make([]byte, 64<<10))
+		n, copyErr := io.CopyBuffer(&chunkWriter{ctx: ctx, out: writer, limiter: limiter, update: func(int64) {}}, io.LimitReader(resp.Body, limit+1), make([]byte, 64<<10))
 		closeErr := resp.Body.Close()
 		syncErr := f.Sync()
 		if n > limit {

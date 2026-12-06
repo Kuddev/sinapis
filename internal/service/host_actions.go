@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
@@ -58,15 +58,11 @@ func (s *Service) testProxy(ctx context.Context, settings *uiapi.Settings) (uiap
 	settings = &effective
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
-	if settings.ProxyMode == "none" {
-		transport.Proxy = nil
-	} else if settings.Proxy != "" {
-		u, err := url.Parse(settings.Proxy)
-		if err != nil {
-			return uiapi.Event{}, err
-		}
-		transport.Proxy = http.ProxyURL(u)
+	proxy, err := store.ProxyFor(store.Options{ProxyMode: settings.ProxyMode, Proxy: settings.Proxy, ProxyHost: settings.ProxyHost, ProxyPort: settings.ProxyPort})
+	if err != nil {
+		return uiapi.Event{}, err
 	}
+	transport.Proxy = proxy
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.apple.com/library/test/success.html", nil)

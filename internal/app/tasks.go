@@ -123,7 +123,7 @@ func (m *Model) step(c ui.C, step uiapi.Step) {
 		visual = newStepVisual()
 		m.stepVisuals[step.ID] = visual
 	}
-	visual.update(step, c.Canvas().Now(), m.settings.ReduceMotion)
+	visual.update(step, c.Canvas().Now(), m.settings.ReduceMotion, m.tr("总速度"))
 	ui.Row(c.Key(step.ID)).FillWidth().Gap(design.S12).MinHeight(design.TimelineRowHeight).PadY(design.S8).Children(func() {
 		visual.id = ui.ID(c.Part("step-motion"))
 		ui.Slot(c).Size(design.TimelineMarker, design.TimelineMarker).Draw(visual.paintIcon)

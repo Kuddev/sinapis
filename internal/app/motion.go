@@ -12,11 +12,11 @@ import (
 )
 
 // Step paint callbacks are retained while the page is open. Formatting happens
-// only when the source value changes; tween frames reuse the same text layout.
+// only when the source value changes.
 type stepVisual struct {
 	id                                gfx.ID
 	step                              uiapi.Step
-	current, previous                 string
+	current                           string
 	changed                           time.Duration
 	paintBar, paintNumbers, paintIcon func(*ui.DrawContext)
 	reduce                            bool
@@ -30,12 +30,12 @@ func newStepVisual() *stepVisual {
 	return v
 }
 
-func (v *stepVisual) update(step uiapi.Step, now time.Duration, reduced bool) {
+func (v *stepVisual) update(step uiapi.Step, now time.Duration, reduced bool, speedLabel string) {
 	if v.current == "" || v.step.Bytes != step.Bytes || v.step.Total != step.Total || v.step.Rate != step.Rate || v.step.ETA != step.ETA {
-		v.previous, v.changed = v.current, now
+		v.changed = now
 		v.current = sizeLabel(step.Bytes) + " / " + sizeLabel(step.Total)
 		if step.Rate > 0 {
-			v.current += "   ·   " + sizeLabel(int64(step.Rate)) + "/s"
+			v.current += "   ·   " + speedLabel + " " + sizeLabel(int64(step.Rate)) + "/s"
 		}
 		if step.ETA > 0 {
 			v.current += "   ·   " + step.ETA.Round(time.Second).String()
@@ -50,7 +50,8 @@ func (v *stepVisual) update(step uiapi.Step, now time.Duration, reduced bool) {
 
 func (v *stepVisual) bar(d *ui.DrawContext) {
 	if v.step.Total > 0 {
-		motion := d.Theme.Motion.SpringSnappy.Motion()
+		// 进度只向最新值平滑靠近，弹簧超调会制造下载倒退的错觉。
+		motion := gfx.Motion{Duration: design.NumberTween, Easing: gfx.EaseLinear}
 		if v.reduce {
 			motion = gfx.Motion{}
 		}
@@ -68,22 +69,8 @@ func (v *stepVisual) bar(d *ui.DrawContext) {
 }
 
 func (v *stepVisual) numbers(d *ui.DrawContext) {
-	progress := float32(d.Canvas.Now()-v.changed) / float32(design.NumberTween)
-	style := gfx.TextStyle{Size: design.S12, Color: d.Theme.MutedForeground}
-	if progress >= 1 || v.previous == "" || v.reduce || d.Canvas.ReduceMotion() {
-		d.Canvas.Label(v.current, d.Rect, style)
-		return
-	}
-	progress = max(0, progress)
-	d.Canvas.Clip(d.Rect)
-	old := d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: design.One - progress, Translate: gfx.Point{Y: -design.S8 * progress}}, gfx.Point{})
-	d.Canvas.Label(v.previous, d.Rect, style)
-	d.Canvas.EndVisualGroup(old)
-	next := d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: progress, Translate: gfx.Point{Y: design.S8 * (design.One - progress)}}, gfx.Point{})
-	d.Canvas.Label(v.current, d.Rect, style)
-	d.Canvas.EndVisualGroup(next)
-	d.Canvas.Unclip()
-	d.Canvas.RequestFrameIn(design.FrameInterval)
+	// 高频状态每帧只绘制一个值，避免旧值和新值交叠影响读数。
+	d.Canvas.Label(v.current, d.Rect, gfx.TextStyle{Size: design.S12, Color: d.Theme.MutedForeground})
 }
 
 func (v *stepVisual) icon(d *ui.DrawContext) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,53 @@ func TestRenderSpecificationScreens(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+		}
+	}
+}
+
+func TestDownloadNumbersRemainSingleDuringUpdatesAndFocusChanges(t *testing.T) {
+	m := configured(1)
+	m.page = "tasks"
+	session, err := headless.Open(m.Config(), nil, headless.Options{Scale: 1, Strict: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	d := session.Driver()
+	if err := d.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	step := &m.state.Tasks[0].Steps[1]
+	step.Bytes, step.Rate, step.ETA = 4<<30, 20_000_000, 3*time.Minute
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	for _, elapsed := range []time.Duration{0, 50 * time.Millisecond, time.Second} {
+		if err := d.Advance(elapsed); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.LoseFocus(); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, label := range d.Snapshot().Labels {
+			if strings.Contains(label.Value, "/s") {
+				count++
+				if label.Value != m.stepVisuals[step.ID].current {
+					t.Fatal("old download text is still visible", label.Value)
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatal("overlapping download status rows", count)
+		}
+	}
+	if dir := os.Getenv("SINAPIS_DOWNLOAD_SCREENSHOTS"); dir != "" {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Screenshot(filepath.Join(dir, "download-status.png")); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

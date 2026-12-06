@@ -4,14 +4,23 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
+	"github.com/Kuddev/sinapis/internal/nativecomponents"
 	"github.com/Kuddev/sinapis/internal/provision"
+	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"howett.net/plist"
 )
@@ -105,11 +114,11 @@ func fixture(t *testing.T) (Driver, provision.Store, provision.Record, Inputs) {
 		t.Fatal(err)
 	}
 	s := provision.Store{Root: filepath.Join(root, "tasks")}
-	r, err := s.Create(context.Background(), uiapi.Request{System: "ios", Engine: uiapi.NativeIOSEngine, Name: "Native fixture", Model: p.Model, Version: p.Version, Directory: filepath.Join(root, "VM"), Path: inputPath, GuestCID: 3, Resources: uiapi.Resources{CPUs: 2, MemoryGiB: 4, DiskGiB: 16}})
+	r, err := s.Create(context.Background(), uiapi.Request{System: "ios", Engine: uiapi.NativeIOSEngine, Name: "Native fixture", Model: p.Model, Version: p.Version, Directory: filepath.Join(root, "VM"), Path: inputPath, GuestCID: 3, Resources: uiapi.Resources{CPUs: 2, MemoryGiB: 4, DiskGiB: 64}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Driver{Root: root, CacheDir: filepath.Join(root, "store"), Patch: func(_ context.Context, o iosbuild.FirmwareOptions, _ func(iosbuild.FirmwareProgress)) error {
+	d := Driver{Root: root, CacheDir: filepath.Join(root, "store"), CheckSpace: func(string, uint64) error { return nil }, Patch: func(_ context.Context, o iosbuild.FirmwareOptions, _ func(iosbuild.FirmwareProgress)) error {
 		_, err := os.Stat(filepath.Join(o.VMDirectory, "iPhone_Restore", "Firmware/all_flash/DeviceTree.vphone600ap.guest.im4p"))
 		if err != nil {
 			return err
@@ -298,5 +307,140 @@ func TestNativePreparationRejectsChangedTreeBeforeAdoption(t *testing.T) {
 	}
 	if _, err := os.Stat(directory); err != nil {
 		t.Fatal("changed input tree was consumed", err)
+	}
+}
+
+type firmwareTransport struct {
+	target *url.URL
+	base   http.RoundTripper
+}
+
+func (r firmwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	copy := req.Clone(req.Context())
+	u := *req.URL
+	copy.URL = &u
+	copy.URL.Scheme, copy.URL.Host = r.target.Scheme, r.target.Host
+	return r.base.RoundTrip(copy)
+}
+
+func TestWizardSelectionDownloadsBeforeMissingFirmwareTools(t *testing.T) {
+	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || runtime.GOARCH != "amd64" {
+		t.Skip("native catalog requires a Windows or Linux amd64 host")
+	}
+	d, s, previous, local := fixture(t)
+	versions, err := catalog.Bundled("ios", "windows", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := versions[0]
+	runtimeDir := filepath.Join(d.Root, "engines", "sinapis-ios")
+	write(t, filepath.Join(runtimeDir, "manifest.json"), []byte(`{"schema":1}`))
+	write(t, engine.NativeExecutable(runtimeDir), []byte("synthetic executable"))
+	d.InstallComponents = func(context.Context, func(store.Progress)) (nativecomponents.WindowsBase, error) {
+		return nativecomponents.WindowsBase{Runtime: runtimeDir, RestoreHelper: filepath.Join(runtimeDir, "restore.exe"), OpenAVB: local.OpenAVB, OpenSEP: local.OpenSEP}, nil
+	}
+	phone, err := os.ReadFile(local.IPhone.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud, err := os.ReadFile(local.CloudOS.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requests.Add(1)
+		w.Header().Set("ETag", `"fixture-ipsw"`)
+		if strings.Contains(req.URL.Path, "private-cloud-compute") {
+			w.Write(cloud)
+		} else {
+			w.Write(phone)
+		}
+	}))
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	d.HTTPClient = &http.Client{Transport: firmwareTransport{target, server.Client().Transport}}
+	request := previous.Request
+	request.Path, request.Directory, request.Version = "", "", v.ID
+	r, err := s.Create(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Run(context.Background(), r.Task.ID, d, nil)
+	if !errors.Is(err, provision.ErrWaiting) || result.Task.Steps[4].State != "waiting" {
+		t.Fatalf("%+v: %v", result.Task, err)
+	}
+	for _, step := range result.Task.Steps[:4] {
+		if step.State != "completed" {
+			t.Fatal(step)
+		}
+	}
+	work := filepath.Join(d.Root, "preparation", r.Task.ID)
+	var inputs Inputs
+	if err := readJSON(filepath.Join(work, "inputs.json"), &inputs); err != nil {
+		t.Fatal(err)
+	}
+	if inputs.Version != v.Version || inputs.CatalogID != v.ID || inputs.CloudOS.URL != v.PCC.URL {
+		t.Fatal(inputs)
+	}
+	for _, name := range []string{"iphone", "cloudos"} {
+		var receipt imageReceipt
+		if err := readJSON(filepath.Join(work, name+".json"), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.ChecksumVerified || len(receipt.ObservedSHA256) != 64 || receipt.Bytes == 0 {
+			t.Fatal(receipt)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.Request.Directory, "Disk.img")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created disk before its components existed")
+	}
+	_, err = s.Run(context.Background(), r.Task.ID, d, nil)
+	if !errors.Is(err, provision.ErrWaiting) || requests.Load() != 2 {
+		t.Fatal("retry repeated completed downloads", requests.Load(), err)
+	}
+}
+
+// Opt-in real Apple transfer: cancel twice after a small byte budget. No complete
+// firmware is downloaded, and temporary bytes are removed with the test workspace.
+func TestLiveAppleDownloadCancellationAndResume(t *testing.T) {
+	if os.Getenv("SINAPIS_LIVE_FIRMWARE") != "1" {
+		t.Skip("opt in with SINAPIS_LIVE_FIRMWARE=1")
+	}
+	versions, err := catalog.Bundled("ios", "windows", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	d := Driver{Root: root, CacheDir: filepath.Join(root, "store")}
+	path := filepath.Join(root, "downloads", "iphone.ipsw")
+	var previous int64
+	for attempt := 0; attempt < 2; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		start := int64(-1)
+		_, err := d.obtain(ctx, Image{URL: versions[0].URL}, path, func(_ string, n, total int64) {
+			if start < 0 {
+				start = n
+			}
+			if n >= previous+2<<20 {
+				cancel()
+			}
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		part, err := os.Stat(path + ".part")
+		if err != nil || part.Size() <= previous {
+			t.Fatal(part, err)
+		}
+		if attempt > 0 && start != previous {
+			t.Fatalf("CDN resume started at %d, expected %d", start, previous)
+		}
+		t.Logf("Apple transfer attempt=%d resumed_from=%d retained_bytes=%d", attempt+1, start, part.Size())
+		previous = part.Size()
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("incomplete firmware was published")
 	}
 }

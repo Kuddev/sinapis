@@ -13,6 +13,8 @@ import tempfile
 
 
 TIMEOUT = 30
+# Swift ArgumentParser 在 Windows 使用 ERROR_BAD_ARGUMENTS (160)，POSIX 使用 EX_USAGE (64)。
+REJECTION_CODES = (1, 160) if sys.platform == "win32" else (1, 64)
 INPUT = "输入 文件.bin"
 OUTPUT = "输出 文件.bin"
 DESCRIPTION = "Synthetic portable firmware fixture"
@@ -134,8 +136,8 @@ class Suite:
             before = snapshot(directory)
             result = self.invoke(directory, command, "--input", INPUT, "--output", output, *options)
             unchanged = snapshot(directory) == before
-            require(result.returncode in (1, 64) and unchanged,
-                    f"Expected exit 1/64 and unchanged files (unchanged={unchanged}); "
+            require(result.returncode in REJECTION_CODES and unchanged,
+                    f"Expected exit {REJECTION_CODES} and unchanged files (unchanged={unchanged}); "
                     + self.diagnostic(result))
         self.check(name, action)
 
@@ -273,9 +275,34 @@ def malformed_kernels():
     }
 
 
+def dyld_version(suite, directory, version, expected_success):
+    # 无关版本必须保持缓存逐字节不变；需要补丁的版本仍须校验真实缓存结构。
+    (directory / "dyld_shared_cache_arm64e").write_bytes(b"invalid cache sentinel")
+    arguments = ["patch-dyld", "--directory", str(directory)]
+    if version is not None:
+        arguments += ["--target-os", version]
+    before = snapshot(directory)
+    result = suite.invoke(directory, *arguments)
+    require((result.returncode == 0) if expected_success else result.returncode in REJECTION_CODES,
+            suite.diagnostic(result))
+    require(snapshot(directory) == before, "Version selection changed an unrelated or invalid cache")
+
+
 def run_checks(suite):
+    for version in ("26.1", "26.6.2", "26.10"):
+        suite.check(f"dyld-no-boot-patches-{version}",
+                    lambda directory, v=version: dyld_version(suite, directory, v, True))
+    for version in (None, "invalid", "126.6", "26.0", "18.6", "27.0"):
+        suite.check(f"dyld-reject-invalid-cache-{version or 'missing-version'}",
+                    lambda directory, v=version: dyld_version(suite, directory, v, False))
     rng = random.Random(0x53494E41)
     random_data = bytes(rng.getrandbits(8) for _ in range(2048))
+    for component in ("seputil", "mobileactivationd", "launchd-cache-loader"):
+        suite.reject(f"guest-service-invalid-{component}", "patch-guest-executable", random_data,
+                     ("--component", component, "--target-os", "26.6.2"))
+    suite.reject("preboot-invalid-container", "patch-preboot", random_data,
+                 ("--donor", "donor.im4p", "--target-os", "26.6.2"),
+                 extra_files={"donor.im4p": im4p(TXM, fourcc=b"dtre")})
     payload = bytes(range(256)) * 16 + b"\0" * 1024 + random_data
     for compression in ("none", "lzss", "lzfse"):
         suite.check(f"roundtrip-{compression}",

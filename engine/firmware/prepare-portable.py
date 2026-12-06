@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import importlib.util
 
 from prepare import fetch_sources
 
@@ -22,10 +23,33 @@ def stage(work):
     shutil.copytree(root / 'portable/Command', output / 'Command')
     for name in ['VLCompression', 'Img4OpenSSL']:
         shutil.copytree(linux / 'Shims' / name, output / 'Shims' / name)
+    shutil.copytree(root / 'portable/SinapisDigest', output / 'Shims/SinapisDigest')
     shutil.copytree(linux / 'Vendor/Img4tool', output / 'Vendor/Img4tool')
     shutil.copytree(root / 'portable/Img4tool', output / 'Vendor/Img4tool', dirs_exist_ok=True)
     patchkit = output / 'Sources/VPhonePatchKit'
     shutil.copytree(cli / 'VPhonePatchKit', patchkit)
+    # Windows 把 Capstone 的 C enum 导入为 Int32；公共寄存器模型固定为 UInt32。
+    # 保留枚举位模式；联合体只读取当前操作数类型对应的字段，避免把负立即数当寄存器转换。
+    disassembler = patchkit / 'ARM64/ARM64Disassembler.swift'
+    text = disassembler.read_text(encoding='utf-8')
+    for value in ['raw.cc.rawValue', 'raw.reg.rawValue', 'raw.mem.base.rawValue',
+                  'raw.mem.index.rawValue', 'raw.shift.type.rawValue']:
+        original = 'rawValue: ' + value
+        assert text.count(original) == 1, value
+        text = text.replace(original, 'rawValue: UInt32(truncatingIfNeeded: ' + value + ')')
+    for original, replacement in {
+        'reg: ARM64Register(rawValue: UInt32(truncatingIfNeeded: raw.reg.rawValue)),':
+            'reg: raw.type == AARCH64_OP_REG ? ARM64Register(rawValue: UInt32(truncatingIfNeeded: raw.reg.rawValue)) : .invalid,',
+        'imm: raw.imm,': 'imm: raw.type == AARCH64_OP_IMM ? raw.imm : 0,',
+        'mem: ARM64MemoryOperand(': 'mem: raw.type == AARCH64_OP_MEM ? ARM64MemoryOperand(',
+        'disp: raw.mem.disp,\n            ),':
+            'disp: raw.mem.disp,\n            ) : ARM64MemoryOperand(base: .invalid, index: .invalid, disp: 0),',
+    }.items():
+        assert text.count(original) == 1, original
+        text = text.replace(original, replacement)
+    text, count = re.subn(r'\bAARCH64_REG_[A-Z0-9_]+\.rawValue', r'UInt32(\g<0>)', text)
+    assert count == 13, 'pinned Capstone register conversion sites changed'
+    disassembler.write_text(text, encoding='utf-8')
     # External macOS patch-set loading is outside the component worker contract.
     # Keep the upstream types and metadata reader, but fail before loading code.
     bundle = patchkit / 'PatchSet/VPhonePatchSetBundle.swift'
@@ -38,8 +62,38 @@ def stage(work):
         'reason: "External patch sets are unavailable in the component helper")\n    }\n}\n')
     bundle.write_text(text.replace('not supported on Linux', 'not supported by the component helper'), encoding='utf-8')
     patcher = output / 'Sources/FirmwarePatcher'
-    for directory in ['Kernel', 'IBoot', 'TXM', 'SPTM', 'AVPBooter']:
+    for directory in ['Kernel', 'IBoot', 'TXM', 'SPTM', 'AVPBooter', 'DeviceTree']:
         shutil.copytree(cli / 'FirmwarePatcher' / directory, patcher / directory)
+    shutil.copy2(root / 'portable/FirmwarePatcher/TXMRestorePatcher.swift', patcher / 'TXM/TXMRestorePatcher.swift')
+    # Device-tree construction uses the upstream device catalogue and display
+    # value types, without importing host virtualization or process management.
+    core = output / 'Sources/VPhoneCoreKit'
+    core.mkdir(parents=True)
+    virtual = trees['vphone-cli'] / 'VPhoneKit/VPhoneCoreKit/VirtualMachine'
+    for name in ['VPhoneGuestDevice.swift', 'VPhoneHomePodDisplay.swift']:
+        shutil.copy2(virtual / name, core / name)
+    manifest = (virtual / 'VPhoneVirtualMachineManifest.swift').read_text(encoding='utf-8')
+    start = manifest.index('    public struct ScreenConfig:')
+    end = manifest.index('    public struct NetworkConfig:', start)
+    (core / 'ScreenConfig.swift').write_text(
+        'import Foundation\npublic enum VPhoneVirtualMachineManifest {\n' +
+        manifest[start:end] + '}\n', encoding='utf-8')
+    target = patcher / 'CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift'
+    target.parent.mkdir(parents=True)
+    # 原生 Apple-PV 只输出一个显示面；沿用固定 Linux 上游的次显示节点修正。
+    shutil.copy2(linux / 'overlay/FirmwarePatcher/CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift', target)
+    shutil.copy2(linux / 'overlay/FirmwarePatcher/DeviceTree/DeviceTreeGuestDevicePatches.swift',
+                 patcher / 'DeviceTree/DeviceTreeGuestDevicePatches.swift')
+    guest = patcher / 'CustomFirmware'
+    shutil.copytree(cli / 'FirmwarePatcher/CustomFirmware/ExecutablePatches/Jetsam', guest / 'Jetsam')
+    for name in ['CacheLoader', 'MobileActivation', 'Sep']:
+        shutil.copytree(cli / 'FirmwarePatcher/CustomFirmware/ExecutablePatches' / name, guest / name)
+    for name in ['CustomFirmwareInjectDylib.swift', 'CustomFirmwareMachOCodeSignature.swift']:
+        text = (cli / 'FirmwarePatcher/CustomFirmware' / name).read_text(encoding='utf-8')
+        text = text.replace('import CryptoKit', '')
+        text = text.replace('SHA256.byteCount', '32')
+        text = text.replace('Data(SHA256.hash(data: data[range]))', 'try portableSHA256(data: data[range])')
+        (guest / name).write_text(text, encoding='utf-8')
     for filename in ['IM4PHandler.swift', 'InPlaceRewrite.swift']:
         target = patcher / 'Binary' / filename
         target.parent.mkdir(exist_ok=True)
@@ -49,6 +103,7 @@ def stage(work):
     for name, fields in {
         'FirmwarePatchSetCatalog': ['proMotionPatch', 'paravirtTask3Patch', 'paravirtGLESPatch', 'paravirtUserClientsPatch'],
         'FirmwareKernelCustomFirmwarePatchSet': ['tvTPROPagers', 'cssc'],
+        'FirmwareResearchBoardPatchSet': ['deviceTreeConversion'],
     }.items():
         source = (cli / f'FirmwarePatcher/PatchSets/{name}.swift').read_text(encoding='utf-8')
         constants.append('enum ' + name + ' {')
@@ -58,11 +113,10 @@ def stage(work):
             constants.append('    ' + matches[0].removeprefix('public '))
         constants.append('}')
     (patcher / 'ComponentPatchIdentifiers.swift').write_text('\n'.join(constants) + '\n', encoding='utf-8')
-    dsc = (cli / 'FirmwarePatcher/DyldSharedCache/Patchers/DyldSharedCacheMaxSlidePatcher.swift').read_text(encoding='utf-8')
-    constant = re.findall(r'public static let patchedKernelSharedRegionSize[^\n]+', dsc)
-    assert len(constant) == 1
-    with (patcher / 'ComponentPatchIdentifiers.swift').open('a', encoding='utf-8') as file:
-        file.write('enum DyldSharedCacheMaxSlidePatcher {\n    ' + constant[0] + '\n}\n')
+    module_spec = importlib.util.spec_from_file_location('prepare_userland', root / 'prepare-userland.py')
+    userland = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(userland)
+    userland.stage_userland(cli, patcher, root)
     # Reject corrupt compression size claims before allocating a destination.
     decompression = output / 'Vendor/Img4tool/Decompression.swift'
     text = decompression.read_text(encoding='utf-8')

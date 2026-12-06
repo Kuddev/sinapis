@@ -72,7 +72,7 @@ func (d Driver) boot(ctx context.Context, r provision.Record, work string, input
 		}
 	}
 	if selected.ID == "" {
-		spec, err := d.Controller.Create(ctx, vm.Spec{Name: r.Request.Name, Engine: uiapi.NativeIOSEngine, System: "ios", Model: inputs.Model, Version: inputs.Version, Directory: directory, Runtime: inputs.Runtime, CID: bundle.CID, CPUs: bundle.CPUs, MemoryGiB: bundle.MemoryGiB, DiskGiB: bundle.DiskGiB, DisplayHz: bundle.DisplayHz})
+		spec, err := d.Controller.Create(ctx, vm.Spec{Name: r.Request.Name, Engine: uiapi.NativeIOSEngine, System: "ios", Model: inputs.Model, Version: inputs.Version, Directory: directory, Runtime: runtimeDirectory, CID: bundle.CID, CPUs: bundle.CPUs, MemoryGiB: bundle.MemoryGiB, DiskGiB: bundle.DiskGiB, DisplayHz: bundle.DisplayHz})
 		if err != nil {
 			return err
 		}

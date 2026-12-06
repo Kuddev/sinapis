@@ -18,6 +18,11 @@ It does not invoke WSL, a shell or a host APFS mount.
 - `InstallGuestFiles` uploads prepared CFW files through authenticated SFTP,
   verifies expected original files and uploaded readback hashes, then replaces
   each file atomically. Host tools prepare/sign the payload before this step.
+- `OpenAPFSImage` owns a native worker for a disposable image, with streamed
+  file reads/writes and bounded replies. Cancellation or malformed responses
+  invalidate the session; `Close` retains that failure even if the worker exits
+  successfully. Callers may publish an image only after a successful close and
+  content validation. The worker is implemented under `engine/apfs`.
 - `InspectIPSW` checks the BuildManifest product and board identities. The selected
   cloudOS requires `vphone600ap`; a generic iPhone IPSW is not a replacement.
 - `ExtractIPSW` reads ZIPs directly with bounded manifests and output size, rejects

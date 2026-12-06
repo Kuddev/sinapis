@@ -8,7 +8,7 @@ struct FirmwareCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "sinapis-firmware",
         abstract: "Native firmware component processing",
-        subcommands: [PatchComponent.self, IM4PCreate.self, IM4PExtract.self, IM4PRepack.self]
+        subcommands: [PatchFirmware.self, PatchComponent.self, PatchLaunchd.self, PatchGuestExecutable.self, PatchDyld.self, PatchPreboot.self, IM4PCreate.self, IM4PExtract.self, IM4PRepack.self]
     )
 }
 
@@ -109,6 +109,7 @@ struct IM4PRepack: ParsableCommand {
 struct PatchComponent: ParsableCommand {
     enum Component: String, ExpressibleByArgument {
         case txm, ibss, ibec
+        case restoreTXM = "restore-txm"
         case kernelBase = "kernel-base"
         case kernelCFW = "kernel-cfw"
     }
@@ -139,6 +140,7 @@ struct PatchComponent: ParsableCommand {
         let patcher: any BufferedPatcher
         switch component {
         case .txm: patcher = TXMPatcher(data: payload, verbose: !quiet)
+        case .restoreTXM: patcher = TXMDevPatcher(data: payload, verbose: !quiet)
         case .ibss: patcher = IBootPatcher(data: payload, mode: .ibss, verbose: !quiet)
         case .ibec: patcher = IBootPatcher(data: payload, mode: .ibec, verbose: !quiet)
         case .kernelBase: patcher = KernelPatcher(data: payload, verbose: !quiet)
@@ -150,7 +152,13 @@ struct PatchComponent: ParsableCommand {
             kernel.applyParavirtUserClients = !kernel.applyIOS27
             patcher = kernel
         }
-        let records = try patcher.findAll()
+        let records: [PatchRecord]
+        // 上游 TXMDevPatcher 是 final；复用它的恢复专用入口，保留完整固件的原有方案。
+        if component == .restoreTXM, let restore = patcher as? TXMDevPatcher {
+            records = try restore.findRestorePatches()
+        } else {
+            records = try patcher.findAll()
+        }
         guard !records.isEmpty else { throw ValidationError("No matching patches found") }
         _ = try patcher.apply()
         let result = patcher.patchedData

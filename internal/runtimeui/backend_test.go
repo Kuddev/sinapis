@@ -33,6 +33,31 @@ type fakeController struct {
 	log     string
 }
 
+func TestWizardCatalogIsOfflineAndMetadataRefreshUsesConfiguredProxy(t *testing.T) {
+	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || runtime.GOARCH != "amd64" {
+		t.Skip("native catalog host")
+	}
+	b := New(control.Options{}, t.TempDir(), "invalid-proxy")
+	first, err := b.Run(context.Background(), uiapi.Request{Action: "catalog", System: "ios"}, nil)
+	if err != nil || len(first.Versions) != 2 {
+		t.Fatal("offline catalog used the network", first, err)
+	}
+	var requests atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodConnect || r.Host != "updates.cdn-apple.com:443" {
+			t.Errorf("unexpected proxy request: %s %s", r.Method, r.Host)
+		}
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer proxy.Close()
+	b.Proxy = proxy.URL
+	refreshed, err := b.Run(context.Background(), uiapi.Request{Action: "catalog", ID: "refresh", System: "ios"}, nil)
+	if err != nil || len(refreshed.Versions) != 2 || requests.Load() != 3 || refreshed.Detail == "" {
+		t.Fatal(refreshed, err, requests.Load())
+	}
+}
+
 func (f *fakeController) List(context.Context) ([]vm.Record, error) {
 	f.calls = append(f.calls, "list")
 	return f.records, f.err

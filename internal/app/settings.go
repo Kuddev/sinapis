@@ -203,7 +203,7 @@ func (m *Model) settingsNetwork(c ui.C) {
 					c.After(func() { m.settings.DownloadConcurrency--; m.saveSettings() })
 				}
 				ui.Text(c, fmt.Sprint(m.settings.DownloadConcurrency)).Grow(1).TextCenter().FontSize(design.FontSmall).Bold()
-				if ui.Button(c, m.tr("增加同时下载数")).Icon(lucide.Plus).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency >= 8).Clicked() {
+				if ui.Button(c, m.tr("增加同时下载数")).Icon(lucide.Plus).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency >= 16).Clicked() {
 					c.After(func() { m.settings.DownloadConcurrency++; m.saveSettings() })
 				}
 			})

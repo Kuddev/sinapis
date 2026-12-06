@@ -23,7 +23,8 @@ func TestCancelRunningPreparationWaitsForCleanup(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		t.Run(map[bool]string{false: "wait for cleanup", true: "cancel caller disconnects"}[disconnect], func(t *testing.T) {
 			b := testBackend(t)
-			ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			// 清理顺序由通道断言；Windows 上多次持久化落盘不应消耗掉整个测试期限。
+			ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
 			defer stop()
 			started, stopping, release := make(chan string, 1), make(chan struct{}), make(chan struct{})
 			var releaseOnce sync.Once
@@ -139,5 +140,40 @@ func TestCreateTaskSurvivesBackendRestart(t *testing.T) {
 	snapshot, err = other.Load(context.Background())
 	if err != nil || snapshot.Tasks[0].State != "cancelled" || len(snapshot.Devices) != 0 {
 		t.Fatalf("cancel %+v %v", snapshot, err)
+	}
+}
+
+func TestRefreshKeepsActivePreparationProgress(t *testing.T) {
+	b := testBackend(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	progress := make(chan struct{})
+	done := make(chan error, 1)
+	b.Provisioner = preparationDriverFunc(func(ctx context.Context, _ provision.Record, step string, emit func(uiapi.Step)) error {
+		if step == "engine" {
+			return nil
+		}
+		emit(uiapi.Step{ID: step, Bytes: 64, Total: 100, Rate: 20})
+		close(progress)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	go func() {
+		_, err := b.Run(ctx, uiapi.Request{Action: "provision", System: "ios", Name: "iPhone", Version: "26.6.2", Directory: filepath.Join(t.TempDir(), "VM"), Resources: uiapi.Resources{CPUs: 4, MemoryGiB: 4, DiskGiB: 32}}, nil)
+		done <- err
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-progress:
+	case <-ctx.Done():
+		t.Fatal("preparation did not report progress")
+	}
+	snapshot, err := b.Load(ctx)
+	if err != nil || len(snapshot.Tasks) != 1 {
+		t.Fatal(snapshot, err)
+	}
+	task := snapshot.Tasks[0]
+	if task.Steps[1].Bytes != 64 || task.Steps[1].Rate != 20 || task.Progress <= 1.0/9 {
+		t.Fatal("activation refresh replaced live progress with a persisted checkpoint", task)
 	}
 }

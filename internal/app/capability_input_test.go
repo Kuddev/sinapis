@@ -68,6 +68,7 @@ func TestProductTypeDisplayKeepsFirmwareIdentifier(t *testing.T) {
 	m := configured(0)
 	defer m.Close()
 	m.form.Open, m.form.System = true, "ios"
+	m.lastRequest = uiapi.Request{Action: "catalog", System: "ios"}
 	m.accept(message{event: uiapi.Event{Versions: []uiapi.Version{{ID: "26.6.2", Name: "iOS 26.6.2", Model: "iPhone17,3"}}}})
 	if m.form.Name != "iPhone 16" || m.form.Model != "iPhone17,3" {
 		t.Fatalf("display and firmware identity confused: %+v", m.form)
