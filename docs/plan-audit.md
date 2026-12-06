@@ -3,6 +3,11 @@
 2026-12-04 最新裁决：原生 Windows/Linux、独立引擎进程和固定版本产物；首发 iOS，性能为基线。
 08 的旧 WSL 首发安排已由用户裁决覆盖。当前 UI 优先 07 §4 设备视图、§6.1 环境检测和未完成入口隐藏。
 
+2026-12-06 后续：首次启动路径匹配、Windows USB 重连通知与显示会话取消已修复；
+APFS Go 调用层完成，Linux 原生镜像 7 项检查通过。Windows APFS 工具继续验证，
+自动 SSH 恢复盘/CFW 准备尚未接入。三平台原生全量测试通过，Windows 包内 doctor
+冒烟失败仍待排查。[提交与验证结果](validation.md#2026-12-06-windows-准备链路续作)。
+
 2026-12-06 Windows 本机续验：按用户要求取消客体磁盘的 64 GiB 硬下限，支持
 1–2048 GiB 自定义整数容量，保留宿主准备空间的独立检查。Windows amd64 上
 `provision/iosbuild/nativeios/cli/hostapp/app` 六包测试通过：界面接受 16/32 GiB，

@@ -3,6 +3,39 @@
 更新至 2026-12-06。开发主机为 Linux arm64、Go 1.27.4；真实 iOS 验收使用独立 Linux amd64 主机。
 当前 Mujica 固定为 `fb58488518712547b74e18d5406b5e0a9e3cf9aa`，历史记录保留各自版本。
 
+## 2026-12-06 Windows 准备链路续作
+
+分支 `fix/windows-provision-iteration-20261206` 基于 `12baa8e`，已逐项提交并推送：
+
+- `e6db131`：首次启动登记使用规范化的运行时路径，避免重试误报已有 VM 不匹配。
+  带非规范路径的回归在旧实现失败，修复后通过。
+- `3adf026`：USB 恢复连接读完请求后再发送待处理的控制器重置通知，避免 Windows
+  因未读请求产生 TCP RST；提前断开的客户端不消耗通知。新增回归在旧实现失败。
+- `91a30e6`：显示会话打开前同步检查取消状态，覆盖全量竞态检查发现的已取消请求
+  偶发到达后端的问题。`apiv1` 整包竞态检查通过。
+- `05fca7b`：APFS Go 调用层完成流式读写、进程取消、响应上限和失败状态保留。
+  异常响应、截断写入及取消后，关闭接口继续返回失败；缺失文件查询可继续复用会话。
+  相关回归在上一轮未完成实现中失败，修复后 `iosbuild` 竞态检查通过。
+- `1182a1e`、`588ce67`、`3660daf`、`7dc02fa`：修正 APFS C 类型、Windows Unicode
+  路径入口、LKL LP64 编译器与 MinGW 兼容头文件，加入真实 APFS 镜像检查。
+
+验证结果：
+
+- 本机 `iosbuild`、`nativeios` 的整包测试、竞态检查和 vet 通过。
+- [启动器运行 47627487186](https://github.com/Kuddev/sinapis/actions/runs/47627487186)
+  在 `91a30e6` 上的 Linux 全量 test/vet/race、Windows/macOS 原生全量测试通过。
+  Linux/macOS CLI/IPC 冒烟检查通过；Windows 的包内 `doctor` 命令退出 1，
+  整体运行失败，该入口仍待排查。
+- [APFS 运行 47627101537](https://github.com/Kuddev/sinapis/actions/runs/47627101537)
+  的 Linux 原生编译与 7 项真实镜像测试通过，覆盖关闭后重新打开、二进制内容、权限、
+  符号链接、只读模式、缺失文件与损坏输入。镜像由 `mkapfs` 生成，不含 Apple 数据。
+  Windows 编译到调用层时缺少 LKL 的 MinGW 兼容头文件；`7dc02fa` 已修正搜索路径，
+  [后续运行 47628050437](https://github.com/Kuddev/sinapis/actions/runs/47628050437)
+  尚在验证，Windows APFS 读写未记为通过。
+
+APFS 尚未加入自动组件目录；SSH 恢复盘生成、CFW 准备与 Windows 从零安装到 iOS
+首屏/IPA 的验收仍未完成。用户本轮改为只需 push 与成果汇报，不交付新安装包。
+
 
 ## 2026-12-06 实际滑动、IPA 与调试
 

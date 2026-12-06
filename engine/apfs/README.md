@@ -12,7 +12,8 @@ file before creating its replacement, preserving other hard links in stock
 ramdisks. The caller supplies a disposable copy and publishes it only after the
 worker exits successfully and the output is checked.
 
-The initial implementation is under development. Native build and APFS image
-round-trip validation are required before it can enter the component catalog.
+The implementation is under development. Linux native build and seven APFS
+image checks passed on 2026-12-06; Windows build and image verification are
+pending. Both hosts must pass before the worker enters the component catalog.
 Source pins, the GPL-2.0 licenses and corresponding modified sources accompany
 any distributable build.

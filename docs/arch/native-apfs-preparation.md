@@ -25,5 +25,21 @@ a whole guest operating environment solely for filesystem access would add an
 extra lifecycle and storage system; the filesystem worker keeps this operation
 within a single native child process.
 
-Build and actual APFS read/write checks are pending. The worker is not yet in
-the automatic component catalog or enabled in provisioning.
+The Go session validates reply sizes and retains transfer, cancellation and
+protocol failures through `Close`, including when the worker later exits zero.
+Missing-file lookups leave the stream reusable. Successful close requires the
+worker to flush and unmount; an interrupted image must remain unpublished.
+
+The pinned LKL Win64 build uses an LP64 Cygwin-target compiler for its kernel
+and MinGW for the native host adapter. The kernel's pointer-sized `long` cannot
+be replaced with Windows' 32-bit `long`. Its pinned `win64-toolchain.sh` supplies
+the matching compilers and patched PE/COFF binutils. The final executable uses
+the Unicode Windows entry point so paths do not pass through an ANSI code page.
+
+On 2026-12-06, the native Linux build and seven real APFS image checks passed.
+The checks format an empty 512 MiB image with Ubuntu's `mkapfs`, stream binary
+files through the worker, reopen the image to verify persisted bytes and modes,
+and cover symlinks, missing files, read-only mode and malformed input. These
+authored images contain no Apple data. Go child-process protocol tests also
+pass under race detection. Windows image verification is pending; the worker
+is not yet in the automatic component catalog or enabled in provisioning.
