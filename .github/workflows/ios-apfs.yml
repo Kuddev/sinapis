@@ -1,0 +1,33 @@
+name: Native APFS preparation worker
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - engine/apfs/**
+      - .github/workflows/ios-apfs.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native and Windows cross compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ make flex bison bc libssl-dev gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - name: Build APFS worker for Linux
+        run: python3 engine/apfs/build.py --work "$RUNNER_TEMP/apfs" --target linux
+      - name: Build APFS worker for Windows
+        run: python3 engine/apfs/build.py --work "$RUNNER_TEMP/apfs" --target windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-apfs-build-check
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/apfs/sinapis-apfs
+            ${{ runner.temp }}/apfs/sinapis-apfs.exe
