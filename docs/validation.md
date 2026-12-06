@@ -6,17 +6,21 @@
 
 ## 2026-12-06 实际滑动、IPA 与调试
 
-Instabox：4 个逻辑 CPU、约 8 GiB 内存和 4 GiB swap；VM 为 2 vCPU / 4 GiB / 32 GiB，
+Instabox：4 个逻辑 CPU、约 8 GiB 内存和 4 GiB swap；VM 为 4 GiB / 32 GiB，
 TCG、llvmpipe，393×852、显示模式 120 Hz。使用已有 iOS 26.6.2 bundle 正常启动。
 
-| 真实 Settings 操作 | 10 秒内容变化率 | 共享帧发布率 | 输入后首次内容变化 |
-| --- | ---: | ---: | ---: |
-| 上滑 8 秒，尾部继续采集 2 秒 | 9.9984 FPS | 10.3983/s | 512.126 ms |
-| 下滑 8 秒，尾部继续采集 2 秒 | 21.6972 FPS | 21.9972/s | 317.815 ms |
+| vCPU | 真实 Settings 操作 | 10 秒内容变化率 | 共享帧发布率 | 输入后首次内容变化 |
+| ---: | --- | ---: | ---: | ---: |
+| 2 | 上滑 8 秒，尾部继续采集 2 秒 | 9.9984 FPS | 10.3983/s | 512.126 ms |
+| 2 | 下滑 8 秒，尾部继续采集 2 秒 | 21.6972 FPS | 21.9972/s | 317.815 ms |
+| 4 | 上滑 8 秒，尾部继续采集 2 秒 | 14.6976 FPS | 14.7975/s | 468.518 ms |
+| 4 | 下滑 8 秒，尾部继续采集 2 秒 | 18.3969 FPS | 18.8968/s | 227.467 ms |
 
-两轮均无序号缺口或映射重绑；滑动前后截图已查看，Settings 列表确实移动。第二轮两条
+四轮均无序号缺口或映射重绑；滑动前后截图已查看，Settings 列表确实移动。2 vCPU 下滑时两条
 TCG vCPU 线程各占约 93.2% 和 94.0% 单核，四条 llvmpipe 线程合计约 41.3% 单核，
-主要瓶颈在客体 CPU 转译。120 FPS 尚未通过。`UIScreen.maximumFramesPerSecond=120`
+主要瓶颈在客体 CPU 转译。4 vCPU 上滑/下滑的 QEMU 总占用约为 358%/354% 单核，四条
+主要 TCG 线程各约 74–77%/70–72%，llvmpipe 线程合计约 29%/38%。增加核心没有稳定
+提高整体帧率；这台宿主的 120 FPS 验收未通过。`UIScreen.maximumFramesPerSecond=120`
 是显示能力；此前 79.49 次共享帧发布/秒保留为历史传输采样，不作为动态应用帧率。
 
 真实功能与修复：
@@ -48,11 +52,15 @@ TCG vCPU 线程各占约 93.2% 和 94.0% 单核，四条 llvmpipe 线程合计�
 - GUI 点击文本框后，客体 `input.type` 返回 `unicode_hid`、发送 17 个字符；后续真实
   393×852 截图确认 `hello sinapis 123` 已进入文本框。该验证使用客体文本 RPC，
   原生设备视图的宿主物理键盘透传仍未启用。
-- Sinapis 全量 `go test -mod=vendor -p 1 ./...` 和 `go vet -mod=vendor -p 1 ./...` 通过。
+- `21eb51b` 修复服务层把显式 `ios launch --timeout 2m` 截短为 30 秒的问题。HTTP
+  回归在第 31 秒返回启动确认，旧实现在 30 秒失败，修复后通过；较短的调用方期限仍会
+  取消请求。CLI 默认仍为 30 秒，服务层与安装操作统一采用 10 分钟上限。
+- 在 `21eb51b` 上重新运行全量 `go test -mod=vendor -p 1 ./...` 和
+  `go vet -mod=vendor -p 1 ./...`，均通过；30 个含测试的包成功，8 个包无测试。
 
 本轮原始证据位于测试机仓库外 `performance-20261206/`，含 `settings-swipe-120-1/`、
-`settings-swipe-120-2/`、`debug-98ab97b/` 与 `deploy-028f31a/`。开发机审图和构建验证记录
-位于 `~/.local/state/sinapis/release-acceptance-20261206/`。
+`settings-swipe-120-2/`、`cpu4/`、`debug-98ab97b/`、`debug-028f31a/` 与 `deploy-028f31a/`。
+开发机审图和构建验证记录位于 `~/.local/state/sinapis/release-acceptance-20261206/`。
 
 ## 2026-12-06 Windows 原生测试包
 
