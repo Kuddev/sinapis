@@ -86,6 +86,8 @@ def stage(work):
                  patcher / 'DeviceTree/DeviceTreeGuestDevicePatches.swift')
     guest = patcher / 'CustomFirmware'
     shutil.copytree(cli / 'FirmwarePatcher/CustomFirmware/ExecutablePatches/Jetsam', guest / 'Jetsam')
+    for name in ['CacheLoader', 'MobileActivation', 'Sep']:
+        shutil.copytree(cli / 'FirmwarePatcher/CustomFirmware/ExecutablePatches' / name, guest / name)
     for name in ['CustomFirmwareInjectDylib.swift', 'CustomFirmwareMachOCodeSignature.swift']:
         text = (cli / 'FirmwarePatcher/CustomFirmware' / name).read_text(encoding='utf-8')
         text = text.replace('import CryptoKit', '')

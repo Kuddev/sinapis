@@ -297,6 +297,9 @@ def run_checks(suite):
                     lambda directory, v=version: dyld_version(suite, directory, v, False))
     rng = random.Random(0x53494E41)
     random_data = bytes(rng.getrandbits(8) for _ in range(2048))
+    for component in ("seputil", "mobileactivationd", "launchd-cache-loader"):
+        suite.reject(f"guest-service-invalid-{component}", "patch-guest-executable", random_data,
+                     ("--component", component, "--target-os", "26.6.2"))
     suite.reject("preboot-invalid-container", "patch-preboot", random_data,
                  ("--donor", "donor.im4p", "--target-os", "26.6.2"),
                  extra_files={"donor.im4p": im4p(TXM, fourcc=b"dtre")})
