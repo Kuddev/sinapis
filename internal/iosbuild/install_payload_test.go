@@ -14,11 +14,26 @@ import (
 )
 
 type payloadFS struct {
-	data       map[string][]byte
-	mode       map[string]uint32
-	failRename bool
-	corrupt    bool
-	writes     int
+	data           map[string][]byte
+	mode           map[string]uint32
+	failRename     bool
+	corrupt        bool
+	writes         int
+	attributes     int
+	failAttributes bool
+	commands       []string
+}
+
+func (f *payloadFS) SetAttributes(_ context.Context, name string, uid, gid, mode uint32) error {
+	f.attributes++
+	if f.failAttributes {
+		return errors.New("permission update failed")
+	}
+	if uid != 0 || gid != 0 {
+		return errors.New("CFW owner must be root")
+	}
+	f.mode[name] = 0100000 | mode
+	return nil
 }
 
 func (f *payloadFS) Stat(_ context.Context, p string) (RemoteFile, error) {
@@ -70,10 +85,44 @@ func (f *payloadFS) Remove(_ context.Context, p string) error {
 	return nil
 }
 func (f *payloadFS) Run(_ context.Context, p string, args ...string) ([]byte, error) {
+	f.commands = append(f.commands, p)
 	if p != "/usr/sbin/chown" && p != "/bin/chmod" && p != "/bin/sync" {
 		return nil, errors.New("unexpected guest command")
 	}
 	return nil, nil
+}
+
+func TestGuestPermissionsUseSFTPAndFailBeforeReplacingOriginal(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	data, original := []byte("prepared file"), []byte("original file")
+	if err := os.WriteFile(filepath.Join(root, "file"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := GuestFile{Source: "file", Target: "/mnt1/file", SHA256: payloadHash(data), PreviousSHA256: payloadHash(original), Bytes: int64(len(data)), Mode: 0755}
+	f := &payloadFS{data: map[string][]byte{file.Target: original}, mode: map[string]uint32{"/mnt1": 0040755, file.Target: 0100644}, failAttributes: true}
+	if err := InstallGuestFiles(ctx, root, []GuestFile{file}, f, f, nil); err == nil {
+		t.Fatal("permission failure published file")
+	}
+	if !bytes.Equal(f.data[file.Target], original) || f.attributes != 1 {
+		t.Fatal("original or metadata operation changed")
+	}
+	f.failAttributes = false
+	if err := InstallGuestFiles(ctx, root, []GuestFile{file}, f, f, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(f.data[file.Target], data) || f.mode[file.Target] != 0100755 || f.attributes != 2 {
+		t.Fatal("incorrect installed metadata")
+	}
+	writes := f.writes
+	if err := InstallGuestFiles(ctx, root, []GuestFile{file}, f, f, nil); err != nil || f.writes != writes || f.attributes != 3 {
+		t.Fatal("resume did not recheck metadata", err)
+	}
+	for _, cmd := range f.commands {
+		if cmd != "/bin/sync" {
+			t.Fatal("per-file guest process was started", cmd)
+		}
+	}
 }
 func payloadHash(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 

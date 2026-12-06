@@ -403,6 +403,40 @@ func (s *SFTP) Stat(ctx context.Context, name string) (RemoteFile, error) {
 	return file, reader.err
 }
 
+// SetAttributes applies ownership before mode through the existing SFTP session.
+// Separate requests preserve set-ID bits that an ownership change can clear.
+func (s *SFTP) SetAttributes(ctx context.Context, name string, uid, gid, mode uint32) error {
+	if err := remotePath(name); err != nil {
+		return err
+	}
+	if mode&^uint32(07777) != 0 {
+		return errors.New("客体文件权限无效")
+	}
+	if err := s.setFileAttributes(ctx, name, put32(put32(put32(nil, 2), uid), gid)); err != nil {
+		return err
+	}
+	return s.setFileAttributes(ctx, name, put32(put32(nil, 4), mode))
+}
+
+func (s *SFTP) setFileAttributes(ctx context.Context, name string, attributes []byte) error {
+	kind, response, err := s.call(ctx, sftpSetstat, append(putString(nil, []byte(name)), attributes...))
+	if err != nil {
+		return err
+	}
+	if kind != sftpStatus {
+		return errors.New("SFTP 文件属性设置没有确认")
+	}
+	p := packetReader{data: response}
+	_ = p.u32()
+	_ = p.text()
+	_ = p.text()
+	if p.err != nil || len(p.data) != 0 {
+		s.conn.Close()
+		return errors.New("SFTP 文件属性确认格式无效")
+	}
+	return nil
+}
+
 // WriteFile uses exclusive create, preserving an existing guest file. A patch
 // pipeline writes a sibling temporary file and explicitly renames it after its
 // checksum and ownership are verified.
@@ -439,11 +473,7 @@ func (s *SFTP) WriteFile(ctx context.Context, name string, source io.Reader, siz
 	if n, err := source.Read(extra[:]); n != 0 || err != io.EOF {
 		return errors.New("写入内容与声明大小不符")
 	}
-	kind, _, err := s.call(ctx, sftpSetstat, put32(put32(putString(nil, []byte(name)), 4), mode))
-	if err == nil && kind != sftpStatus {
-		err = errors.New("SFTP 权限设置没有确认")
-	}
-	return err
+	return s.setFileAttributes(ctx, name, put32(put32(nil, 4), mode))
 }
 
 func (s *SFTP) ReadDir(ctx context.Context, name string) ([]RemoteFile, error) {

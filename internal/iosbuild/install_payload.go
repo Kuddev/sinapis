@@ -32,6 +32,7 @@ type GuestFilesystem interface {
 	Mkdir(context.Context, string, uint32) error
 	Rename(context.Context, string, string, bool) error
 	Remove(context.Context, string) error
+	SetAttributes(context.Context, string, uint32, uint32, uint32) error
 }
 
 type GuestCommandRunner interface {
@@ -116,7 +117,7 @@ func InstallGuestFiles(ctx context.Context, directory string, files []GuestFile,
 			return err
 		}
 		if current == file.SHA256 {
-			if err := guestPermissions(ctx, guest, file.Target, file.Mode); err != nil {
+			if err := fs.SetAttributes(ctx, file.Target, 0, 0, file.Mode); err != nil {
 				return err
 			}
 			continue
@@ -158,7 +159,7 @@ func InstallGuestFiles(ctx context.Context, directory string, files []GuestFile,
 		if hash != file.SHA256 {
 			return fmt.Errorf("guest CFW readback mismatch: %s", file.Target)
 		}
-		if err = guestPermissions(ctx, guest, temp, file.Mode); err != nil {
+		if err = fs.SetAttributes(ctx, temp, 0, 0, file.Mode); err != nil {
 			return err
 		}
 		if err = fs.Rename(ctx, temp, file.Target, exists); err != nil {
@@ -169,14 +170,6 @@ func InstallGuestFiles(ctx context.Context, directory string, files []GuestFile,
 		}
 	}
 	_, err = guest.Run(ctx, "/bin/sync")
-	return err
-}
-
-func guestPermissions(ctx context.Context, guest GuestCommandRunner, name string, mode uint32) error {
-	if _, err := guest.Run(ctx, "/usr/sbin/chown", "0:0", name); err != nil {
-		return err
-	}
-	_, err := guest.Run(ctx, "/bin/chmod", fmt.Sprintf("%o", mode), name)
 	return err
 }
 

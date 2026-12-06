@@ -242,3 +242,34 @@ func TestSFTPReadDir(t *testing.T) {
 		t.Fatalf("directory=%+v %v", entries, err)
 	}
 }
+
+func TestSFTPAttributesCarryOwnerGroupAndMode(t *testing.T) {
+	for _, status := range []uint32{sftpOK, 3} {
+		s := sftpFixture(t, func(c net.Conn) {
+			kind, id, body := readSFTP(t, c)
+			p := packetReader{data: body}
+			if kind != sftpSetstat || p.text() != "/mnt1/file.partial" || p.u32() != 2 || p.u32() != 0 || p.u32() != 0 || p.err != nil || len(p.data) != 0 {
+				t.Error("incorrect metadata request")
+			}
+			sendStatus(t, c, id, status)
+			if status == sftpOK {
+				kind, id, body = readSFTP(t, c)
+				p = packetReader{data: body}
+				if kind != sftpSetstat || p.text() != "/mnt1/file.partial" || p.u32() != 4 || p.u32() != 04755 || p.err != nil || len(p.data) != 0 {
+					t.Error("permissions must follow ownership, including set-ID bits")
+				}
+				sendStatus(t, c, id, sftpOK)
+			}
+		})
+		err := s.SetAttributes(context.Background(), "/mnt1/file.partial", 0, 0, 04755)
+		if status == sftpOK && err != nil {
+			t.Fatal(err)
+		}
+		if status != sftpOK {
+			var reply *SFTPError
+			if !errors.As(err, &reply) || reply.Code != status {
+				t.Fatal("metadata failure was lost", err)
+			}
+		}
+	}
+}
