@@ -24,8 +24,8 @@ jobs:
         run: python3 engine/apfs/build.py --work "$RUNNER_TEMP/apfs" --target linux
       - name: Exercise native Linux image operations
         run: |
-          truncate -s 64M "$RUNNER_TEMP/apfs/empty.apfs"
-          mkfs.apfs "$RUNNER_TEMP/apfs/empty.apfs"
+          truncate -s 512M "$RUNNER_TEMP/apfs/empty.apfs"
+          /usr/sbin/mkapfs "$RUNNER_TEMP/apfs/empty.apfs"
           python3 engine/apfs/test_helper.py --helper "$RUNNER_TEMP/apfs/sinapis-apfs" --image "$RUNNER_TEMP/apfs/empty.apfs"
       - name: Install the pinned LKL Win64 toolchain
         env:
@@ -37,6 +37,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: sinapis-apfs-build-check
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/apfs/sinapis-apfs
+            ${{ runner.temp }}/apfs/sinapis-apfs.exe
+            ${{ runner.temp }}/apfs/empty.apfs
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sinapis-apfs-check-diagnostics
           retention-days: 7
           path: |
             ${{ runner.temp }}/apfs/sinapis-apfs
