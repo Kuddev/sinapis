@@ -3,6 +3,7 @@ package uiapi
 import (
 	"context"
 	"errors"
+	"time"
 
 	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
 )
@@ -13,6 +14,14 @@ const (
 	InputTouch      = "input.touch"
 	InputMultitouch = "input.multitouch"
 	InputKeyboard   = "input.keyboard"
+)
+
+// The first input may reconnect and enumerate a guest HID device (up to 5 s).
+// Keep that allowance through both local and RPC clients; later input retains
+// the short deadline so a stalled transport cannot hold the input queue open.
+const (
+	DisplayFirstInputTimeout = 7 * time.Second
+	DisplayInputTimeout      = 2 * time.Second
 )
 
 // DisplayBackend is the optional native display boundary. OpenDisplay runs off

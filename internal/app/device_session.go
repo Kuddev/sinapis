@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"time"
 
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
@@ -96,14 +95,16 @@ func newDisplayStream(ctx context.Context, backend uiapi.DisplayBackend, id stri
 			return
 		}
 		defer session.Close()
+		inputTimeout := uiapi.DisplayFirstInputTimeout
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case input := <-s.input:
-				inputCtx, inputCancel := context.WithTimeout(ctx, 2*time.Second)
+				inputCtx, inputCancel := context.WithTimeout(ctx, inputTimeout)
 				err := session.Send(inputCtx, input)
 				inputCancel()
+				inputTimeout = uiapi.DisplayInputTimeout
 				if err != nil {
 					if ctx.Err() == nil {
 						s.publish(uiapi.DisplayUpdate{Err: err}, wake)

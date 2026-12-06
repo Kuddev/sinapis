@@ -29,6 +29,7 @@ type displayInputResult struct {
 // Close and Release during a slow or canceled backend Send.
 func runDisplayInputs(ctx context.Context, session uiapi.DisplaySession, inputs <-chan *pb.DisplayInput, results chan<- displayInputResult, done chan<- struct{}) {
 	defer close(done)
+	inputTimeout := uiapi.DisplayFirstInputTimeout
 	for {
 		select {
 		case <-ctx.Done():
@@ -37,9 +38,10 @@ func runDisplayInputs(ctx context.Context, session uiapi.DisplaySession, inputs 
 			if ctx.Err() != nil {
 				return
 			}
-			inputCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			inputCtx, cancel := context.WithTimeout(ctx, inputTimeout)
 			err := session.Send(inputCtx, uiapi.DisplayInput{Events: input.Events, Button: input.Button})
 			cancel()
+			inputTimeout = uiapi.DisplayInputTimeout
 			select {
 			case results <- displayInputResult{input.RequestId, err}:
 			case <-ctx.Done():
