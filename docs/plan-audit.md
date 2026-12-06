@@ -3,6 +3,20 @@
 2026-12-04 最新裁决：原生 Windows/Linux、独立引擎进程和固定版本产物；首发 iOS，性能为基线。
 08 的旧 WSL 首发安排已由用户裁决覆盖。当前 UI 优先 07 §4 设备视图、§6.1 环境检测和未完成入口隐藏。
 
+2026-12-06 Windows 恢复崩溃续验：真实任务在取得 SHSH 票据后停于阶段 1 的 30%。
+本机 GDB 确认 `dfu_client_free → finalize_progress → RtlEnterCriticalSection`，
+首次传输注册之前的清理访问了未初始化的 `prog_mutex`；上游
+[idevicerestore #798](https://github.com/libimobiledevice/idevicerestore/issues/798)
+记录了相同的锁生命周期问题。`0e58eff` 使清理、更新和分配进度编号三个入口共享
+`thread_once` 初始化，并在已有原生组件检查中覆盖各入口的首次调用。
+Windows [原生构建](https://github.com/Kuddev/sinapis/actions/runs/47636156853) 的
+12 项 VUSB、8 项恢复入口、15 项组件/进度、3 项下载失败检查全部通过；
+本机组件安装及恢复传输测试通过。固定产物 8,210,722 字节，SHA-256 为
+`0927992885ece5f6801a5b421ae4250f57a7e3476991425d1eaaf78930ebf0b5`。
+原任务已换用该工具，并更新至包含 USB 重连修复的 Windows 启动器；真实恢复越过
+30% 崩溃点，串口确认 `Loaded iBSS`、`Loaded iBEC`。完整 RestoreOS 恢复继续验证，
+尚无本轮 Windows 首屏或 IPA 成功结果。
+
 2026-12-06 Windows 下载续验：并发上限改为 16，使用有界滑动窗口持续分配分块，
 保留中断分块的已接收前缀并校验后续传。总速度按全部连接整秒新增字节计算；
 修复下载数字双层叠字、进度弹簧超调、摘要扫描回退和窗口激活刷新旧任务进度。

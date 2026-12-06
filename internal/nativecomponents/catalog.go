@@ -18,7 +18,7 @@ func WindowsPackages() []Package {
 		ZIPEntry: "sinapis-engine-ios-windows-amd64-graphics.zip",
 	}}}
 	restore := Package{ID: "ios-restore", Platform: "windows-amd64", Required: []string{"manifest.json", "sinapis-restore-core.exe", "NOTICE"}, Sources: []Source{{
-		Artifact: store.Artifact{ID: "ios-restore", Name: "iOS 恢复工具", Version: "30e0966", Size: 8209780, SHA256: "9c317caec875aad2ae8d60169dcf15c5fd93caafbedb84d5797840d876b2c28b", URLs: []string{"https://nightly.link/Kuddev/sinapis/actions/runs/47599714774/sinapis-native-restore-windows-amd64.zip"}},
+		Artifact: store.Artifact{ID: "ios-restore", Name: "iOS 恢复工具", Version: "0e58eff", Size: 8210722, SHA256: "0927992885ece5f6801a5b421ae4250f57a7e3476991425d1eaaf78930ebf0b5", URLs: []string{"https://nightly.link/Kuddev/sinapis/actions/runs/47636156853/sinapis-native-restore-windows-amd64.zip"}},
 		ZIPEntry: "sinapis-native-restore-windows-amd64.zip",
 	}}}
 	roms := Package{ID: "ios-boot-roms", Platform: "windows-amd64"}
