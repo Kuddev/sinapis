@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"github.com/Kuddev/mujica-ui/gfx"
 	"github.com/Kuddev/mujica-ui/icons/lucide"
 	"github.com/Kuddev/mujica-ui/ui"
 	"github.com/Kuddev/sinapis/internal/design"
@@ -43,18 +42,9 @@ func (m *Model) library(c ui.C) {
 	}
 	m.hostStrip(c)
 	ui.Row(c).FillWidth().Height(design.ButtonM).Gap(design.S8).Children(func() {
-		ui.Row(c).Height(design.ButtonM).Pad(design.S2).Gap(design.S2).Radius(design.RSegment).Background(m.palette.Chip).Children(func() {
-			for _, item := range []struct{ id, label string }{{"all", "全部"}, {"ios", "iOS"}, {"running", "运行中"}} {
-				item := item
-				b := ui.Button(c, m.tr(item.label)).Small().Ghost()
-				if m.filter == item.id {
-					b.Background(m.palette.Surface)
-				}
-				if b.Clicked() {
-					c.After(func() { m.filter = item.id; m.reindex() })
-				}
-			}
-		})
+		if ui.Choice(c, &m.filter, []string{"all", "ios", "running"}, m.deviceFilterLabel).Changed() {
+			c.After(m.reindex)
+		}
 		ui.Spacer(c)
 		ui.Button(c, m.tr("最近使用")).Ghost().Icon(lucide.ChevronDown)
 		if ui.Button(c, m.tr("网格视图")).Icon(lucide.LayoutGrid).IconOnly().Ghost().Clicked() {
@@ -92,7 +82,7 @@ func (m *Model) library(c ui.C) {
 				}
 				device := &m.state.Devices[m.visibleDevices[index]]
 				if m.grid {
-					m.deviceCard(row.C, device, design.CardHeight)
+					m.deviceCard(row.C, device, design.CardHeight).Grow(1)
 				} else {
 					m.deviceRow(row.C, device)
 				}
@@ -118,30 +108,43 @@ func (m *Model) emptyLibrary(c ui.C) {
 		})
 	})
 }
-func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
-	surface := ui.Column(c.Key(device.ID)).Basis(design.Zero).Grow(1).Height(height).Pad(design.CardPadding).Radius(design.RXL).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline)
+func (m *Model) deviceFilterLabel(value string) string {
+	switch value {
+	case "ios":
+		return "iOS"
+	case "running":
+		return m.tr("运行中")
+	default:
+		return m.tr("全部")
+	}
+}
+
+func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) ui.Box {
+	surface := ui.Column(c.Key(device.ID)).Basis(design.Zero).Height(height).Pad(design.CardPadding).Radius(design.RXL).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline)
 	if m.dropActive && m.dropDevice == device.ID {
 		surface.Ring(design.FocusWidth, m.palette.Accent)
 	}
-	surface.TransitionWith(design.Gentle.Motion()).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Translate: gfx.Point{Y: -design.S2}}))).Pressed(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardPressedScale}))).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Draw(cardElevation)
+	surface.TransitionWith(design.Transition(design.Hover, m.settings.ReduceMotion)).HoverWithin(ui.Look{}.Border(m.palette.Strong)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Draw(cardElevation)
 	surface.Children(func() {
 		id := ui.ID(c.Part("card"))
 		surface.Hit(id, device.Name)
 		m.dropTargets[id] = device.ID
 		ui.Stack(c).FillWidth().Height(design.CardStageHeight).Children(func() {
-			m.stage(c, device.ID, device, design.CardStageHeight, design.CardPhoneHeight, design.CardLaptopWidth).StateFrom(surface).Hover(ui.Look{}.Transform(m.visualTransform(gfx.VisualTransform{Scale: design.CardHoverScale}))).TransitionWith(design.Transition(design.Page, m.settings.ReduceMotion))
-			if surface.State().Hovered || surface.State().FocusVisible {
-				ui.Row(c).Absolute().Bottom(design.S12).Self(ui.Center).Height(design.ToolHeight).Pad(design.S4).Gap(design.S2).Radius(design.ToolRadius).Background(m.palette.Toolbar).Border(design.Hairline, m.palette.Hairline).Children(func() {
-					m.powerButton(c, device)
-					if m.canDisplay(device) && ui.Button(c, m.tr("打开")).Icon(lucide.Monitor).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr("打开")).Clicked() {
-						c.After(func() { m.openDevice(device.ID) })
-					}
-					more := ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS)
-					if more.Clicked() {
-						c.After(func() { m.menuDevice = device.ID; m.deviceMenuOpen = true })
-					}
-					ui.Menu(c, more, &m.deviceMenuOpen, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
-				})
+			m.stage(c, device.ID, device, design.CardStageHeight, design.CardPhoneHeight, design.CardLaptopWidth)
+			visible := surface.State().HoverWithin || surface.State().FocusWithin || m.deviceMenuOpen && m.menuDevice == device.ID
+			var more ui.Box
+			ui.Row(c).Absolute().Bottom(design.S12).Self(ui.Center).Height(design.ToolHeight).Pad(design.S4).Gap(design.S2).Radius(design.ToolRadius).Background(m.palette.Toolbar).Border(design.Hairline, m.palette.Hairline).Reveal(visible).Children(func() {
+				m.powerButton(c, device)
+				if m.canDisplay(device) && ui.Button(c, m.tr("打开")).Icon(lucide.Monitor).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr("打开")).Clicked() {
+					c.After(func() { m.openDevice(device.ID) })
+				}
+				more = ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS)
+				if more.Clicked() {
+					c.After(func() { m.menuDevice = device.ID; m.deviceMenuOpen = true })
+				}
+			})
+			if m.menuDevice == device.ID {
+				ui.Menu(c, more, &m.deviceMenuOpen, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
 			}
 		})
 		ui.Column(c).FillWidth().PadSides(design.S12, design.S12, design.S8, design.S12).Gap(design.S2).Children(func() {
@@ -184,6 +187,7 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) {
 		})
 	}
 	ui.ContextMenu(c, surface, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
+	return surface
 }
 func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
 	row := ui.Row(c.Key(device.ID)).FillWidth().Height(design.RowHeight).PadX(design.S12).Gap(design.S12).Radius(design.RLG).Items(ui.Center).Hover(ui.Look{}.Background(m.palette.Hover))
@@ -199,9 +203,7 @@ func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
 			m.specChip(c, lucide.Cpu, m.labels(device).CPU)
 			m.specChip(c, lucide.MemoryStick, m.labels(device).Memory)
 		})
-		if row.State().Hovered {
-			m.powerButton(c, device)
-		}
+		ui.Row(c).Size(design.ButtonS, design.ButtonS).Reveal(row.State().HoverWithin || row.State().FocusWithin).Children(func() { m.powerButton(c, device) })
 	})
 	if row.Clicked() {
 		c.After(func() { m.selected = device.ID; m.navigate("detail") })
@@ -294,7 +296,7 @@ func sizeLabel(n int64) string {
 }
 func cardElevation(d *ui.DrawContext) {
 	level := 1
-	if d.State.Hovered {
+	if d.State.HoverWithin || d.State.FocusWithin {
 		level = 2
 	}
 	for _, s := range design.Shadow(level, d.Theme.Background.Red < design.Half) {

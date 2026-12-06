@@ -151,6 +151,7 @@ const (
 	ButtonPadM               float32 = 12
 	ButtonPadL               float32 = 16
 	Icon14                   float32 = 14
+	SelectMinWidth           float32 = 160
 	Icon16                   float32 = 16
 	Icon18                   float32 = 18
 	Icon20                   float32 = 20

@@ -19,6 +19,9 @@ var Appearances = []Appearance{Light, Dark, ClassicLight, ClassicDark}
 func Colors(appearance Appearance, reduced bool) Palette {
 	p := palette(appearance == Dark || appearance == ClassicDark)
 	t := mujica.LightTheme()
+	if p.Dark {
+		t = mujica.DarkTheme()
+	}
 	t.Background, t.Foreground, t.Sidebar = p.Canvas, p.Text, p.Sidebar
 	t.Card, t.CardForeground, t.CardElevated, t.Popover, t.PopoverForeground = p.Surface, p.Text, p.Surface2, p.Raised, p.Text
 	t.Muted, t.MutedForeground, t.Placeholder = p.Surface2, p.Secondary, p.Tertiary
@@ -32,7 +35,7 @@ func Colors(appearance Appearance, reduced bool) Palette {
 	t.Selection, t.SelectionForeground = p.Tonal, p.TonalText
 	t.Success, t.SuccessForeground, t.Warning, t.WarningForeground = p.Running, p.RunningText, p.Warning, p.WarningText
 	t.Info, t.InfoForeground, t.Danger, t.DangerForeground = p.Info, p.InfoText, p.Error, p.DangerText
-	t.Metrics = gfx.Metrics{ControlHeight: ButtonM, CompactHeight: ButtonS, LargeHeight: ButtonL, RadiusControl: RMD, RadiusSurface: RXL, FontSizeS: FontCaption, FontSizeM: FontSmall, FontSizeL: FontH1, PadControlX: ButtonPadM, PadSurface: S24, GapItem: S8}
+	t.Metrics = gfx.Metrics{ControlHeight: ButtonM, CompactHeight: ButtonS, LargeHeight: ButtonL, RadiusControl: RMD, RadiusSurface: RXL, FontSizeS: FontCaption, FontSizeM: FontSmall, FontSizeL: FontH1, PadControlX: ButtonPadM, PadSurface: S24, GapItem: S8, PaintInset: S8, SelectMinWidth: SelectMinWidth}
 	t.Motion = gfx.MotionTokens{Fast: Transition(Hover, false), Normal: Transition(Page, false), Slow: Transition(Dialog, false), SpringSnappy: Snappy, SpringGentle: Gentle, Stagger: gfx.StaggerToken{Interval: Stagger, Limit: MaxCardEntrances}}
 	t.Transition = t.Motion.Normal
 	if appearance == ClassicLight {

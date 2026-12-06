@@ -109,19 +109,20 @@ func (m *Model) dockRow(c ui.C, device *uiapi.Device, compact bool) {
 				color = m.palette.Text
 			}
 			ui.Text(c, device.Name).FontSize(design.FontSmall).Weight(gfx.WeightMedium).Color(color).Grow(1).Ellipsis()
-			if row.State().Hovered {
+			visible := row.State().HoverWithin || row.State().FocusWithin
+			ui.Stack(c).Size(design.SidebarDeviceIcon, design.SidebarDeviceIcon).Children(func() {
 				if device.State == "running" && m.canDisplay(device) {
-					if ui.Button(c, m.tr("打开画面")).Icon(lucide.Monitor).IconOnly().Ghost().Size(design.SidebarDeviceIcon, design.SidebarDeviceIcon).Clicked() {
+					if ui.Button(c, m.tr("打开画面")).Icon(lucide.Monitor).IconOnly().Ghost().Size(design.SidebarDeviceIcon, design.SidebarDeviceIcon).Reveal(visible).Clicked() {
 						c.After(func() { m.openDevice(device.ID) })
 					}
 				} else if device.Capabilities["start"].Available && device.State == "stopped" {
-					if ui.Button(c, m.tr("启动")).Icon(lucide.Play).IconOnly().Ghost().Size(design.SidebarDeviceIcon, design.SidebarDeviceIcon).Disabled(m.busy).Clicked() {
+					if ui.Button(c, m.tr("启动")).Icon(lucide.Play).IconOnly().Ghost().Size(design.SidebarDeviceIcon, design.SidebarDeviceIcon).Disabled(m.busy).Reveal(visible).Clicked() {
 						m.call(c, "start", device.ID)
 					}
+				} else if device.Progress > 0 && dockRank(device.State) == 1 {
+					ui.Text(c, fmt.Sprintf("%.0f%%", device.Progress*design.Percent)).FontSize(design.FontMicro).Color(m.palette.Tertiary)
 				}
-			} else if device.Progress > 0 && dockRank(device.State) == 1 {
-				ui.Text(c, fmt.Sprintf("%.0f%%", device.Progress*design.Percent)).FontSize(design.FontMicro).Color(m.palette.Tertiary)
-			}
+			})
 		}
 	})
 	if compact {
