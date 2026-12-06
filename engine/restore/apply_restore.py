@@ -130,7 +130,14 @@ for relative in ['Transfer/download.c', 'Transfer/restore.c']:
  p=out/relative
  s=p.read_text(encoding='utf-8')
  s=s.replace('/* disable SSL verification to allow download from untrusted https locations */', '/* Verify the downloaded component source. */')
- s=s.replace('curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0);', 'curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 1L);\n\tcurl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 2L);')
+ # 便携包没有 MSYS2 的 ca-bundle.crt；使用宿主证书库，同时保留证书和主机名校验。
+ s=s.replace('curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0);', '''curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 1L);
+\tcurl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 2L);
+#ifdef _WIN32
+\tcurl_easy_setopt(handle, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+#endif
+\tcurl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 15L);
+\tcurl_easy_setopt(handle, CURLOPT_TIMEOUT, 60L);''')
  if relative=='Transfer/download.c':
   s=s.replace('CURLOPT_XFERINFOFUNCTION, (curl_progress_callback)&download_progress', 'CURLOPT_XFERINFOFUNCTION, (curl_xferinfo_callback)&download_progress')
   s=s.replace('double p = ((double)dlnow / (double)dltotal);', 'double p = dltotal > 0 ? ((double)dlnow / (double)dltotal) : 0.0;')
@@ -138,6 +145,24 @@ for relative in ['Transfer/download.c', 'Transfer/restore.c']:
   s=s.replace('if (response.length > 0) {', 'if (transfer_result == CURLE_OK && response.length > 0) {')
   s=s.replace('} else {\n\t\tres = -1;\n\t}', '} else {\n\t\tfree(response.content);\n\t\tres = -1;\n\t}')
   s=s.replace('if ((sz == 0) ||', 'if (transfer_result != CURLE_OK || (sz == 0) ||')
+ else:
+  # 将 TLS/网络失败停在来源请求处，避免给客体伪造已完成的空响应，最后只剩 ASR 超时。
+  if s.count('curl_easy_perform(handle);')!=2:raise SystemExit('restore HTTP request sites changed')
+  s=s.replace('char curl_error_message[CURL_ERROR_SIZE];', 'char curl_error_message[CURL_ERROR_SIZE] = {0};')
+  s=s.replace('curl_easy_perform(handle);', 'CURLcode transfer_result = curl_easy_perform(handle);')
+  before='\tcurl_easy_cleanup(handle);\n\n\tplist_t dict = plist_new_dict();'
+  if s.count(before)!=2:raise SystemExit('restore HTTP cleanup sites changed')
+  s=s.replace(before,'''\tcurl_easy_cleanup(handle);
+\tif (transfer_result != CURLE_OK) {
+\t\tlogger(LL_ERROR, "Restore HTTPS request failed (%d): %s\\n", transfer_result,
+\t\t       curl_error_message[0] ? curl_error_message : curl_easy_strerror(transfer_result));
+\t\tplist_free(response_headers);
+\t\tfree(response->content);
+\t\tfree(response);
+\t\treturn -1;
+\t}
+
+\tplist_t dict = plist_new_dict();''')
  p.write_text(s,encoding='utf-8')
 
 # Device re-enumeration and RestoreOS boot take longer under TCG than hardware.

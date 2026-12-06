@@ -31,3 +31,9 @@ finally:
     server.server_close()
     thread.join()
 print('3 native restore download failure cases passed')
+if '--https' in sys.argv[2:]:
+    # 实际 Windows/OpenSSL 进程必须能验证公开 HTTPS，不能依赖构建机的 CA 文件路径。
+    result = subprocess.run([binary, 'https://www.apple.com/appleca/AppleIncRootCertificate.cer'],
+                            capture_output=True, text=True, encoding='utf-8', timeout=70)
+    assert result.returncode == 0 and int(result.stdout.strip()) > 0, result
+    print('Native HTTPS certificate-store download passed')
