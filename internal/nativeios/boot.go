@@ -30,6 +30,7 @@ type bootReceipt struct {
 	ECID          uint64
 	GuestReady    bool
 	MigrationDone bool
+	AutoLockNever bool
 	Unlocked      bool
 }
 
@@ -170,6 +171,10 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 			return errors.New("guest did not confirm Setup Assistant completion")
 		}
 	}
+	if err := keepScreenAwake(ctx, client); err != nil {
+		return fmt.Errorf("configure guest Auto-Lock: %w", err)
+	}
+	boot.AutoLockNever = true
 	unlockCtx, stopUnlock := context.WithTimeout(ctx, 5*time.Minute)
 	defer stopUnlock()
 	for {
@@ -193,5 +198,55 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 		return err
 	}
 	progress("iOS 数据迁移完成，客体已确认解锁；VM "+boot.VMID, 0, 0)
+	return nil
+}
+
+// The pinned guest's display.auto_lock.set can acknowledge a requested value
+// while profiled keeps the old effective setting. Use the same managed setter
+// as Settings and vphone-linux's auto-lock-never.py, then verify the readback.
+func keepScreenAwake(ctx context.Context, client *guest.Client) error {
+	read := func() (bool, error) {
+		response, err := client.RPC(ctx, "display.auto_lock", map[string]any{})
+		if err != nil {
+			return false, err
+		}
+		var status struct {
+			Seconds *int64 `json:"auto_lock_seconds"`
+			Minimum *int64 `json:"lock_screen_minimum_seconds"`
+			Never   bool   `json:"never"`
+		}
+		if err := json.Unmarshal(response, &status); err != nil {
+			return false, err
+		}
+		return status.Never && status.Seconds != nil && *status.Seconds == 2147483647 &&
+			status.Minimum != nil && *status.Minimum == 2147483647, nil
+	}
+	if never, err := read(); err != nil || never {
+		return err
+	}
+	const script = `ObjC.use("NSBundle").bundleWithPath_("/System/Library/PrivateFrameworks/ManagedConfiguration.framework").load();
+var c = ObjC.use("MCProfileConnection").sharedConnection();
+c.setValue_forSetting_(ObjC.use("NSNumber").numberWithInt_(2147483647), "maxInactivity");
+sleep(2);`
+	response, err := client.RPC(ctx, "script.eval", map[string]any{"source": script, "timeout_ms": 25000})
+	if err != nil {
+		return err
+	}
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(response, &result); err != nil {
+		return err
+	}
+	if !result.OK {
+		return errors.New("guest managed Auto-Lock script failed")
+	}
+	never, err := read()
+	if err != nil {
+		return err
+	}
+	if !never {
+		return errors.New("guest did not confirm effective Auto-Lock Never")
+	}
 	return nil
 }

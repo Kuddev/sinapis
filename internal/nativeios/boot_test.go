@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
@@ -78,6 +81,7 @@ func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
 		t.Fatal("retry restarted an active VM")
 	}
 	var methods []string
+	autoLockNever := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		var call struct {
 			ID     uint64 `json:"id"`
@@ -91,6 +95,17 @@ func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
 			result["data_migration_done"] = true
 		case "setup.skip":
 			result["setup_done"] = true
+		case "display.auto_lock":
+			seconds := 60
+			if autoLockNever {
+				seconds = 2147483647
+			}
+			result["auto_lock_seconds"] = seconds
+			result["lock_screen_minimum_seconds"] = seconds
+			result["never"] = autoLockNever
+		case "script.eval":
+			autoLockNever = true
+			result["ok"] = true
 		case "screen.unlock":
 			result["locked"] = false
 		default:
@@ -104,10 +119,79 @@ func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
 		t.Fatal(err)
 	}
 	var boot bootReceipt
-	if err := readJSON(filepath.Join(work, "boot.json"), &boot); err != nil || !boot.GuestReady || !boot.MigrationDone || !boot.Unlocked || boot.VMID != controller.record.ID {
+	if err := readJSON(filepath.Join(work, "boot.json"), &boot); err != nil || !boot.GuestReady || !boot.MigrationDone || !boot.AutoLockNever || !boot.Unlocked || boot.VMID != controller.record.ID {
 		t.Fatal(boot, err)
 	}
-	if len(methods) != 3 {
+	if !slices.Equal(methods, []string{"setup.status", "setup.skip", "display.auto_lock", "script.eval", "display.auto_lock", "screen.unlock"}) {
 		t.Fatal(methods)
 	}
+}
+
+func TestKeepScreenAwakeRequiresEffectiveSetting(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		initial    any
+		readback   any
+		scriptOK   bool
+		wantError  string
+		wantScript bool
+	}{
+		{"already never", autoLockState(2147483647), nil, false, "", false},
+		{"verified update", autoLockState(60), autoLockState(2147483647), true, "", true},
+		{"ignored setter", autoLockState(60), autoLockState(60), true, "effective Auto-Lock", true},
+		{"missing readback", autoLockState(60), map[string]any{"never": true}, true, "effective Auto-Lock", true},
+		{"malformed readback", autoLockState(60), map[string]any{"never": true, "auto_lock_seconds": "never"}, true, "cannot unmarshal", true},
+		{"script refused", autoLockState(60), nil, false, "script failed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, scripts := 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var call struct {
+					ID     uint64         `json:"id"`
+					Method string         `json:"method"`
+					Params map[string]any `json:"params"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+					t.Error(err)
+					return
+				}
+				var result any
+				switch call.Method {
+				case "display.auto_lock":
+					reads++
+					result = tc.initial
+					if reads > 1 {
+						result = tc.readback
+					}
+				case "script.eval":
+					scripts++
+					source, _ := call.Params["source"].(string)
+					if !strings.Contains(source, "MCProfileConnection") || !strings.Contains(source, "maxInactivity") {
+						t.Error("missing managed settings call")
+					}
+					result = map[string]any{"ok": tc.scriptOK}
+				default:
+					t.Error(call.Method)
+				}
+				json.NewEncoder(w).Encode(map[string]any{"id": call.ID, "result": result})
+			}))
+			defer server.Close()
+			client, err := guest.New(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			err = keepScreenAwake(context.Background(), client)
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Fatalf("error = %v, want %q", err, tc.wantError)
+			}
+			if (scripts == 1) != tc.wantScript || scripts > 1 {
+				t.Fatalf("scripts = %d, want script = %v", scripts, tc.wantScript)
+			}
+		})
+	}
+}
+
+func autoLockState(seconds int) map[string]any {
+	return map[string]any{"auto_lock_seconds": seconds, "lock_screen_minimum_seconds": seconds, "never": seconds == 2147483647}
 }
