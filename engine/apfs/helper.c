@@ -45,7 +45,8 @@ static int valid_path(const char *name) {
 }
 
 static int session(int writable) {
-    unsigned char header[20], buffer[65536];
+    unsigned char header[20];
+    char buffer[65536];
     char name[MAX_PATH_BYTES + 1], target[MAX_PATH_BYTES + 1];
     for (;;) {
         size_t n = fread(header, 1, sizeof(header), stdin);
@@ -77,7 +78,7 @@ static int session(int writable) {
             if (respond(0, st.st_size)) { lkl_sys_close(fd); return -1; }
             uint64_t remain = st.st_size;
             while (remain) {
-                int amount = remain < sizeof(buffer) ? (int)remain : sizeof(buffer);
+                size_t amount = remain < sizeof(buffer) ? (size_t)remain : sizeof(buffer);
                 ret = lkl_sys_read(fd, buffer, amount);
                 if (ret <= 0 || fwrite(buffer, 1, ret, stdout) != (size_t)ret) { lkl_sys_close(fd); return -1; }
                 remain -= ret;
