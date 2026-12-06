@@ -358,3 +358,55 @@ func TestRestoreTransportReportsResetBetweenSameModeLeases(t *testing.T) {
 		t.Fatalf("reset was not consumed before reconnect: %v", err)
 	}
 }
+
+func TestRestoreTransportDeliversPendingResetAfterReadingRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	fixture := &restoreUSBFixture{}
+	upstream, err := fixture.dial(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usb := NewVUSB(upstream)
+	defer usb.Close()
+	transport := &RestoreTransport{ctx: ctx, recoveryReset: true}
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	done := make(chan error, 1)
+	go func() { done <- transport.serveRecovery(server, usb) }()
+	_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+	setup := usbSetup(0x80, 6, 0x100, 0, 18)
+	var header [6]byte
+	binary.LittleEndian.PutUint32(header[:], uint32(len(setup)))
+	header[5] = msgData
+	// Native clients send the header and setup separately. Read the entire
+	// request before closing, so Windows cannot discard the reply with a RST.
+	for _, part := range [][]byte{header[:], setup[:]} {
+		if _, err := client.Write(part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := io.ReadFull(client, header[:]); err != nil {
+		t.Fatal(err)
+	}
+	if binary.LittleEndian.Uint32(header[:]) != 2 || header[4] != codeDriverReset {
+		t.Fatalf("pending reset was not returned: %x", header)
+	}
+	if err := <-done; !errors.Is(err, ErrUSBReset) {
+		t.Fatal(err)
+	}
+	if transport.recoveryReset || fixture.request.Load() != 0 {
+		t.Fatal("reset was retained or stale request reached the next USB controller")
+	}
+}
+
+func TestRestoreTransportKeepsPendingResetWhenClientDisconnects(t *testing.T) {
+	transport := &RestoreTransport{ctx: context.Background(), recoveryReset: true}
+	client, server := net.Pipe()
+	defer server.Close()
+	client.Close()
+	if err := transport.serveRecovery(server, nil); err == nil || !transport.recoveryReset {
+		t.Fatal("disconnected client consumed the pending reset", err)
+	}
+}
