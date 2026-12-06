@@ -2,6 +2,13 @@
 
 更新时间：2026-12-06 22:15，Asia/Shanghai。用户明确选择“先保存现场，完成代码推送，开机后续跑”。安装现场与本轮 UI/性能工作在关机前合并；服务器迁移说明保留供后续使用。
 
+服务器接续补充：已在 `/home/dev/projects/sinapis-windows-iteration-20261206` 拉取
+`9134d50`，于本地分支 `fix/windows-guest-preparation-20261206` 完成 `555c69a` / `8eec066`。
+新增 `ios prepare-guest` 可完成第 5 节的四项处理及最终清单生成，命令用法见
+[准备驱动说明](../internal/nativeios/README.md#补齐已提取的-ios-2662-文件集)。
+三个相关包 test/race/vet、Windows GUI/CLI 交叉编译通过；真实 Windows 现场尚未转入服务器，
+新提交尚未 push。[验证范围](validation.md#2026-12-06-windows-客体准备入口服务器接续)。
+
 **当前结论：系统恢复已经完成，可以复用；客体组件尚未安装，正常启动、第一帧与 IPA 尚未验收。** 本次停止时没有 QEMU、恢复工具、固件处理器或 APFS 助手进程运行。不要把已经完成的恢复重新做一遍。
 
 ## 1. 接续入口
@@ -107,7 +114,7 @@ prepare-portable.py、test_portable.py 的 Python 语法解析
 - 已有助手 `10aa317`：[47651240216](https://github.com/Kuddev/sinapis/actions/runs/47651240216)，Windows/Linux 成功。
 - 版本选择 `af9cc8d`：[47656506943](https://github.com/Kuddev/sinapis/actions/runs/47656506943)，Windows/Linux 成功。
 - Preboot `b34d430`：[47657220917](https://github.com/Kuddev/sinapis/actions/runs/47657220917)，Windows/Linux 成功。
-- 系统服务 `eeb4bf4`：[47657919596](https://github.com/Kuddev/sinapis/actions/runs/47657919596)，**接手时重新查询最终状态**。本机关机不影响 GitHub Actions 继续运行。
+- 系统服务 `eeb4bf4`：[47657919596](https://github.com/Kuddev/sinapis/actions/runs/47657919596)，服务器接续查询确认 Windows/Linux 均成功。
 
 CI artifact retention 为 7 天。下载运行时归档后必须与同次构建的 SHA256SUMS 核对，避免将旧助手误当成具有新子命令的产物。
 
@@ -160,9 +167,15 @@ rcodesign 0.29.0 对某些带 scope 的参数把 Windows `E:` 当成 scope 分�
 ## 5. 下次按此顺序推进到真实画面
 
 1. **确认所有权及停止状态。** 检查是否有其他窗口或接力线程已接管，确认只有一个安装任务操作 VM；保留 restore.json 和现有磁盘。
-2. **取最新固件助手。** 查询 `47657919596` 最终结果，下载对应宿主产物、校验 SHA256SUMS，再确认帮助中包含 `patch-preboot` 和 `patch-guest-executable`。
+2. **取最新固件助手。** `47657919596` 已确认成功；下载对应宿主产物、校验 SHA256SUMS，再确认帮助中包含 `patch-preboot` 和 `patch-guest-executable`。
 3. **完成本机准备。** 用真实原件和 iPhone DeviceTree donor 运行 `patch-preboot --target-os 26.6.2`；对 seputil、launchd-cache-loader、mobileactivationd 分别运行 `patch-guest-executable --target-os 26.6.2`。各命令接受 `--input`、`--output`，输出必须是新文件。保留签名页重算结果和原件。
 4. **生成最终 payload。** 在 bulk 清单上补齐上述文件、对应客体目标和 `previous_sha256`。Preboot 目标从本次已读取的实际路径取得，不能写死成测试里的 `/mnt6/uuid/boot/DeviceTree.img4`。检查权限、目录顺序及所有别名的最终目标。
+
+   服务器新增的 `ios prepare-guest` 将第 3、4 步作为一次本机操作执行。输入原始 bulk 清单、
+   `guest-original`、核验后的助手和 DeviceTree donor；输出为与 bulk 同目录的新 `payload.json`。
+   新清单与其 `guest-prepared-*` 目录一起保留。成功输出的文件数和字节数表示准备完成；
+   实际客体安装从下一步开始。
+
 5. **接入既有任务。** 先备份 task inputs，再补 `guest_install` 的已准备 SSH restore tree、固定公钥文件、密码文件路径和最终 payload 路径；不得更换完成恢复的磁盘或固件凭据。该输入目前尚无 install-inputs.json 固定记录，后续第一次正式安装会建立它。
 6. **更新实际运行副本。** `E:/Sinapis/bin/sinapis-ui-v4-integrated.exe` 已包含安装修复及 Mujica v4，Windows 构建通过；正式启动前仍应按最新 HEAD 构建 GUI/CLI。未复制到桌面安装目录，也未重启旧 daemon。旧桌面进程是 18:09 的版本。停止无任务的旧 UI/daemon、保留安装文件备份、更新后重新启动，确认加载恢复/ramdisk 转译参数及 SFTP 修改。引擎的 GEXIT 优化是独立产物，另查 CI 后安装。
 7. **只续跑安装。** 使用既有 `task retry/resume` 入口；检查日志确实沿用完成的恢复，然后完成 SSH 上传、读回、原子替换、根快照和 NVRAM 准备。以 `install.json` 中 `GuestFilesVerified`、`BootPrepared` 为证据，不手写成功状态。
@@ -234,6 +247,6 @@ Mujica v4 浅深 150% 原生离屏图已检查，位于 `E:/Sinapis/restore-debu
 
 性能补丁通过固定上游 `git apply --check`，硬件 probe 和现有 smoke harness 测试通过。
 包含 GEXIT 修改的新 Windows 引擎 CI [47659242549](https://github.com/Kuddev/sinapis/actions/runs/47659242549)
-关机收尾时仍在运行；接手后核对最终结论与归档哈希，再替换旧引擎。
+关机收尾时仍在运行；服务器接续已确认最终成功。替换旧引擎前仍需下载并核对归档哈希。
 本机 GPU 验证用的是已部署旧引擎，因此不算新 GEXIT 补丁的运行验证。
 GPU 报告与选卡日志在 `E:/Sinapis/restore-debug/performance-20261206`，未测量端到端提速倍数。

@@ -1,7 +1,35 @@
 # 验证记录
 
 更新至 2026-12-06。开发主机为 Linux arm64、Go 1.27.4；真实 iOS 验收使用独立 Linux amd64 主机。
-当前 Mujica 固定为 `fb58488518712547b74e18d5406b5e0a9e3cf9aa`，历史记录保留各自版本。
+当前 Mujica 固定为 `22fcf4ba44133b8d4387479c9794163e3a30cb75`，历史记录保留各自版本。
+
+## 2026-12-06 Windows 客体准备入口：服务器接续
+
+从 `origin/fix/windows-component-install` 的统一交接 `9134d50` 接续，开发分支为
+`fix/windows-guest-preparation-20261206`，工作树位于
+`/home/dev/projects/sinapis-windows-iteration-20261206`。
+
+- `555c69a`：安装前拒绝缺少 iOS 26.6.2 启动服务、路径冲突和目录顺序错误的清单。
+  七个回归场景在旧代码上全部失败；修复后的 nativeios 整包 race 和 vet 通过。
+- `8eec066`：新增 `ios prepare-guest`，复用原生固件助手处理实际 Preboot 路径及
+  seputil、launchd_cache_loader、mobileactivationd，生成带原件哈希的最终清单。
+  原件、助手与 donor 摘要保存在准备记录，Cryptex 文件沿用基础清单路径。
+
+实际验证：
+
+- `iosbuild`、`nativeios`、`cli` 三包整包 test、race、vet 均通过。
+- 自编原生子进程 fixture 验证四项调用和最终清单进入正式安装器；覆盖错误 build、
+  缺失原件、多个 Preboot、基础文件损坏、失败退出、无输出、活动进程取消、输入变化
+  和并发发布同一路径。完整性预检及输入副本变化两个用例先暴露错误，修正后通过。
+- Windows amd64 GUI、CLI 交叉编译通过；iosbuild/nativeios Windows 测试程序交叉编译通过。
+- Linux arm64 CLI 实际执行 `ios prepare-guest --help`，退出 0。
+- 重新查询交接中的固件运行 [47657919596](https://github.com/Kuddev/sinapis/actions/runs/47657919596)：
+  `eeb4bf4` 的 Windows/Linux 两项成功。引擎运行
+  [47659242549](https://github.com/Kuddev/sinapis/actions/runs/47659242549)：`ebee2e1` 的 Windows 图形构建成功。
+
+本次代码验证使用自制文件；Windows 的真实原件、CFW 与已恢复磁盘仍在 `E:\Sinapis`，
+尚未转入此服务器。真实文件处理、续装、首帧与 IPA 仍按
+[统一接续记录](handoff-20261206-native-ios.md) 继续。新提交保存在服务器本地分支，未 push。
 
 ## 2026-12-06 Windows 准备链路续作
 
