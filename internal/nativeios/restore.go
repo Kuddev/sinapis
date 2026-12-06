@@ -45,8 +45,8 @@ func (d Driver) restore(ctx context.Context, r provision.Record, work string, p 
 	receiptPath := filepath.Join(work, "restore.json")
 	var saved restoreReceipt
 	if err := readJSON(receiptPath, &saved); err == nil {
-		if saved.TaskID != want.TaskID || saved.Directory != want.Directory || saved.ECID != want.ECID || saved.FirmwareSHA256 != hash || saved.Completed.IsZero() {
-			return errors.New("restore checkpoint does not match this VM and firmware")
+		if err := matchRestoreReceipt(saved, want); err != nil {
+			return err
 		}
 		progress("此设备的恢复工具已完成，沿用已保存的恢复结果", 0, 0)
 		return nil
@@ -119,6 +119,38 @@ func (d Driver) restore(ctx context.Context, r provision.Record, work string, p 
 	}
 	progress("系统恢复工具已完成并保存；下一步通过 SSH ramdisk 安装客体组件", 0, 0)
 	return nil
+}
+
+func matchRestoreReceipt(saved, want restoreReceipt) error {
+	if saved.TaskID != want.TaskID || saved.Directory != want.Directory || saved.ECID != want.ECID || saved.FirmwareSHA256 != want.FirmwareSHA256 || saved.Completed.IsZero() {
+		return errors.New("restore checkpoint does not match this VM and firmware")
+	}
+	return nil
+}
+
+// completedRestore validates an existing bundle before any installation input
+// is pinned. A missing bundle cannot cause installation to create new disks.
+func (d Driver) completedRestore(ctx context.Context, r provision.Record, work string, p Inputs) (iosbuild.Bundle, error) {
+	var bundle iosbuild.Bundle
+	if err := readJSON(filepath.Join(r.Request.Directory, "sinapis-bundle.json"), &bundle); err != nil {
+		return bundle, err
+	}
+	if err := d.createBundle(ctx, r, p); err != nil {
+		return bundle, err
+	}
+	if err := verifyBuild(ctx, work); err != nil {
+		return bundle, err
+	}
+	_, hash, err := digestFile(ctx, filepath.Join(work, "firmware", "completion.json"))
+	if err != nil {
+		return bundle, err
+	}
+	var saved restoreReceipt
+	if err := readJSON(filepath.Join(work, "restore.json"), &saved); err != nil {
+		return bundle, err
+	}
+	want := restoreReceipt{TaskID: r.Task.ID, Directory: bundle.Directory, ECID: bundle.ECID, FirmwareSHA256: hash}
+	return bundle, matchRestoreReceipt(saved, want)
 }
 
 // The caller holds .sinapis-owner.lock and has verified task ownership. An

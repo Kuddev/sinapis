@@ -26,7 +26,7 @@ func (*pathBackend) Load(context.Context) (uiapi.Snapshot, error) {
 
 func (b *pathBackend) Run(_ context.Context, r uiapi.Request, _ func(uiapi.Event)) (uiapi.Event, error) {
 	b.requests <- r
-	if r.Action == "ipa.inspect" || r.Action == "ipa.install" {
+	if r.Action == "ipa.inspect" || r.Action == "ipa.install" || r.Action == "task.attach-install" {
 		path := r.Path
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(b.directory, path)
@@ -49,6 +49,10 @@ func TestIPAPathsResolveInCallerDirectory(t *testing.T) {
 	t.Chdir(caller)
 	path := filepath.Join(caller, "Hello app.ipa")
 	if err := os.WriteFile(path, []byte("path routing fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	installPath := filepath.Join(caller, "install inputs.json")
+	if err := os.WriteFile(installPath, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	bus, err := eventbus.Open(filepath.Join(root, "events"))
@@ -88,6 +92,7 @@ func TestIPAPathsResolveInCallerDirectory(t *testing.T) {
 		{"install absolute", []string{"ios", "install", path}, "ipa.install"},
 		{"inspect JSON relative", []string{"--json", "ipa", "inspect", "Hello app.ipa"}, "ipa.inspect"},
 		{"launch bundle ID", []string{"ios", "launch", "dev.sinapis.hello"}, "app.launch"},
+		{"bind install relative", []string{"task", "attach-install", "--no-start", "--inputs", "install inputs.json", "0123456789abcdef0123456789abcdef"}, "task.attach-install"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := Run(ctx, tc.args, io.Discard, io.Discard)
@@ -99,6 +104,10 @@ func TestIPAPathsResolveInCallerDirectory(t *testing.T) {
 				if tc.action == "app.launch" {
 					if request.ID != "dev.sinapis.hello" {
 						t.Errorf("bundle ID changed: %q", request.ID)
+					}
+				} else if tc.action == "task.attach-install" {
+					if request.Path != installPath || request.ID != "0123456789abcdef0123456789abcdef" {
+						t.Errorf("wrong installation binding: %+v", request)
 					}
 				} else if request.Path != path {
 					t.Errorf("daemon received path %q, want caller file %q", request.Path, path)

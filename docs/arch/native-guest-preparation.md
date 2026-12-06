@@ -42,3 +42,29 @@ ambiguous Preboot discovery, original hashes, helper failure, missing output,
 cancellation, changed snapshots/base metadata and concurrent output publication.
 Real Windows guest files and first boot require the preserved installation site
 described in the [handoff](../handoff-20261206-native-ios.md).
+
+## Binding to a restored task
+
+`task.attach-install` uses the existing `sinapis.v1.Tasks.Run` operation with its
+path field and the install permission. The CLI resolves that path before sending
+the request. The daemon obtains the task store from its configured data directory;
+the client control directory does not select or rewrite task storage directly.
+
+The provision store's optional `InputBinder` holds the execution lock across
+validation and commit. The native driver additionally holds the bundle's owner
+lock and requires all restore steps completed, installation unfinished and boot
+steps untouched. It rechecks bundle identity, the firmware completion digest and
+the successful restore receipt before accepting input paths or reading payloads.
+
+The existing input record gains an optional `guest_install_pin`, containing the
+SSH tree hash, CFW manifest hash and public host-key fingerprint. The new field
+and `guest_install` commit in one atomic replacement. Older records omit the
+field and continue through the existing installation checkpoint. A byte-exact
+`inputs.before-guest-install.json` backup precedes the replacement. Failure
+preserves the original inputs and completed restore; replay with matching inputs
+is idempotent. A committed binding leaves the task waiting for explicit resume.
+
+Installation revalidates the completed restore before it creates its first
+installation checkpoint, including when the task runner skips an already
+completed restore step. A changed directory, ECID, firmware receipt or bound
+payload fails before ramdisk launch. Password contents never enter task records.

@@ -163,6 +163,8 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		}
 	case "runtime", "runtime.fetch":
 		event, err = b.download(ctx, request, emit)
+	case "task.attach-install":
+		event, err = b.prepare(ctx, request, emit)
 	case "task.resume", "task.retry", "task.cancel":
 		if !strings.HasPrefix(request.ID, "runtime:") {
 			event, err = b.prepare(ctx, request, emit)

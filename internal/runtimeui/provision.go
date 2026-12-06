@@ -103,6 +103,12 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 	var err error
 	if request.Action == "provision" {
 		record, err = store.Create(ctx, request)
+	} else if request.Action == "task.attach-install" {
+		binder, ok := b.Provisioner.(provision.InputBinder)
+		if !ok {
+			return uiapi.Event{}, errors.New("当前准备驱动不支持绑定安装输入")
+		}
+		record, err = store.BindInputs(ctx, request.ID, request.Path, binder)
 	} else if request.Action == "task.cancel" {
 		record, err = b.cancelPreparation(ctx, store, request.ID)
 	} else {
@@ -111,7 +117,7 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 	if err != nil {
 		return uiapi.Event{}, err
 	}
-	if request.Action != "task.cancel" {
+	if request.Action != "task.cancel" && request.Action != "task.attach-install" {
 		record, err = b.runPreparation(ctx, store, record.Task.ID, func(task uiapi.Task) {
 			if emit != nil {
 				emit(uiapi.Event{Task: &task, Stage: "正在准备设备"})
@@ -120,6 +126,9 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 	}
 	task := record.Task.Clone()
 	stage := "设备准备进度已保存"
+	if request.Action == "task.attach-install" {
+		stage = "安装输入已绑定，可恢复任务"
+	}
 	if task.State == "completed" {
 		stage = "设备已准备完成"
 	}

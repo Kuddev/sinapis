@@ -30,6 +30,7 @@ type Inputs struct {
 	RestoreHelper         string         `json:"restore_helper,omitempty"`
 	PreparedRestore       string         `json:"prepared_restore,omitempty"`
 	GuestInstall          *InstallInputs `json:"guest_install,omitempty"`
+	GuestInstallPin       *installPin    `json:"guest_install_pin,omitempty"`
 	OpenAVB               string         `json:"open_avb"`
 	OpenSEP               string         `json:"open_sep"`
 	IPhone                Image          `json:"iphone"`
@@ -132,6 +133,9 @@ func (p Inputs) validate() error {
 		if p.RestoreHelper == "" {
 			return errors.New("guest installation requires the native restore helper")
 		}
+	}
+	if p.GuestInstallPin != nil && p.GuestInstall == nil {
+		return errors.New("guest installation pin requires installation inputs")
 	}
 	if p.RestoreTimeoutSeconds < 0 || p.RestoreTimeoutSeconds > 24*60*60 {
 		return errors.New("native restore timeout must be at most 24 hours")

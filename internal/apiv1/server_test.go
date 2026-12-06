@@ -95,6 +95,33 @@ func TestLocalAPIDirectoriesAreIsolated(t *testing.T) {
 	}
 }
 
+func TestTaskInstallBindingRequiresInstallPermission(t *testing.T) {
+	c, s, backend := startAPI(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := c.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.Tokens.Issue("operator", "read", "operate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := pb.NewTasksClient(conn).Run(bearer(ctx, token), &pb.Operation{Action: "task.attach-install", Id: "task", Path: "/install.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); status.Code(err) != codes.PermissionDenied || backend.calls.Load() != 0 {
+		t.Fatal("operate scope changed install inputs", err)
+	}
+	if _, err := c.Run(ctx, uiapi.Request{Action: "task.attach-install", ID: "task", Path: "/install.json"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if backend.calls.Load() != 1 {
+		t.Fatal("authorized binding did not reach backend")
+	}
+}
+
 func TestLocalAPIAuthenticationRoutingAuditAndPartialSuccess(t *testing.T) {
 	c, s, backend := startAPI(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

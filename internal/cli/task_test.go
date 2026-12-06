@@ -85,7 +85,7 @@ func TestTaskCLIResumesPersistedNativePreparation(t *testing.T) {
 	if !strings.Contains(logs.String(), "准备引擎") {
 		t.Fatal("CLI omitted the active preparation step", logs.String())
 	}
-	for _, args := range [][]string{{"task"}, {"task", "start"}, {"task", "retry"}, {"task", "resume", "../outside"}, {"task", "cancel", r.Task.ID, "extra"}} {
+	for _, args := range [][]string{{"task"}, {"task", "start"}, {"task", "retry"}, {"task", "resume", "../outside"}, {"task", "cancel", r.Task.ID, "extra"}, {"task", "attach-install", r.Task.ID}, {"task", "resume", "--inputs", "unexpected.json", r.Task.ID}} {
 		if err := Run(ctx, args, &out, &logs); err == nil {
 			t.Fatalf("invalid task request accepted: %v", args)
 		}

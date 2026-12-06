@@ -15,6 +15,14 @@ func (b *Backend) EnableNativeProvisioning() { b.Provisioner = nativeProvisioner
 type nativeProvisioner struct{ backend *Backend }
 
 func (d nativeProvisioner) RunStep(ctx context.Context, r provision.Record, step string, emit func(uiapi.Step)) error {
+	return d.driver().RunStep(ctx, r, step, emit)
+}
+
+func (d nativeProvisioner) BindInputs(ctx context.Context, r provision.Record, path string) error {
+	return d.driver().BindInstall(ctx, r, path)
+}
+
+func (d nativeProvisioner) driver() nativeios.Driver {
 	options, cache, proxy, _ := d.backend.config()
 	driver := nativeios.Driver{Root: options.DataDir, CacheDir: cache, Proxy: proxy}
 	network := d.backend.downloadOptions()
@@ -22,5 +30,5 @@ func (d nativeProvisioner) RunStep(ctx context.Context, r provision.Record, step
 	if controller, ok := d.backend.controller(options).(nativeios.BootController); ok {
 		driver.Controller = controller
 	}
-	return driver.RunStep(ctx, r, step, emit)
+	return driver
 }

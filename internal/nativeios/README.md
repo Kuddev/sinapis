@@ -145,7 +145,28 @@ launchd、vphoned、LaunchDaemon/launchd 缓存、GPU bundle，以及所需的 C
 成功时标准输出返回清单路径、记录路径、实际 Preboot 目标、总文件数和总字节数；
 助手日志写入标准错误。四项替换的 `previous_sha256` 来自原件副本，最终清单通过安装器
 共用的完整性校验后才发布。处理失败或取消时清理本次生成目录，已有清单继续保留。
-将返回的清单路径填入既有任务的 `guest_install.payload_manifest`，其余接续步骤见
+将返回的清单路径作为下方安装输入中的 `payload_manifest`。
+
+### 绑定输入并续跑既有任务
+
+系统恢复已完成、任务停在 `install` 时，把上文 `guest_install` 的四个字段保存为
+单独的 UTF-8 JSON 文件（对象本身，不带外层 `guest_install`）。通过 daemon 绑定：
+
+```powershell
+.\sinapisctl.exe task attach-install --data-dir "$env:APPDATA\sinapis" `
+  --inputs 'E:\Sinapis\guest-preparation\install.json' TASK_ID
+.\sinapisctl.exe task resume --data-dir "$env:APPDATA\sinapis" TASK_ID
+```
+
+`--data-dir` 指向该桌面实例的 daemon 控制目录；准备数据目录由其设置读取。GUI、CLI 和
+daemon 应使用包含 `attach-install` 的同一版程序。绑定本身保存输入并返回 waiting，
+`resume` 才开始安装。
+
+绑定同时持有任务锁和 VM 锁，复核已完成步骤、VM/ECID、恢复回执、固件凭据、SSH 恢复树、
+公钥和 CFW 全部文件。原输入保存在 `preparation/TASK_ID/inputs.before-guest-install.json`；
+新输入与三项内容摘要在 `inputs.json` 中一起原子保存，密码仅保存文件路径。
+重复绑定同一输入可重试；不同路径或内容被拒绝。安装启动后再次核对恢复回执和绑定摘要，
+复用已完成恢复，继续已有的逐文件校验及重试。其余操作见
 [Windows 交接](../../docs/handoff-20261206-native-ios.md#5-下次按此顺序推进到真实画面)。
 
 已完成 CFW 的原生 VM 可直接走已有登记/启动入口：

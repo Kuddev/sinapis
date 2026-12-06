@@ -93,7 +93,7 @@ func readSmall(path string, limit int64) ([]byte, error) {
 	return data, err
 }
 
-func loadInstall(ctx context.Context, work string, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
+func inspectInstall(ctx context.Context, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
 	var payload InstallPayload
 	var pin installPin
 	p := inputs.GuestInstall
@@ -138,6 +138,17 @@ func loadInstall(ctx context.Context, work string, inputs Inputs) (InstallPayloa
 	if secret == "" || strings.ContainsAny(secret, "\x00\r\n") {
 		return payload, pin, nil, "", errors.New("ramdisk password file is invalid")
 	}
+	if inputs.GuestInstallPin != nil && *inputs.GuestInstallPin != pin {
+		return payload, pin, nil, "", errors.New("ramdisk or CFW inputs changed since they were bound to the task")
+	}
+	return payload, pin, key, secret, nil
+}
+
+func loadInstall(ctx context.Context, work string, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
+	payload, pin, key, secret, err := inspectInstall(ctx, inputs)
+	if err != nil {
+		return payload, pin, key, secret, err
+	}
 	var saved installPin
 	name := filepath.Join(work, "install-inputs.json")
 	if err := readJSON(name, &saved); err == nil {
@@ -158,23 +169,13 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	var emitMu sync.Mutex
 	publish := progress
 	progress = func(s string, n, total int64) { emitMu.Lock(); defer emitMu.Unlock(); publish(s, n, total) }
-	payload, pin, key, password, err := loadInstall(ctx, work, inputs)
+	bundle, err := d.completedRestore(ctx, r, work, inputs)
 	if err != nil {
 		return err
 	}
-	if err = d.createBundle(ctx, r, inputs); err != nil {
+	payload, pin, key, password, err := loadInstall(ctx, work, inputs)
+	if err != nil {
 		return err
-	}
-	var bundle iosbuild.Bundle
-	if err = readJSON(filepath.Join(r.Request.Directory, "sinapis-bundle.json"), &bundle); err != nil {
-		return err
-	}
-	var restored restoreReceipt
-	if err = readJSON(filepath.Join(work, "restore.json"), &restored); err != nil {
-		return err
-	}
-	if restored.TaskID != r.Task.ID || restored.ECID != bundle.ECID || restored.Completed.IsZero() {
-		return errors.New("guest installation requires this VM's completed restore")
 	}
 	if _, err := iosbuild.RestoreCommand(ctx, iosbuild.RestoreOptions{Helper: inputs.RestoreHelper, RestoreDir: inputs.GuestInstall.RestoreDirectory, CacheDir: filepath.Join(work, "ramdisk-cache"), ECID: bundle.ECID, VUSB: "127.0.0.1:1", USBMux: "127.0.0.1:2", BootRamdisk: true}); err != nil {
 		return err
