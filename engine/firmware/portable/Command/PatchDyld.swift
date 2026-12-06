@@ -8,7 +8,7 @@ struct PatchDyld: ParsableCommand {
 
     mutating func run() throws {
         let url = URL(fileURLWithPath: directory).standardizedFileURL
-        // 每项保留原始字节和签名页修改；重试合并日志，首次修改前的原件始终可恢复。
+        // 每项保留原始内容字节；恢复原件后仍需重算签名页。重试合并已有日志。
         let operations: [(String, (@escaping (DyldSharedCacheUndoLog) -> Void) throws -> Void)] = [
             ("maxslide", { _ = try DyldSharedCacheMaxSlidePatcher.patch(chunksDirectory: url, kernelRegionSize: DyldSharedCacheMaxSlidePatcher.patchedKernelSharedRegionSize, captureUndo: true, onUndo: $0) }),
             ("iomfb-force-kern", { _ = try DyldSharedCacheIOMFBForceKernPatcher.patch(chunksDirectory: url, captureUndo: true, onUndo: $0) }),
@@ -28,7 +28,12 @@ struct PatchDyld: ParsableCommand {
                 }
             }
             do { try operation { saved = $0 } }
-            catch { try persist(); throw error }
+            catch {
+                let patchError = error
+                do { try persist() }
+                catch { throw ValidationError("\(name): \(patchError); saving undo log also failed: \(error)") }
+                throw patchError
+            }
             try persist()
             print("Completed dyld transformation: \(name)")
         }

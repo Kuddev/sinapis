@@ -83,7 +83,9 @@ public final class DyldSharedCacheSymbolResolver {
         let count = Int(header.loadLE(UInt32.self, at: 16))
         let size = Int(header.loadLE(UInt32.self, at: 20))
         guard size <= 1 << 20, count <= size / 8 else { throw PatcherError.invalidFormat("Invalid Mach-O load commands") }
-        let commands = try chunks.bytesAtVMA(address + 32, length: size)
+        let (commandsVA, commandOverflow) = address.addingReportingOverflow(32)
+        guard !commandOverflow else { throw PatcherError.invalidFormat("Mach-O command address overflow") }
+        let commands = try chunks.bytesAtVMA(commandsVA, length: size)
         var cursor = 0, exportOffset: UInt64 = 0, exportSize = 0
         var segments: [(va: UInt64, offset: UInt64, size: UInt64)] = []
         for _ in 0 ..< count {
@@ -110,12 +112,14 @@ public final class DyldSharedCacheSymbolResolver {
               let segment = segments.first(where: { exportOffset >= $0.offset && exportOffset - $0.offset <= $0.size && UInt64(exportSize) <= $0.size - (exportOffset - $0.offset) }) else {
             throw PatcherError.invalidFormat("Export trie leaves Mach-O segment")
         }
-        let trie = try chunks.bytesAtVMA(segment.va + exportOffset - segment.offset, length: exportSize)
+        let (trieVA, trieOverflow) = segment.va.addingReportingOverflow(exportOffset - segment.offset)
+        guard !trieOverflow else { throw PatcherError.invalidFormat("Export trie address overflow") }
+        let trie = try chunks.bytesAtVMA(trieVA, length: exportSize)
         var result: [String: Resolution] = [:], visits = 0
-        func uleb(_ cursor: inout Int) throws -> UInt64 {
+        func uleb(_ cursor: inout Int, limit: Int) throws -> UInt64 {
             var value: UInt64 = 0
             for shift in stride(from: 0, through: 63, by: 7) {
-                guard cursor < trie.count else { throw PatcherError.invalidFormat("Truncated export ULEB") }
+                guard cursor < limit else { throw PatcherError.invalidFormat("Truncated export ULEB") }
                 let byte = trie[cursor]; cursor += 1
                 guard shift != 63 || byte & 0x7E == 0 else { throw PatcherError.invalidFormat("Export ULEB overflow") }
                 value |= UInt64(byte & 0x7F) << shift
@@ -128,14 +132,21 @@ public final class DyldSharedCacheSymbolResolver {
             guard visits <= 100000, prefix.utf8.count <= 4096, ancestors.count < 256,
                   !ancestors.contains(offset), offset < trie.count else { throw PatcherError.invalidFormat("Invalid export trie graph") }
             var cursor = offset
-            let terminal = try uleb(&cursor)
+            let terminal = try uleb(&cursor, limit: trie.count)
             guard terminal <= UInt64(trie.count - cursor) else { throw PatcherError.invalidFormat("Invalid export terminal") }
             let children = cursor + Int(terminal)
             if terminal > 0 {
-                let flags = try uleb(&cursor)
-                if flags & 0x08 == 0 {
-                    let value = try uleb(&cursor)
-                    guard cursor <= children else { throw PatcherError.invalidFormat("Export terminal overflow") }
+                let flags = try uleb(&cursor, limit: children)
+                guard flags & 0x03 != 0x03 else { throw PatcherError.invalidFormat("Unknown export symbol kind") }
+                if flags & 0x08 != 0 {
+                    _ = try uleb(&cursor, limit: children)
+                    guard cursor < children, let zero = trie[cursor ..< children].firstIndex(of: 0) else {
+                        throw PatcherError.invalidFormat("Invalid re-export terminal")
+                    }
+                    cursor = zero + 1
+                } else {
+                    let value = try uleb(&cursor, limit: children)
+                    if flags & 0x10 != 0 { _ = try uleb(&cursor, limit: children) }
                     let va: UInt64
                     if flags & 0x03 == 0x02 { va = value } else {
                         let (sum, overflow) = address.addingReportingOverflow(value)
@@ -144,6 +155,7 @@ public final class DyldSharedCacheSymbolResolver {
                     }
                     result[prefix] = Resolution(name: prefix, address: va, source: .exportTrie)
                 }
+                guard cursor == children else { throw PatcherError.invalidFormat("Unexpected export terminal bytes") }
             }
             cursor = children
             guard cursor < trie.count else { throw PatcherError.invalidFormat("Missing export children") }
@@ -152,7 +164,7 @@ public final class DyldSharedCacheSymbolResolver {
                 guard let zero = trie[cursor...].firstIndex(of: 0), zero - cursor <= 4096,
                       let edge = String(data: trie[cursor ..< zero], encoding: .utf8), !edge.isEmpty else { throw PatcherError.invalidFormat("Invalid export edge") }
                 cursor = zero + 1
-                let next = try uleb(&cursor)
+                let next = try uleb(&cursor, limit: trie.count)
                 guard next < UInt64(trie.count) else { throw PatcherError.invalidFormat("Export child outside trie") }
                 try visit(Int(next), prefix + edge, ancestors.union([offset]))
             }
