@@ -4,14 +4,14 @@ from pathlib import Path
 import hashlib,json,re,sys
 root=Path(__file__).resolve().parent
 src=Path(sys.argv[1]);out=Path(sys.argv[2]);out.mkdir(parents=True,exist_ok=True)
-manifest=json.loads((root/'sources.json').read_text())
+manifest=json.loads((root/'sources.json').read_text(encoding='utf-8'))
 for item in manifest['files']:
  if not item['path'].startswith('restore/'):continue
  relative=Path(item['path']).relative_to('restore');source=src/relative
  data=source.read_bytes()
  if hashlib.sha256(data).hexdigest()!=item['sha256']:raise SystemExit('restore source hash mismatch: '+str(relative))
  target=out/relative;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
-p=out/'Bridge/vphone_restore_bridge.c';s=p.read_text()
+p=out/'Bridge/vphone_restore_bridge.c';s=p.read_text(encoding='utf-8')
 start=s.index('    g_line_len = 0;\n    fake_stdout = funopen(')
 end=s.index('\n    /*',start)
 s=s[:start]+'''    /* Standalone helper: the owner captures stdout/stderr as process streams.
@@ -20,7 +20,7 @@ s=s[:start]+'''    /* Standalone helper: the owner captures stdout/stderr as pro
 start=s.index('    if (fake_stdout) {',s.index('\ndone:'))
 end=s.index('\n    set_update_progress_func',start)
 s=s[:start]+s[end:]
-p.write_text(s)
+p.write_text(s,encoding='utf-8')
 # Expose upstream's existing FLAG_NO_RESTORE through the standalone bridge so
 # the same native transport can boot an SSH ramdisk without rewriting disks.
 p=out/'Include/vphone_restore_bridge.h'
@@ -49,7 +49,7 @@ s=s[:start]+check
 s=s.replace('if (needs_os_extraction && !(client->flags & FLAG_SHSHONLY)) {',
             'if (needs_os_extraction && !(client->flags & (FLAG_SHSHONLY | FLAG_NO_RESTORE))) {')
 p.write_text(s,encoding='utf-8')
-p=out/'config.h';s=p.read_text();s=s.replace('#define _DARWIN_BETTER_REALPATH 1','')
+p=out/'config.h';s=p.read_text(encoding='utf-8');s=s.replace('#define _DARWIN_BETTER_REALPATH 1','')
 s+='''
 #ifdef _WIN32
 #undef HAVE_STRSEP
@@ -60,7 +60,7 @@ s+='''
 #define __MINGW_USE_VC2005_COMPAT 1
 #endif
 '''
-p.write_text(s)
+p.write_text(s,encoding='utf-8')
 
 # DFU 切换先清理客户端，再注册传输进度；Windows 的临界区必须在首次加锁前初始化。
 # 三个入口共享上游 thread_once，既支持提前清理，也保留并发回调的初始化顺序。
@@ -145,6 +145,20 @@ for relative in ['Transfer/download.c', 'Transfer/restore.c']:
   s=s.replace('if (response.length > 0) {', 'if (transfer_result == CURLE_OK && response.length > 0) {')
   s=s.replace('} else {\n\t\tres = -1;\n\t}', '} else {\n\t\tfree(response.content);\n\t\tres = -1;\n\t}')
   s=s.replace('if ((sz == 0) ||', 'if (transfer_result != CURLE_OK || (sz == 0) ||')
+  s=s.replace('#include "common.h"', '#include "common.h"\n#include "sinapis_http_retry.h"', 1)
+  marker='int download_to_buffer(const char* url, void** buf, size_t* length)'
+  if s.count(marker)!=1:raise SystemExit('download buffer entry changed')
+  s=s.replace(marker,'''static void sinapis_download_reset(void *opaque)
+{
+    curl_response *response = opaque;
+    response->length = 0;
+    response->content[0] = '\\0';
+}
+
+'''+marker,1)
+  # 只对内存中的小资源请求重试；失败响应清空，避免把两次正文拼接后交给客体。
+  s=s.replace('CURLcode transfer_result = curl_easy_perform(handle);',
+              'CURLcode transfer_result = sinapis_http_retrieve(handle, sinapis_download_reset, &response);',1)
  else:
   # 将 TLS/网络失败停在来源请求处，避免给客体伪造已完成的空响应，最后只剩 ASR 超时。
   if s.count('curl_easy_perform(handle);')!=2:raise SystemExit('restore HTTP request sites changed')
@@ -163,6 +177,30 @@ for relative in ['Transfer/download.c', 'Transfer/restore.c']:
 \t}
 
 \tplist_t dict = plist_new_dict();''')
+  s=s.replace('#include "common.h"', '#include "common.h"\n#include "sinapis_http_retry.h"',1)
+  marker='int restore_send_url_asset(struct idevicerestore_client_t* client, plist_t message)'
+  if s.count(marker)!=1:raise SystemExit('restore URL asset entry changed')
+  s=s.replace(marker,'''typedef struct {
+    CURL *handle;
+    query_response *response;
+    plist_t *headers;
+} sinapis_restore_http_state;
+
+static void sinapis_restore_http_reset(void *opaque)
+{
+    sinapis_restore_http_state *state = opaque;
+    state->response->length = 0;
+    state->response->content[0] = '\\0';
+    plist_free(*state->headers);
+    *state->headers = plist_new_dict();
+    curl_easy_setopt(state->handle, CURLOPT_HEADERDATA, *state->headers);
+}
+
+'''+marker,1)
+  s=s.replace('CURLcode transfer_result = curl_easy_perform(handle);', '''sinapis_restore_http_state request_state = { handle, response, &response_headers };
+    CURLcode transfer_result = sinapis_http_retrieve(handle, sinapis_restore_http_reset, &request_state);''')
+  # 这两处 POST 都是取解密材料；保留原请求正文和 headers，重试不重复写入客体磁盘。
+  s=s.replace('curl_slist_append(header, header_tmp);', 'header = curl_slist_append(header, header_tmp);',1)
  p.write_text(s,encoding='utf-8')
 
 # Device re-enumeration and RestoreOS boot take longer under TCG than hardware.
