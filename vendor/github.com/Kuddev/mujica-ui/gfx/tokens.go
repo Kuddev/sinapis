@@ -2,6 +2,7 @@ package gfx
 
 import (
 	"math"
+	"runtime"
 	"time"
 )
 
@@ -16,11 +17,21 @@ func (t TypeToken) TextStyle(color Color) TextStyle {
 	return TextStyle{Size: t.Size, Weight: t.Weight, Color: color}
 }
 
-type TypographyTokens struct{ Caption, Label, Body, BodyL, Title, Headline, Display TypeToken }
+type TypographyTokens struct {
+	Caption, Label, Body, BodyL, Title, Headline, Display TypeToken
+	CJKWeights                                            CJKWeights
+}
+
+// CJKWeights maps whole mixed-script labels to font weights available in CJK fallback.
+type CJKWeights struct {
+	Enabled          bool
+	Medium, Semibold float32
+}
 
 func DefaultTypography() TypographyTokens {
 	return TypographyTokens{
-		Caption: TypeToken{Size: 12, LineHeight: 16}, Label: TypeToken{Size: 13, LineHeight: 18, Weight: WeightMedium},
+		CJKWeights: CJKWeights{Enabled: runtime.GOOS == "windows", Medium: WeightRegular, Semibold: WeightBold},
+		Caption:    TypeToken{Size: 12, LineHeight: 16}, Label: TypeToken{Size: 13, LineHeight: 18, Weight: WeightMedium},
 		Body: TypeToken{Size: 14, LineHeight: 22}, BodyL: TypeToken{Size: 16, LineHeight: 24},
 		Title: TypeToken{Size: 18, LineHeight: 26, Weight: WeightSemibold}, Headline: TypeToken{Size: 22, LineHeight: 30, Weight: WeightSemibold},
 		Display: TypeToken{Size: 28, LineHeight: 36, Weight: WeightSemibold, Tracking: -.2},
@@ -36,6 +47,29 @@ type RadiusTokens struct{ Badge, Control, Card, Panel, Pill float32 }
 func DefaultRadii() RadiusTokens { return RadiusTokens{6, 8, 12, 16, 999} }
 
 type FocusTokens struct{ Width, Offset float32 }
+
+type ChoiceTokens struct {
+	Height, Radius, Padding, SelectedRadius float32
+	Selected, Border                        Color
+}
+
+type IconTokens struct{ Strokes IconStrokes }
+type IconStrokes struct{ S12, S14, S16, S18, S20, S24 float32 }
+
+func DefaultIconStrokes() IconStrokes { return IconStrokes{1.25, 1.5, 1.5, 1.75, 1.75, 2} }
+func (s IconStrokes) At(size float32) float32 {
+	x := [...]float32{12, 14, 16, 18, 20, 24}
+	y := [...]float32{s.S12, s.S14, s.S16, s.S18, s.S20, s.S24}
+	if size <= x[0] {
+		return y[0]
+	}
+	for i := 1; i < len(x); i++ {
+		if size <= x[i] {
+			return Lerp(y[i-1], y[i], (size-x[i-1])/(x[i]-x[i-1]))
+		}
+	}
+	return y[len(y)-1]
+}
 
 type ShadowToken struct {
 	Style   ShadowStyle

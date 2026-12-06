@@ -17,6 +17,7 @@ const (
 
 // SelectOptions describes application-owned trigger and popup state.
 type SelectOptions struct {
+	Variant     SelectVariant
 	TriggerID   gfx.ID
 	Label       string
 	Value       string
@@ -60,6 +61,13 @@ type SelectOptions struct {
 	// a select of the application's own cannot behave differently.
 	Unpainted bool
 }
+
+type SelectVariant uint8
+
+const (
+	SelectFilled SelectVariant = iota
+	SelectOutline
+)
 
 // SelectItem describes one stable value in the open popup.
 type SelectItem struct {
@@ -134,6 +142,7 @@ func BeginSelect(canvas *gfx.Canvas, theme gfx.Theme, triggerBounds gfx.Rect, op
 	if !selectControl.open {
 		return selectControl
 	}
+	canvas.HoldHover(options.TriggerID)
 	content := options.Content
 	if content.Width < selectMinWidth {
 		content.Width = selectMinWidth
@@ -285,7 +294,16 @@ func (selectControl Select) paintTrigger() {
 			Hovered:  enabled && (canvas.Hovered() == options.TriggerID || canvas.Pressed() == options.TriggerID),
 		}
 		look := selectRecipe(&selectControl.theme, state, options.Value == "")
-		paintTextEntryLook(canvas, selectControl.theme.Background.Alpha, bounds, look.Surface)
+		if options.Variant == SelectOutline {
+			look.Surface.Fill = gfx.Color{}
+			look.Surface.Border, _ = textEntryTokens(&selectControl.theme, state)
+			look.Surface.Shadow = gfx.ShadowNone
+		}
+		if options.Variant == SelectOutline {
+			canvas.RoundedOutline(bounds, look.Surface.Radius, look.Surface.BorderWidth, look.Surface.Border)
+		} else {
+			paintTextEntryLook(canvas, selectControl.theme.Background.Alpha, bounds, look.Surface)
+		}
 		foreground := look.Foreground
 		value := options.Value
 		if value == "" {

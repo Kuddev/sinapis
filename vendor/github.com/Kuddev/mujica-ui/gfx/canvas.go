@@ -439,6 +439,8 @@ const (
 // HitOptions describes interaction and accessibility state without a dynamic
 // property bag. Zero values represent an enabled focusable button.
 type HitOptions struct {
+	// Inert omits the target from pointer, keyboard and accessibility output.
+	Inert  bool
 	Role   Role
 	Cursor PointerCursor
 	// CursorImage is the pointer shown over the hit when Cursor is
@@ -582,6 +584,7 @@ type HitText struct {
 // Hit is one pointer interaction region in back-to-front paint order. The zero
 // ID is reserved for "no target". Label is the accessibility name of the region.
 type Hit struct {
+	Parent ID
 	ID     ID
 	Bounds Rect
 	Label  string
@@ -651,7 +654,9 @@ type Hit struct {
 // Clip is one clipping rectangle restricting the primitives painted after it
 // until the next PopClip with the same depth.
 type Clip struct {
-	Bounds Rect
+	Bounds      Rect
+	HitBounds   Rect
+	SeparateHit bool
 }
 
 // Canvas retains paint primitives and hit regions in deterministic
@@ -723,8 +728,17 @@ type Canvas struct {
 	// and metrics; it survives Reset and is bounded by cellCacheLimit.
 	cellCache []cellGlyphCacheEntry
 	// fits remembers the lines FitLine cut; a different measurement empties it.
-	fits    []fitEntry
-	hovered ID
+	fits                   []fitEntry
+	hovered                ID
+	hitParents             map[ID]ID
+	hitParent              ID
+	hitOuterParent         ID
+	inertDepth             int
+	hoverChain             [64]ID
+	focusChain             [32]ID
+	hoverCount, focusCount int
+	hoverPins              []ID
+	nextHoverPins          []ID
 	// hoveredRole is the role of the hovered hit, when the runtime recorded one.
 	// Components that draw content inside a menu use it to tell their own rows
 	// from caller content under the pointer.
@@ -768,6 +782,9 @@ type Canvas struct {
 	previous       previousPaint
 	tree           *Tree
 	iconCache      *iconCache
+	iconStrokes    IconStrokes
+	cjkWeights     CJKWeights
+	cjkText        map[string]bool
 	iconPaintCache *iconPaintCache
 	pixelScale     float32 // survives Reset; zero is referenceScale
 	focusVisible   bool
@@ -930,6 +947,7 @@ func (canvas *Canvas) TextWidth(value string, size float32) float32 {
 // are installed. A heavier weight is wider; measure a label at the weight it is drawn
 // with.
 func (canvas *Canvas) TextWidthWeight(value string, size, weight float32) float32 {
+	weight = canvas.TextWeight(value, weight)
 	if value == "" {
 		return 0
 	}
@@ -954,6 +972,9 @@ func (canvas *Canvas) TextWidthWeight(value string, size, weight float32) float3
 // (East Asian Width F or W) and none for a combining mark. Only Size, Weight, Italic, Mono
 // and MonoFace of the style matter.
 func (canvas *Canvas) TextWidthStyle(value string, style TextStyle) float32 {
+	if !style.Mono {
+		style.Weight = canvas.TextWeight(value, style.Weight)
+	}
 	if style.Mono {
 		return canvas.monoWidth(value, style)
 	}
@@ -1008,6 +1029,8 @@ func (canvas *Canvas) Reset() {
 	canvas.focusReturns = canvas.focusReturns[:0]
 	canvas.trapDepth, canvas.escapeDepth, canvas.initialDepth = -1, -1, -1
 	canvas.prevHovered = canvas.hovered
+	canvas.hitParent, canvas.inertDepth = ID{}, 0
+	canvas.nextHoverPins = canvas.nextHoverPins[:0]
 	canvas.listensForClicks = false
 	canvas.listensForPointer = false
 }
@@ -1322,6 +1345,9 @@ func (canvas *Canvas) LabelCenter(value string, bounds Rect, style TextStyle) {
 // right to left or mixes directions has no runs: it is drawn in the visual order of
 // UAX #9 at the font's own advances.
 func (canvas *Canvas) LabelAligned(value string, bounds Rect, style TextStyle, alignment Alignment) {
+	if !style.Mono {
+		style.Weight = canvas.TextWeight(value, style.Weight)
+	}
 	value, bounds.X = canvas.placeLabel(value, bounds, style, alignment)
 	text := Text{Value: value, Bounds: bounds, Style: style, Layer: canvas.currentLayer(), Order: canvas.nextOrder()}
 	if style.Mono && value != "" {
@@ -1404,6 +1430,7 @@ type TextSpan struct{ X, Width float32 }
 // change of direction, where UAX #9 displays that boundary (the caret of Hebrew moves from
 // the right).
 func (canvas *Canvas) TextCaret(value string, size, weight float32, offset int) float32 {
+	weight = canvas.TextWeight(value, weight)
 	offset = clampOffset(value, offset)
 	if canvas.measurer != nil {
 		return canvas.TextWidthWeight(value[:offset], size, weight)
@@ -1416,6 +1443,9 @@ func (canvas *Canvas) TextCaret(value string, size, weight float32, offset int) 
 
 // TextCaretStyle is TextCaret for a style that may be italic or fixed-pitch (see TextWidthStyle).
 func (canvas *Canvas) TextCaretStyle(value string, style TextStyle, offset int) float32 {
+	if !style.Mono {
+		style.Weight = canvas.TextWeight(value, style.Weight)
+	}
 	if style.Mono {
 		return canvas.monoWidth(value[:clampOffset(value, offset)], style)
 	}
@@ -1436,6 +1466,7 @@ func (canvas *Canvas) TextCaretStyle(value string, style TextStyle, offset int) 
 // the left end of the line: one span, or several where the selection crosses a change of
 // direction (the highlight of a selection in mixed Hebrew and English is not contiguous).
 func (canvas *Canvas) TextSelection(dst []TextSpan, value string, size, weight float32, start, end int) []TextSpan {
+	weight = canvas.TextWeight(value, weight)
 	start, end = clampOffset(value, start), clampOffset(value, end)
 	if start > end {
 		start, end = end, start
@@ -1453,6 +1484,9 @@ func (canvas *Canvas) TextSelection(dst []TextSpan, value string, size, weight f
 // TextSelectionStyle is TextSelection for a style that may be italic or fixed-pitch (see
 // TextWidthStyle).
 func (canvas *Canvas) TextSelectionStyle(dst []TextSpan, value string, style TextStyle, start, end int) []TextSpan {
+	if !style.Mono {
+		style.Weight = canvas.TextWeight(value, style.Weight)
+	}
 	if style.Mono {
 		start, end = clampOffset(value, start), clampOffset(value, end)
 		if start > end {
@@ -1480,6 +1514,7 @@ func (canvas *Canvas) TextSelectionStyle(dst []TextSpan, value string, style Tex
 // TextOffsetAt is the byte offset of the character boundary nearest to x, measured from the
 // left end of the line value: where a click puts the caret.
 func (canvas *Canvas) TextOffsetAt(value string, size, weight, x float32) int {
+	weight = canvas.TextWeight(value, weight)
 	if canvas.measurer != nil {
 		return offsetAtByPrefix(value, x, func(prefix string) float32 { return canvas.TextWidthWeight(prefix, size, weight) })
 	}
@@ -1492,6 +1527,9 @@ func (canvas *Canvas) TextOffsetAt(value string, size, weight, x float32) int {
 // TextOffsetAtStyle is TextOffsetAt for a style that may be italic or fixed-pitch (see
 // TextWidthStyle).
 func (canvas *Canvas) TextOffsetAtStyle(value string, style TextStyle, x float32) int {
+	if !style.Mono {
+		style.Weight = canvas.TextWeight(value, style.Weight)
+	}
 	if style.Mono {
 		return offsetAtByPrefix(value, x, func(prefix string) float32 { return canvas.monoWidth(prefix, style) })
 	}
@@ -1606,7 +1644,10 @@ func (canvas *Canvas) HitWithLabel(id ID, bounds Rect, label string) {
 // HitWithOptions declares an interaction region with typed semantic state.
 // The current focus scope and compositing layer are captured at declaration time.
 func (canvas *Canvas) HitWithOptions(id ID, bounds Rect, label string, options HitOptions) {
-	if clip, clipped := canvas.clipSnapshot(); clipped {
+	if options.Inert || canvas.inertDepth > 0 {
+		return
+	}
+	if clip, clipped := canvas.hitClipSnapshot(); clipped {
 		bounds = intersectCanvasRect(bounds, clip)
 		if bounds.Width <= 0 || bounds.Height <= 0 {
 			return
@@ -1632,8 +1673,12 @@ func (canvas *Canvas) HitWithOptions(id ID, bounds Rect, label string, options H
 		})
 		text = int32(len(canvas.hitTexts))
 	}
+	parent := canvas.hitParent
+	if parent == id {
+		parent = canvas.hitOuterParent
+	}
 	canvas.hits = append(canvas.hits, Hit{
-		ID: id, Bounds: bounds, Label: label,
+		ID: id, Bounds: bounds, Label: label, Parent: parent,
 		Value: options.Value, Hint: options.Hint,
 		Scope: canvas.currentFocusScope(), Layer: canvas.currentLayer(), Role: role, Cursor: options.Cursor, CursorImage: options.CursorImage,
 		Disabled: options.Disabled, FocusableDisabled: options.Disabled && options.FocusableWhenDisabled,
@@ -1680,7 +1725,10 @@ func (canvas *Canvas) Container(bounds Rect, role Role, label string) {
 // the Level of a heading, the Live setting of a status area, a Description.
 // Other options have no meaning for a region that takes no press.
 func (canvas *Canvas) ContainerWithOptions(bounds Rect, role Role, label string, options HitOptions) {
-	if clip, clipped := canvas.clipSnapshot(); clipped {
+	if options.Inert || canvas.inertDepth > 0 {
+		return
+	}
+	if clip, clipped := canvas.hitClipSnapshot(); clipped {
 		bounds = intersectCanvasRect(bounds, clip)
 	}
 	if bounds.Width <= 0 || bounds.Height <= 0 || role == 0 {
@@ -1699,7 +1747,10 @@ func (canvas *Canvas) ContainerWithOptions(bounds Rect, role Role, label string,
 // dismiss target underneath a panel is not triggered by clicking the panel's
 // padding. Hits declared after Block, like the panel's own buttons, still win.
 func (canvas *Canvas) Block(bounds Rect) {
-	if clip, clipped := canvas.clipSnapshot(); clipped {
+	if canvas.inertDepth > 0 {
+		return
+	}
+	if clip, clipped := canvas.hitClipSnapshot(); clipped {
 		bounds = intersectCanvasRect(bounds, clip)
 	}
 	if bounds.Width <= 0 || bounds.Height <= 0 {
@@ -1717,7 +1768,10 @@ func (canvas *Canvas) Block(bounds Rect) {
 // overlay), and the window then moves once the pointer has dragged. A window with
 // no move region is moved from nowhere.
 func (canvas *Canvas) MoveRegion(bounds Rect) {
-	if clip, clipped := canvas.clipSnapshot(); clipped {
+	if canvas.inertDepth > 0 {
+		return
+	}
+	if clip, clipped := canvas.hitClipSnapshot(); clipped {
 		bounds = intersectCanvasRect(bounds, clip)
 	}
 	if bounds.Width <= 0 || bounds.Height <= 0 {
@@ -1956,6 +2010,7 @@ func (canvas *Canvas) SetInteraction(hovered, pressed, focused ID, focusVisible 
 	canvas.pressed = pressed
 	canvas.focused = focused
 	canvas.focusVisible = focusVisible
+	canvas.refreshWithin()
 }
 
 // Hovered returns the hit ID currently under the pointer, or the zero ID.

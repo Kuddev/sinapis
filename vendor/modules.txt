@@ -1,4 +1,7 @@
-# github.com/Kuddev/mujica-ui v0.0.0-20261206013531-fb5848851871
+# al.essio.dev/pkg/shellescape v1.5.1
+## explicit; go 1.18
+al.essio.dev/pkg/shellescape
+# github.com/Kuddev/mujica-ui v0.0.0-20261206090058-22fcf4ba4413
 ## explicit; go 1.26.0
 github.com/Kuddev/mujica-ui
 github.com/Kuddev/mujica-ui/app
@@ -39,7 +42,6 @@ github.com/Kuddev/mujica-ui/leaks
 github.com/Kuddev/mujica-ui/markdown
 github.com/Kuddev/mujica-ui/text
 github.com/Kuddev/mujica-ui/ui
-github.com/Kuddev/mujica-ui/tools/winres
 # github.com/Microsoft/go-winio v0.6.4
 ## explicit; go 1.26.0
 github.com/Microsoft/go-winio
@@ -47,18 +49,28 @@ github.com/Microsoft/go-winio/internal/fs
 github.com/Microsoft/go-winio/internal/socket
 github.com/Microsoft/go-winio/internal/stringbuffer
 github.com/Microsoft/go-winio/pkg/guid
+# github.com/danieljoos/wincred v1.2.2
+## explicit; go 1.18
+github.com/danieljoos/wincred
 # github.com/ebitengine/purego v0.11.1
 ## explicit; go 1.25.0
 github.com/ebitengine/purego
 github.com/ebitengine/purego/internal/cgo
 github.com/ebitengine/purego/internal/fakecgo
 github.com/ebitengine/purego/internal/strings
+# github.com/godbus/dbus/v5 v5.1.0
+## explicit; go 1.12
+github.com/godbus/dbus/v5
 # github.com/pelletier/go-toml/v2 v2.4.3
 ## explicit; go 1.21.0
 github.com/pelletier/go-toml/v2
 github.com/pelletier/go-toml/v2/internal/parserbridge
 github.com/pelletier/go-toml/v2/internal/tracker
 github.com/pelletier/go-toml/v2/unstable
+# github.com/zalando/go-keyring v0.2.6
+## explicit; go 1.18
+github.com/zalando/go-keyring
+github.com/zalando/go-keyring/secret_service
 # golang.org/x/crypto v0.50.0
 ## explicit; go 1.25.0
 golang.org/x/crypto/blowfish
@@ -68,13 +80,14 @@ golang.org/x/crypto/internal/alias
 golang.org/x/crypto/internal/poly1305
 golang.org/x/crypto/ssh
 golang.org/x/crypto/ssh/internal/bcrypt_pbkdf
-# golang.org/x/net v0.46.1-0.20251013234738-63d1a5100f82
-## explicit; go 1.24.0
+# golang.org/x/net v0.52.0
+## explicit; go 1.25.0
 golang.org/x/net/http/httpguts
 golang.org/x/net/http2
 golang.org/x/net/http2/hpack
 golang.org/x/net/idna
 golang.org/x/net/internal/httpcommon
+golang.org/x/net/internal/httpsfv
 golang.org/x/net/internal/timeseries
 golang.org/x/net/trace
 # golang.org/x/sys v0.50.0
@@ -191,16 +204,3 @@ google.golang.org/protobuf/types/known/timestamppb
 # howett.net/plist v1.0.1
 ## explicit; go 1.12
 howett.net/plist
-# al.essio.dev/pkg/shellescape v1.5.1
-## explicit; go 1.18
-al.essio.dev/pkg/shellescape
-# github.com/danieljoos/wincred v1.2.2
-## explicit; go 1.18
-github.com/danieljoos/wincred
-# github.com/godbus/dbus/v5 v5.1.0
-## explicit; go 1.12
-github.com/godbus/dbus/v5
-# github.com/zalando/go-keyring v0.2.6
-## explicit; go 1.18
-github.com/zalando/go-keyring
-github.com/zalando/go-keyring/secret_service

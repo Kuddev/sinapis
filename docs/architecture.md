@@ -69,8 +69,26 @@ Windows UI 管理 vphone-linux 时，`control` 以参数数组调用 WSL 内的 
 会话关闭释放它持有的客体按键和触点。接口与接入条件见 [设备视图](arch/UI-device-view.md)。
 
 Mujica 的 `sinapis-polish` 分支提供主题 token、Classic、静态 Lucide 图标、物理弹簧和
-绘制层变换；当前依赖固定为 `fb58488518712547b74e18d5406b5e0a9e3cf9aa`。
-变换保留布局和文字排版输入，使用图片四边形改变字形的显示位置。
+绘制层变换；当前依赖固定为 `22fcf4ba44133b8d4387479c9794163e3a30cb75`。
+`go.mod`、`vendor/modules.txt` 与 `third_party/mujica/source.json` 同步固定同一版本，
+生产构建使用 vendor，不依赖开发机上的 module replacement。
+
+UI v4 将交互原语留在 Mujica，将设备操作和能力判断留在 `internal/app`：
+
+- 框架汇总 `HoverWithin` / `FocusWithin`，菜单打开时保留锚点祖先状态。设备卡、列表行与
+  侧栏行每帧声明操作区，通过 `Reveal` 控制可见性；隐藏立即关闭命中、焦点与语义暴露，
+  保留原有矩形，避免指针进入子按钮后工具条闪烁或推动文字。
+- 组件返回自身 `ui.Box`；放置它的页面决定 `Grow` 等伸缩属性。主轴固定尺寸默认不收缩，
+  显式 `Shrink` 优先；设备卡在资料库的行容器中才获得 `Grow(1)`。
+- 筛选使用唯一的 `ui.Choice`。应用保留稳定筛选值及本地化标签，选中反馈、键盘与焦点
+  复用控件合同，不再由多个 Ghost 按钮拼接背景。
+- `internal/design` 统一设置 `PaintInset=8`、`SelectMinWidth=160` 等应用 token；浅深主题
+  分别从 Mujica 对应主题建立，Classic 继续使用独立预设。图标描边、CJK 字重和控件形状
+  由框架处理；应用不复制平台测量与绘制算法。
+
+绘制层变换仍保留布局和文字排版输入，使用图片四边形改变字形显示位置。布局稳定性由
+现有 headless 页面驱动比较交互前后矩形，覆盖连续六帧悬停、菜单保持和跨页侧栏。
+这些验证与 Windows 真实窗口、高 DPI、客体画面验收分别记录，见 [Mujica 集成](mujica-ui.md)。
 
 ## 设备状态与所有权
 

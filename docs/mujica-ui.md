@@ -3,7 +3,7 @@
 Sinapis 按 [02-ui.md](spec/02-ui.md) 实施，复用 Mujica 原生控件、保留场景、布局、焦点和
 无窗口驱动。公共能力在 Mujica 独立 `sinapis-polish` 分支开发，应用行为留在 Sinapis。
 
-当前固定提交为 `fb58488518712547b74e18d5406b5e0a9e3cf9aa`，来源信息见
+当前固定提交为 `22fcf4ba44133b8d4387479c9794163e3a30cb75`，来源信息见
 [third_party/mujica/source.json](../third_party/mujica/source.json)。构建使用 vendor 源码。
 
 ## 主题与控件
@@ -19,7 +19,9 @@ Solid 使用高对比主色，Tonal 使用低强调配色；原 Default API 保�
 28/32/40 逻辑像素。焦点环宽 2px、外扩 2px。边框由原有 canvas 按物理像素对齐。
 
 `icons/lucide` 提供 75 个独立图形及 4 个兼容名称，包含源 SVG 和完整上游许可。
-1.5px 描边通过编译生成 `gfx.PathCommand` 字面量；未使用图标不引入包初始化或图形数据。
+描边按主题的尺寸档位解析为逻辑像素，12/14/16/18/20/24px 图标分别取
+1.25/1.5/1.5/1.75/1.75/2px；Classic/Vega 保留原缩放规则。路径通过编译生成
+`gfx.PathCommand` 字面量；未使用图标不引入包初始化或图形数据。
 
 `ui.Button.Color` 同时覆盖按钮文字和图标色，保留禁用透明度，适用于画面覆盖层。
 此次共享修复通过 components/ui 测试，以及使用临时 module replacement 的 Lyt、Pura
@@ -73,3 +75,25 @@ UI v3 的 Outline 按钮改为透明底与独立描边，悬停/按下叠加状�
 `Config.OnVisibility` 公开平台可见性事件，订阅者可在隐藏、最小化或平台报告完全遮挡时退订。Windows/macOS使用原生可见性事件；X11当前报告map/unmap。原生驱动提供SetVisible用于生命周期测试。
 
 `Toaster.HoverOnly`只让悬停暂停计时，`PersistentErrors`让错误保留至关闭；默认调用行为保持兼容。Sinapis开启两项，成功/信息4秒消失。焦点离开与错误持久化回归通过。
+
+## UI v4 接入
+
+2026-12-06 将已完成的 Mujica M1–M20 合同固定到 `22fcf4b`，并正式更新 vendor。
+框架的逐项实现见 [Mujica UI v4](https://github.com/Kuddev/mujica-ui/blob/22fcf4ba44133b8d4387479c9794163e3a30cb75/docs/ui-v4.md)。
+这表示公共能力已可用，应用各页面的完整视觉审核仍以实际接入项为准。
+
+本轮应用接入：资料库筛选使用 Choice；设备卡、列表、侧栏操作常驻布局并用 Reveal
+显示；HoverWithin/FocusWithin 支持对子按钮的持续操作和键盘进入；卡片菜单保留稳定锚点。
+卡片伸缩交给调用者，浅深主题分别初始化，绘制余量与 Select 最小宽度进入统一 token。
+
+`internal/app/mujica_stability_test.go` 沿用已有原生 headless 驱动验证连续六帧矩形稳定、
+菜单移出后保持、五个页面的侧栏宽度，以及 scale=1.5 的浅深离屏截图。
+截图使用 UI fixture，不包含真实 iOS；全窗口人工交互与屏幕阅读器另行验收。
+
+本次正式 vendor 验证：`internal/app`、`internal/design`、`internal/runtimeui`、`internal/uiapi`
+测试及 vet 通过，Windows `cmd/sinapis` 可执行文件构建成功。浅深截图已按 1.5 倍缩放检查，
+文件分别为 112,120 / 108,462 字节。Mujica 相关七包测试与 vet 通过；临时程序的 VCS
+采集使用 Go 官方 `-buildvcs=false` 参数，与旧轮记录的环境问题一致。
+
+`go mod tidy` 将间接 `x/net` 从旧版本统一到当前依赖图要求的 `v0.52.0`；vendor 与模块清单
+一致。无关文件的纯换行差异已移除，保留真实依赖内容变化。

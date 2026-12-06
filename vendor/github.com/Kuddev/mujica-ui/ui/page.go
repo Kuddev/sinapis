@@ -173,6 +173,9 @@ type protoBound struct {
 
 // PageConfig says how a Page paints.
 type PageConfig struct {
+	// Debug reports conflicting placement/modifiers once per element.
+	Debug        bool
+	OnDiagnostic func(string)
 	// View declares the page. It is what Paint draws.
 	View func(C)
 	// Tree is the identity tree the page names its elements in. Nil takes the one
@@ -211,6 +214,7 @@ type PageConfig struct {
 // Page is a window's declaration: one tree for the whole window. A Page lives
 // across paints, as its C, Box and frame values do not.
 type Page struct {
+	warnings   map[layoutWarning]bool
 	config     PageConfig
 	checkMemos bool
 	tree       *gfx.Tree

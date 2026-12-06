@@ -125,17 +125,20 @@ func (b Box) Transform(t gfx.VisualTransform) Box { b.n(); b.f.extra(b.i).transf
 // stateLooks is what Hover, Pressed, Focus, StateFrom and Transition declared on
 // one element.
 type stateLooks struct {
-	hover, pressed, focus, focused Look
-	follow                         int32 // 1 + the element whose state is followed, or 0 for its own
-	motion                         gfx.Motion
-	animated                       bool
+	hover, pressed, focus, focused, hoverWithin, focusWithin Look
+	follow                                                   int32 // 1 + the element whose state is followed, or 0 for its own
+	motion                                                   gfx.Motion
+	animated                                                 bool
 }
 
 // The slots of the transitions of an element's states, among the animated values
 // the canvas keeps for its identity. They are far from the small numbers the
 // components use for the controls that share an identity with an element.
 const (
-	slotHover uint8 = 250 + iota
+	slotReveal uint8 = 247 + iota
+	slotHoverWithin
+	slotFocusWithin
+	slotHover
 	slotPressed
 	slotFocus
 	slotFocused
@@ -152,7 +155,25 @@ func (b Box) states() *stateLooks {
 }
 
 // Hover is how the element looks while the pointer is over it.
-func (b Box) Hover(look Look) Box { b.states().hover = look; return b }
+func (b Box) Hover(look Look) Box       { b.states().hover = look; return b }
+func (b Box) HoverWithin(look Look) Box { b.states().hoverWithin = look; return b }
+func (b Box) FocusWithin(look Look) Box { b.states().focusWithin = look; return b }
+
+// Reveal preserves layout while immediately removing hidden interactions.
+func (b Box) Reveal(visible bool) Box {
+	n := b.n()
+	if n.id.IsZero() && b.f.page != nil {
+		// 透明容器也需要稳定动画身份，但不因此新增点击或 Tab 目标。
+		n.id = b.f.page.controlID(pkCustom)
+	}
+	n.flags |= flagReveal
+	if visible {
+		n.flags &^= flagInert
+	} else {
+		n.flags |= flagInert
+	}
+	return b
+}
 
 // Pressed is how the element looks while it is held down.
 func (b Box) Pressed(look Look) Box { b.states().pressed = look; return b }
@@ -306,7 +327,16 @@ func (f *frame) resolve(n *node, extra *extra) resolved {
 	if n.flags&flagThemed != 0 {
 		f.themedDefaults(n, extra, &s)
 	}
+	visibility := float32(1)
+	if n.flags&flagReveal != 0 {
+		visible := target(n.flags&flagInert == 0)
+		if !n.id.IsZero() && !f.canvas.ReduceMotion() {
+			visible = f.canvas.Animate(n.id, slotReveal, visible, f.theme.ControlMotion())
+		}
+		visibility = visible
+	}
 	if extra.states == 0 {
+		s.opacity *= visibility
 		return s
 	}
 	looks := &f.states[extra.states-1]
@@ -315,12 +345,21 @@ func (f *frame) resolve(n *node, extra *extra) resolved {
 		source = f.nodes[looks.follow-1].id
 	}
 	if source.IsZero() {
+		s.opacity *= visibility
 		return s
 	}
 	canvas := f.canvas
 	focus, hover, pressed := target(canvas.FocusVisible() == source), target(canvas.Hovered() == source), target(canvas.Pressed() == source)
 	focused := target(canvas.Focused() == source)
+	state := canvas.StateOf(source)
+	hoverWithin, focusWithin := target(state.HoverWithin), target(state.FocusWithin)
 	if looks.animated {
+		if looks.hoverWithin.set != 0 {
+			hoverWithin = canvas.Animate(source, slotHoverWithin, hoverWithin, looks.motion)
+		}
+		if looks.focusWithin.set != 0 {
+			focusWithin = canvas.Animate(source, slotFocusWithin, focusWithin, looks.motion)
+		}
 		focused = canvas.Animate(source, slotFocused, focused, looks.motion)
 		focus = canvas.Animate(source, slotFocus, focus, looks.motion)
 		hover = canvas.Animate(source, slotHover, hover, looks.motion)
@@ -328,8 +367,11 @@ func (f *frame) resolve(n *node, extra *extra) resolved {
 	}
 	s.apply(&looks.focused, focused)
 	s.apply(&looks.focus, focus)
+	s.apply(&looks.focusWithin, focusWithin)
+	s.apply(&looks.hoverWithin, hoverWithin)
 	s.apply(&looks.hover, hover)
 	s.apply(&looks.pressed, pressed)
+	s.opacity *= visibility
 	if canvas.ReduceMotion() {
 		s.transform.Scale, s.transform.Translate = extra.transform.Scale, extra.transform.Translate
 	}

@@ -52,6 +52,11 @@ func (b Box) Content() float32 { return b.n().content }
 // with Hit.
 func (b Box) Clicked() bool {
 	n := b.n()
+	for p := b.i; p >= 0; p = b.f.nodes[p].parent {
+		if b.f.nodes[p].flags&flagInert != 0 {
+			return false
+		}
+	}
 	if n.ext != 0 && b.f.exts[n.ext].bind != 0 {
 		b.f.settleFn(b.f, b.i) // a bound value is written before the caller reads it
 	}
@@ -111,6 +116,13 @@ func (b Box) Height(v float32) Box { b.n().size[axisY] = dimension{dimPx, v}; re
 func (b Box) Size(w, h float32) Box {
 	return b.Width(w).Height(h)
 }
+
+// Fixed preserves a column's width; Fluid gives the remaining width to its sibling.
+func (b Box) Fixed(w float32) Box { return b.Width(w).Shrink(0) }
+func (b Box) Fluid() Box          { return b.Grow(1).Shrink(1).MinWidth(0) }
+
+// Slot applies placement at the call site, keeping reusable components axis-neutral.
+func (b Box) Slot(place func(Box) Box) Box { return place(b) }
 
 // WidthPercent and HeightPercent size an element as a percentage of the room its
 // container has (its content box). Basis is the size an element starts from before
@@ -401,15 +413,48 @@ func (b Box) DestructiveOutline() Box {
 	return b.variant(components.ButtonDestructiveOutline)
 }
 func (b Box) variant(v components.ButtonVariant) Box { b.n().variant = v; return b }
-func (b Box) XSmall() Box                            { b.n().buttonSize = components.ButtonSizeXSmall; return b }
+func (b Box) XSmall() Box                            { return b.setButtonSize(components.ButtonSizeXSmall) }
 func (b Box) Small() Box {
 	n := b.n()
-	n.buttonSize = components.ButtonSizeSmall
+	b.setButtonSize(components.ButtonSizeSmall)
 	n.flags |= flagSmall
 	return b
 }
-func (b Box) Large() Box    { b.n().buttonSize = components.ButtonSizeLarge; return b }
-func (b Box) IconOnly() Box { b.n().buttonSize = components.ButtonSizeIcon; return b }
+func (b Box) Large() Box    { return b.setButtonSize(components.ButtonSizeLarge) }
+func (b Box) IconOnly() Box { b.n().flags |= flagIconOnly; return b }
+
+func (b Box) setButtonSize(size components.ButtonSize) Box {
+	n := b.n()
+	if b.f.page != nil && b.f.page.config.Debug {
+		e := b.f.extra(b.i)
+		if e.buttonSizeSet && n.buttonSize != size {
+			b.f.warn(n, b.i, "button-size", "conflicting button sizes; the last size wins")
+		}
+		e.buttonSizeSet = true
+	}
+	n.buttonSize = size
+	return b
+}
+
+func (n *node) effectiveButtonSize() components.ButtonSize {
+	if n.flags&flagIconOnly != 0 {
+		return components.ButtonSizeIcon + n.buttonSize
+	}
+	return n.buttonSize
+}
+
+// Inline gives a Link its text's line height and no horizontal padding.
+func (b Box) Inline() Box { b.n().flags |= flagInline; return b }
+
+// Selected paints the theme's selected surface without changing geometry or weight.
+func (b Box) Selected(on bool) Box {
+	if on {
+		b.n().flags |= flagSelected
+	} else {
+		b.n().flags &^= flagSelected
+	}
+	return b
+}
 
 // Disabled(true) makes a Button, Checkbox, Switch or Tabs inert and dimmed; Disabled(false)
 // leaves it as it is, so a condition is written in the call: `.Disabled(m.count <= 0)`.
@@ -555,6 +600,11 @@ func (b Box) DoubleClicked() bool {
 }
 
 func (b Box) clickInfo() (gfx.ClickInfo, bool) {
+	for p := b.i; p >= 0; p = b.f.nodes[p].parent {
+		if b.f.nodes[p].flags&flagInert != 0 {
+			return gfx.ClickInfo{}, false
+		}
+	}
 	if b.f.canvas == nil || !b.f.canvas.Clicked(b.n().id) {
 		return gfx.ClickInfo{}, false
 	}

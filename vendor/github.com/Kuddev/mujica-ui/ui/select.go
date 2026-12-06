@@ -229,6 +229,7 @@ func (f *frame) Select(scope gfx.Scope, state *SelectState, labels []string, sel
 func (f *frame) SelectBase(scope gfx.Scope, state *SelectState, labels []string, selected int) Box {
 	b := f.box(kindSelect)
 	n := &f.nodes[b.i]
+	n.id = scope.At(len(labels))
 	n.aux = int32(len(f.widgets.selects))
 	d := selectDecl{scope: scope, state: state, labels: labels, selected: selected, canvas: f.canvas, popup: -1, layer: f.widgetLayer() + 1, rects: -1}
 	d.visible = selectRows(len(labels), f.bounds.Height)
@@ -317,6 +318,12 @@ func (b Box) Placeholder(value string) Box {
 func (b Box) Icons(icons []gfx.Icon) Box {
 	if n := b.n(); n.kind == kindSelect {
 		b.f.widgets.selects[n.aux].icons = icons
+	} else if n.kind == kindSegmented {
+		for i := range b.f.segmented[n.aux].options {
+			if i < len(icons) {
+				b.f.segmented[n.aux].options[i].Icon = icons[i]
+			}
+		}
 	}
 	return b
 }
@@ -372,7 +379,7 @@ func (f *frame) measureSelect(n *node) {
 	if n.flags&flagSmall != 0 {
 		height -= 4
 	}
-	n.pref = [2]float32{widest + f.theme.Metrics.PadControlX + 36, height}
+	n.pref = [2]float32{max(widest+f.theme.Metrics.PadControlX+36, f.theme.Metrics.SelectMinWidth), height}
 }
 
 func (f *frame) paintSelect(n *node) {
@@ -388,6 +395,9 @@ func (f *frame) paintSelect(n *node) {
 		options.Size = components.SelectSizeSmall
 	}
 	options.Unpainted = n.flags&flagThemed == 0
+	if n.variant == components.ButtonOutline {
+		options.Variant = components.SelectOutline
+	}
 	if d.selected >= 0 && d.selected < count {
 		options.Value = d.labels[d.selected]
 		if d.selected < len(d.icons) {
@@ -400,7 +410,7 @@ func (f *frame) paintSelect(n *node) {
 	open := d.popup >= 0
 	if open {
 		list := f.nodes[d.popup].rect
-		list.Width = max(list.Width, trigger.Width)
+		list.Width = max(list.Width, trigger.Width, f.theme.Metrics.SelectMinWidth)
 		options.Open, options.Content = true, list
 	}
 	control := components.BeginSelect(f.canvas, f.theme, trigger, options)

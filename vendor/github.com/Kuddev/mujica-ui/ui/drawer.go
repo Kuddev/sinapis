@@ -45,12 +45,15 @@ type DrawerSpec struct {
 	Side DrawerSide
 	Size float32
 	// TopInset reserves window chrome above the panel and its scrim.
-	TopInset     float32
-	Description  string
-	NoClose      bool
-	NonModal     bool
-	InitialFocus gfx.ID
-	Swipe        bool
+	TopInset float32
+	// PanelTopInset and ScrimTopInset override the legacy shared inset when either is set.
+	PanelTopInset float32
+	ScrimTopInset float32
+	Description   string
+	NoClose       bool
+	NonModal      bool
+	InitialFocus  gfx.ID
+	Swipe         bool
 }
 
 // Drawer shows a panel that slides in from an edge of the window while *open, as
@@ -198,13 +201,22 @@ type drawerDecl struct {
 }
 
 func (spec *drawerSpec) component(canvas *gfx.Canvas, theme Theme, bounds Rect, layer uint16) components.Drawer {
-	inset := min(max(spec.TopInset, 0), max(bounds.Height, 0))
+	panel, scrim := spec.TopInset, spec.TopInset
+	if spec.PanelTopInset != 0 || spec.ScrimTopInset != 0 {
+		panel, scrim = spec.PanelTopInset, spec.ScrimTopInset
+	}
+	scrimBounds := bounds
+	scrim = min(max(scrim, 0), max(bounds.Height, 0))
+	scrimBounds.Y += scrim
+	scrimBounds.Height -= scrim
+	inset := min(max(panel, 0), max(bounds.Height, 0))
 	bounds.Y += inset
 	bounds.Height -= inset
 	drawer := components.BeginDrawer(canvas, theme, bounds, components.DrawerOptions{
 		Layer: layer, Scope: spec.scope, DismissID: spec.dismiss, CloseID: spec.close,
 		Side: spec.Side.component(), ContentExtent: spec.Size, InitialFocusID: spec.InitialFocus,
 		HandleID: spec.handle, Offset: spec.offset,
+		ScrimBounds: scrimBounds,
 	})
 	if spec.Swipe {
 		drawer = drawer.WithHandle()

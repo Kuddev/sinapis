@@ -26,10 +26,13 @@ type Mark struct {
 	epoch uint32
 	// The clip, layer and focus scope in effect at the mark: what everything the
 	// stretch holds was clipped to and placed on.
-	clip    Rect
-	clipped bool
-	layer   uint16
-	scope   ID
+	clip       Rect
+	clipped    bool
+	layer      uint16
+	scope      ID
+	hitClip    Rect
+	hitClipped bool
+	inert      bool
 }
 
 // Span is what one part of a paint painted: the stretch of each list between two
@@ -60,6 +63,8 @@ func (canvas *Canvas) Mark() Mark {
 		epoch:       canvas.previous.epoch, layer: canvas.currentLayer(), scope: canvas.currentFocusScope(),
 	}
 	mark.clip, mark.clipped = canvas.clipSnapshot()
+	mark.hitClip, mark.hitClipped = canvas.hitClipSnapshot()
+	mark.inert = canvas.inertDepth > 0
 	return mark
 }
 
@@ -80,6 +85,10 @@ func (canvas *Canvas) CanReplay(span Span) bool {
 	}
 	clip, clipped := canvas.clipSnapshot()
 	f := span.from
+	hitClip, hitClipped := canvas.hitClipSnapshot()
+	if f.inert != (canvas.inertDepth > 0) || f.hitClipped != hitClipped || hitClipped && f.hitClip != hitClip {
+		return false
+	}
 	return f.layer == canvas.currentLayer() && f.scope == canvas.currentFocusScope() && f.clipped == clipped && (!clipped || f.clip == clip)
 }
 

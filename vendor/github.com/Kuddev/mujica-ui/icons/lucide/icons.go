@@ -49,10 +49,11 @@ import "github.com/Kuddev/mujica-ui/gfx"
 
 // activity is a compiled vector icon.
 var Activity = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 19.52, Y: 12.0}},
@@ -71,10 +72,11 @@ var Activity = gfx.Icon{
 
 // arrow-down is a compiled vector icon.
 var ArrowDown = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 5.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 19.0}},
@@ -86,10 +88,11 @@ var ArrowDown = gfx.Icon{
 
 // arrow-left is a compiled vector icon.
 var ArrowLeft = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 19.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 5.0, Y: 12.0}},
@@ -101,10 +104,11 @@ var ArrowLeft = gfx.Icon{
 
 // arrow-right is a compiled vector icon.
 var ArrowRight = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 5.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 19.0, Y: 12.0}},
@@ -116,10 +120,11 @@ var ArrowRight = gfx.Icon{
 
 // arrow-up is a compiled vector icon.
 var ArrowUp = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 5.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 5.0}},
@@ -131,10 +136,11 @@ var ArrowUp = gfx.Icon{
 
 // bell is a compiled vector icon.
 var Bell = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 10.268, Y: 21.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 21.9999}, Control1: gfx.Point{X: 10.6253, Y: 21.6188}, Control2: gfx.Point{X: 11.2855, Y: 21.9999}},
@@ -154,10 +160,11 @@ var Bell = gfx.Icon{
 
 // bot is a compiled vector icon.
 var Bot = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 8.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 4.0}},
@@ -184,10 +191,11 @@ var Bot = gfx.Icon{
 
 // check is a compiled vector icon.
 var Check = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 20.0, Y: 6.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 9.0, Y: 17.0}},
@@ -197,10 +205,11 @@ var Check = gfx.Icon{
 
 // check-check is a compiled vector icon.
 var CheckCheck = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 18.0, Y: 6.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 7.0, Y: 17.0}},
@@ -213,10 +222,11 @@ var CheckCheck = gfx.Icon{
 
 // chevron-down is a compiled vector icon.
 var ChevronDown = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 6.0, Y: 9.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 15.0}},
@@ -226,10 +236,11 @@ var ChevronDown = gfx.Icon{
 
 // chevron-left is a compiled vector icon.
 var ChevronLeft = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 15.0, Y: 18.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 9.0, Y: 12.0}},
@@ -239,10 +250,11 @@ var ChevronLeft = gfx.Icon{
 
 // chevron-right is a compiled vector icon.
 var ChevronRight = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 9.0, Y: 18.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 15.0, Y: 12.0}},
@@ -252,10 +264,11 @@ var ChevronRight = gfx.Icon{
 
 // chevron-up is a compiled vector icon.
 var ChevronUp = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 18.0, Y: 15.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 9.0}},
@@ -265,10 +278,11 @@ var ChevronUp = gfx.Icon{
 
 // circle is a compiled vector icon.
 var Circle = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -281,10 +295,11 @@ var Circle = gfx.Icon{
 
 // circle-alert is a compiled vector icon.
 var CircleAlert = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -301,10 +316,11 @@ var CircleAlert = gfx.Icon{
 
 // circle-check is a compiled vector icon.
 var CircleCheck = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -320,10 +336,11 @@ var CircleCheck = gfx.Icon{
 
 // circle-exclamation-point is a compiled vector icon.
 var CircleExclamationPoint = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -340,10 +357,11 @@ var CircleExclamationPoint = gfx.Icon{
 
 // circle-pause is a compiled vector icon.
 var CirclePause = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -360,10 +378,11 @@ var CirclePause = gfx.Icon{
 
 // circle-play is a compiled vector icon.
 var CirclePlay = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 9.0, Y: 9.003}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 9.50726, Y: 8.1298}, Control1: gfx.Point{X: 8.99891, Y: 8.64167}, Control2: gfx.Point{X: 9.19283, Y: 8.30785}},
@@ -386,10 +405,11 @@ var CirclePlay = gfx.Icon{
 
 // circle-question-mark is a compiled vector icon.
 var CircleQuestionMark = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -408,10 +428,11 @@ var CircleQuestionMark = gfx.Icon{
 
 // circle-stop is a compiled vector icon.
 var CircleStop = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -433,10 +454,11 @@ var CircleStop = gfx.Icon{
 
 // circle-x is a compiled vector icon.
 var CircleX = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -453,10 +475,11 @@ var CircleX = gfx.Icon{
 
 // clipboard is a compiled vector icon.
 var Clipboard = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 15.0, Y: 2.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 16.0, Y: 3.0}, Control1: gfx.Point{X: 15.5523, Y: 2.0}, Control2: gfx.Point{X: 16.0, Y: 2.44772}},
@@ -482,10 +505,11 @@ var Clipboard = gfx.Icon{
 
 // clock is a compiled vector icon.
 var Clock = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -501,10 +525,11 @@ var Clock = gfx.Icon{
 
 // cloud-download is a compiled vector icon.
 var CloudDownload = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 21.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 13.0}},
@@ -523,10 +548,11 @@ var CloudDownload = gfx.Icon{
 
 // code is a compiled vector icon.
 var Code = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 16.0, Y: 18.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 22.0, Y: 12.0}},
@@ -539,10 +565,11 @@ var Code = gfx.Icon{
 
 // command is a compiled vector icon.
 var Command = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 15.0, Y: 6.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 15.0, Y: 18.0}},
@@ -566,10 +593,11 @@ var Command = gfx.Icon{
 
 // copy is a compiled vector icon.
 var Copy = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 20.0, Y: 8.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 22.0, Y: 10.0}, Control1: gfx.Point{X: 21.1046, Y: 8.0}, Control2: gfx.Point{X: 22.0, Y: 8.89543}},
@@ -591,10 +619,11 @@ var Copy = gfx.Icon{
 
 // cpu is a compiled vector icon.
 var Cpu = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 20.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 22.0}},
@@ -643,10 +672,11 @@ var Cpu = gfx.Icon{
 
 // download is a compiled vector icon.
 var Download = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 15.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 3.0}},
@@ -664,10 +694,11 @@ var Download = gfx.Icon{
 
 // ellipsis is a compiled vector icon.
 var Ellipsis = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 13.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 13.0}, Control1: gfx.Point{X: 13.0, Y: 12.5523}, Control2: gfx.Point{X: 12.5523, Y: 13.0}},
@@ -692,10 +723,11 @@ var Ellipsis = gfx.Icon{
 
 // external-link is a compiled vector icon.
 var ExternalLink = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 15.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 21.0, Y: 3.0}},
@@ -715,10 +747,11 @@ var ExternalLink = gfx.Icon{
 
 // file is a compiled vector icon.
 var File = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 6.0, Y: 22.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 4.0, Y: 20.0}, Control1: gfx.Point{X: 4.89543, Y: 22.0}, Control2: gfx.Point{X: 4.0, Y: 21.1046}},
@@ -740,10 +773,11 @@ var File = gfx.Icon{
 
 // file-code is a compiled vector icon.
 var FileCode = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 6.0, Y: 22.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 4.0, Y: 20.0}, Control1: gfx.Point{X: 4.89543, Y: 22.0}, Control2: gfx.Point{X: 4.0, Y: 21.1046}},
@@ -771,10 +805,11 @@ var FileCode = gfx.Icon{
 
 // file-text is a compiled vector icon.
 var FileText = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 6.0, Y: 22.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 4.0, Y: 20.0}, Control1: gfx.Point{X: 4.89543, Y: 22.0}, Control2: gfx.Point{X: 4.0, Y: 21.1046}},
@@ -802,10 +837,11 @@ var FileText = gfx.Icon{
 
 // folder is a compiled vector icon.
 var Folder = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 20.0, Y: 20.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 22.0, Y: 18.0}, Control1: gfx.Point{X: 21.1046, Y: 20.0}, Control2: gfx.Point{X: 22.0, Y: 19.1046}},
@@ -825,10 +861,11 @@ var Folder = gfx.Icon{
 
 // folder-open is a compiled vector icon.
 var FolderOpen = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 6.0, Y: 14.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 7.5, Y: 11.1}},
@@ -854,10 +891,11 @@ var FolderOpen = gfx.Icon{
 
 // globe is a compiled vector icon.
 var Globe = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -875,10 +913,11 @@ var Globe = gfx.Icon{
 
 // hard-drive is a compiled vector icon.
 var HardDrive = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 10.0, Y: 16.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 10.01, Y: 16.0}},
@@ -904,10 +943,11 @@ var HardDrive = gfx.Icon{
 
 // history is a compiled vector icon.
 var History = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 3.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 21.0}, Control1: gfx.Point{X: 3.0, Y: 16.9706}, Control2: gfx.Point{X: 7.02944, Y: 21.0}},
@@ -926,10 +966,11 @@ var History = gfx.Icon{
 
 // house is a compiled vector icon.
 var House = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 15.0, Y: 21.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 15.0, Y: 13.0}},
@@ -953,10 +994,11 @@ var House = gfx.Icon{
 
 // info is a compiled vector icon.
 var Info = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 22.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 22.0}, Control1: gfx.Point{X: 22.0, Y: 17.5228}, Control2: gfx.Point{X: 17.5228, Y: 22.0}},
@@ -973,10 +1015,11 @@ var Info = gfx.Icon{
 
 // keyboard is a compiled vector icon.
 var Keyboard = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 10.0, Y: 8.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 10.01, Y: 8.0}},
@@ -1008,10 +1051,11 @@ var Keyboard = gfx.Icon{
 
 // layout-grid is a compiled vector icon.
 var LayoutGrid = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 9.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 10.0, Y: 4.0}, Control1: gfx.Point{X: 9.55229, Y: 3.0}, Control2: gfx.Point{X: 10.0, Y: 3.44772}},
@@ -1054,10 +1098,11 @@ var LayoutGrid = gfx.Icon{
 
 // leaf is a compiled vector icon.
 var Leaf = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 11.0, Y: 20.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 21.0, Y: 10.0}, Control1: gfx.Point{X: 16.5228, Y: 20.0}, Control2: gfx.Point{X: 21.0, Y: 15.5228}},
@@ -1075,10 +1120,11 @@ var Leaf = gfx.Icon{
 
 // list is a compiled vector icon.
 var List = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 3.0, Y: 5.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 3.01, Y: 5.0}},
@@ -1097,10 +1143,11 @@ var List = gfx.Icon{
 
 // loader-circle is a compiled vector icon.
 var LoaderCircle = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 21.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 14.7809, Y: 20.5592}, Control1: gfx.Point{X: 20.9998, Y: 15.899}, Control2: gfx.Point{X: 18.4891, Y: 19.3544}},
@@ -1112,10 +1159,11 @@ var LoaderCircle = gfx.Icon{
 
 // lock is a compiled vector icon.
 var Lock = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 19.0, Y: 11.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 21.0, Y: 13.0}, Control1: gfx.Point{X: 20.1046, Y: 11.0}, Control2: gfx.Point{X: 21.0, Y: 11.8954}},
@@ -1136,10 +1184,11 @@ var Lock = gfx.Icon{
 
 // log-out is a compiled vector icon.
 var LogOut = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 16.0, Y: 17.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 21.0, Y: 12.0}},
@@ -1157,10 +1206,11 @@ var LogOut = gfx.Icon{
 
 // maximize is a compiled vector icon.
 var Maximize = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 8.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 5.0, Y: 3.0}},
@@ -1183,10 +1233,11 @@ var Maximize = gfx.Icon{
 
 // memory-stick is a compiled vector icon.
 var MemoryStick = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 10.0}},
@@ -1222,10 +1273,11 @@ var MemoryStick = gfx.Icon{
 
 // menu is a compiled vector icon.
 var Menu = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 4.0, Y: 5.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 20.0, Y: 5.0}},
@@ -1238,10 +1290,11 @@ var Menu = gfx.Icon{
 
 // minimize is a compiled vector icon.
 var Minimize = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 8.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 8.0, Y: 6.0}},
@@ -1264,10 +1317,11 @@ var Minimize = gfx.Icon{
 
 // monitor is a compiled vector icon.
 var Monitor = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 20.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 22.0, Y: 5.0}, Control1: gfx.Point{X: 21.1046, Y: 3.0}, Control2: gfx.Point{X: 22.0, Y: 3.89543}},
@@ -1287,10 +1341,11 @@ var Monitor = gfx.Icon{
 
 // moon is a compiled vector icon.
 var Moon = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 20.985, Y: 12.486}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 11.8366, Y: 20.9994}, Control1: gfx.Point{X: 20.7239, Y: 17.3235}, Control2: gfx.Point{X: 16.6804, Y: 21.0863}},
@@ -1305,10 +1360,11 @@ var Moon = gfx.Icon{
 
 // more-horizontal is a compiled vector icon.
 var MoreHorizontal = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 13.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 13.0}, Control1: gfx.Point{X: 13.0, Y: 12.5523}, Control2: gfx.Point{X: 12.5523, Y: 13.0}},
@@ -1333,10 +1389,11 @@ var MoreHorizontal = gfx.Icon{
 
 // network is a compiled vector icon.
 var Network = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 21.0, Y: 16.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 22.0, Y: 17.0}, Control1: gfx.Point{X: 21.5523, Y: 16.0}, Control2: gfx.Point{X: 22.0, Y: 16.4477}},
@@ -1378,10 +1435,11 @@ var Network = gfx.Icon{
 
 // panel-left-close is a compiled vector icon.
 var PanelLeftClose = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 19.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 21.0, Y: 5.0}, Control1: gfx.Point{X: 20.1046, Y: 3.0}, Control2: gfx.Point{X: 21.0, Y: 3.89543}},
@@ -1402,10 +1460,11 @@ var PanelLeftClose = gfx.Icon{
 
 // panel-left-open is a compiled vector icon.
 var PanelLeftOpen = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 19.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 21.0, Y: 5.0}, Control1: gfx.Point{X: 20.1046, Y: 3.0}, Control2: gfx.Point{X: 21.0, Y: 3.89543}},
@@ -1426,10 +1485,11 @@ var PanelLeftOpen = gfx.Icon{
 
 // pause is a compiled vector icon.
 var Pause = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 18.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 19.0, Y: 4.0}, Control1: gfx.Point{X: 18.5523, Y: 3.0}, Control2: gfx.Point{X: 19.0, Y: 3.44772}},
@@ -1454,10 +1514,11 @@ var Pause = gfx.Icon{
 
 // play is a compiled vector icon.
 var Play = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 5.0, Y: 5.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 6.00375, Y: 3.2652}, Control1: gfx.Point{X: 4.99979, Y: 4.28371}, Control2: gfx.Point{X: 5.38265, Y: 3.622}},
@@ -1474,10 +1535,11 @@ var Play = gfx.Icon{
 
 // plus is a compiled vector icon.
 var Plus = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 5.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 19.0, Y: 12.0}},
@@ -1488,10 +1550,11 @@ var Plus = gfx.Icon{
 
 // power is a compiled vector icon.
 var Power = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 2.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 12.0}},
@@ -1504,10 +1567,11 @@ var Power = gfx.Icon{
 
 // refresh-cw is a compiled vector icon.
 var RefreshCw = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 3.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 3.0}, Control1: gfx.Point{X: 3.0, Y: 7.02944}, Control2: gfx.Point{X: 7.02944, Y: 3.0}},
@@ -1528,10 +1592,11 @@ var RefreshCw = gfx.Icon{
 
 // rotate-ccw-clock is a compiled vector icon.
 var RotateCcwClock = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 3.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 21.0}, Control1: gfx.Point{X: 3.0, Y: 16.9706}, Control2: gfx.Point{X: 7.02944, Y: 21.0}},
@@ -1550,10 +1615,11 @@ var RotateCcwClock = gfx.Icon{
 
 // rotate-cw is a compiled vector icon.
 var RotateCw = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 21.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 21.0}, Control1: gfx.Point{X: 21.0, Y: 16.9706}, Control2: gfx.Point{X: 16.9706, Y: 21.0}},
@@ -1569,10 +1635,11 @@ var RotateCw = gfx.Icon{
 
 // scan-line is a compiled vector icon.
 var ScanLine = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 3.0, Y: 7.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 3.0, Y: 5.0}},
@@ -1597,10 +1664,11 @@ var ScanLine = gfx.Icon{
 
 // search is a compiled vector icon.
 var Search = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 21.0, Y: 21.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 16.66, Y: 16.66}},
@@ -1615,10 +1683,11 @@ var Search = gfx.Icon{
 
 // settings is a compiled vector icon.
 var Settings = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 9.671, Y: 4.136}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0005, Y: 2.01743}, Control1: gfx.Point{X: 9.78517, Y: 2.93484}, Control2: gfx.Point{X: 10.7939, Y: 2.01743}},
@@ -1656,10 +1725,11 @@ var Settings = gfx.Icon{
 
 // shield-check is a compiled vector icon.
 var ShieldCheck = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 20.0, Y: 13.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.34, Y: 21.95}, Control1: gfx.Point{X: 20.0, Y: 18.0}, Control2: gfx.Point{X: 16.5, Y: 20.5}},
@@ -1680,10 +1750,11 @@ var ShieldCheck = gfx.Icon{
 
 // smartphone is a compiled vector icon.
 var Smartphone = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 16.0, Y: 2.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 18.0, Y: 4.0}, Control1: gfx.Point{X: 17.1046, Y: 2.0}, Control2: gfx.Point{X: 18.0, Y: 2.89543}},
@@ -1701,10 +1772,11 @@ var Smartphone = gfx.Icon{
 
 // square is a compiled vector icon.
 var Square = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 19.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 21.0, Y: 5.0}, Control1: gfx.Point{X: 20.1046, Y: 3.0}, Control2: gfx.Point{X: 21.0, Y: 3.89543}},
@@ -1720,10 +1792,11 @@ var Square = gfx.Icon{
 
 // sun is a compiled vector icon.
 var Sun = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 16.0, Y: 12.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandCubic, Point: gfx.Point{X: 12.0, Y: 16.0}, Control1: gfx.Point{X: 16.0, Y: 14.2091}, Control2: gfx.Point{X: 14.2091, Y: 16.0}},
@@ -1752,10 +1825,11 @@ var Sun = gfx.Icon{
 
 // terminal is a compiled vector icon.
 var Terminal = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 19.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 20.0, Y: 19.0}},
@@ -1767,10 +1841,11 @@ var Terminal = gfx.Icon{
 
 // trash is a compiled vector icon.
 var Trash = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 10.0, Y: 11.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 10.0, Y: 17.0}},
@@ -1795,10 +1870,11 @@ var Trash = gfx.Icon{
 
 // trash-2 is a compiled vector icon.
 var Trash2 = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 10.0, Y: 11.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 10.0, Y: 17.0}},
@@ -1823,10 +1899,11 @@ var Trash2 = gfx.Icon{
 
 // upload is a compiled vector icon.
 var Upload = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 3.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.0, Y: 15.0}},
@@ -1844,10 +1921,11 @@ var Upload = gfx.Icon{
 
 // wifi is a compiled vector icon.
 var Wifi = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 12.0, Y: 20.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 12.01, Y: 20.0}},
@@ -1862,10 +1940,11 @@ var Wifi = gfx.Icon{
 
 // x is a compiled vector icon.
 var X = gfx.Icon{
-	ViewBox: 24.0,
-	Stroke:  1.5,
-	Cap:     gfx.CapRound,
-	Join:    gfx.JoinRound,
+	ViewBox:    24.0,
+	Stroke:     1.5,
+	StrokeMode: gfx.StrokeTheme,
+	Cap:        gfx.CapRound,
+	Join:       gfx.JoinRound,
 	Commands: []gfx.PathCommand{
 		gfx.PathCommand{Kind: gfx.PathCommandMove, Point: gfx.Point{X: 18.0, Y: 6.0}},
 		gfx.PathCommand{Kind: gfx.PathCommandLine, Point: gfx.Point{X: 6.0, Y: 18.0}},

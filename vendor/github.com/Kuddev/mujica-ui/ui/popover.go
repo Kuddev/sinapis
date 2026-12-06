@@ -43,9 +43,19 @@ type PopoverSpec struct {
 }
 
 type popoverDecl struct {
-	spec   PopoverSpec
-	anchor int32
-	layer  uint16 // the layer the Popover was declared in
+	spec     PopoverSpec
+	anchor   int32
+	retained int
+	closed   bool
+	layer    uint16 // the layer the Popover was declared in
+}
+
+type popupAnchor struct {
+	chain   [32]gfx.ID
+	key, id gfx.ID
+	rect    Rect
+	missing int
+	seen    uint32
 }
 
 // Popover adds a non-modal panel that hangs off anchor, as shadcn's Popover: a
@@ -63,6 +73,40 @@ type popoverDecl struct {
 //		if p.Dismissed() { m.open = false }
 //	}
 func (f *frame) Popover(anchor Box, spec PopoverSpec) Box {
+	key := spec.Scope
+	if key.IsZero() {
+		key = spec.DismissID
+	}
+	retained := -1
+	for i := range f.popupAnchors {
+		if f.popupAnchors[i].key == key {
+			retained = i
+			break
+		}
+	}
+	if retained < 0 {
+		retained = len(f.popupAnchors)
+		f.popupAnchors = append(f.popupAnchors, popupAnchor{key: key})
+	}
+	saved := &f.popupAnchors[retained]
+	saved.seen = f.gen
+	valid := anchor.Valid() && anchor.f == f
+	if valid {
+		saved.id, saved.missing = anchor.n().id, 0
+		saved.chain = f.anchorChain(anchor.i)
+	} else {
+		saved.missing++
+	}
+	closed := !valid && (saved.missing >= 30 || saved.rect.Width <= 0)
+	if !closed {
+		f.canvas.HoldHover(saved.id)
+		for _, id := range saved.chain {
+			f.canvas.HoldHover(id)
+		}
+	}
+	if !valid && !closed {
+		f.canvas.RequestFrame()
+	}
 	metrics := f.theme.Metrics
 	look := components.PopoverRecipe(f.theme)
 	width := spec.Width
@@ -78,15 +122,29 @@ func (f *frame) Popover(anchor Box, spec PopoverSpec) Box {
 		align = Center
 	}
 	b := f.Popup()
-	switch spec.Side {
-	case components.PopoverTop:
-		b.AboveBox(anchor, offset, align)
-	case components.PopoverRight:
-		b.BesideBox(anchor, offset, align)
-	case components.PopoverLeft:
-		b.BesideLeftBox(anchor, offset, align)
-	default:
-		b.BelowBox(anchor, offset, align)
+	if valid {
+		switch spec.Side {
+		case components.PopoverTop:
+			b.AboveBox(anchor, offset, align)
+		case components.PopoverRight:
+			b.BesideBox(anchor, offset, align)
+		case components.PopoverLeft:
+			b.BesideLeftBox(anchor, offset, align)
+		default:
+			b.BelowBox(anchor, offset, align)
+		}
+	} else {
+		switch spec.Side {
+		case components.PopoverTop:
+			b.Above(saved.rect, offset, align)
+		case components.PopoverRight:
+			b.Beside(saved.rect, offset, align)
+		case components.PopoverLeft:
+			b.Beside(saved.rect, offset, align)
+			b.n().place = placeBesideLeft
+		default:
+			b.Below(saved.rect, offset, align)
+		}
 	}
 	b.Width(width).Pad(metrics.PadSurface).Gap(metrics.GapItem).
 		Background(look.Fill).Border(1, look.Border).Radius(look.Radius).Shadow(look.Shadow)
@@ -96,14 +154,37 @@ func (f *frame) Popover(anchor Box, spec PopoverSpec) Box {
 	n.flags |= flagPopover
 	f.paintPopoverFn = (*frame).paintPopover
 	n.aux = int32(len(f.widgets.popovers))
-	f.widgets.popovers = append(f.widgets.popovers, popoverDecl{spec: spec, anchor: anchor.i, layer: f.widgets.layer})
+	index := int32(-1)
+	if valid {
+		index = anchor.i
+	}
+	f.widgets.popovers = append(f.widgets.popovers, popoverDecl{spec: spec, anchor: index, retained: retained, closed: closed, layer: f.widgets.layer})
 	return b
+}
+
+func (f *frame) anchorChain(index int32) (chain [32]gfx.ID) {
+	i := 0
+	for p := index; p >= 0 && i < len(chain); p = f.nodes[p].parent {
+		if id := f.nodes[p].id; !id.IsZero() {
+			chain[i] = id
+			i++
+		}
+	}
+	return
 }
 
 // paintPopover paints a Popover's root inside the layer and focus scope it opens: the
 // press outside, the anchor's press and Escape go to its DismissID.
 func (f *frame) paintPopover(i int32, n *node) {
 	d := &f.widgets.popovers[n.aux]
+	if d.closed {
+		return
+	}
+	saved := &f.popupAnchors[d.retained]
+	if d.anchor >= 0 {
+		saved.rect = f.nodes[d.anchor].rect
+	}
+	anchorRect := saved.rect
 	spec := &d.spec
 	canvas := f.canvas
 	layer := max(d.layer, f.popupLayer, widgetLayerBase) + 2
@@ -123,7 +204,7 @@ func (f *frame) paintPopover(i int32, n *node) {
 			Role: gfx.RoleButton, SkipFocus: true, Backdrop: true, PassPrimary: pass, PassSecondary: pass,
 		})
 		if !spec.KeepOpenOnAnchor {
-			canvas.HitWithOptions(spec.DismissID, f.nodes[d.anchor].rect, "Dismiss popover", gfx.HitOptions{
+			canvas.HitWithOptions(spec.DismissID, anchorRect, "Dismiss popover", gfx.HitOptions{
 				Role: gfx.RoleButton, SkipFocus: true, Backdrop: true, PassSecondary: pass,
 			})
 		}
@@ -133,7 +214,7 @@ func (f *frame) paintPopover(i int32, n *node) {
 	savedLayer := f.widgets.layer
 	f.widgets.layer = layer
 	n.flags &^= flagPopover
-	presence, pivot := components.PopupMotion(f.theme, n.rect, f.nodes[d.anchor].rect)
+	presence, pivot := components.PopupMotion(f.theme, n.rect, anchorRect)
 	canvas.BeginPresence(spec.Scope, 0, presence, pivot)
 	f.paint(i)
 	canvas.EndPresence()

@@ -48,6 +48,7 @@ const (
 	kindSplitter
 	kindSlider
 	kindImage
+	kindSkeleton
 )
 
 type direction uint8
@@ -104,6 +105,10 @@ const (
 	flagPopover  // a Popover's root: painted with components.Popover's dismiss, focus scope and Escape around its children
 	flagDrawer   // a Drawer's root: painted by components.Drawer around its children
 	flagLabelFor // the element is a label of the control its identity names (LabelFor)
+	flagIconOnly
+	flagReveal
+	flagInert
+	flagInline
 )
 
 // node is one element of the page. Fields are plain values so a node is reused
@@ -186,35 +191,37 @@ const (
 // hit options of an interactive container, an icon, the border's color, the
 // shadow's level, the ring, and the indexes of its gradient and state looks.
 type extra struct {
-	hit           gfx.HitOptions
-	icon          gfx.Icon
-	iconTransform gfx.IconTransform   // moves the icon inside its box without moving the box
-	transform     gfx.VisualTransform // paint-only placement of this subtree
-	border        Color
-	shadow        gfx.ShadowLevel
-	ring          Color   // Ring: a line around the outside of the element
-	ringWidth     float32 // its width; zero is none
-	borderDashed  bool
-	fade          float32          // 1 less the opacity, so that the zero value is opaque
-	gradient      int32            // 1 + the index of the element's gradient in frame.gradients, or 0 for none
-	states        int32            // 1 + the index of the element's Hover, Pressed and Focus looks in frame.states, or 0 for none
-	scrollState   *ScrollState     // the state a ScrollArea reports its extent to
-	maxPct        [2]float32       // MaxWidthPercent and MaxHeightPercent; zero is none
-	hitOut        [4]float32       // how far the hit region reaches beyond the rectangle: top, right, bottom, left
-	edges         [4]float32       // an absolute element's distance from its container's top, right, bottom, left
-	within        Rect             // what a Popup is kept inside, when not the frame; empty for the frame
-	moves         bool             // the element's rectangle moves a custom-titlebar window (MovesWindow)
-	scrollManual  bool             // ScrollAt: the application owns the offset and wheel input
-	nativeView    gfx.NativeViewID // the native view that fills the element (NativeView)
-	bind          int32            // 1 + the index of the element's binding in frame.binds, or 0 (see bind.go)
-	memo          int32            // 1 + the index the element's cache has with whoever declared it (memoFn), or 0
-	draws         int32            // 1 + the index of the element's Draw and DrawOver callbacks in frame.draws, or 0 for none
-	tooltip       string           // what Tooltip says over the element; empty for none
-	tooltipSide   uint8            // 1 + the TooltipSide TooltipOn opens the element's tip on; 0 is below
-	addons        int32            // 1 + the index of the field's icon and button in frame.addons, or 0
-	focusGroup    FocusAxis        // FocusGroup: the arrow keys that move the focus between the controls inside; zero is none
-	focusOrder    FocusOrder       // FocusOrder: how the group chooses the next member; nil is its axis
-	layout        Layout           // CustomLayout: who measures and places the children
+	buttonSizeSet        bool
+	paintInset, edgeFade float32
+	hit                  gfx.HitOptions
+	icon                 gfx.Icon
+	iconTransform        gfx.IconTransform   // moves the icon inside its box without moving the box
+	transform            gfx.VisualTransform // paint-only placement of this subtree
+	border               Color
+	shadow               gfx.ShadowLevel
+	ring                 Color   // Ring: a line around the outside of the element
+	ringWidth            float32 // its width; zero is none
+	borderDashed         bool
+	fade                 float32          // 1 less the opacity, so that the zero value is opaque
+	gradient             int32            // 1 + the index of the element's gradient in frame.gradients, or 0 for none
+	states               int32            // 1 + the index of the element's Hover, Pressed and Focus looks in frame.states, or 0 for none
+	scrollState          *ScrollState     // the state a ScrollArea reports its extent to
+	maxPct               [2]float32       // MaxWidthPercent and MaxHeightPercent; zero is none
+	hitOut               [4]float32       // how far the hit region reaches beyond the rectangle: top, right, bottom, left
+	edges                [4]float32       // an absolute element's distance from its container's top, right, bottom, left
+	within               Rect             // what a Popup is kept inside, when not the frame; empty for the frame
+	moves                bool             // the element's rectangle moves a custom-titlebar window (MovesWindow)
+	scrollManual         bool             // ScrollAt: the application owns the offset and wheel input
+	nativeView           gfx.NativeViewID // the native view that fills the element (NativeView)
+	bind                 int32            // 1 + the index of the element's binding in frame.binds, or 0 (see bind.go)
+	memo                 int32            // 1 + the index the element's cache has with whoever declared it (memoFn), or 0
+	draws                int32            // 1 + the index of the element's Draw and DrawOver callbacks in frame.draws, or 0 for none
+	tooltip              string           // what Tooltip says over the element; empty for none
+	tooltipSide          uint8            // 1 + the TooltipSide TooltipOn opens the element's tip on; 0 is below
+	addons               int32            // 1 + the index of the field's icon and button in frame.addons, or 0
+	focusGroup           FocusAxis        // FocusGroup: the arrow keys that move the focus between the controls inside; zero is none
+	focusOrder           FocusOrder       // FocusOrder: how the group chooses the next member; nil is its axis
+	layout               Layout           // CustomLayout: who measures and places the children
 }
 
 // frame is one page being declared. It is handed to the function given to
@@ -263,20 +270,24 @@ type frame struct {
 	captionFn      func(f *frame, n *node, control Rect)
 	// memoFn paints, or begins (before) and ends the paint of, an element a cache
 	// declared; it reports whether the element is painted and its paint is done.
-	memoFn     func(f *frame, i int32, before bool) bool
-	lines      []string
-	widgets    widgets             // Table, Tabs, Select, Dialog and Splitter declarations
-	ellipses   []gfx.EllipsisCache // the cut-off ends of wrapped texts, kept between frames
-	wraps      []wrapCache         // the full line sets of wrapped texts, kept between frames
-	wrapCursor int
-	scratch    scratch       // memory the layout borrows, see scratch.go
-	layoutCtx  LayoutContext // the context a CustomLayout is handed, reused
-	scrolls    scrollStore   // the ScrollStates of the page's ScrollAreas, by identity
-	parent     int32
-	bounds     Rect
-	gen        uint32 // the paint this frame is declaring; a Box names it
-	shiftedX   bool   // a CustomLayout moved children after their width was solved
-	done       bool
+	memoFn          func(f *frame, i int32, before bool) bool
+	lines           []string
+	widgets         widgets             // Table, Tabs, Select, Dialog and Splitter declarations
+	ellipses        []gfx.EllipsisCache // the cut-off ends of wrapped texts, kept between frames
+	wraps           []wrapCache         // the full line sets of wrapped texts, kept between frames
+	wrapCursor      int
+	scratch         scratch       // memory the layout borrows, see scratch.go
+	layoutCtx       LayoutContext // the context a CustomLayout is handed, reused
+	scrolls         scrollStore   // the ScrollStates of the page's ScrollAreas, by identity
+	parent          int32
+	bounds          Rect
+	gen             uint32 // the paint this frame is declaring; a Box names it
+	shiftedX        bool   // a CustomLayout moved children after their width was solved
+	done            bool
+	hitParents      map[gfx.ID]gfx.ID
+	previousStrokes gfx.IconStrokes
+	previousWeights gfx.CJKWeights
+	popupAnchors    []popupAnchor
 }
 
 // view keeps the memory a page is laid out in between frames. It is the engine
@@ -311,6 +322,13 @@ func (view *view) Begin(canvas *gfx.Canvas, theme Theme, bounds Rect) *frame {
 		f = &next
 	}
 	f.gen++
+	kept := f.popupAnchors[:0]
+	for _, anchor := range f.popupAnchors {
+		if anchor.seen+1 == f.gen {
+			kept = append(kept, anchor)
+		}
+	}
+	f.popupAnchors = kept
 	f.canvas, f.theme, f.bounds, f.done = canvas, theme, bounds, false
 	f.nodes = f.nodes[:0]
 	f.lines = f.lines[:0]
@@ -332,6 +350,8 @@ func (view *view) Begin(canvas *gfx.Canvas, theme Theme, bounds Rect) *frame {
 	f.nativeMark = 0
 	if canvas != nil {
 		f.nativeMark = len(canvas.NativeViews())
+		f.previousStrokes = canvas.SetIconStrokes(theme.Icons.Strokes)
+		f.previousWeights = canvas.SetCJKWeights(theme.Typography.CJKWeights)
 	}
 	f.scratch.reset()
 	f.widgets.sweepPopoverFocus()
@@ -403,6 +423,41 @@ func (f *frame) End() {
 		f.tooltip = components.HoverTooltip{}
 	}
 	f.trim()
+	f.publishHitParents()
+	if f.canvas != nil {
+		f.canvas.SetIconStrokes(f.previousStrokes)
+		f.canvas.SetCJKWeights(f.previousWeights)
+	}
+}
+
+func (f *frame) publishHitParents() {
+	if f.canvas == nil {
+		return
+	}
+	if f.hitParents == nil {
+		f.hitParents = make(map[gfx.ID]gfx.ID)
+	}
+	clear(f.hitParents)
+	for i := range f.nodes {
+		n := &f.nodes[i]
+		if n.id.IsZero() {
+			continue
+		}
+		parent := gfx.ID{}
+		for p := n.parent; p >= 0; p = f.nodes[p].parent {
+			if !f.nodes[p].id.IsZero() {
+				parent = f.nodes[p].id
+				break
+			}
+		}
+		f.hitParents[n.id] = parent
+	}
+	for _, hit := range f.canvas.Hits() {
+		if !hit.ID.IsZero() && hit.ID != hit.Parent {
+			f.hitParents[hit.ID] = hit.Parent
+		}
+	}
+	f.canvas.SetHitParents(f.hitParents)
 }
 
 // trim releases the backing arrays of a large page after it has been replaced

@@ -33,15 +33,16 @@ type ScrollState struct {
 	ContentWidth  float32 // the width of everything inside, as of the last layout
 	ViewportWidth float32 // the width of the area itself, less its padding
 
-	id       gfx.ID  // the area's identity, which its scrollbars are named under
-	grab     float32 // where along the thumb being dragged the pointer holds it
-	follow   bool    // Box.Follow: keep the area at its end while the user has not left it
-	detached bool    // follow is set and the user scrolled up
-	toEnd    bool    // ScrollToEnd was called and no layout has honored it yet
-	sideways bool    // Box.Sideways: the area scrolls left and right too
-	bars     bool    // Box.Scrollbars: the area draws its own scrollbars
-	dragging bool    // a press on one of the area's scrollbars has the pointer
-	barSize  float32 // ScrollbarSize: the bars' thickness; zero is the hover default
+	id         gfx.ID  // the area's identity, which its scrollbars are named under
+	grab       float32 // where along the thumb being dragged the pointer holds it
+	follow     bool    // Box.Follow: keep the area at its end while the user has not left it
+	detached   bool    // follow is set and the user scrolled up
+	toEnd      bool    // ScrollToEnd was called and no layout has honored it yet
+	sideways   bool    // Box.Sideways: the area scrolls left and right too
+	bars       bool    // Box.Scrollbars: the area draws its own scrollbars
+	dragging   bool    // a press on one of the area's scrollbars has the pointer
+	barSize    float32 // ScrollbarSize: the bars' thickness; zero is the hover default
+	paintInset float32
 }
 
 // scrollStore keeps the ScrollStates of a view, by the identity of their areas. A slot
@@ -268,7 +269,44 @@ func (f *frame) ScrollArea(id gfx.ID) Box {
 	state.id, state.follow, state.sideways, state.bars, state.barSize = id, false, false, false, 0
 	b := f.Scroll(state.Offset)
 	f.extra(b.i).scrollState = state
+	return b.PaintInset(f.theme.Metrics.PaintInset)
+}
+
+// PaintInset leaves room for shadows and focus rings without moving layout or bars.
+func (b Box) PaintInset(px float32) Box {
+	b.n()
+	e := b.f.extra(b.i)
+	e.paintInset = max(px, 0)
+	if e.scrollState != nil {
+		e.scrollState.paintInset = e.paintInset
+	}
 	return b
+}
+
+// EdgeFade paints a stationary background-to-transparent cue at scrolled edges.
+func (b Box) EdgeFade(px float32) Box { b.n(); b.f.extra(b.i).edgeFade = max(px, 0); return b }
+
+func (f *frame) paintScrollFade(n *node, e *extra) {
+	s := e.scrollState
+	if s == nil || e.edgeFade <= 0 {
+		return
+	}
+	r := n.rect
+	h := min(e.edgeFade, r.Height/2)
+	color := f.theme.Background
+	for p := int32(n.parent); p >= 0; p = f.nodes[p].parent {
+		if f.nodes[p].background.Alpha > 0 {
+			color = fade(f.nodes[p].background, f.opacity)
+			break
+		}
+	}
+	stops := [2]gfx.GradientStop{gfx.Stop(0, color), gfx.Stop(1, color.WithAlpha(0))}
+	if s.Offset > 0 {
+		f.canvas.FillGradient(Rect{X: r.X, Y: r.Y, Width: r.Width, Height: h}, 0, 180, stops[:])
+	}
+	if s.Offset < s.Max() {
+		f.canvas.FillGradient(Rect{X: r.X, Y: r.Y + r.Height - h, Width: r.Width, Height: h}, 0, 0, stops[:])
+	}
 }
 
 // Follow(true) keeps a ScrollArea at its end as content is added, until the user

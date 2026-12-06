@@ -9,6 +9,12 @@ import (
 
 func (f *frame) paint(i int32) {
 	n := &f.nodes[i]
+	parent, outer := f.canvas.PushHitParent(n.id)
+	defer f.canvas.PopHitParent(parent, outer)
+	if n.flags&flagInert != 0 {
+		f.canvas.PushInert()
+		defer f.canvas.PopInert()
+	}
 	if n.band != 0 {
 		// An application overlay's subtree paints on its band, over the page and
 		// under Mujica's widgets. Hits declared in it capture the same layer, so the
@@ -38,6 +44,9 @@ func (f *frame) paint(i int32) {
 	canvas := f.canvas
 	extra := &f.exts[n.ext]
 	style := f.resolve(n, extra)
+	if n.flags&flagInert != 0 && style.opacity <= 0 {
+		return
+	}
 	if !style.transform.Identity() {
 		group := canvas.BeginVisualGroup(style.transform, gfx.Point{X: r.X + r.Width/2, Y: r.Y + r.Height/2})
 		defer canvas.EndVisualGroup(group)
@@ -52,7 +61,8 @@ func (f *frame) paint(i int32) {
 	}
 	f.paintRing(r, n.radius, &style) // outside the rectangle: before a Clip of the element's own
 	if n.flags&flagClip != 0 {
-		canvas.Clip(r)
+		inset := extra.paintInset
+		canvas.ClipPaint(Rect{X: r.X - inset, Y: r.Y - inset, Width: r.Width + 2*inset, Height: r.Height + 2*inset}, r)
 		defer canvas.Unclip()
 	}
 
@@ -146,7 +156,10 @@ func (f *frame) paint(i int32) {
 		f.runDraw(n, hooks.over)
 	}
 	if s := extra.scrollState; s != nil && s.bars && canvas != nil {
+		f.paintScrollFade(n, extra)
 		f.paintBarsFn(f, n, s) // over the content, inside the area's clip
+	} else {
+		f.paintScrollFade(n, extra)
 	}
 	if extra.focusGroup != 0 && canvas != nil {
 		f.groupFn(f, i, extra.focusGroup, group)
@@ -198,13 +211,19 @@ func (f *frame) paintControl(n *node, r Rect) {
 		f.paintTextarea(n)
 	case kindSegmented:
 		choice := f.segmented[n.aux]
-		components.BeginSegmentedControl(canvas, f.theme, r, choice.options, choice.selected).Paint()
+		control := components.BeginSegmentedControl(canvas, f.theme, r, choice.options, choice.selected)
+		if n.flags&flagDisabled != 0 {
+			control = control.Disabled()
+		}
+		control.Paint()
 	case kindTable, kindTabs, kindSelect:
 		f.paintWidget(n)
 	case kindProgress:
 		f.paintProgress(n)
 	case kindSpinner:
 		f.paintSpinner(n)
+	case kindSkeleton:
+		f.paintSkeleton(n)
 	case kindSplitter:
 		f.paintSplitter(n)
 	case kindSlider:
@@ -274,8 +293,8 @@ func (f *frame) paintText(n *node) {
 func (f *frame) paintButton(n *node) {
 	r := n.rect
 	extra := &f.exts[n.ext]
-	button := components.BeginButton(f.canvas, f.theme, n.id, Rect{X: r.X, Y: r.Y, Width: r.Width}).Size(n.buttonSize).
-		WithIcon(extra.icon).IconTransform(extra.iconTransform)
+	button := components.BeginButton(f.canvas, f.theme, n.id, Rect{X: r.X, Y: r.Y, Width: r.Width}).Size(n.effectiveButtonSize()).
+		WithIcon(extra.icon).IconTransform(extra.iconTransform).Inline(n.flags&flagInline != 0).Selected(n.flags&flagSelected != 0)
 	if n.flags&flagHasColor != 0 {
 		button = button.Color(n.color)
 	}

@@ -191,7 +191,8 @@ func (p *Page) memoHit(entry *memoEntry, same bool) bool {
 	}
 	hovered, pressed, focused := canvas.Hovered(), canvas.Pressed(), canvas.Focused()
 	for _, hit := range canvas.PreviousHits(entry.span) {
-		if !hit.ID.IsZero() && (hit.ID == hovered || hit.ID == pressed || hit.ID == focused) {
+		state := canvas.StateOf(hit.ID)
+		if !hit.ID.IsZero() && (hit.ID == hovered || hit.ID == pressed || hit.ID == focused || state.HoverWithin || state.FocusWithin) {
 			return false
 		}
 	}
@@ -234,7 +235,8 @@ func (p *Page) memoPaint(f *frame, i int32, before bool) bool {
 	entry.themeEpoch, entry.opacity = p.themeEpoch, f.opacity
 	hovered, pressed, focused := canvas.Hovered(), canvas.Pressed(), canvas.Focused()
 	for _, hit := range canvas.HitsSince(box.before) {
-		if !hit.ID.IsZero() && (hit.ID == hovered || hit.ID == pressed || hit.ID == focused) {
+		state := canvas.StateOf(hit.ID)
+		if !hit.ID.IsZero() && (hit.ID == hovered || hit.ID == pressed || hit.ID == focused || state.HoverWithin || state.FocusWithin) {
 			entry.held = true
 		}
 	}

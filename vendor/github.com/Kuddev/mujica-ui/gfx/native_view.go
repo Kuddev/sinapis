@@ -30,7 +30,7 @@ type NativeView struct {
 // current clip. A view declared in no paint is hidden; one declared twice in a paint is placed at
 // the last bounds.
 func (canvas *Canvas) NativeView(id NativeViewID, bounds Rect) {
-	if id == 0 || bounds.Width <= 0 || bounds.Height <= 0 {
+	if id == 0 || bounds.Width <= 0 || bounds.Height <= 0 || canvas.inertDepth > 0 {
 		return
 	}
 	view := NativeView{ID: id, Bounds: bounds, Layer: canvas.currentLayer()}

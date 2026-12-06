@@ -152,6 +152,10 @@ func (switchControl Switch) Paint() SwitchResult {
 	inset := 1 * scale
 	thumbX := gfx.Lerp(switchControl.bounds.X+inset, switchControl.bounds.X+switchControl.bounds.Width-thumbSize-inset, progress)
 	thumbY := switchControl.bounds.Y + (switchControl.bounds.Height-thumbSize)/2
+	if shadow := switchControl.theme.SwitchThumbShadow; shadow.Opacity > 0 {
+		opacity := shadow.Opacity * thumb.Alpha
+		switchControl.canvas.Shadow(gfx.Rect{X: thumbX, Y: thumbY, Width: thumbSize, Height: thumbSize}, thumbSize/2, shadow.Style, gfx.Color{Alpha: opacity})
+	}
 	switchControl.canvas.Rounded(gfx.Rect{
 		X: thumbX, Y: thumbY, Width: thumbSize, Height: thumbSize,
 	}, thumbSize/2, thumb)
@@ -199,6 +203,10 @@ func switchRecipe(theme *gfx.Theme, state gfx.State, progress float32) SwitchLoo
 	if isDark(theme) {
 		trackOff.Alpha *= 0.80
 		thumbOff, thumbOn = theme.Foreground, theme.PrimaryForeground
+	}
+	if theme.SwitchTrackOff.Alpha > 0 {
+		trackOff = theme.SwitchTrackOff
+		thumbOff, thumbOn = gfx.RGB24(0xFFFFFF).WithAlpha(theme.Foreground.Alpha), gfx.RGB24(0xFFFFFF).WithAlpha(theme.Foreground.Alpha)
 	}
 	look := SwitchLook{Track: trackOff.Mix(trackOn, progress), Thumb: thumbOff.Mix(thumbOn, progress), Shadow: gfx.ShadowXS}
 	if state.FocusVisible || state.Invalid {

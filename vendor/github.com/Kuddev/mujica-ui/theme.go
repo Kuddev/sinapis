@@ -54,6 +54,8 @@ func LightTheme() gfx.Theme {
 	t.Success, t.Warning, t.Danger, t.Info = gfx.RGB24(0x1F9D55), gfx.RGB24(0xC27C0E), gfx.RGB24(0xD93D3D), gfx.RGB24(0x2F6FDB)
 	t.SuccessForeground, t.WarningForeground, t.InfoForeground = gfx.RGB24(0x082E18), gfx.RGB24(0x2B1B02), gfx.RGB24(0xFFFFFF)
 	t.DangerForeground = gfx.RGB24(0xFFFFFF)
+	t.SwitchTrackOff = gfx.RGB24(0xCBD2DC)
+	t.Choice.Selected = gfx.RGB24(0xFFFFFF)
 	return desktopTokens(t)
 }
 
@@ -70,6 +72,8 @@ func DarkTheme() gfx.Theme {
 	t.Tonal, t.TonalForeground = gfx.RGB24(0x12332B), gfx.RGB24(0x7FE6C8)
 	t.Success, t.Warning, t.Danger, t.Info = gfx.RGB24(0x3FBF77), gfx.RGB24(0xE3A33B), gfx.RGB24(0xF06464), gfx.RGB24(0x6EA0FF)
 	t.SuccessForeground, t.WarningForeground, t.DangerForeground, t.InfoForeground = gfx.RGB24(0x082E18), gfx.RGB24(0x2B1B02), gfx.RGB24(0x320909), gfx.RGB24(0x071C3B)
+	t.SwitchTrackOff = gfx.RGB24(0x3A414B)
+	t.Choice.Selected, t.Choice.Border = gfx.RGB24(0x2B3038), gfx.RGBA(255, 255, 255, .08)
 	return desktopTokens(t)
 }
 
@@ -82,9 +86,12 @@ func desktopTokens(t gfx.Theme) gfx.Theme {
 	t.Typography, t.Spacing, t.Radii = gfx.DefaultTypography(), gfx.DefaultSpacing(), gfx.DefaultRadii()
 	t.Elevation, t.StateLayers, t.Motion = gfx.DefaultElevation(), gfx.DefaultStateLayers(), gfx.DefaultMotionTokens()
 	t.Focus = gfx.FocusTokens{Width: 2, Offset: 2}
+	t.SwitchThumbShadow = gfx.ShadowToken{Style: gfx.ShadowStyle{OffsetY: 1, Blur: 2}, Opacity: .20}
+	t.Choice.Height, t.Choice.Radius, t.Choice.Padding, t.Choice.SelectedRadius = 32, 8, 2, 6
+	t.Icons.Strokes = gfx.DefaultIconStrokes()
 	t.Transition = t.Motion.Normal
 	t.Metrics = gfx.Metrics{ControlHeight: 32, CompactHeight: 28, LargeHeight: 40, RadiusControl: 8, RadiusSurface: 12,
 		FontSizeS: t.Typography.Caption.Size, FontSizeM: t.Typography.Body.Size, FontSizeL: t.Typography.Headline.Size,
-		PadControlX: t.Spacing.S12, PadSurface: t.Spacing.S20, GapItem: t.Spacing.S8}
+		PadControlX: t.Spacing.S12, PadSurface: t.Spacing.S20, GapItem: t.Spacing.S8, PaintInset: 8, SelectMinWidth: 160}
 	return t
 }

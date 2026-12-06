@@ -8,6 +8,7 @@ import (
 // the normal canvas pointer and keyboard activation path; callers should keep
 // both ID and order stable between paints.
 type SegmentOption struct {
+	Icon     gfx.Icon
 	ID       gfx.ID
 	Label    string
 	Disabled bool
@@ -80,7 +81,11 @@ func (control SegmentedControl) rovingTabStop() gfx.ID {
 func SegmentedControlWidth(canvas *gfx.Canvas, theme gfx.Theme, options []SegmentOption) float32 {
 	var widest float32
 	for _, option := range options {
-		widest = max(widest, canvas.TextWidthWeight(option.Label, theme.Metrics.FontSizeM, gfx.WeightMedium))
+		width := canvas.TextWidthWeight(option.Label, theme.Metrics.FontSizeM, gfx.WeightMedium)
+		if option.Icon.ViewBox > 0 {
+			width = 16
+		}
+		widest = max(widest, width)
 	}
 	return float32(len(options)) * (widest + 2*theme.Metrics.PadControlX)
 }
@@ -189,6 +194,9 @@ func nextEnabledSegment(current gfx.ID, options []SegmentOption, step int) gfx.I
 // unchanged while hover, press, and selection only update command values. Each
 // option's hit is a radio (checked when selected), disabled ones included.
 func (control SegmentedControl) Paint() SegmentedControlResult {
+	if control.theme.Choice.Height > 0 {
+		return control.paintTokenChoice()
+	}
 	result := SegmentedControlResult{canvas: control.canvas, options: control.options}
 	if len(control.options) == 0 || control.bounds.Width <= 0 {
 		return result
@@ -280,6 +288,74 @@ func (control SegmentedControl) Paint() SegmentedControlResult {
 				Checked: active, Selected: active,
 				SkipTab: option.ID != control.tabStop,
 			})
+		}
+	}
+	return result
+}
+
+// paintTokenChoice keeps one sliding selected surface and stationary hit rectangles.
+func (control SegmentedControl) paintTokenChoice() SegmentedControlResult {
+	result := SegmentedControlResult{canvas: control.canvas, options: control.options}
+	if control.canvas == nil || len(control.options) == 0 || control.bounds.Width <= 0 {
+		return result
+	}
+	t := control.theme.Choice
+	if control.bounds.Height <= 0 {
+		control.bounds.Height = t.Height
+	}
+	c := control.canvas
+	c.Rounded(control.bounds, t.Radius, control.theme.Muted)
+	inner := control.bounds.Inset(gfx.All(t.Padding))
+	w := inner.Width / float32(len(control.options))
+	selected := -1
+	for i, option := range control.options {
+		if option.ID == control.selected && !option.ID.IsZero() {
+			selected = i
+			break
+		}
+	}
+	if selected >= 0 {
+		motion := control.theme.Motion.SpringSnappy.Motion()
+		if control.theme.Transition.Duration <= 0 {
+			motion = gfx.Motion{}
+		}
+		x := c.Animate(control.options[0].ID, 240, float32(selected)*w, motion)
+		r := gfx.Rect{X: inner.X + x, Y: inner.Y, Width: w, Height: inner.Height}
+		fill := t.Selected
+		if control.disabled {
+			fill = control.theme.Muted
+		}
+		c.ElevateToken(r, t.SelectedRadius, control.theme.Elevation.E1, fill.Alpha)
+		c.Rounded(r, t.SelectedRadius, fill)
+		if t.Border.Alpha > 0 {
+			c.RoundedOutline(r, t.SelectedRadius, 1, t.Border)
+		}
+	}
+	for i, option := range control.options {
+		r := gfx.Rect{X: inner.X + float32(i)*w, Y: inner.Y, Width: w, Height: inner.Height}
+		enabled := !control.disabled && !option.Disabled
+		active := i == selected
+		color := control.theme.MutedForeground
+		if active {
+			color = control.theme.Foreground
+		}
+		if !enabled {
+			color.Alpha *= .5
+		}
+		if enabled && (option.ID == control.hovered || option.ID == control.pressed) {
+			overlay := control.theme.StateLayers.Color(control.theme.Foreground, control.theme.Primary, option.ID == control.hovered, option.ID == control.pressed, false)
+			c.Rounded(r, t.SelectedRadius, overlay)
+		}
+		if enabled && !option.ID.IsZero() && option.ID == control.focused {
+			c.RoundedOutline(expand(r, control.theme.Focus.Offset), t.SelectedRadius+control.theme.Focus.Offset, control.theme.Focus.Width, control.theme.Ring)
+		}
+		if option.Icon.ViewBox > 0 {
+			c.DrawIcon(option.Icon, gfx.Rect{X: r.X + (r.Width-16)/2, Y: r.Y + (r.Height-16)/2, Width: 16, Height: 16}, color)
+		} else {
+			c.LabelCenter(option.Label, r, gfx.TextStyle{Size: control.theme.Metrics.FontSizeM, Weight: gfx.WeightMedium, Color: color})
+		}
+		if !option.ID.IsZero() {
+			c.HitWithOptions(option.ID, r, option.Label, gfx.HitOptions{Role: gfx.RoleRadio, Value: option.Label, Disabled: !enabled, Checked: active, Selected: active, SkipTab: option.ID != control.tabStop})
 		}
 	}
 	return result

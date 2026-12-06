@@ -21,18 +21,19 @@ import (
 const iconCacheLimit = 512
 
 type iconKey struct {
-	commands *PathCommand
-	count    int // commands[0:count] is the glyph: a contour shares the slice's start
-	layers   *IconLayer
-	layerN   int
-	viewBox  float32
-	viewHigh float32
-	stroke   float32
-	fit      float32
-	scale    float32 // the pixel scale the strokes were rounded for
-	cap      StrokeCap
-	join     StrokeJoin
-	opaque   bool
+	strokeMode StrokeMode
+	commands   *PathCommand
+	count      int // commands[0:count] is the glyph: a contour shares the slice's start
+	layers     *IconLayer
+	layerN     int
+	viewBox    float32
+	viewHigh   float32
+	stroke     float32
+	fit        float32
+	scale      float32 // the pixel scale the strokes were rounded for
+	cap        StrokeCap
+	join       StrokeJoin
+	opaque     bool
 }
 
 // iconTriangle is one tessellated triangle, relative to the icon's origin. layer is
@@ -114,7 +115,7 @@ func newIconKey(icon Icon, fit, scale float32, tint Color) iconKey {
 	// not identify an icon: the head of a glyph and the glyph itself begin at the
 	// same command when the contour is the first one. The length is part of the key
 	// for that reason.
-	key := iconKey{viewBox: icon.ViewBox, viewHigh: icon.height(), stroke: icon.Stroke, fit: fit, scale: scale, cap: icon.Cap, join: icon.Join, opaque: tint.Alpha >= 0.999}
+	key := iconKey{viewBox: icon.ViewBox, viewHigh: icon.height(), stroke: icon.Stroke, strokeMode: icon.StrokeMode, fit: fit, scale: scale, cap: icon.Cap, join: icon.Join, opaque: tint.Alpha >= 0.999}
 	if len(icon.Commands) > 0 {
 		key.commands = &icon.Commands[0]
 		key.count = len(icon.Commands)
@@ -127,6 +128,7 @@ func newIconKey(icon Icon, fit, scale float32, tint Color) iconKey {
 }
 
 func (canvas *Canvas) drawIconCached(icon Icon, fit float32, origin Point, tint Color) {
+	icon = canvas.resolveIconStroke(icon, fit)
 	key := newIconKey(icon, fit, canvas.PixelScale(), tint)
 	// The layer and the clip are the same for every triangle of the icon: read
 	// them once.
@@ -193,6 +195,7 @@ func translatePoints(points [3]Point, origin Point) [3]Point {
 
 // iconTriangles returns the icon's tessellation, tessellating it the first time.
 func (canvas *Canvas) iconTriangles(icon Icon, fit float32, tint Color) []iconTriangle {
+	icon = canvas.resolveIconStroke(icon, fit)
 	return canvas.trianglesFor(newIconKey(icon, fit, canvas.PixelScale(), tint), icon, fit, tint)
 }
 

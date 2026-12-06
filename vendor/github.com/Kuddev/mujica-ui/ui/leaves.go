@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/mujica-ui/components"
+	"github.com/Kuddev/mujica-ui/gfx"
 )
 
 // progressHeight and progressWidth are what a Progress is when it is given neither.
@@ -54,6 +55,31 @@ func (b Box) Indeterminate() Box {
 //
 //	if m.loading { f.Spinner() }
 func (f *frame) Spinner() Box { return f.box(kindSpinner) }
+
+// Reserve keeps an async region at its final size before its data arrives.
+func Reserve(c C, w, h float32) Box { return c.f.Slot().Size(w, h).Shrink(0) }
+
+// Skeleton reserves the same geometry and uses a bounded 1.2 second shimmer.
+func Skeleton(c C, w, h, radius float32) Box {
+	return c.f.box(kindSkeleton).Size(w, h).Radius(radius).Shrink(0)
+}
+
+func (f *frame) paintSkeleton(n *node) {
+	c := f.canvas
+	c.Rounded(n.rect, n.radius, f.theme.Muted)
+	if c.ReduceMotion() || !f.visible(n) || f.opacity <= 0 {
+		return
+	}
+	const period = 1200 * time.Millisecond
+	phase := float32(c.Now()%period) / float32(period)
+	c.Clip(n.rect)
+	w := n.rect.Width * .4
+	x := n.rect.X - w + (n.rect.Width+w)*phase
+	stops := [3]gfx.GradientStop{gfx.Stop(0, f.theme.Foreground.WithAlpha(0)), gfx.Stop(.5, f.theme.Foreground.WithAlpha(.06*f.opacity)), gfx.Stop(1, f.theme.Foreground.WithAlpha(0))}
+	c.FillGradient(Rect{X: x, Y: n.rect.Y, Width: w, Height: n.rect.Height}, n.radius, 90, stops[:])
+	c.Unclip()
+	c.RequestFrame()
+}
 
 // visible reports whether any of element n is inside the frame and every clip it sits
 // in: the elements that animate ask for frames only then.

@@ -42,10 +42,11 @@ const (
 // ButtonState carries transient pointer, focus, and validation state for
 // painting fixed previews or tests.
 type ButtonState struct {
-	Hovered bool
-	Pressed bool
-	Focused bool
-	Invalid bool
+	Hovered  bool
+	Pressed  bool
+	Focused  bool
+	Invalid  bool
+	Selected bool
 }
 
 // Button is one allocation-free in-flight button declaration.
@@ -66,6 +67,7 @@ type Button struct {
 	disabled      bool
 	color         gfx.Color
 	colorSet      bool
+	inline        bool
 }
 
 // BeginButton starts a button declaration. Hit ID zero paints a static preview
@@ -136,6 +138,9 @@ func (button Button) Color(color gfx.Color) Button {
 	button.color, button.colorSet = color, true
 	return button
 }
+
+func (button Button) Inline(on bool) Button   { button.inline = on; return button }
+func (button Button) Selected(on bool) Button { button.state.Selected = on; return button }
 
 // XSmall selects the 24px compact size at default density.
 func (button Button) XSmall() Button { return button.Size(ButtonSizeXSmall) }
@@ -376,7 +381,7 @@ func (button Button) paint(label string, variant ButtonVariant) ButtonResult {
 	}
 	look := buttonRecipe(&button.theme, variant, gfx.State{
 		Hovered: button.state.Hovered, Pressed: button.state.Pressed, FocusVisible: button.state.Focused,
-		Invalid: button.state.Invalid, Disabled: button.disabled,
+		Invalid: button.state.Invalid, Disabled: button.disabled, Selected: button.state.Selected,
 	})
 	if button.colorSet {
 		look.Foreground = button.color
@@ -433,12 +438,12 @@ func (button Button) paint(label string, variant ButtonVariant) ButtonResult {
 			text := gfx.Rect{X: x + size + buttonIconGap, Y: button.bounds.Y, Width: max(0, width-size-buttonIconGap), Height: height}
 			paintButtonLabel(button.canvas, label, text, fontSize, style)
 		}
-	} else {
+	} else if !iconOnly {
 		paintButtonLabel(button.canvas, label, button.bounds, fontSize, style)
 	}
 	if !button.id.IsZero() {
 		button.canvas.HitWithOptions(button.id, button.bounds, label, gfx.HitOptions{
-			Role: gfx.RoleButton, Disabled: button.disabled, Hint: hint,
+			Role: gfx.RoleButton, Disabled: button.disabled, Hint: hint, Selected: button.state.Selected,
 		})
 	}
 	return result
@@ -489,6 +494,9 @@ func (button Button) geometry() (height, padding, fontSize float32, iconOnly boo
 	}
 	if button.fontSize > 0 {
 		fontSize = button.fontSize
+	}
+	if button.inline {
+		height, padding = fontSize+7, 0
 	}
 	return height, padding, fontSize, iconOnly
 }
@@ -748,6 +756,13 @@ func ButtonRecipe(theme gfx.Theme, variant ButtonVariant, state gfx.State) Butto
 func buttonRecipe(theme *gfx.Theme, variant ButtonVariant, state gfx.State) ButtonLook {
 	enabled := !state.Disabled
 	style := buttonStyleFor(theme, variant, enabled && state.Hovered, enabled && state.Pressed)
+	if state.Selected {
+		style.background = theme.StateLayers.Color(theme.Foreground, theme.Primary, false, false, true).Over(theme.Card)
+		if theme.StateLayers == (gfx.StateLayerTokens{}) {
+			style.background = theme.Accent
+		}
+		style.foreground, style.filled = theme.Primary, true
+	}
 	look := ButtonLook{
 		Background: style.background, Foreground: style.foreground, Border: style.border,
 		Filled: style.filled, Bordered: style.bordered, Underlined: style.underlined,

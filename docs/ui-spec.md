@@ -51,11 +51,11 @@ Toast 跳过刷新、载入、设置保存和视野内的快速结果；耗时�
 
 | 要求 | 当前实现 |
 | --- | --- |
-| 芥绿浅/深主题、Classic | Mujica `sinapis-polish` 的主题实现；Sinapis 固定 `fb58488` |
+| 芥绿浅/深主题、Classic | Mujica `sinapis-polish` 的主题实现；Sinapis 固定 `22fcf4b`，浅深分别初始化 |
 | 字号、间距、圆角、状态色、阴影、动效阶梯 | 已作为结构化 token 提供；正文 14px、控件 32px、卡片圆角 12px |
 | Solid/Tonal/Outline/Ghost/Danger | 已接入，Classic 和原 Default API 保留 |
 | 半透明边框、HiDPI 对齐 | 主题颜色与 canvas 物理像素对齐复用 |
-| 命名矢量图标 | 75 个 Lucide 图形及 4 个兼容名称；1.5px 描边，预编译路径与许可齐备 |
+| 命名矢量图标 | 75 个 Lucide 图形及 4 个兼容名称；按主题尺寸档位取固定逻辑像素描边，预编译路径与许可齐备 |
 | opacity/transform/color 插值 | 原有状态插值加 VisualTransform；不改布局或文字排版输入 |
 | Stagger、数字滚动、未知进度、弹簧追值 | Stagger helper 已提供；任务时间线已使用数字滚动、1.2s 未知进度与弹簧进度 |
 | 系统字体与等宽数字 | 使用系统字体、不打包 CJK；专用 tabular-number 排版尚未统一接入 |
@@ -88,7 +88,7 @@ macOS arm64 返回适配结果。当前 arm64 VPS 对 iOS 置备返回明确的�
 | 启动 220ms、侧栏/主区错开 40ms | 已接入，220ms 淡入与 6px 位移，主区延后 40ms |
 | 侧栏选中条 SpringSnappy 移动 | 已接入 SpringSnappy 滑动指示 |
 | 页面旧页 90ms、新页 180ms + 上移 6px | 已接入 presence；旧页退出与新页进入可重叠 |
-| 卡片悬停 -2px、e1、图标 1.02；按下 .985 | 已接入绘制变换；按下目前使用 Fast，独立 SpringSnappy 节奏未接入 |
+| 卡片交互稳定性 | v4 改为 HoverWithin/FocusWithin 边框与阴影反馈，操作区常驻并 Reveal；卡片及预览不再悬停位移或缩放 |
 | 运行状态点 2.4s 呼吸、隐藏暂停 | 尚未接入 |
 | 向导 Stagger、选中环弹簧、步骤 16px 滑动 | 已接入 24ms 瓷片错峰与 16px 步骤过渡；选中环当前直接更新 |
 | 时间线完成对勾 240ms | 已接入；整行短暂高亮未接入 |
