@@ -1,120 +1,104 @@
-# Windows 安装与验收
+# Windows 原生运行与验收
 
-目标是用 Windows 原生 Sinapis 窗口管理 WSL2 中的已有 iOS VM，并把 Windows 上的 IPA
-安装到客体。当前自动下载固件并创建完整 iOS 系统尚未接通，需要先按上游准备 VM。
+Windows 启动器、daemon、QEMU 和 Apple-PV 渲染器均运行在本机。控制使用命名管道和
+回环 QMP，画面使用共享内存，IPA 经本机转发的客体通道安装。默认流程不需要 WSL。
+Windows 实机验收由用户执行；Linux 的实际帧率记录见 [validation.md](validation.md)。
 
-## 打开便携包
+## 解压开发包
 
-从私有 Release 取得 Windows amd64 ZIP 与同名 SHA-256 文件，完整解压到可写目录，例如
-`D:\Apps\Sinapis`。目录中应包含 `sinapis.exe`、`wsl\sinapis`、`BUILD.json` 和许可文件。
-保留 `wsl` 子目录。
+启动器 ZIP 包含 `sinapis.exe`、终端入口 `sinapisctl.exe`、`BUILD.json` 和许可证。
+完整解压到可写目录，例如 `D:\Apps\Sinapis`。另将同批原生引擎解压到
+`D:\Apps\Sinapis\engine`，保留其 DLL、`manifest.json`、来源及许可证。
+引擎目录包含 `qemu-system-aarch64.exe`、`qemu-img.exe`、`reims_vgpu_c.dll` 和 Vulkan loader；
+显卡的 Vulkan 驱动由宿主提供。
 
-双击 `sinapis.exe`，完成欢迎、环境检测与数据目录选择。该数据目录是 Windows 本机目录，
-用于启动器数据和缓存；iOS VM 放在 WSL 的 Linux 文件系统。开发包当前未签名。
-
-可在解压目录的 PowerShell 中运行：
+在 PowerShell 中核对 ZIP 与随包 SHA-256 清单，再运行环境检查：
 
 ```powershell
-Get-FileHash .\sinapis-0.1.0-preview-windows-amd64.zip -Algorithm SHA256
-.\sinapis.exe doctor | Out-Host
+Get-FileHash .\sinapis-0.1.1-preview-windows-amd64.zip -Algorithm SHA256
+Set-Location D:\Apps\Sinapis
+$env:SINAPIS_DATA_DIR = 'D:\SinapisData'
+.\sinapisctl.exe doctor
+.\sinapis.exe
 ```
 
-校验时使用实际 ZIP 路径，输出应与 SHA-256 文件一致。Doctor 展示当前检测结果和修复建议，
-不会自动调整 Windows 的虚拟化或安全设置。磁盘检测目前读取主目录所在分区；
-如果数据目录放在其他盘，请同时确认该盘空间。
+两个入口使用同一个数据目录。程序关闭窗口后保留 daemon 与正在运行的 VM。
+开发包未签名，版本和源提交以各自的 `BUILD.json`、引擎清单为准。
 
-## 准备 WSL 里的 iOS VM
+## 登记准备好的 VM
 
-按 [vphone-linux 的 WSL 文档](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/WSL.md)
-和 [创建流程](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/CREATE-ON-LINUX.md)
-完成运行时构建与 VM 置备。使用上游明确支持的发行版与版本；已有可运行 VM 可以直接复用。
+当前 Windows 固件助手提供原生组件补丁命令，完整 IPSW 组装和文件系统置备尚未闭环。
+本轮原生画面与 IPA 验收使用准备好的 iOS VM bundle。系统镜像不随启动器分发。
 
-记下两条绝对路径：
+把 bundle 放在本机可写目录，例如 `D:\SinapisVMs\iPhone16`。从其他系统转移时，须带齐
+引导固件、NVRAM、ECID、磁盘及 backing 文件，并消除 Linux 符号链接和绝对 backing 路径。
+使用引擎自带的 `qemu-img.exe info --backing-chain` 检查实际磁盘链。
 
-| 内容 | 示例 |
+```powershell
+.\sinapisctl.exe vm create --engine sinapis-ios --name 'iPhone 16' `
+  --directory 'D:\SinapisVMs\iPhone16' --runtime 'D:\Apps\Sinapis\engine' `
+  --cpus 6 --memory-gib 4 --disk-gib 32 --cid 3
+.\sinapisctl.exe vm list
+```
+
+资源值须与实际 bundle 相符。把返回的设备 ID 保存为 `$vmId`，然后启动：
+
+```powershell
+$vmId = '替换为返回的设备 ID'
+.\sinapisctl.exe vm start $vmId
+.\sinapisctl.exe vm list
+.\sinapisctl.exe vm log $vmId
+```
+
+`starting` 表示引擎已启动，`running` 和“客体代理已确认就绪”来自实际客体响应。
+`vm list` 中的 `endpoint` 是本次启动的本机地址；重启后重新读取。不要同时通过其他
+脚本打开同一磁盘。桌面资料库中的设备进入运行状态后，打开设备视图检查真实画面。
+
+## IPA 和调试
+
+将 `vm list` 返回的地址赋给 `$endpoint`。以下命令使用随仓库构建的 Hello 样例，
+实际应用替换 IPA 路径和 bundle ID。
+
+```powershell
+$endpoint = '替换为本次启动的 endpoint'
+.\sinapisctl.exe ios health --endpoint $endpoint
+.\sinapisctl.exe ipa inspect .\SinapisHello.ipa
+.\sinapisctl.exe ios install --endpoint $endpoint --launch --timeout 10m .\SinapisHello.ipa
+.\sinapisctl.exe ios foreground --endpoint $endpoint
+.\sinapisctl.exe ios apps --endpoint $endpoint --filter running
+.\sinapisctl.exe ios screenshot --endpoint $endpoint --output .\hello.jpg
+.\sinapisctl.exe ios logs --endpoint $endpoint --process SinapisHello --seconds 10
+.\sinapisctl.exe ios crashes --endpoint $endpoint --bundle-id dev.sinapis.hello
+.\sinapisctl.exe ios terminate --endpoint $endpoint dev.sinapis.hello
+.\sinapisctl.exe ios launch --endpoint $endpoint --timeout 2m dev.sinapis.hello
+```
+
+截图输出需为新文件。也可把 IPA 拖到运行中的设备卡片或设备视图，安装卡分别显示上传、
+安装和启动结果。安装成功、进程启动、前台确认分别核对；前台确认需要客体的实际响应。
+
+## 实机验收记录
+
+记录 Windows 版本、CPU/GPU、Vulkan 驱动、启动器和引擎提交、客体版本及 IPA 版本。
+
+- 打开桌面后不移动鼠标，设备列表正常出现；打开设备视图可以看到真实 iOS。
+- Hello 点击三次，计数从 0 变成 3；设置页上滑、下滑均改变实际画面。
+- IPA 拖入后完成上传、安装、启动；命令行可查询前台、停止应用、重新启动及导出截图和日志。
+- 关闭窗口后 VM 继续运行，重新打开能连接同一设备；正常停止后可再次启动。
+- 分别记录冷启动、热启动、输入到首个可见变化的延迟，以及持续滑动的实际内容变化率。
+- 分开记录启动器和 QEMU 的 CPU、内存；静止画面、最小化后的呈现和订阅行为另测。
+
+显示器声明 120 Hz、订阅上限 120 FPS 与真实应用达到 120 FPS 是三个不同的测量项。
+帧采集工具及统计口径见 [原生引擎说明](../scripts/ios-engine/README.md#capture-a-running-guest-frame)。
+
+## 故障定位
+
+| 现象 | 检查 |
 | --- | --- |
-| vphone-linux 运行时目录，包含 `run-vphone.sh` | `/home/yourname/vphone-linux` |
-| VM bundle，包含 `Disk.img`、`nvram.bin`、`ecid` | `/home/yourname/vphone-linux/vms/YourPhone` |
+| 原生引擎显示组件尚未就绪 | 核对是否使用同批引擎及其完整 capability 清单 |
+| 缺少 DLL 或 Vulkan 初始化失败 | 保留引擎全部文件，核对宿主显卡驱动；查看引擎日志 |
+| 有画面但点击无效 | 查看客体触屏枚举与重连错误；启动器会恢复原内置 USB 端口 |
+| 启动后仍为 starting | 查看串口/引擎日志和客体健康响应，确认不是磁盘写满 |
+| 安装完成但启动未确认 | 单独查询前台，再使用 launch 重试，保留安装成功状态 |
+| 设备被占用 | 确认旧引擎是否仍在运行，避免同一磁盘被重复打开 |
 
-首次准备会下载大体积固件。x86 主机执行 ARM iOS 使用 TCG，启动与冷启动应用需要等待；
-运行时的实际日志会持续显示进度。
-
-## 配置 helper 与登记设备
-
-在 WSL 终端中，将便携包 helper 复制到 Linux 目录。以下路径对应前面的解压位置：
-
-```sh
-mkdir -p "$HOME/.local/bin"
-cp /mnt/d/Apps/Sinapis/wsl/sinapis "$HOME/.local/bin/sinapis"
-chmod +x "$HOME/.local/bin/sinapis"
-"$HOME/.local/bin/sinapis" doctor
-```
-
-在 Windows Sinapis 的“设置 → 网络”填写：
-
-- WSL 发行版：实际发行版名称，留空使用默认发行版。PowerShell 的 `wsl --list --verbose`
-  可以查看名称与是否为 WSL2。
-- WSL helper 路径：例如 `/home/yourname/.local/bin/sinapis`。
-
-保存设置后，在资料库选择“连接已有设备”，填写设备名称、上面两条 Linux 路径。
-首台设备使用客体 CID 3，Windows 客体代理填写 `http://127.0.0.1:1339`。
-加入资料库后点击“刷新”，再点击“启动”。
-
-如需在 WSL 中用 CLI 登记，同一操作为：
-
-```sh
-"$HOME/.local/bin/sinapis" vm create --name myphone --directory /home/yourname/vphone-linux/vms/YourPhone --runtime /home/yourname/vphone-linux --cid 3 --endpoint http://127.0.0.1:1339
-"$HOME/.local/bin/sinapis" vm list
-```
-
-替换示例路径。`vm create` 在这里登记已有文件。不要同时用上游脚本启动同一磁盘。
-
-## 连接客体并安装 IPA
-
-设备启动后，在 WSL 终端检查 vphoned：
-
-```sh
-"$HOME/.local/bin/sinapis" ios health --endpoint vsock://3:1339
-```
-
-返回健康响应后，保持以下进程运行：
-
-```sh
-"$HOME/.local/bin/sinapis" ios bridge --endpoint vsock://3:1339 --listen 127.0.0.1:1339
-```
-
-在 Windows 设备的连接检查中使用 `http://127.0.0.1:1339`。然后打开设备详情的“概览”：
-
-1. 点击“选择 IPA”，选 Windows 本机文件。
-2. 点击“检查应用”，查看归档检查结果。
-3. 选择是否安装后启动，点击“安装 IPA”。上传进度来自实际传输字节。
-4. 在引擎的独立窗口查看应用。反馈区分别显示安装成功、进程启动、前台显示确认或具体错误。
-
-本流程需要可由当前客体安装的 IPA。安装包不提供 App Store 解密或账户服务。
-
-## 遇到问题
-
-| 现象 | 下一步 |
-| --- | --- |
-| 找不到 WSL helper | 确认设置中的 Linux 绝对路径存在且可执行 |
-| 运行时或 VM 文件不完整 | 检查 `run-vphone.sh`、QEMU 构建产物和 VM bundle 路径 |
-| `vsock` 健康检查失败 | 确认 iOS 已启动、vphoned 已就绪、CID 与运行时一致 |
-| WSL 内健康正常，Windows 连接失败 | 确认 bridge 仍运行及 WSL localhost 转发可用；检查端口冲突 |
-| 设备显示需要处理且拒绝启动 | 查看引擎日志，确认旧实例是否仍持有该 VM；不要重复启动同一磁盘 |
-| 已安装但应用未出现在前台 | 查看启动结果中的 warning，在独立控制台确认应用状态 |
-| 下载中断 | 在运行时页继续下载，或重新执行相同 `runtime fetch` 命令 |
-
-“高级 → 查看日志”可读取引擎日志；日志抽屉的“导出诊断包”保存脱敏的配置和状态摘要。
-
-## 验收记录
-
-逐项记录 Windows 版本、CPU/GPU、WSL 发行版、运行时提交、客体版本及 IPA 名称/版本：
-
-- 两种窗口尺寸与浅深主题下可以导航、选择文件、修改设置；Tab 可操作，Escape 关闭弹窗。
-- 下载取消后能够续传并通过 SHA-256 校验，错误原因在界面可见。
-- 同一 VM 重复启动被拒绝；关闭 Sinapis 窗口后引擎继续运行，重新打开可刷新状态。
-- 真实 IPA 安装和前台启动分别记录结果。
-- 原生首帧 ≤200ms、可交互 ≤1s、空闲内存 ≤80MB、静止/遮挡零帧和 120Hz 帧时间单独测量；
-  这些数值只计启动器，不包含 QEMU、WSL 和客体。
-
-本开发主机已经完成的测试见 [validation.md](validation.md)。
+“高级 → 查看日志”读取引擎日志；日志抽屉可导出诊断包。

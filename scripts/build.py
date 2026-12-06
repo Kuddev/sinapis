@@ -62,12 +62,10 @@ def main():
     if osname == "linux":
         files.append((ROOT / "assets/icons/icon.png", "icons/sinapis.png"))
     if osname == "windows":
-        helper = output / "wsl" / "sinapis"
-        helper.parent.mkdir(exist_ok=True)
-        wsl_env = dict(env, GOOS="linux", CGO_ENABLED="0")
+        helper = output / "sinapisctl.exe"
         run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w",
-             "-o", str(helper), "./cmd/sinapisctl"], wsl_env)
-        files.append((helper, "wsl/sinapis"))
+             "-o", str(helper), "./cmd/sinapisctl"], env)
+        files.append((helper, helper.name))
     for name in ("README.md", "README.en.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/validation.md", "docs/windows-test.md"):
         source = ROOT / name
         if source.is_file():
