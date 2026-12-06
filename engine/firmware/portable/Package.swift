@@ -20,8 +20,9 @@ let package = Package(
         .target(name: "Img4OpenSSL", path: "Shims/Img4OpenSSL", linkerSettings: [.linkedLibrary(crypto)]),
         .target(name: "Img4tool", dependencies: ["VLCompression", "Img4OpenSSL"], path: "Vendor/Img4tool", exclude: ["LICENSE", "README.md"]),
         .target(name: "VPhonePatchKit", dependencies: [.product(name: "Capstone", package: "libcapstone-spm")]),
-        .target(name: "FirmwarePatcher", dependencies: ["VPhonePatchKit", "Img4tool"]),
-        .executableTarget(name: "sinapis-firmware", dependencies: ["FirmwarePatcher", "VPhonePatchKit", "Img4tool", .product(name: "ArgumentParser", package: "swift-argument-parser")], path: "Command"),
+        .target(name: "VPhoneCoreKit"),
+        .target(name: "FirmwarePatcher", dependencies: ["VPhonePatchKit", "VPhoneCoreKit", "Img4tool"]),
+        .executableTarget(name: "sinapis-firmware", dependencies: ["FirmwarePatcher", "VPhonePatchKit", "VPhoneCoreKit", "Img4tool", .product(name: "ArgumentParser", package: "swift-argument-parser")], path: "Command"),
     ],
     swiftLanguageModes: [.v5]
 )

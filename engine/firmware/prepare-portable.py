@@ -50,8 +50,24 @@ def stage(work):
         'reason: "External patch sets are unavailable in the component helper")\n    }\n}\n')
     bundle.write_text(text.replace('not supported on Linux', 'not supported by the component helper'), encoding='utf-8')
     patcher = output / 'Sources/FirmwarePatcher'
-    for directory in ['Kernel', 'IBoot', 'TXM', 'SPTM', 'AVPBooter']:
+    for directory in ['Kernel', 'IBoot', 'TXM', 'SPTM', 'AVPBooter', 'DeviceTree']:
         shutil.copytree(cli / 'FirmwarePatcher' / directory, patcher / directory)
+    # Device-tree construction uses the upstream device catalogue and display
+    # value types, without importing host virtualization or process management.
+    core = output / 'Sources/VPhoneCoreKit'
+    core.mkdir(parents=True)
+    virtual = trees['vphone-cli'] / 'VPhoneKit/VPhoneCoreKit/VirtualMachine'
+    for name in ['VPhoneGuestDevice.swift', 'VPhoneHomePodDisplay.swift']:
+        shutil.copy2(virtual / name, core / name)
+    manifest = (virtual / 'VPhoneVirtualMachineManifest.swift').read_text(encoding='utf-8')
+    start = manifest.index('    public struct ScreenConfig:')
+    end = manifest.index('    public struct NetworkConfig:', start)
+    (core / 'ScreenConfig.swift').write_text(
+        'import Foundation\npublic enum VPhoneVirtualMachineManifest {\n' +
+        manifest[start:end] + '}\n', encoding='utf-8')
+    target = patcher / 'CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift'
+    target.parent.mkdir(parents=True)
+    shutil.copy2(cli / 'FirmwarePatcher/CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift', target)
     for filename in ['IM4PHandler.swift', 'InPlaceRewrite.swift']:
         target = patcher / 'Binary' / filename
         target.parent.mkdir(exist_ok=True)
@@ -61,6 +77,7 @@ def stage(work):
     for name, fields in {
         'FirmwarePatchSetCatalog': ['proMotionPatch', 'paravirtTask3Patch', 'paravirtGLESPatch', 'paravirtUserClientsPatch'],
         'FirmwareKernelCustomFirmwarePatchSet': ['tvTPROPagers', 'cssc'],
+        'FirmwareResearchBoardPatchSet': ['deviceTreeConversion'],
     }.items():
         source = (cli / f'FirmwarePatcher/PatchSets/{name}.swift').read_text(encoding='utf-8')
         constants.append('enum ' + name + ' {')
