@@ -23,7 +23,8 @@ func TestCancelRunningPreparationWaitsForCleanup(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		t.Run(map[bool]string{false: "wait for cleanup", true: "cancel caller disconnects"}[disconnect], func(t *testing.T) {
 			b := testBackend(t)
-			ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			// 清理顺序由通道断言；Windows 上多次持久化落盘不应消耗掉整个测试期限。
+			ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
 			defer stop()
 			started, stopping, release := make(chan string, 1), make(chan struct{}), make(chan struct{})
 			var releaseOnce sync.Once
