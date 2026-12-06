@@ -684,6 +684,7 @@ type Waker struct {
 	// begins; a wake made meanwhile joins it. postedAt bounds that: an adapter that
 	// dropped a post without redrawing must not silence every wake after it.
 	posted   bool
+	onBind   bool
 	postedAt time.Time
 }
 
@@ -694,6 +695,19 @@ const postedStale = 250 * time.Millisecond
 func (waker *Waker) Bind(wake func()) {
 	waker.mu.Lock()
 	waker.wake = wake
+	if wake != nil && waker.onBind {
+		waker.onBind = false
+		waker.post(time.Now())
+	}
+	waker.mu.Unlock()
+}
+
+// WakeOnBind requests one redraw when the next event loop binds. Native window
+// startup uses it to collect results and animations produced by the initial
+// paint before the adapter was ready to receive ordinary Wake calls.
+func (waker *Waker) WakeOnBind() {
+	waker.mu.Lock()
+	waker.onBind = true
 	waker.mu.Unlock()
 }
 
@@ -702,6 +716,7 @@ func (waker *Waker) Unbind() {
 	waker.mu.Lock()
 	waker.wake = nil
 	waker.posted = false
+	waker.onBind = false
 	waker.dropHeld()
 	waker.mu.Unlock()
 }

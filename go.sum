@@ -1,5 +1,7 @@
 al.essio.dev/pkg/shellescape v1.5.1 h1:86HrALUujYS/h+GtqoB26SBEdkWfmMI6FubjXlsXyho=
 al.essio.dev/pkg/shellescape v1.5.1/go.mod h1:6sIqp7X2P6mThCQ7twERpZTuigpr6KbZWtls1U8I890=
+github.com/Kuddev/mujica-ui v0.0.0-20261206002246-6b1647b8ff9a h1:bSNJjw/NRC7mSRSmxOnQoBZ6GmLSukeq8qdL17Rixl8=
+github.com/Kuddev/mujica-ui v0.0.0-20261206002246-6b1647b8ff9a/go.mod h1:m98FicwyK8qsiJXGZ/wAds/AhofvI4ftLwKdO/PU+98=
 github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyUc+g=
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/danieljoos/wincred v1.2.2 h1:774zMFJrqaeYCK2W57BgAem/MLi6mtSE47MB6BOJ0i0=

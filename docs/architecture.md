@@ -69,7 +69,7 @@ Windows UI 管理 vphone-linux 时，`control` 以参数数组调用 WSL 内的 
 会话关闭释放它持有的客体按键和触点。接口与接入条件见 [设备视图](arch/UI-device-view.md)。
 
 Mujica 的 `sinapis-polish` 分支提供主题 token、Classic、静态 Lucide 图标、物理弹簧和
-绘制层变换；当前依赖固定为 `6a5a29f0b14ba344f0811eeb910af34321892037`。
+绘制层变换；当前依赖固定为 `6b1647b8ff9a8c7eab41892f53c3a85b86f33ecd`。
 变换保留布局和文字排版输入，使用图片四边形改变字形的显示位置。
 
 ## 设备状态与所有权
