@@ -78,6 +78,7 @@ def main():
     destination = work / ('sinapis-apfs.exe' if args.target == 'windows' else 'sinapis-apfs')
     run([cross+'gcc', '-O2', '-Wall', '-Wextra', '-Werror',
          '-isystem', output/'tools/lkl/include', '-isystem', kernel/'tools/lkl/include',
+         *(['-isystem', kernel/'tools/lkl/include/mingw32'] if cross else []),
          ROOT/'helper.c', output/'tools/lkl/liblkl.a',
          *(['-municode', '-lws2_32', '-static'] if cross else ['-lpthread', '-lrt']), '-o', destination])
     print(destination)
