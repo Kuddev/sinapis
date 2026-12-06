@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import importlib.util
 
 from prepare import fetch_sources
 
@@ -104,11 +105,10 @@ def stage(work):
             constants.append('    ' + matches[0].removeprefix('public '))
         constants.append('}')
     (patcher / 'ComponentPatchIdentifiers.swift').write_text('\n'.join(constants) + '\n', encoding='utf-8')
-    dsc = (cli / 'FirmwarePatcher/DyldSharedCache/Patchers/DyldSharedCacheMaxSlidePatcher.swift').read_text(encoding='utf-8')
-    constant = re.findall(r'public static let patchedKernelSharedRegionSize[^\n]+', dsc)
-    assert len(constant) == 1
-    with (patcher / 'ComponentPatchIdentifiers.swift').open('a', encoding='utf-8') as file:
-        file.write('enum DyldSharedCacheMaxSlidePatcher {\n    ' + constant[0] + '\n}\n')
+    module_spec = importlib.util.spec_from_file_location('prepare_userland', root / 'prepare-userland.py')
+    userland = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(userland)
+    userland.stage_userland(cli, patcher, root)
     # Reject corrupt compression size claims before allocating a destination.
     decompression = output / 'Vendor/Img4tool/Decompression.swift'
     text = decompression.read_text(encoding='utf-8')
