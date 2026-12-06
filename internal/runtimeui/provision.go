@@ -17,6 +17,7 @@ type preparationRun struct {
 	done                chan struct{}
 	requested, finished bool
 	record              provision.Record
+	latest              uiapi.Task
 	cancelErr           error
 }
 
@@ -42,7 +43,15 @@ func (b *Backend) runPreparation(ctx context.Context, store provision.Store, id 
 		close(run.done)
 	}()
 
-	record, err := store.Run(ctx, id, b.Provisioner, emit)
+	record, err := store.Run(ctx, id, b.Provisioner, func(task uiapi.Task) {
+		// 刷新资料库读取同一份实时进度，避免窗口激活时回到磁盘上的阶段起点。
+		run.mu.Lock()
+		run.latest = task.Clone()
+		run.mu.Unlock()
+		if emit != nil {
+			emit(task)
+		}
+	})
 	run.mu.Lock()
 	// The worker has released its task and VM locks. Persist cancellation here
 	// even if the requesting client disconnected while engine cleanup ran.

@@ -13,25 +13,40 @@ test uses the same selector as actual downloads.
   including proxy bypass rules and PAC/WPAD configuration. PAC resolution has
   bounded WinHTTP timeouts and does not enable automatic credential logon.
 
-Application downloads use 1–8 connections, defaulting to four. A range probe
+Application downloads use 1–16 connections, defaulting to four. A range probe
 establishes the file size and a strong ETag or Last-Modified identity. Each 8 MiB
 range request carries If-Range and validates the exact response interval, size
 and entity identity. Each failed chunk retries up to two times. Sources without
 range support or a usable identity fall back to one sequential stream.
 
-Workers stream into separate temporary chunk files using bounded buffers. A
-batch contains at most eight chunks. Complete chunks are synced and hashed before
-their receipts are saved. Successful batches append in order to the main partial
+Workers stream into separate chunk files using bounded buffers. A sliding window
+contains at most twice the connection count (32 chunks). A free connection starts
+its next chunk without waiting for the entire group. Chunks are synced and hashed
+before their receipts are saved, then appended in order to the main partial
 file, which always contains a contiguous prefix. Cancellation preserves completed
-chunks; a retry verifies and reuses them. Changing the connection count to one
+chunks and partial chunk prefixes; a retry verifies their hashes and requests only
+the remaining range with the same entity validator. Changing the connection count to one
 continues from the contiguous prefix. Source changes invalidate the checkpoint.
 The configured rate limit is shared by all workers of one file transfer.
+
+The preparation UI measures aggregate byte growth over one-second intervals.
+Checksum scanning retains the completed download byte count. Status numbers are
+drawn once per frame, and determinate bars use a linear transition without spring
+overshoot. Library refresh reads active preparation progress before falling back
+to the persisted checkpoint, including when the window gains focus.
 
 Completion retains the existing verification rules: native executable packages
 require their pinned SHA-256; Apple firmware without a published digest records
 an observed local digest and separately validates model/version/build metadata.
 
 ## Validation, 2026-12-06
+
+- Windows amd64 tests and `go vet` passed for `store`, `nativeios`, `runtimeui`,
+  `service` and `app` after the 16-connection update. The regressions exercise
+  16 simultaneous ranges, refill while the first chunk is blocked, partial-body
+  retry, cancellation/resume inside a chunk, and refresh of active progress.
+- The native UI regression checks number updates at the initial and 50 ms frames
+  and after focus loss; exactly one current status line remains visible.
 
 - `store`, `nativecomponents`, `nativeios`, `runtimeui` and `service` tests passed
   with the race detector; `go vet` passed for the same five packages.

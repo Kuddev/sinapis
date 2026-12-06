@@ -12,6 +12,7 @@ func (m *Model) tr(s string) string {
 }
 
 var english = map[string]string{
+	"总速度": "Total speed",
 	"需要 Windows 11 或 Linux · 16 GB 内存 · 准备位置至少可用 60 GiB，建议 100 GiB": "Requires Windows 11 or Linux, 16 GB memory, and 60 GiB free for preparation (100 GiB recommended)",
 	"当前原生准备支持 iPhone 16；这里只列出已核验的机型和系统组合。":                          "Native preparation currently supports iPhone 16. Only verified device and system pairings are listed.",
 	"刷新下载信息": "Refresh download details",
