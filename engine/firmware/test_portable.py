@@ -13,6 +13,8 @@ import tempfile
 
 
 TIMEOUT = 30
+# Swift ArgumentParser 在 Windows 使用 ERROR_BAD_ARGUMENTS (160)，POSIX 使用 EX_USAGE (64)。
+REJECTION_CODES = (1, 160) if sys.platform == "win32" else (1, 64)
 INPUT = "输入 文件.bin"
 OUTPUT = "输出 文件.bin"
 DESCRIPTION = "Synthetic portable firmware fixture"
@@ -134,8 +136,8 @@ class Suite:
             before = snapshot(directory)
             result = self.invoke(directory, command, "--input", INPUT, "--output", output, *options)
             unchanged = snapshot(directory) == before
-            require(result.returncode in (1, 64) and unchanged,
-                    f"Expected exit 1/64 and unchanged files (unchanged={unchanged}); "
+            require(result.returncode in REJECTION_CODES and unchanged,
+                    f"Expected exit {REJECTION_CODES} and unchanged files (unchanged={unchanged}); "
                     + self.diagnostic(result))
         self.check(name, action)
 

@@ -27,14 +27,24 @@ def stage(work):
     patchkit = output / 'Sources/VPhonePatchKit'
     shutil.copytree(cli / 'VPhonePatchKit', patchkit)
     # Windows 把 Capstone 的 C enum 导入为 Int32；公共寄存器模型固定为 UInt32。
-    # 在 C 互操作边界显式转换，保留 Linux 的同一套指令匹配语义。
+    # 保留枚举位模式；联合体只读取当前操作数类型对应的字段，避免把负立即数当寄存器转换。
     disassembler = patchkit / 'ARM64/ARM64Disassembler.swift'
     text = disassembler.read_text(encoding='utf-8')
     for value in ['raw.cc.rawValue', 'raw.reg.rawValue', 'raw.mem.base.rawValue',
                   'raw.mem.index.rawValue', 'raw.shift.type.rawValue']:
         original = 'rawValue: ' + value
         assert text.count(original) == 1, value
-        text = text.replace(original, 'rawValue: UInt32(' + value + ')')
+        text = text.replace(original, 'rawValue: UInt32(truncatingIfNeeded: ' + value + ')')
+    for original, replacement in {
+        'reg: ARM64Register(rawValue: UInt32(truncatingIfNeeded: raw.reg.rawValue)),':
+            'reg: raw.type == AARCH64_OP_REG ? ARM64Register(rawValue: UInt32(truncatingIfNeeded: raw.reg.rawValue)) : .invalid,',
+        'imm: raw.imm,': 'imm: raw.type == AARCH64_OP_IMM ? raw.imm : 0,',
+        'mem: ARM64MemoryOperand(': 'mem: raw.type == AARCH64_OP_MEM ? ARM64MemoryOperand(',
+        'disp: raw.mem.disp,\n            ),':
+            'disp: raw.mem.disp,\n            ) : ARM64MemoryOperand(base: .invalid, index: .invalid, disp: 0),',
+    }.items():
+        assert text.count(original) == 1, original
+        text = text.replace(original, replacement)
     text, count = re.subn(r'\bAARCH64_REG_[A-Z0-9_]+\.rawValue', r'UInt32(\g<0>)', text)
     assert count == 13, 'pinned Capstone register conversion sites changed'
     disassembler.write_text(text, encoding='utf-8')
