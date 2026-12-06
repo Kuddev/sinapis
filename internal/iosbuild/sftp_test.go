@@ -203,7 +203,7 @@ func TestSFTPRejectsMismatchedResponseAndLimit(t *testing.T) {
 			_, id, _ := readSFTP(t, c)
 			sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("h")))
 			_, id, _ = readSFTP(t, c)
-			sendSFTP(t, c, sftpData, id, putString(nil, []byte("too long")))
+			sendSFTP(t, c, sftpData, id, putString(nil, []byte("abc")))
 			_, id, _ = readSFTP(t, c)
 			sendStatus(t, c, id, sftpOK)
 		})

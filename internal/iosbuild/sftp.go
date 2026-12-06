@@ -403,54 +403,6 @@ func (s *SFTP) Stat(ctx context.Context, name string) (RemoteFile, error) {
 	return file, reader.err
 }
 
-func (s *SFTP) ReadFile(ctx context.Context, name string, out io.Writer, limit int64) (int64, error) {
-	if limit < 0 {
-		return 0, errors.New("读取上限不能为负")
-	}
-	handle, err := s.open(ctx, name, 1)
-	if err != nil {
-		return 0, err
-	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = s.closeHandle(cleanup, handle)
-	}()
-	var offset int64
-	for {
-		kind, body, err := s.call(ctx, sftpRead, put32(put64(putString(nil, handle), uint64(offset)), uint32(min(32<<10, limit-offset+1))))
-		var status *SFTPError
-		if errors.As(err, &status) && status.Code == sftpEOF {
-			return offset, nil
-		}
-		if err != nil {
-			return offset, err
-		}
-		if kind != sftpData {
-			return offset, errors.New("SFTP 读取没有返回数据")
-		}
-		reader := packetReader{data: body}
-		data := reader.bytes()
-		if reader.err != nil {
-			return offset, reader.err
-		}
-		if len(data) == 0 {
-			return offset, io.ErrNoProgress
-		}
-		if int64(len(data)) > limit-offset {
-			return offset, errors.New("客体文件超过读取上限")
-		}
-		n, err := out.Write(data)
-		offset += int64(n)
-		if err != nil {
-			return offset, err
-		}
-		if n != len(data) {
-			return offset, io.ErrShortWrite
-		}
-	}
-}
-
 // WriteFile uses exclusive create, preserving an existing guest file. A patch
 // pipeline writes a sibling temporary file and explicitly renames it after its
 // checksum and ownership are verified.

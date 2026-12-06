@@ -43,6 +43,22 @@ python scripts/ios-engine/smoke.py --qemu PATH_TO_RUNTIME/qemu-system-aarch64.ex
 本机报告保存于 `E:/Sinapis/restore-debug/performance-20261206/`。
 RTX 5060 与 AMD 610M 均通过硬件能力枚举；真实桥接日志选择 RTX 5060。
 
+## CFW 上传与读回
+
+SFTP 写入与读取均采用最多 16 个在途请求、每项最多 32 KiB。读取按请求 ID 恢复顺序，
+短响应继续从缺口读取，收齐窗口内 EOF 后才复用连接；重复/未知编号、超长或畸形响应
+关闭通道。到达读取上限后仍探测一个字节，避免把增长文件的前缀当作完整文件。
+上传后的逐文件 SHA-256 读回、原件哈希比对和原子替换继续执行。
+
+Linux arm64 开发机上的 `BenchmarkSFTPReadLatency` 使用 2 MiB 自制内容，给每个读取
+响应施加 5 ms 延迟。三次、每次三轮的结果：串行策略 343.97–352.45 ms，16 请求窗口
+31.20–31.50 ms；同一延迟模型的吞吐量由 5.95–6.10 MB/s 提高至 66.58–67.22 MB/s。
+这是等待响应的协议基准；Windows 实机 6.4 GB 文件集的上传及读回耗时在验收时记录。
+
+```sh
+go test -mod=vendor ./internal/iosbuild -run '^$' -bench BenchmarkSFTPReadLatency -benchtime=3x -count=3
+```
+
 ## 固定来源
 
 - [PAC 默认与算法选择](https://github.com/YahiaAngelo/qemu-vphone/blob/74a7cda52b41843da77fc1091c439c03dd56104d/target/arm/cpu64.c#L747)
