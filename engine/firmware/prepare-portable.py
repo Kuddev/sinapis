@@ -79,6 +79,12 @@ def stage(work):
     target = patcher / 'CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift'
     target.parent.mkdir(parents=True)
     shutil.copy2(cli / 'FirmwarePatcher/CustomFirmware/CustomFirmwarePostRestoreDeviceTree.swift', target)
+    guest = patcher / 'CustomFirmware'
+    shutil.copytree(cli / 'FirmwarePatcher/CustomFirmware/ExecutablePatches/Jetsam', guest / 'Jetsam')
+    for name in ['CustomFirmwareInjectDylib.swift', 'CustomFirmwareMachOCodeSignature.swift']:
+        text = (cli / 'FirmwarePatcher/CustomFirmware' / name).read_text(encoding='utf-8')
+        # swift-crypto 的跨平台实现包含 Windows，算法和上游调用保持一致。
+        (guest / name).write_text(text.replace('import CryptoKit', 'import Crypto'), encoding='utf-8')
     for filename in ['IM4PHandler.swift', 'InPlaceRewrite.swift']:
         target = patcher / 'Binary' / filename
         target.parent.mkdir(exist_ok=True)
