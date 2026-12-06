@@ -1,0 +1,53 @@
+# Windows x64 上的 iOS ARM64 性能接入
+
+2026-12-06 的执行基线：保留固定 QEMU TCG，不重新实现 JIT/DBT。GPU 复用现有
+Apple-PV → reims-vgpu → metal2vulkan → Vulkan 链路；性能工作先核对已有能力，再用
+真实负载区分转译、图形、I/O 和准备阶段开销。源码优化不等于已测得端到端提速。
+
+## 当前能力与本轮改动
+
+| 方向 | 已接入能力 | 本轮动作与验证 |
+| --- | --- | --- |
+| GPU 卸载 | reims-vgpu `3b74486`，metal2vulkan `6adfad1`；Windows section 映射及 `VK_EXT_external_memory_host` 指针导入 | 本机真实桥接初始化选中 RTX 5060 Laptop，Apple-PV/shared memory/QMP pause-resume 通过；iOS 首帧单独验收 |
+| PAC | 固定 apple-gxf 默认 `pauth-noop=true`；大部分 PAC/AUT 不执行认证 helper，PACGA 仍执行 | 保留固定上游行为；“当前 QARMA5 是主要瓶颈、内联即可再提速 2–4 倍”不适用于该默认配置 |
+| GXF / SoftMMU | GXF 独立 MMUIdx，SPRR 同值免刷，权限变化必要失效；16 KiB 页、范围失效和广播 barrier | 沿用启动、恢复与 ramdisk 共用参数；新增补丁让关闭诊断时的 GEXIT 跳过客体文本读取 |
+| 多核 / 内存序 | MTTCG；x86 上已有 acquire/release fence 策略、原子 TCG 指令；默认 fence mode 1 | 保留既有次序和原子语义；未把未验证的 mode 0/1 弱同步替代现有 TLB barrier mode 2 |
+| 热点宿主执行 | TCG FP/Neon、DC ZVA 快路径；AES-NI/Nettle；DMG LZFSE 在宿主执行 | 客体准备的解包、提取、签名继续走 Windows 原生工具；通用运行时 HLE 拦截尚无实际热点证据，不把宿主准备冒充已实现运行时 HLE |
+| 存储 / 通信 | Apple 变体 VirtIO 根盘与 NVRAM，异步 block API、Windows 线程池；用户态 virtio-vsock | 保留现有 Apple role/PCI ID、背压和非阻塞传输；未更换通用磁盘设备或未经实测的 IOThread 参数 |
+
+## 小范围优化的具体依据
+
+`target/arm/tcg/helper-a64.c` 的 `HELPER(gexit)` 原来在 CPU0 每次退出时都原子计数，
+并用 `cpu_memory_rw_debug` 读取 255 字节文本，之后才判断是否输出诊断日志。
+`0009-gxf-diagnostics-on-demand.patch` 在整个诊断块外检查 `LOG_GUEST_ERROR`。
+正常运行关闭该日志时不再支付额外地址翻译和文本读取成本；开启诊断时保留原输出。
+权限表、MMUIdx、TLB 失效、异常返回和 guest-visible 寄存器均沿用原函数。
+收益取决于真实 GEXIT 频率；目前没有端到端百分比结论。
+
+PAC 的 NOOP 是固定研究引擎既有语义，不是本轮新优化，也不是保留认证语义的内联实现。
+只添加 `pauth-impdef=on` 不会覆盖 NOOP。未来若要恢复认证，需要一起验证 AppleMode、
+SCTLR、错误指针及新 PAC 指令语义；不能把这些校验简单删掉后称为等价加速。
+
+## 可重复的宿主 GPU 核验
+
+```powershell
+python scripts/ios-engine/vulkan-probe.py --loader PATH_TO_RUNTIME/vulkan-1.dll --driver hardware --out hardware-vulkan.json
+python scripts/ios-engine/smoke.py --qemu PATH_TO_RUNTIME/qemu-system-aarch64.exe --graphics --out hardware-apple-pv.json --log hardware-apple-pv.log
+```
+
+`vulkan-probe.py` 默认仍要求固定的 Mesa CI 驱动；`--driver hardware` 要求 integrated/discrete
+设备、外部宿主内存扩展及 graphics/compute 队列。枚举报告不声称运行时已选择该设备。
+`smoke.py --log` 保留真实 renderer 输出，用来确认实际选卡。自编四字节 ROM 只验证
+初始化和控制，不修改任何 iOS 镜像，也不将空白显示算成 iOS 已启动。
+
+本机报告保存于 `E:/Sinapis/restore-debug/performance-20261206/`。
+RTX 5060 与 AMD 610M 均通过硬件能力枚举；真实桥接日志选择 RTX 5060。
+
+## 固定来源
+
+- [PAC 默认与算法选择](https://github.com/YahiaAngelo/qemu-vphone/blob/74a7cda52b41843da77fc1091c439c03dd56104d/target/arm/cpu64.c#L747)
+- [PAC helper 与认证行为](https://github.com/YahiaAngelo/qemu-vphone/blob/74a7cda52b41843da77fc1091c439c03dd56104d/target/arm/tcg/pauth_helper.c#L308)
+- [GXF MMUIdx](https://github.com/YahiaAngelo/qemu-vphone/blob/74a7cda52b41843da77fc1091c439c03dd56104d/target/arm/cpu.h#L2880)
+- [SPRR 权限失效](https://github.com/YahiaAngelo/qemu-vphone/blob/74a7cda52b41843da77fc1091c439c03dd56104d/hw/arm/apple-silicon/a13_gxf.c#L195)
+- [TLB barrier](https://github.com/YahiaAngelo/qemu-vphone/blob/74a7cda52b41843da77fc1091c439c03dd56104d/accel/tcg/cputlb.c#L459)
+- [Apple VirtIO 根盘](https://github.com/YahiaAngelo/qemu-vphone/blob/74a7cda52b41843da77fc1091c439c03dd56104d/hw/vmapple/vresearch101.c#L886)
