@@ -55,11 +55,18 @@ TCG vCPU 线程各占约 93.2% 和 94.0% 单核，四条 llvmpipe 线程合计�
 - `21eb51b` 修复服务层把显式 `ios launch --timeout 2m` 截短为 30 秒的问题。HTTP
   回归在第 31 秒返回启动确认，旧实现在 30 秒失败，修复后通过；较短的调用方期限仍会
   取消请求。CLI 默认仍为 30 秒，服务层与安装操作统一采用 10 分钟上限。
+- 部署该修复前正常关机用时 18.601 秒，随后恢复 2 vCPU 并重启。代理健康响应就绪后，
+  首次 Hello 启动仍在 120.007 秒超时，前台查询在 30 秒超时；客体截图确认此时为锁屏。
+  解锁 RPC 先返回“锁屏未及时消失”，稍后原生画面已进入主屏。此后 Hello 启动耗时
+  12.818 秒，前台查询 2.776 秒，返回 PID 584、`verified=true`。重启后的 IPA 和前台
+  调试应从已解锁主屏开始。`6d1d6df` Linux 包中的 GUI 已显示 Hello，重启后的首次
+  GUI 点击使计数从 0 变为 1，截图已查看。
 - 在 `21eb51b` 上重新运行全量 `go test -mod=vendor -p 1 ./...` 和
   `go vet -mod=vendor -p 1 ./...`，均通过；30 个含测试的包成功，8 个包无测试。
 
 本轮原始证据位于测试机仓库外 `performance-20261206/`，含 `settings-swipe-120-1/`、
-`settings-swipe-120-2/`、`cpu4/`、`debug-98ab97b/`、`debug-028f31a/` 与 `deploy-028f31a/`。
+`settings-swipe-120-2/`、`cpu4/`、`debug-98ab97b/`、`debug-028f31a/`、`deploy-028f31a/`
+与 `deploy-21eb51b/`。
 开发机审图和构建验证记录位于 `~/.local/state/sinapis/release-acceptance-20261206/`。
 
 ## 2026-12-06 Windows 原生测试包
