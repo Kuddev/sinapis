@@ -168,6 +168,18 @@ func TestDecodeInstallRequiresAcknowledgement(t *testing.T) {
 	}
 }
 
+func TestDecodeInstallAcceptsGuestRegistrationCase(t *testing.T) {
+	for _, registration := range []string{"User", "user", "System", "system"} {
+		t.Run(registration, func(t *testing.T) {
+			reply := strings.Replace(installReply, `"registration":"User"`, `"registration":"`+registration+`"`, 1)
+			got, err := DecodeInstall(json.RawMessage(reply))
+			if err != nil || got.Registration != registration || got.BundleID != "dev.sinapis.example" {
+				t.Fatalf("install acknowledgement = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestTypedMethodsPropagateFailureAndCancellation(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "guest unavailable", http.StatusServiceUnavailable)

@@ -135,7 +135,7 @@ func DecodeInstall(data json.RawMessage) (InstallResult, error) {
 		return InstallResult{}, err
 	}
 	if strings.TrimSpace(result.BundleID) == "" || !path.IsAbs(result.BundlePath) || result.Method == "" ||
-		(result.Registration != "User" && result.Registration != "System") {
+		(!strings.EqualFold(result.Registration, "User") && !strings.EqualFold(result.Registration, "System")) {
 		return InstallResult{}, errors.New("apps.install 返回的应用标识、路径或注册信息无效")
 	}
 	return result, nil
