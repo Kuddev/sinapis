@@ -109,6 +109,7 @@ struct IM4PRepack: ParsableCommand {
 struct PatchComponent: ParsableCommand {
     enum Component: String, ExpressibleByArgument {
         case txm, ibss, ibec
+        case restoreTXM = "restore-txm"
         case kernelBase = "kernel-base"
         case kernelCFW = "kernel-cfw"
     }
@@ -139,6 +140,7 @@ struct PatchComponent: ParsableCommand {
         let patcher: any BufferedPatcher
         switch component {
         case .txm: patcher = TXMPatcher(data: payload, verbose: !quiet)
+        case .restoreTXM: patcher = TXMRestorePatcher(data: payload, verbose: !quiet)
         case .ibss: patcher = IBootPatcher(data: payload, mode: .ibss, verbose: !quiet)
         case .ibec: patcher = IBootPatcher(data: payload, mode: .ibec, verbose: !quiet)
         case .kernelBase: patcher = KernelPatcher(data: payload, verbose: !quiet)

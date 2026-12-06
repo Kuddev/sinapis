@@ -62,6 +62,7 @@ def stage(work):
     patcher = output / 'Sources/FirmwarePatcher'
     for directory in ['Kernel', 'IBoot', 'TXM', 'SPTM', 'AVPBooter', 'DeviceTree']:
         shutil.copytree(cli / 'FirmwarePatcher' / directory, patcher / directory)
+    shutil.copy2(root / 'portable/FirmwarePatcher/TXMRestorePatcher.swift', patcher / 'TXM/TXMRestorePatcher.swift')
     # Device-tree construction uses the upstream device catalogue and display
     # value types, without importing host virtualization or process management.
     core = output / 'Sources/VPhoneCoreKit'
