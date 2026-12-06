@@ -19,6 +19,7 @@ for reproducible offline builds and CI.
 | shellescape | `vendor/al.essio.dev/pkg/shellescape/LICENSE` |
 | howett.net/plist | `vendor/howett.net/plist/LICENSE` |
 | Lucide subset | `assets/icons/LICENSE`; original SVGs and provenance in `assets/icons/` |
+| Bundled firmware catalog metadata | `internal/catalog/pinned/`: vphone-linux `5c4e0ec33c0189ee10d484d965848b3b9d37e39f` compatibility.json and vphone-cli `36bb0e562c0468aca98451c118eef86b2b7084ea` VPhoneFirmwareCatalog.swift (MIT); licenses in `third_party/firmware-catalog/` |
 
 Portable archives include these license and notice files under `licenses/`.
 The Go runtime license and patent grant are retained in `third_party/go/`

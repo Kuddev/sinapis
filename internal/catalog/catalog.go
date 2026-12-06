@@ -123,28 +123,46 @@ func List(ctx context.Context, system, hostOS, hostArch string) ([]Version, erro
 }
 
 func (c *Client) List(ctx context.Context, system, hostOS, hostArch string) ([]Version, error) {
-	if system != "ios" {
-		return nil, ErrUnsupportedSystem
-	}
-	mac := hostOS == "darwin" && hostArch == "arm64"
-	linux := (hostOS == "linux" || hostOS == "windows") && hostArch == "amd64"
-	if !mac && !linux {
-		return nil, fmt.Errorf("%w：%s/%s", ErrUnsupportedHost, hostOS, hostArch)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	compatibility, err := c.get(ctx, compatibilityURL)
+	mac, err := supportedHost(system, hostOS, hostArch)
 	if err != nil {
 		return nil, err
 	}
-	firmware, err := c.get(ctx, firmwareURL)
-	if err != nil {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	// 两份固定源码互不依赖，并发读取避免将网络延迟相加。
+	var compatibility, firmware []byte
+	var compatibilityErr, firmwareErr error
+	var sources sync.WaitGroup
+	sources.Add(2)
+	go func() { defer sources.Done(); compatibility, compatibilityErr = c.get(ctx, compatibilityURL) }()
+	go func() { defer sources.Done(); firmware, firmwareErr = c.get(ctx, firmwareURL) }()
+	sources.Wait()
+	if err := errors.Join(compatibilityErr, firmwareErr); err != nil {
 		return nil, err
 	}
 	versions, err := parseSources(compatibility, firmware, mac)
 	if err != nil {
 		return nil, err
 	}
+	configureHost(versions, hostOS, mac)
+	versions, err = c.Metadata(ctx, versions)
+	sortVersions(versions)
+	return versions, err
+}
+
+func supportedHost(system, hostOS, hostArch string) (bool, error) {
+	if system != "ios" {
+		return false, ErrUnsupportedSystem
+	}
+	mac := hostOS == "darwin" && hostArch == "arm64"
+	linux := (hostOS == "linux" || hostOS == "windows") && hostArch == "amd64"
+	if !mac && !linux {
+		return false, fmt.Errorf("%w：%s/%s", ErrUnsupportedHost, hostOS, hostArch)
+	}
+	return mac, nil
+}
+
+func configureHost(versions []Version, hostOS string, mac bool) {
 	for i := range versions {
 		versions[i].Runtime = "vphone-linux"
 		versions[i].RequiresWSL = hostOS == "windows"
@@ -152,6 +170,12 @@ func (c *Client) List(ctx context.Context, system, hostOS, hostArch string) ([]V
 			versions[i].Runtime = "vphone-cli"
 		}
 	}
+}
+
+// Metadata probes sizes and published digests without re-fetching the support
+// matrix. Callers can keep displaying their already available choices.
+func (c *Client) Metadata(ctx context.Context, versions []Version) ([]Version, error) {
+	versions = append([]Version(nil), versions...)
 	// Shared cloudOS images are probed once. Four concurrent HEAD requests keep
 	// a slow CDN from serially delaying every choice in the wizard.
 	images := make(map[string]Image)
@@ -190,11 +214,14 @@ func (c *Client) List(ctx context.Context, system, hostOS, hostArch string) ([]V
 		versions[i].Image = images[versions[i].URL]
 		versions[i].PCC = images[versions[i].PCC.URL]
 	}
+	return versions, nil
+}
+
+func sortVersions(versions []Version) {
 	sort.SliceStable(versions, func(i, j int) bool {
 		if versions[i].Recommended != versions[j].Recommended {
 			return versions[i].Recommended
 		}
 		return strings.Compare(versions[i].ID, versions[j].ID) < 0
 	})
-	return versions, nil
 }

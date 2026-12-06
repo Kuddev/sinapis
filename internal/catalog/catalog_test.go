@@ -214,3 +214,30 @@ func TestSourceLimitAndCancellation(t *testing.T) {
 		t.Fatalf("cancellation: %v", err)
 	}
 }
+
+func TestBundledCatalogResolvesWithoutNetworkAndReturnsOwnedCopies(t *testing.T) {
+	start := time.Now()
+	versions, err := Bundled("ios", "windows", "amd64")
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("bundled catalog: %+v %v", versions, err)
+	}
+	t.Logf("cold bundled lookup: %s", time.Since(start))
+	selected := versions[0]
+	if !selected.Recommended || selected.ModelName != "iPhone 16" || selected.Version != "26.6.2" {
+		t.Fatal(selected)
+	}
+	for _, key := range []string{selected.ID, selected.Version} {
+		v, err := Resolve("ios", "windows", "amd64", selected.Model, key)
+		if err != nil || v.URL != selected.URL || v.PCC.URL == "" {
+			t.Fatal(v, err)
+		}
+	}
+	versions[0].Model = "changed"
+	again, err := Bundled("ios", "windows", "amd64")
+	if err != nil || again[0].Model != selected.Model {
+		t.Fatal("caller mutated bundled catalog")
+	}
+	if _, err := Resolve("ios", "windows", "amd64", "iPhone19,4", selected.ID); err == nil {
+		t.Fatal("unsupported pairing accepted")
+	}
+}

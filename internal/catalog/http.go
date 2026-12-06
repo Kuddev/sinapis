@@ -28,6 +28,9 @@ func validateAppleURL(value string) error {
 	return nil
 }
 
+// ValidateImageURL applies the same origin policy during preparation downloads.
+func ValidateImageURL(value string) error { return validateAppleURL(value) }
+
 func (c *Client) get(ctx context.Context, address string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {

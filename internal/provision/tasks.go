@@ -21,7 +21,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
-var ErrWaiting = errors.New("preparation is waiting for a required capability")
+var ErrWaiting = errors.New("设备准备需要处理")
 
 type Record struct {
 	Recipe       *Definition   `json:"recipe,omitempty"`
@@ -94,6 +94,9 @@ func (s Store) Create(ctx context.Context, r uiapi.Request) (Record, error) {
 	return s.CreateRecipe(ctx, r, builtinDefinition(r.System))
 }
 func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Definition) (Record, error) {
+	if r.System == "ios" && (r.Resources.DiskGiB < uiapi.MinIOSDiskGiB || r.Resources.DiskGiB > uiapi.MaxDiskGiB) {
+		return Record{}, fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB；最低容量用于系统恢复和基本开发空间", uiapi.MinIOSDiskGiB, uiapi.MaxDiskGiB)
+	}
 	ordered, err := definition.Ordered()
 	if err != nil {
 		return Record{}, err
@@ -112,7 +115,7 @@ func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Def
 	if strings.TrimSpace(r.Name) == "" || len(r.Name) > 128 || strings.ContainsAny(r.Name, "\r\n\x00") {
 		return Record{}, errors.New("设备名称无效")
 	}
-	if !filepath.IsAbs(r.Directory) || strings.ContainsAny(r.Directory, "\r\n\x00,") {
+	if r.Directory != "" && (!filepath.IsAbs(r.Directory) || strings.ContainsAny(r.Directory, "\r\n\x00,")) {
 		return Record{}, errors.New("设备位置必须是有效的绝对路径")
 	}
 	if r.Resources.CPUs < 1 || r.Resources.CPUs > 64 || r.Resources.MemoryGiB < 1 || r.Resources.MemoryGiB > 128 || r.Resources.DiskGiB < 16 || r.Resources.DiskGiB > 2048 {
@@ -129,6 +132,10 @@ func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Def
 		return Record{}, err
 	}
 	id := hex.EncodeToString(random[:])
+	if r.Directory == "" {
+		// 空位置由任务分配独立目录，不能把数据根目录当作 VM 覆盖。
+		r.Directory = filepath.Join(filepath.Dir(s.Root), "vms", id)
+	}
 	lock, err := s.lock(id)
 	if err != nil {
 		return Record{}, err
@@ -370,6 +377,10 @@ func (s Store) Run(ctx context.Context, id string, driver Driver, emit func(uiap
 					}
 				}
 				step.Bytes, step.Total, step.Rate, step.ETA, step.Detail = update.Bytes, update.Total, update.Rate, update.ETA, update.Detail
+				if update.Total > 0 && update.Bytes >= 0 {
+					fraction := min(float32(update.Bytes)/float32(update.Total), 1)
+					r.Task.Progress = (float32(i) + fraction) / float32(len(r.Task.Steps))
+				}
 				if time.Since(last) >= 100*time.Millisecond {
 					last = time.Now()
 					publish()

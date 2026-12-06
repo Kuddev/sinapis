@@ -26,6 +26,18 @@ def stage(work):
     shutil.copytree(root / 'portable/Img4tool', output / 'Vendor/Img4tool', dirs_exist_ok=True)
     patchkit = output / 'Sources/VPhonePatchKit'
     shutil.copytree(cli / 'VPhonePatchKit', patchkit)
+    # Windows 把 Capstone 的 C enum 导入为 Int32；公共寄存器模型固定为 UInt32。
+    # 在 C 互操作边界显式转换，保留 Linux 的同一套指令匹配语义。
+    disassembler = patchkit / 'ARM64/ARM64Disassembler.swift'
+    text = disassembler.read_text(encoding='utf-8')
+    for value in ['raw.cc.rawValue', 'raw.reg.rawValue', 'raw.mem.base.rawValue',
+                  'raw.mem.index.rawValue', 'raw.shift.type.rawValue']:
+        original = 'rawValue: ' + value
+        assert text.count(original) == 1, value
+        text = text.replace(original, 'rawValue: UInt32(' + value + ')')
+    text, count = re.subn(r'\bAARCH64_REG_[A-Z0-9_]+\.rawValue', r'UInt32(\g<0>)', text)
+    assert count == 13, 'pinned Capstone register conversion sites changed'
+    disassembler.write_text(text, encoding='utf-8')
     # External macOS patch-set loading is outside the component worker contract.
     # Keep the upstream types and metadata reader, but fail before loading code.
     bundle = patchkit / 'PatchSet/VPhonePatchSetBundle.swift'
