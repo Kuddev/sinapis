@@ -75,7 +75,7 @@ def main():
          '-j2', str(output)+'//tools/lkl/liblkl.a'])
     destination = work / ('sinapis-apfs.exe' if args.target == 'windows' else 'sinapis-apfs')
     run([cross+'gcc', '-O2', '-Wall', '-Wextra', '-Werror',
-         '-I'+str(output/'tools/lkl/include'), '-I'+str(kernel/'tools/lkl/include'),
+         '-isystem', output/'tools/lkl/include', '-isystem', kernel/'tools/lkl/include',
          ROOT/'helper.c', output/'tools/lkl/liblkl.a',
          *(['-lws2_32', '-static'] if cross else ['-lpthread', '-lrt']), '-o', destination])
     print(destination)
