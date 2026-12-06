@@ -19,7 +19,8 @@ DEFAULT_OUT = Path.home() / ".local/state/sinapis/ipa-sample-omni/artifacts"
 def tool(value, fallback):
     found = shutil.which(value)
     if found:
-        return str(Path(found).resolve())
+        # LLD selects the Mach-O driver from argv[0]; keep the ld64.lld symlink.
+        return os.path.abspath(found)
     if value == "ld64.lld" and fallback.is_file():
         return str(fallback)
     raise RuntimeError(f"Tool not found: {value}")
