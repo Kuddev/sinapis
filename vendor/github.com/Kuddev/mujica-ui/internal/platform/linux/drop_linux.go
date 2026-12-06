@@ -129,7 +129,7 @@ func (state *linuxWindowState) handleDragMessage(message *xcbClientEvent) error 
 			win.sendDragReply(source, atoms.finished, false, 0)
 			return nil
 		}
-		text, ok, err := readSelection(win.api, win.connection, win.id, atoms.selection, atoms.uriList, atoms.dropProperty)
+		text, ok, err := win.readDroppedURIs()
 		paths := []string(nil)
 		if err == nil && ok {
 			paths = parseURIList(text)
@@ -147,6 +147,17 @@ func (state *linuxWindowState) handleDragMessage(message *xcbClientEvent) error 
 		return err
 	}
 	return nil
+}
+
+// readDroppedURIs uses a separate requestor so selection waits cannot consume
+// input, redraws or background-work wakes queued on the window connection.
+func (win *window) readDroppedURIs() (string, bool, error) {
+	api, connection, requestor, selection, _, err := openSelectionRequest("XdndSelection")
+	if err != nil {
+		return "", false, err
+	}
+	defer closeClipboardRequest(api, connection, requestor)
+	return readSelection(api, connection, requestor, selection, win.xdnd.uriList, win.xdnd.dropProperty)
 }
 
 // dragTypeList reads the types the source offers when there are more than three.
@@ -200,7 +211,11 @@ func (win *window) sendDragReply(source, kind uint32, accepted bool, _ uint32) {
 	binary.LittleEndian.PutUint32(event.Data[0:], win.id)
 	if accepted {
 		binary.LittleEndian.PutUint32(event.Data[4:], 1)
-		binary.LittleEndian.PutUint32(event.Data[16:], win.xdnd.actionCopy)
+		actionOffset := 16
+		if kind == win.xdnd.finished {
+			actionOffset = 8
+		}
+		binary.LittleEndian.PutUint32(event.Data[actionOffset:], win.xdnd.actionCopy)
 	}
 	win.api.sendEvent(win.connection, 0, source, 0, (*byte)(unsafe.Pointer(&event)))
 	win.api.flush(win.connection)

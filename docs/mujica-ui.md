@@ -3,7 +3,7 @@
 Sinapis 按 [02-ui.md](spec/02-ui.md) 实施，复用 Mujica 原生控件、保留场景、布局、焦点和
 无窗口驱动。公共能力在 Mujica 独立 `sinapis-polish` 分支开发，应用行为留在 Sinapis。
 
-当前固定提交为 `6a5a29f0b14ba344f0811eeb910af34321892037`，来源信息见
+当前固定提交为 `fb58488518712547b74e18d5406b5e0a9e3cf9aa`，来源信息见
 [third_party/mujica/source.json](../third_party/mujica/source.json)。构建使用 vendor 源码。
 
 ## 主题与控件

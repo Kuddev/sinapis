@@ -51,7 +51,7 @@ Toast 跳过刷新、载入、设置保存和视野内的快速结果；耗时�
 
 | 要求 | 当前实现 |
 | --- | --- |
-| 芥绿浅/深主题、Classic | Mujica `sinapis-polish` 的主题实现；Sinapis 固定 `6a5a29f` |
+| 芥绿浅/深主题、Classic | Mujica `sinapis-polish` 的主题实现；Sinapis 固定 `fb58488` |
 | 字号、间距、圆角、状态色、阴影、动效阶梯 | 已作为结构化 token 提供；正文 14px、控件 32px、卡片圆角 12px |
 | Solid/Tonal/Outline/Ghost/Danger | 已接入，Classic 和原 Default API 保留 |
 | 半透明边框、HiDPI 对齐 | 主题颜色与 canvas 物理像素对齐复用 |
