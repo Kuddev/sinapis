@@ -52,17 +52,19 @@ func TestNativeCommandTranslationSettings(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":true}}`), 0600); err != nil {
 				t.Fatal(err)
 			}
-			cmd, err := NativeCommand(spec, NativeOptions{SharedMemory: "/proc/self/fd/3"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for key, values := range settings {
-				want := values[0]
-				if override {
-					want = values[1]
+			for _, headless := range []bool{false, true} {
+				cmd, err := NativeCommand(spec, NativeOptions{SharedMemory: "/proc/self/fd/3", Headless: headless})
+				if err != nil {
+					t.Fatal(err)
 				}
-				if !slices.Contains(cmd.Environ(), key+"="+want) {
-					t.Errorf("native engine missing %s=%s", key, want)
+				for key, values := range settings {
+					want := values[0]
+					if override {
+						want = values[1]
+					}
+					if !slices.Contains(cmd.Environ(), key+"="+want) {
+						t.Errorf("native engine (headless=%t) missing %s=%s", headless, key, want)
+					}
 				}
 			}
 		})
