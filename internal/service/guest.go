@@ -13,6 +13,8 @@ import (
 	"github.com/Kuddev/sinapis/internal/workflow"
 )
 
+const guestOperationTimeout = 10 * time.Minute
+
 func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(uiapi.Event)) (uiapi.Event, error) {
 	if request.Action == "ipa.inspect" || request.Action == "inspect" {
 		info, err := ipa.Inspect(request.Path)
@@ -83,7 +85,7 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 		}
 		return uiapi.Event{ResultJSON: reply, Stage: "客体代理已连接", Detail: string(reply)}, nil
 	case "ipa.install", "install":
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, guestOperationTimeout)
 		defer cancel()
 		info, err := ipa.Inspect(request.Path)
 		if err != nil {
@@ -116,7 +118,9 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 		if !ipa.ValidBundleID(bundleID) {
 			return uiapi.Event{}, errors.New("启动应用需要有效的 bundle ID")
 		}
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		// Cold launches under translation use the operation budget; a shorter
+		// caller deadline (including the CLI timeout) still takes precedence.
+		ctx, cancel := context.WithTimeout(ctx, guestOperationTimeout)
 		defer cancel()
 		result, err := client.Launch(ctx, bundleID)
 		event := uiapi.Event{Launched: result.Started(), Frontmost: result.FrontmostVerified,
