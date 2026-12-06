@@ -74,6 +74,29 @@ for signature in ['uint32_t progress_get_next_tag(void)',
  s=s.replace(before,signature+'\n{\n\tthread_once(&progress_info_once, _init_progress_info);\n\tmutex_lock(&prog_mutex);',1)
 p.write_text(s,encoding='utf-8')
 
+# FILE* 会预读缓冲；直接移动底层描述符会留下旧缓冲，导致 ASR 读取错误区间。
+p=out/'Transfer/ipsw.c'
+s=p.read_text(encoding='utf-8')
+before='\t\tfstat(fileno(handle->file), &st);\n\t\thandle->size = st.st_size;'
+if s.count(before)!=1:raise SystemExit('restore image stat site changed')
+s=s.replace(before,'''\t\tif (fstat(fileno(handle->file), &st) != 0 || st.st_size < 0) {
+\t\t\tlogger(LL_ERROR, "Cannot determine filesystem image size: %s\\n", strerror(errno));
+\t\t\tfclose(handle->file);
+\t\t\tfree(handle);
+\t\t\treturn NULL;
+\t\t}
+\t\thandle->size = st.st_size;''',1)
+before='''\t\tif (whence == SEEK_SET) {
+\t\t\trewind(handle->file);
+\t\t}
+\t\treturn (_lseeki64(fileno(handle->file), offset, whence) < 0) ? -1 : 0;'''
+if s.count(before)!=1:raise SystemExit('restore image seek site changed')
+s=s.replace(before,'\t\treturn _fseeki64(handle->file, offset, whence);',1)
+before='\t\treturn _lseeki64(fileno(handle->file), 0, SEEK_CUR);'
+if s.count(before)!=1:raise SystemExit('restore image tell site changed')
+s=s.replace(before,'\t\treturn _ftelli64(handle->file);',1)
+p.write_text(s,encoding='utf-8')
+
 # Darwin's nanosecond clock is not available on Linux or Windows. The restore
 # transfer rate limiter requires a monotonic source in all three environments.
 p=out/'Transfer/asr.c'

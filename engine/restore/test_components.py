@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the compiled restore core against complete and ramdisk-only trees."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -36,5 +37,22 @@ with tempfile.TemporaryDirectory() as directory:
         check(tree, 'ramdisk', 1)
         check(tree, 'restore', 1)
         (tree / name).write_bytes(b'synthetic component')
+
+with tempfile.TemporaryDirectory() as directory:
+    with (Path(directory) / 'System.dmg').open('wb') as stream:
+        # 稀疏文件只占少量物理空间，仍可检验真实 CRT 的 64 位文件长度和定位。
+        if os.name == 'nt':
+            import ctypes
+            import msvcrt
+            returned = ctypes.c_ulong()
+            success = ctypes.windll.kernel32.DeviceIoControl(
+                ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno())),
+                0x900C4, None, 0, None, 0, ctypes.byref(returned), None)
+            if not success:
+                raise ctypes.WinError()
+        stream.write(b'HEAD')
+        stream.seek((5 << 30) + 15)
+        stream.write(b'TAIL')
+    check(Path(directory), 'large-file', 0)
 
 print(f'{cases} native restore component/progress validation cases passed')
