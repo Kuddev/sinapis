@@ -11,6 +11,11 @@ verifies `query-status`, `cont`, `stop`, and `quit`. The gate contains no Apple
 firmware, IPSW, kernel, or guest disk. Passing it proves that the native CPU/board
 and QMP core run; it does not mark iOS boot or graphics as verified.
 
+The current x64 performance contract and verified upstream defaults are recorded
+in [native performance](../../docs/native-performance.md). PAC, GXF MMU indices,
+VirtIO, host AES/FP and translation tuning already exist in the pinned engine;
+do not duplicate them or infer end-to-end speedups from a flag being present.
+
 An additional authored bare-metal A64 guest exercises the userspace virtio-vsock
 device on `virt`: CID/configuration, three queues with 256 entries, bidirectional
 packets, a split receive buffer, 16 MiB of backpressured data, malformed transmit
@@ -31,6 +36,12 @@ repeats board and graphics initialization from the relocated directory with the
 build-tool paths removed. The package includes both reports, renderer provenance,
 its exact source archive and the Vulkan loader. Users supply their host Vulkan
 driver; the CI driver is not part of the engine package.
+
+For a workstation, use `vulkan-probe.py --driver hardware` to require a real GPU
+with host-pointer import and graphics/compute queues. The default `mesa-ci` mode
+continues to require the pinned software CI driver. Add `--log FILE` to
+`smoke.py --graphics` to retain the renderer's actual device selection; neither
+enumeration nor a successful initialization is a real iOS-frame measurement.
 
 ## Build
 

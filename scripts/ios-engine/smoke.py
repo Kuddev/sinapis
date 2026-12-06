@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--qemu', type=pathlib.Path, required=True)
     parser.add_argument('--out', type=pathlib.Path, required=True)
     parser.add_argument('--graphics', action='store_true', help='Initialize the real Apple-PV device on host Vulkan')
+    parser.add_argument('--log', type=pathlib.Path, help='Retain native diagnostics, including renderer device selection')
     args = parser.parse_args()
     args.out.unlink(missing_ok=True)
     qemu = str(args.qemu.resolve())
@@ -151,6 +152,9 @@ def main():
                 output.seek(0, os.SEEK_END)
                 output.seek(max(0, output.tell() - 8000))
                 sys.stderr.write(output.read().decode(errors='replace'))
+            if args.log:
+                output.seek(0)
+                args.log.write_text(output.read().decode('utf-8', errors='replace'), encoding='utf-8')
 
 
 if __name__ == '__main__':
