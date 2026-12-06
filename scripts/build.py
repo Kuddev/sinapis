@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--go", default=shutil.which("go"), help="Go executable")
     parser.add_argument("--target", choices=[f"{osname}-{arch}" for osname in
                         ("windows", "linux", "darwin") for arch in ("amd64", "arm64")])
+    parser.add_argument("--acceptance-tools", action="store_true", help="Include native acceptance scripts and frame capture")
     args = parser.parse_args()
     if not args.go:
         parser.error("Go is required; use --go /path/to/go")
@@ -46,6 +47,7 @@ def main():
              "--version", VERSION.split("-")[0]], host_env)
     files = []
     extra = []
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if osname == "darwin":
         files.append((gui, "Sinapis.app/Contents/MacOS/Sinapis"))
         files.append((ROOT / "assets/icons/icon.icns", "Sinapis.app/Contents/Resources/icon.icns"))
@@ -66,6 +68,16 @@ def main():
         run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w",
              "-o", str(helper), "./cmd/sinapisctl"], env)
         files.append((helper, helper.name))
+    if args.acceptance_tools:
+        capture = output / ("sinapis-frame-capture" + ext)
+        run([go, "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w",
+             "-o", str(capture), "./scripts/ios-engine/capture"], env)
+        files.extend([(capture, capture.name),
+                      (ROOT / "scripts/accept_native.py", "scripts/accept_native.py"),
+                      (ROOT / "docs/windows-acceptance-20261207.md", "docs/windows-acceptance-20261207.md"),
+                      (ROOT / "internal/nativeios/README.md", "internal/nativeios/README.md"),
+                      (ROOT / "docs/handoff-20261206-native-ios.md", "docs/handoff-20261206-native-ios.md"),
+                      (ROOT / "scripts/ios-engine/README.md", "scripts/ios-engine/README.md")])
     for name in ("README.md", "README.en.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/validation.md", "docs/windows-test.md"):
         source = ROOT / name
         if source.is_file():
@@ -88,13 +100,16 @@ def main():
                   (ROOT / "third_party/go/PATENTS", "licenses/go/PATENTS")])
     for source in (ROOT / "third_party/firmware-catalog").glob("*.LICENSE"):
         files.append((source, f"licenses/firmware-catalog/{source.name}"))
-    manifest = {"version": VERSION, "commit": subprocess.check_output(["git", "rev-parse", "HEAD"],cwd=ROOT,text=True).strip(), "target": target, "contains_guest_images": False,
+    manifest = {"version": VERSION, "commit": commit, "target": target, "contains_guest_images": False,
+                "source_dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()),
+                "acceptance_tools": args.acceptance_tools,
                 "go": subprocess.check_output([go, "version"], text=True).strip(),
                 "files": {name: {"bytes": source.stat().st_size,
                                    "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
                           for source, name in files}}
     extra.append(("BUILD.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode()))
-    archive = ROOT / "build" / f"sinapis-{VERSION}-{target}.zip"
+    suffix = f"-acceptance-{commit[:8]}" if args.acceptance_tools else ""
+    archive = ROOT / "build" / f"sinapis-{VERSION}-{target}{suffix}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for source, name in files:
             z.write(source, name)
