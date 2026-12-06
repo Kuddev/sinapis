@@ -106,50 +106,7 @@ func loadInstall(ctx context.Context, work string, inputs Inputs) (InstallPayloa
 	if err := readJSONLimit(p.PayloadManifest, &payload, 32<<20); err != nil {
 		return payload, pin, nil, "", err
 	}
-	if payload.Schema != 1 || payload.Model != inputs.Model || payload.Version != inputs.Version || payload.Build == "" {
-		return payload, pin, nil, "", errors.New("CFW payload model/version/build does not match this task")
-	}
-	required := map[string]bool{"/mnt1/sbin/launchd": false, "/mnt1/usr/bin/vphoned": false, "/mnt1/System/Library/LaunchDaemons/vphoned.plist": false, "/mnt1/System/Library/xpc/launchd.plist": false}
-	preboot, gpu := false, false
-	for _, file := range payload.Files {
-		if _, ok := required[file.Target]; ok {
-			required[file.Target] = true
-		}
-		preboot = preboot || strings.HasPrefix(file.Target, "/mnt6/")
-		gpu = gpu || file.Target == "/mnt1/System/Library/Extensions/AppleParavirtGPUMetalIOGPUFamily.bundle/AppleParavirtGPUMetalIOGPUFamily"
-	}
-	for name, present := range required {
-		if !present {
-			return payload, pin, nil, "", fmt.Errorf("prepared CFW payload is missing %s", name)
-		}
-	}
-	if !preboot || !gpu {
-		return payload, pin, nil, "", errors.New("prepared CFW payload needs preboot and GPU files")
-	}
-	for _, alias := range payload.Aliases {
-		resolved := path.Clean(path.Join(path.Dir(alias.Path), alias.Target))
-		if path.IsAbs(alias.Target) {
-			resolved = "/mnt1" + alias.Target
-		}
-		if !strings.HasPrefix(alias.Path, "/mnt1/") || !iosbuild.ValidGuestTarget(alias.Path) || !strings.HasPrefix(resolved, "/mnt1/") || alias.Target == "" || strings.ContainsAny(alias.Target+alias.PreviousTarget, "\x00\r\n") {
-			return payload, pin, nil, "", errors.New("CFW aliases must remain on the guest System volume")
-		}
-		found := false
-		for _, file := range payload.Files {
-			if file.Target == resolved || strings.HasPrefix(file.Target, resolved+"/") {
-				found = true
-			}
-		}
-		if !found {
-			return payload, pin, nil, "", errors.New("CFW alias target must be an explicitly installed library")
-		}
-	}
-	for _, directory := range payload.Directories {
-		if !iosbuild.ValidGuestTarget(directory.Path) || strings.ContainsAny(directory.ReplaceSymlinkTarget, "\x00\r\n") {
-			return payload, pin, nil, "", errors.New("invalid CFW directory")
-		}
-	}
-	if err := iosbuild.CheckGuestFiles(ctx, filepath.Dir(p.PayloadManifest), payload.Files); err != nil {
+	if err := CheckInstallPayload(ctx, filepath.Dir(p.PayloadManifest), payload, inputs.Model, inputs.Version); err != nil {
 		return payload, pin, nil, "", err
 	}
 	if _, err := inspectTree(p.RestoreDirectory, "iPhone99,11", "vresearch101ap"); err != nil {
