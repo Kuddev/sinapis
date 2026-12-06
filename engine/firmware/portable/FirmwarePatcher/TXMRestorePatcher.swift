@@ -3,8 +3,8 @@
 import Foundation
 import VPhonePatchKit
 
-public final class TXMRestorePatcher: TXMDevPatcher {
-    public override func findAll() throws -> [PatchRecord] {
+extension TXMDevPatcher {
+    public func findRestorePatches() throws -> [PatchRecord] {
         patches = []
         // 恢复盘使用 release TXM，只应用上游恢复盘的两项处理，避免套用 research 固件方案。
         patchSelector24ForcePass()
