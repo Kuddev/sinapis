@@ -94,7 +94,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def verify_replies(self):
         return {"vm-list": [{"id": "vm-id", "directory": str(self.root / "VM"), "state": "running", "engine": "sinapis-ios", "endpoint": "http://127.0.0.1:31339"}],
-                "health": {"status": "ok"}, "ipa-inspect": {"bundle_id": "dev.sinapis.hello"},
+                "health": {"status": "ok"}, "unlock": {"locked": False}, "ipa-inspect": {"bundle_id": "dev.sinapis.hello"},
                 "ipa-install": {"bundle_id": "dev.sinapis.hello", "installed": True, "launched": True, "frontmost": True},
                 "foreground": {"bundle_id": "dev.sinapis.hello", "verified": True, "pid": 21},
                 "screenshot": {}, "logs": {"entries": []}}
@@ -102,19 +102,22 @@ class AcceptanceTests(unittest.TestCase):
     def test_verify_collects_separate_install_launch_foreground_and_screenshot(self):
         recorder = FakeRecorder(self.root, self.verify_replies())
         acceptance.verify_guest(self.verify_args(), recorder)
-        self.assertEqual([call[0] for call in recorder.calls], ["vm-list", "health", "ipa-inspect", "ipa-install", "foreground", "screenshot", "logs"])
+        self.assertEqual([call[0] for call in recorder.calls], ["vm-list", "health", "unlock", "ipa-inspect", "ipa-install", "foreground", "screenshot", "logs"])
+        self.assertTrue(recorder.report["unlocked"])
         self.assertTrue(recorder.report["ipa"]["frontmost"])
         self.assertLess(recorder.report["screenshot"]["bytes"], 1_048_576)
         self.assertEqual(len(recorder.report["screenshot"]["sha256"]), 64)
         self.assertTrue(recorder.report["manual_checks"])
 
     def test_verify_stops_on_partial_success_wrong_guest_or_wrong_application(self):
-        for mode in ("missing VM", "wrong engine", "starting", "installed", "launched", "frontmost", "IPA identity", "foreground identity"):
+        for mode in ("missing VM", "wrong engine", "starting", "locked", "missing lock state", "installed", "launched", "frontmost", "IPA identity", "foreground identity"):
             with self.subTest(mode=mode):
                 replies = self.verify_replies()
                 if mode == "missing VM": replies["vm-list"] = []
                 elif mode == "wrong engine": replies["vm-list"][0]["engine"] = "vphone-linux"
                 elif mode == "starting": replies["vm-list"][0]["state"] = "starting"
+                elif mode == "locked": replies["unlock"]["locked"] = True
+                elif mode == "missing lock state": replies["unlock"] = {}
                 elif mode in ("installed", "launched", "frontmost"): replies["ipa-install"][mode] = False
                 elif mode == "IPA identity": replies["ipa-inspect"]["bundle_id"] = "other.app"
                 else: replies["foreground"]["bundle_id"] = "other.app"

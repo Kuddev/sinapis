@@ -16,7 +16,11 @@ func runDebug(ctx context.Context, command string, args []string, out, errOut io
 	flags := flag.NewFlagSet("ios "+command, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	endpoint := flags.String("endpoint", guest.DefaultEndpoint(), "vphoned vsock 或回环 HTTP 地址")
-	timeout := flags.Duration("timeout", 90*time.Second, "操作总超时")
+	defaultTimeout := 90 * time.Second
+	if command == "unlock" {
+		defaultTimeout = 5 * time.Minute
+	}
+	timeout := flags.Duration("timeout", defaultTimeout, "操作总超时")
 	var logs guest.LogOptions
 	var filter, cursor, bundleID, output string
 	var limit, maxDimension int
@@ -81,6 +85,9 @@ func runDebug(ctx context.Context, command string, args []string, out, errOut io
 		result, err = client.Apps(ctx, filter, cursor, limit)
 	case "foreground":
 		result, err = client.Foreground(ctx)
+	case "unlock":
+		err = client.UnlockScreen(ctx)
+		result = map[string]any{"locked": false}
 	case "terminate":
 		result, err = client.Terminate(ctx, flags.Arg(0))
 	case "logs":

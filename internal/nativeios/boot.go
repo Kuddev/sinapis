@@ -175,23 +175,8 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 		return fmt.Errorf("configure guest Auto-Lock: %w", err)
 	}
 	boot.AutoLockNever = true
-	unlockCtx, stopUnlock := context.WithTimeout(ctx, 5*time.Minute)
-	defer stopUnlock()
-	for {
-		response, err := client.RPC(unlockCtx, "screen.unlock", map[string]any{})
-		var unlock struct {
-			Locked *bool `json:"locked"`
-		}
-		if err == nil && json.Unmarshal(response, &unlock) == nil && unlock.Locked != nil && !*unlock.Locked {
-			break
-		}
-		timer := time.NewTimer(5 * time.Second)
-		select {
-		case <-unlockCtx.Done():
-			timer.Stop()
-			return fmt.Errorf("guest did not confirm screen unlock: %w", unlockCtx.Err())
-		case <-timer.C:
-		}
+	if err := client.UnlockScreen(ctx); err != nil {
+		return err
 	}
 	boot.Unlocked = true
 	if err := writeJSON(filepath.Join(work, "boot.json"), boot); err != nil {

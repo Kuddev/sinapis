@@ -34,6 +34,9 @@ func TestDebugCLIRecordsGuestEvidenceAndPreservesFiles(t *testing.T) {
 		if q.Method == "screen.screenshot" {
 			result = map[string]any{"mime_type": "image/jpeg", "width": 2, "height": 3, "bytes": picture.Len(), "data": picture.Bytes()}
 		}
+		if q.Method == "screen.unlock" {
+			result = map[string]any{"locked": false}
+		}
 		if q.Method == "logs.syslog" {
 			if q.Params["process"] != "SinapisHello" {
 				t.Error(q.Params)
@@ -46,6 +49,7 @@ func TestDebugCLIRecordsGuestEvidenceAndPreservesFiles(t *testing.T) {
 	var out, stderr bytes.Buffer
 	for _, args := range [][]string{
 		{"ios", "foreground", "--endpoint", srv.URL},
+		{"ios", "unlock", "--endpoint", srv.URL},
 		{"ios", "logs", "--endpoint", srv.URL, "--process", "SinapisHello", "--seconds", "0.1"},
 	} {
 		if err := Run(context.Background(), args, &out, &stderr); err != nil {
@@ -67,7 +71,7 @@ func TestDebugCLIRecordsGuestEvidenceAndPreservesFiles(t *testing.T) {
 	if got, _ := os.ReadFile(name); !bytes.Equal(got, picture.Bytes()) {
 		t.Fatal("existing screenshot changed")
 	}
-	if len(methods) != 4 {
+	if len(methods) != 5 {
 		t.Fatal(methods)
 	}
 }
@@ -83,6 +87,8 @@ func TestDebugCLIRejectsUnboundedAndAmbiguousRequests(t *testing.T) {
 		{"ios", "crash"},
 		{"ios", "screenshot"},
 		{"ios", "foreground", "--timeout", "0"},
+		{"ios", "unlock", "--timeout", "0"},
+		{"ios", "unlock", "unexpected"},
 	} {
 		var out, errOut bytes.Buffer
 		if err := Run(context.Background(), args, &out, &errOut); err == nil || out.Len() != 0 {

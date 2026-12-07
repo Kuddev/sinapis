@@ -85,9 +85,14 @@ python .\scripts\accept_native.py verify `
   --evidence 'E:\Sinapis\restore-debug\acceptance-20261207\verify-01'
 ```
 
-脚本按 VM 目录选择唯一设备，查询健康状态，核对 IPA 身份，分别检查 Installed、Launched、
+脚本按 VM 目录选择唯一设备，查询健康状态并等待客体确认解锁，核对 IPA 身份，分别检查 Installed、Launched、
 Frontmost，再独立查询前台、保存小于 1 MiB 的 `hello.jpg` 和五秒应用日志。进程启动成功
 但前台未确认时仍记为失败，已取得的部分结果保留。
+
+重启后停在锁屏时，也可单独运行 `sinapisctl.exe ios unlock --endpoint ENDPOINT`。
+该命令最多等待五分钟，只有客体明确返回 `locked: false` 才成功；`--timeout` 可缩短等待。
+JSON 命令的进度写入标准错误，验收脚本保存至对应的 `*.stderr.log`，续装期间可查看
+`resume.stderr.log` 中的文件序号、上传与读回字节进度。
 
 随后打开新版 `sinapis.exe` 的设备视图，确认实际 Hello 界面，点击三次看到 `Taps: 3`。
 记录重启后的首次启动、热启动、Settings 上下滑动及点击到画面变化的延迟。

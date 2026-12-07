@@ -105,6 +105,11 @@ def verify_guest(args, recorder):
         raise AcceptanceError("daemon has not confirmed that the selected native guest is running")
     recorder.report["vm_id"] = vm["id"]
     recorder.run("health", ["ios", "health", "--endpoint", endpoint], 30)
+    unlocked = recorder.run("unlock", ["ios", "unlock", "--endpoint", endpoint,
+                            "--timeout", f"{min(args.timeout, 300)}s"], min(args.timeout, 300) + 15)
+    if not isinstance(unlocked, dict) or unlocked.get("locked") is not False:
+        raise AcceptanceError("guest did not confirm that the Lock Screen was dismissed")
+    recorder.report["unlocked"] = True
     inspected = recorder.run("ipa-inspect", ["ipa", "inspect", str(args.ipa)], 30)
     if not isinstance(inspected, dict) or inspected.get("bundle_id") != args.bundle_id:
         raise AcceptanceError("IPA bundle ID differs from the selected acceptance application")
