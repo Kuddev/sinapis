@@ -312,8 +312,14 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 					return err
 				}
 			}
-			if err := iosbuild.InstallGuestFiles(ctx, filepath.Dir(inputs.GuestInstall.PayloadManifest), payload.Files, fs, client, func(line string) { progress(line, 0, 0) }); err != nil {
-				return err
+			if receipt.GuestFilesVerified {
+				// InstallGuestFiles 在返回前已 sync，回执还绑定任务、ECID 和清单摘要；
+				// 卸载中断只需重放下面的别名与 gigalocker，避免重复读回数 GB 文件。
+				progress("沿用已同步并验证的全部客体文件，继续安装收尾", 0, 0)
+			} else {
+				if err := iosbuild.InstallGuestFiles(ctx, filepath.Dir(inputs.GuestInstall.PayloadManifest), payload.Files, fs, client, func(line string) { progress(line, 0, 0) }); err != nil {
+					return err
+				}
 			}
 			for _, alias := range payload.Aliases {
 				if parent := path.Dir(alias.Path); parent != "/mnt1" {
@@ -393,8 +399,11 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 			if err := writeJSON(name, receipt); err != nil {
 				return err
 			}
-			if _, err := client.Run(ctx, "/bin/bash", "-c", "set -e; /bin/sync; /sbin/umount /mnt2; /sbin/umount /mnt6; /sbin/umount /mnt1; /sbin/umount /mnt7; /bin/sync"); err != nil {
-				return err
+			// xART 仍由 SEP 使用；沿用固定上游只卸载 Data、Preboot、System 的顺序，
+			// 最后 sync，并由 RunRecovery 确认 QEMU 正常退出后才离线切换根快照。
+			progress("客体文件已全部校验，正在同步并卸载 Data、Preboot、System", 0, 0)
+			if output, err := client.Run(ctx, "/bin/bash", "-c", "set -e; /bin/sync; /sbin/umount /mnt2; /sbin/umount /mnt6; /sbin/umount /mnt1; /bin/sync"); err != nil {
+				return fmt.Errorf("unmount guest volumes: %w; %s", err, strings.TrimSpace(string(output)))
 			}
 			return nil
 		})
