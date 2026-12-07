@@ -1,5 +1,16 @@
 # Windows 原生 iOS 接续记录 · 2026-12-06
 
+## 2026-12-07 续装可靠性补充
+
+当前分支为 `fix/windows-guest-preparation-20261206`，最新实现 `002fcfa`。
+原现场首次绑定后，中途失败使用验收脚本的 `resume --resume-only`，不再重复绑定。
+上传和读回进度保存在 `resume.stderr.log`；完整暂存文件复核后复用。
+根快照/NVRAM 中断可从已停止的 ramdisk 检查点继续，不重新挂载磁盘。
+应用验收先等待明确解锁；独立入口为 `ios unlock --endpoint ENDPOINT`。
+具体命令见 [验收说明](windows-acceptance-20261207.md)，测试证据见
+[验证记录](validation.md#2026-12-07续装中断恢复与应用验收衔接)。
+原 Windows 任务与已恢复磁盘仍为本次实机测试入口。
+
 ## 服务器晚间续作：2026-12-07 验收入口
 
 本地分支 `fix/windows-guest-preparation-20261206` 已补齐 `prepare-guest → task attach-install →
@@ -15,7 +26,7 @@ Linux arm64 整仓 test/vet/race 通过，Windows amd64 整仓测试程序交叉
 验收与打包冒烟脚本共 8 项测试通过，真实 Linux daemon/doctor/IPA 检查通过。
 Windows 验收 ZIP 已构建并核对 CRC、文件摘要及三个 x64 PE；Hello IPA 重建摘要与原验证版本相同。
 原 Windows 现场仍在 `E:\Sinapis`，服务器未执行真实续装、首帧或 IPA 前台验收。
-开发提交均保存在服务器本地分支，尚未 push。
+该轮结束时开发提交保存在服务器本地分支，尚未 push。
 
 更新时间：2026-12-06 22:15，Asia/Shanghai。用户明确选择“先保存现场，完成代码推送，开机后续跑”。安装现场与本轮 UI/性能工作在关机前合并；服务器迁移说明保留供后续使用。
 

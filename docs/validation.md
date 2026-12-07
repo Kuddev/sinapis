@@ -1,7 +1,43 @@
 # 验证记录
 
-更新至 2026-12-06。开发主机为 Linux arm64、Go 1.27.4；真实 iOS 验收使用独立 Linux amd64 主机。
+更新至 2026-12-07。本轮开发主机为 Linux arm64、Go 1.27.3；真实 iOS 的历史验收使用独立 Linux amd64 主机。
 当前 Mujica 固定为 `22fcf4ba44133b8d4387479c9794163e3a30cb75`，历史记录保留各自版本。
+
+## 2026-12-07：续装中断恢复与应用验收衔接
+
+从 `801635a` 继续完成以下修复：
+
+- `dfd482f`：验收脚本增加 `resume --resume-only`，已绑定任务可在安装或首启失败后
+  直接续跑，避免再次绑定被完成步骤拒绝。参数缺失和与新输入混用在创建证据目录前拒绝。
+- `12359d5`：SSH 通道创建、exec 确认和命令等待支持取消；未响应的连接可关闭，避免
+  安装任务持续占锁。测试覆盖命令/SFTP 的未确认请求、错误主机公钥及单命令取消后的连接复用。
+- `bd239d2`：CLI JSON 模式保留 stderr 进度，stdout 仍为单个最终 JSON。真实本地
+  daemon/gRPC 测试同时核对最终任务和进度输出。
+- `7de7b06`：完整暂存文件在重试时重新核对哈希后复用；短文件、同长度损坏文件和
+  超长文件重新上传，符号链接占位拒绝。上传和读回输出文件序号、路径及字节进度。
+- `aa9fa95`：干净关闭 ramdisk 后先保存 `RamdiskStopped`，再切换根快照和写 NVRAM。
+  中断续跑持有 VM 锁完成离线操作。自制稀疏磁盘测试注入 NVRAM 失败、重放快照日志，
+  验证未重启 ramdisk、未修改恢复回执，且活动 VM 锁与未校验文件状态均被拒绝。
+- `002fcfa`：新增 `ios unlock`，首启与验收共用客体确认逻辑。验收在确认解锁后安装
+  Hello，继续分别核对 Installed、Launched、Frontmost。虚拟时钟测试覆盖暂时失败、
+  仍锁定、缺失/错误状态，以及调用方期限和五分钟上限；CLI 测试实际请求协议 fixture。
+
+源码 `002fcfa` 在 Linux arm64 上完成以下检查，均退出 0：
+
+```sh
+go test -mod=vendor -race -count=1 ./internal/iosbuild ./internal/nativeios \
+  ./internal/provision ./internal/runtimeui ./internal/daemon ./internal/guest \
+  ./internal/cli ./internal/workflow ./internal/service ./internal/apiv1
+go vet -mod=vendor ./internal/iosbuild ./internal/nativeios ./internal/provision \
+  ./internal/runtimeui ./internal/daemon ./internal/guest ./internal/cli \
+  ./internal/workflow ./internal/service ./internal/apiv1
+python3 -m unittest discover -s scripts -p test_accept_native.py -v
+git diff --check
+```
+
+10 个 Go 包的竞争检测用时 149.640 秒，静态检查 20.042 秒；执行时以 `GOFLAGS=-p=1`
+限制编译并发。验收脚本 8 项测试通过。Windows 保存现场的真实 CFW 续装、首帧与触摸仍待执行，操作见
+[验收说明](windows-acceptance-20261207.md)。本轮没有生成新的应用或引擎分发包。
 
 ## 2026-12-06 晚间：Windows 续装、性能与验收准备
 
@@ -37,7 +73,7 @@ iosbuild/nativeios 两包 race/vet。`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go
 Settings 动态帧率按 [验收说明](windows-acceptance-20261207.md) 记录。
 
 验收 ZIP 的 CRC、完整文件清单/摘要、GUI/CLI/帧采集器 x64 PE 及子系统已核验。
-编译产物和 Hello IPA 保存在服务器，开发提交尚未 push，Windows 尚未同步。
+该轮结束时，编译产物和 Hello IPA 保存在服务器，开发提交尚未 push，Windows 尚未同步。
 
 ## 2026-12-06 Windows 客体准备入口：服务器接续
 
