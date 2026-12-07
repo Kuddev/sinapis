@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
 	"github.com/Kuddev/sinapis/internal/apiv1"
 	"github.com/Kuddev/sinapis/internal/hostapp"
 	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestTaskCLIResumesPersistedNativePreparation(t *testing.T) {
@@ -62,6 +64,18 @@ func TestTaskCLIResumesPersistedNativePreparation(t *testing.T) {
 		if err != nil || actual.Task.State != "waiting" || !strings.Contains(actual.Task.Error, input) || !strings.Contains(out.String(), r.Task.ID) {
 			t.Fatalf("wrong persisted result: %+v, %v, %s", actual.Task, err, out.String())
 		}
+	}
+	out.Reset()
+	logs.Reset()
+	if err := Run(ctx, []string{"--json", "task", "resume", "--data-dir", root, "--no-start", r.Task.ID}, &out, &logs); err != nil {
+		t.Fatal(err)
+	}
+	var update pb.Update
+	if err := protojson.Unmarshal(out.Bytes(), &update); err != nil || update.GetTask().GetId() != r.Task.ID {
+		t.Fatalf("JSON stdout lost the task result: %s, %v", out.String(), err)
+	}
+	if !strings.Contains(logs.String(), "准备引擎") {
+		t.Fatal("JSON mode suppressed task progress on stderr", logs.String())
 	}
 	if err := Run(ctx, []string{"task", "cancel", "--data-dir", root, "--no-start", r.Task.ID}, &out, &logs); err != nil {
 		t.Fatal(err)

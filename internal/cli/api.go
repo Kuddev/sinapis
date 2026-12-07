@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+
+	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
 	"github.com/Kuddev/sinapis/internal/apiv1"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"google.golang.org/protobuf/encoding/protojson"
-	"io"
 )
 
 func apiRun(ctx context.Context, root string, request uiapi.Request, out, errOut io.Writer) error {
@@ -17,7 +19,15 @@ func apiRun(ctx context.Context, root string, request uiapi.Request, out, errOut
 }
 func apiClientRun(ctx context.Context, c *apiv1.Client, request uiapi.Request, out, errOut io.Writer) error {
 	if wantsJSON(ctx) {
-		message, err := c.Execute(ctx, apiv1.Operation(request), nil)
+		message, err := c.Execute(ctx, apiv1.Operation(request), func(update *pb.Update) {
+			for _, step := range update.GetTask().GetSteps() {
+				if step.GetState() == "running" {
+					writeProgress(errOut, step.GetName(), step.GetDetail(), step.GetBytes(), step.GetTotal())
+					return
+				}
+			}
+			writeProgress(errOut, update.GetStage(), "", update.GetBytes(), update.GetTotal())
+		})
 		if message != nil {
 			data, writeErr := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}.Marshal(message)
 			if writeErr != nil {
@@ -35,20 +45,11 @@ func apiClientRun(ctx context.Context, c *apiv1.Client, request uiapi.Request, o
 				if step.State != "running" {
 					continue
 				}
-				fmt.Fprint(errOut, step.Name)
-				if step.Detail != "" {
-					fmt.Fprint(errOut, ": ", step.Detail)
-				}
-				if step.Total > 0 {
-					fmt.Fprintf(errOut, " %d/%d", step.Bytes, step.Total)
-				}
-				fmt.Fprintln(errOut)
+				writeProgress(errOut, step.Name, step.Detail, step.Bytes, step.Total)
 				return
 			}
 		}
-		if e.Stage != "" {
-			fmt.Fprintf(errOut, "%s %d/%d\n", e.Stage, e.Bytes, e.Total)
-		}
+		writeProgress(errOut, e.Stage, "", e.Bytes, e.Total)
 	})
 	if len(event.ResultJSON) > 0 {
 		if writeErr := encode(out, json.RawMessage(event.ResultJSON)); writeErr != nil {
@@ -60,4 +61,18 @@ func apiClientRun(ctx context.Context, c *apiv1.Client, request uiapi.Request, o
 		}
 	}
 	return err
+}
+
+func writeProgress(out io.Writer, name, detail string, bytes, total int64) {
+	if name == "" {
+		return
+	}
+	fmt.Fprint(out, name)
+	if detail != "" {
+		fmt.Fprint(out, ": ", detail)
+	}
+	if total > 0 {
+		fmt.Fprintf(out, " %d/%d", bytes, total)
+	}
+	fmt.Fprintln(out)
 }
