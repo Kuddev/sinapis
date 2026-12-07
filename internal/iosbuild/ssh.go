@@ -56,6 +56,37 @@ func ConnectRamdiskSSH(ctx context.Context, o RamdiskSSHOptions) (*RamdiskSSH, e
 
 func (r *RamdiskSSH) Close() error { r.stop(); return r.client.Close() }
 
+// SSH has no cancellation message for a pending channel open or exec request.
+// Close the transport if the peer stops acknowledging either operation.
+func (r *RamdiskSSH) newSession(ctx context.Context) (*ssh.Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { r.client.Close() })
+	defer stop()
+	session, err := r.client.NewSession()
+	if ctx.Err() != nil {
+		if session != nil {
+			session.Close()
+		}
+		return nil, ctx.Err()
+	}
+	return session, err
+}
+
+func (r *RamdiskSSH) startSession(ctx context.Context, session *ssh.Session, command string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { r.client.Close() })
+	defer stop()
+	err := session.Start(command)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 type ramdiskPipe struct {
 	net.Conn
 	peer    net.Conn
@@ -76,7 +107,7 @@ func (r *RamdiskSSH) OpenSFTP(ctx context.Context) (*SFTP, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	session, err := r.client.NewSession()
+	session, err := r.newSession(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +122,7 @@ func (r *RamdiskSSH) OpenSFTP(ctx context.Context) (*SFTP, error) {
 		return nil, err
 	}
 	session.Stderr = io.Discard
-	if err = session.Start("/usr/libexec/sftp-server"); err != nil {
+	if err = r.startSession(ctx, session, SFTPServerCommand); err != nil {
 		session.Close()
 		return nil, err
 	}
@@ -131,8 +162,8 @@ func guestCommand(executable string, args []string) (string, error) {
 	return strings.Join(parts, " "), nil
 }
 
-// Run preserves argument boundaries across SSH's exec command string. Output
-// is bounded and cancellation closes only this command channel.
+// Run preserves argument boundaries across SSH's exec command string. Cancel
+// closes the command channel; an unresponsive peer also loses its transport.
 func (r *RamdiskSSH) Run(ctx context.Context, executable string, args ...string) ([]byte, error) {
 	command, err := guestCommand(executable, args)
 	if err != nil {
@@ -141,19 +172,29 @@ func (r *RamdiskSSH) Run(ctx context.Context, executable string, args ...string)
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	session, err := r.client.NewSession()
+	session, err := r.newSession(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer session.Close()
-	stop := context.AfterFunc(ctx, func() { session.Close() })
-	defer stop()
 	output := &boundedSSHOutput{}
 	session.Stdout, session.Stderr = output, output
-	err = session.Run(command)
-	if ctx.Err() != nil {
-		err = ctx.Err()
+	if err = r.startSession(ctx, session, command); err != nil {
+		return nil, err
 	}
+	done := make(chan error, 1)
+	go func() { done <- session.Wait() }()
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		// Allow a cooperative peer to close just this channel. Bound the wait
+		// so a dead SSH server cannot hold the installation lock indefinitely.
+		stop := time.AfterFunc(time.Second, func() { r.client.Close() })
+		session.Close()
+		<-done
+		stop.Stop()
+	}
+	err = errors.Join(err, ctx.Err())
 	if output.overflow {
 		err = errors.Join(err, errors.New("guest command output exceeded 4 MiB"))
 	}

@@ -15,7 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func ramdiskSSHFixture(t *testing.T) RamdiskSSHOptions {
+func ramdiskSSHFixture(t *testing.T, handlers ...func(ssh.NewChannel, ssh.Conn)) RamdiskSSHOptions {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -50,6 +50,10 @@ func ramdiskSSHFixture(t *testing.T) RamdiskSSHOptions {
 		defer server.Close()
 		go ssh.DiscardRequests(requests)
 		for newChannel := range channels {
+			if len(handlers) != 0 {
+				handlers[0](newChannel, server)
+				continue
+			}
 			channel, requests, err := newChannel.Accept()
 			if err != nil {
 				return
@@ -94,6 +98,106 @@ func ramdiskSSHFixture(t *testing.T) RamdiskSSHOptions {
 	return RamdiskSSHOptions{ECID: 123, Password: "test-only", HostKey: signer.PublicKey(), Dial: func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
 	}}
+}
+
+func TestRamdiskSSHCancelsUnacknowledgedSessionRequests(t *testing.T) {
+	for _, operation := range []string{"command", "sftp"} {
+		for _, phase := range []string{"channel", "exec"} {
+			t.Run(operation+"/"+phase, func(t *testing.T) {
+				waiting := make(chan struct{})
+				o := ramdiskSSHFixture(t, func(channel ssh.NewChannel, conn ssh.Conn) {
+					if phase == "channel" {
+						close(waiting)
+						conn.Wait()
+						return
+					}
+					opened, requests, err := channel.Accept()
+					if err != nil {
+						return
+					}
+					defer opened.Close()
+					if _, ok := <-requests; ok {
+						close(waiting)
+						conn.Wait()
+					}
+				})
+				client, err := ConnectRamdiskSSH(context.Background(), o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					if operation == "command" {
+						_, err := client.Run(ctx, "/bin/sync")
+						done <- err
+					} else {
+						fs, err := client.OpenSFTP(ctx)
+						if fs != nil {
+							fs.Close()
+						}
+						done <- err
+					}
+				}()
+				select {
+				case <-waiting:
+				case <-time.After(3 * time.Second):
+					t.Fatal("SSH fixture did not receive request")
+				}
+				cancel()
+				select {
+				case err := <-done:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatal(err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("cancelled operation remained blocked on SSH acknowledgement")
+				}
+			})
+		}
+	}
+}
+
+func TestRamdiskSSHCancelClosesTransportWhenCommandIgnoresChannelClose(t *testing.T) {
+	waiting := make(chan struct{})
+	o := ramdiskSSHFixture(t, func(channel ssh.NewChannel, conn ssh.Conn) {
+		opened, requests, err := channel.Accept()
+		if err != nil {
+			return
+		}
+		defer opened.Close()
+		if request, ok := <-requests; ok {
+			request.Reply(true, nil)
+			close(waiting)
+			// The peer accepts exec but never sends exit status or channel close.
+			conn.Wait()
+		}
+	})
+	client, err := ConnectRamdiskSSH(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := client.Run(ctx, "/bin/sync"); done <- err }()
+	select {
+	case <-waiting:
+	case <-time.After(3 * time.Second):
+		t.Fatal("command was not accepted")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("command cancellation waited indefinitely for the peer")
+	}
 }
 
 func TestRamdiskSSHAuthenticatesPinnedGuestAndStartsSFTP(t *testing.T) {
