@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/daemon"
+	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -61,6 +62,7 @@ type installReceipt struct {
 	ECID               uint64
 	Pin                installPin
 	GuestFilesVerified bool
+	RamdiskStopped     bool
 	BootPrepared       bool
 }
 
@@ -177,14 +179,14 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	if err != nil {
 		return err
 	}
-	if _, err := iosbuild.RestoreCommand(ctx, iosbuild.RestoreOptions{Helper: inputs.RestoreHelper, RestoreDir: inputs.GuestInstall.RestoreDirectory, CacheDir: filepath.Join(work, "ramdisk-cache"), ECID: bundle.ECID, VUSB: "127.0.0.1:1", USBMux: "127.0.0.1:2", BootRamdisk: true}); err != nil {
-		return err
-	}
 	receipt := installReceipt{TaskID: r.Task.ID, ECID: bundle.ECID, Pin: pin}
 	name := filepath.Join(work, "install.json")
 	if err = readJSON(name, &receipt); err == nil {
 		if receipt.TaskID != r.Task.ID || receipt.ECID != bundle.ECID || receipt.Pin != pin {
 			return errors.New("guest install receipt belongs to different inputs")
+		}
+		if (receipt.BootPrepared || receipt.RamdiskStopped) && !receipt.GuestFilesVerified {
+			return errors.New("guest boot preparation requires verified files")
 		}
 		if receipt.BootPrepared {
 			return nil
@@ -192,25 +194,32 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
+	defer cancel()
+	if receipt.RamdiskStopped {
+		// Reopening APFS in a ramdisk could change blocks in an interrupted
+		// snapshot journal. Finish the offline work under the same disk lock.
+		owner, err := filelock.Acquire(filepath.Join(bundle.Directory, ".sinapis-owner.lock"))
+		if err != nil {
+			return err
+		}
+		defer owner.Close()
+		progress("沿用已停止的 SSH ramdisk，继续根快照与 NVRAM 准备", 0, 0)
+		return finishGuestInstall(ctx, bundle, work, &receipt)
+	}
+	if _, err := iosbuild.RestoreCommand(ctx, iosbuild.RestoreOptions{Helper: inputs.RestoreHelper, RestoreDir: inputs.GuestInstall.RestoreDirectory, CacheDir: filepath.Join(work, "ramdisk-cache"), ECID: bundle.ECID, VUSB: "127.0.0.1:1", USBMux: "127.0.0.1:2", BootRamdisk: true}); err != nil {
+		return err
+	}
 	recovery := d.Recovery
 	if recovery == nil {
 		recovery = daemon.RunRecovery
 	}
 	spec := vm.Spec{Name: r.Request.Name, Engine: uiapi.NativeIOSEngine, System: "ios", Version: inputs.Version, Model: inputs.Model, Directory: bundle.Directory, Runtime: inputs.Runtime, CID: bundle.CID, CPUs: bundle.CPUs, MemoryGiB: bundle.MemoryGiB, DiskGiB: bundle.DiskGiB, DisplayHz: bundle.DisplayHz}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
-	defer cancel()
 	options := daemon.RecoveryOptions{Spec: spec, LogPath: filepath.Join(work, "ramdisk-engine.log"), Prepare: func(ctx context.Context) error {
 		return setBootNVRAM(ctx, bundle.Directory, false, 0)
 	}, Finish: func(ctx context.Context) error {
 		progress("已卸载客体卷，正在准备正常启动的根快照与 NVRAM", 0, 0)
-		if _, err := iosbuild.FlipRootSnapshots(ctx, filepath.Join(bundle.Directory, "Disk.img"), filepath.Join(work, "snapshot-flip.json")); err != nil {
-			return err
-		}
-		if err := setBootNVRAM(ctx, bundle.Directory, true, bundle.Scale); err != nil {
-			return err
-		}
-		receipt.BootPrepared = true
-		return writeJSON(name, receipt)
+		return finishGuestInstall(ctx, bundle, work, &receipt)
 	}}
 	err = recovery(ctx, options, func(ctx context.Context, endpoint string) error {
 		transport, err := iosbuild.NewRestoreTransport(ctx, endpoint)
@@ -393,6 +402,27 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	}
 	progress("客体 CFW 文件已校验安装，正常启动磁盘已准备", 0, 0)
 	return nil
+}
+
+// Called after clean ramdisk shutdown or when replaying that checkpoint, with
+// the VM disk lock held. Persist shutdown before either offline mutation.
+func finishGuestInstall(ctx context.Context, bundle iosbuild.Bundle, work string, receipt *installReceipt) error {
+	if !receipt.GuestFilesVerified {
+		return errors.New("guest boot preparation requires verified files")
+	}
+	receipt.RamdiskStopped = true
+	name := filepath.Join(work, "install.json")
+	if err := writeJSON(name, receipt); err != nil {
+		return err
+	}
+	if _, err := iosbuild.FlipRootSnapshots(ctx, filepath.Join(bundle.Directory, "Disk.img"), filepath.Join(work, "snapshot-flip.json")); err != nil {
+		return err
+	}
+	if err := setBootNVRAM(ctx, bundle.Directory, true, bundle.Scale); err != nil {
+		return err
+	}
+	receipt.BootPrepared = true
+	return writeJSON(name, receipt)
 }
 
 func setBootNVRAM(ctx context.Context, directory string, autoBoot bool, scale int) error {
