@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // GuestFile describes a prepared, signed CFW file. PreviousSHA256 binds a
@@ -105,20 +106,26 @@ func InstallGuestFiles(ctx context.Context, directory string, files []GuestFile,
 		return err
 	}
 	defer root.Close()
-	for _, file := range files {
+	for index, file := range files {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		progress := func(phase string, size int64) *guestTransferProgress {
+			return newGuestTransferProgress(emit, fmt.Sprintf("%s %d/%d %s", phase, index+1, len(files), file.Target), size)
 		}
 		if err := guestParents(ctx, fs, path.Dir(file.Target)); err != nil {
 			return err
 		}
-		current, exists, err := guestFileHash(ctx, fs, file.Target)
+		current, exists, err := guestFileHash(ctx, fs, file.Target, progress("核对已有文件", file.Bytes))
 		if err != nil {
 			return err
 		}
 		if current == file.SHA256 {
 			if err := fs.SetAttributes(ctx, file.Target, 0, 0, file.Mode); err != nil {
 				return err
+			}
+			if emit != nil {
+				emit("已核对并保留 " + file.Target)
 			}
 			continue
 		}
@@ -129,35 +136,47 @@ func InstallGuestFiles(ctx context.Context, directory string, files []GuestFile,
 			return fmt.Errorf("expected restored guest file is missing: %s", file.Target)
 		}
 		temp := file.Target + ".sinapis-" + file.SHA256[:16] + ".partial"
+		staged := false
 		if info, err := fs.Stat(ctx, temp); err == nil {
 			if info.Mode&0170000 != 0100000 {
 				return fmt.Errorf("nonregular guest staging path: %s", temp)
 			}
-			if err = fs.Remove(ctx, temp); err != nil {
-				return err
+			if info.Size == uint64(file.Bytes) {
+				hash, _, err := guestFileHash(ctx, fs, temp, progress("核对上次上传", file.Bytes))
+				if err != nil {
+					return err
+				}
+				staged = hash == file.SHA256
+			}
+			if !staged {
+				if err = fs.Remove(ctx, temp); err != nil {
+					return err
+				}
 			}
 		} else if !missingGuest(err) {
 			return err
 		}
-		in, err := root.Open(filepath.FromSlash(file.Source))
-		if err != nil {
-			return err
-		}
-		h := sha256.New()
-		err = fs.WriteFile(ctx, temp, io.TeeReader(in, h), file.Bytes, file.Mode)
-		err = errors.Join(err, in.Close())
-		if err != nil {
-			return err
-		}
-		if hex.EncodeToString(h.Sum(nil)) != file.SHA256 {
-			return fmt.Errorf("CFW source changed during upload: %s", file.Source)
-		}
-		hash, _, err := guestFileHash(ctx, fs, temp)
-		if err != nil {
-			return err
-		}
-		if hash != file.SHA256 {
-			return fmt.Errorf("guest CFW readback mismatch: %s", file.Target)
+		if !staged {
+			in, err := root.Open(filepath.FromSlash(file.Source))
+			if err != nil {
+				return err
+			}
+			h := sha256.New()
+			err = fs.WriteFile(ctx, temp, io.TeeReader(in, io.MultiWriter(h, progress("上传文件", file.Bytes))), file.Bytes, file.Mode)
+			err = errors.Join(err, in.Close())
+			if err != nil {
+				return err
+			}
+			if hex.EncodeToString(h.Sum(nil)) != file.SHA256 {
+				return fmt.Errorf("CFW source changed during upload: %s", file.Source)
+			}
+			hash, _, err := guestFileHash(ctx, fs, temp, progress("读回校验", file.Bytes))
+			if err != nil {
+				return err
+			}
+			if hash != file.SHA256 {
+				return fmt.Errorf("guest CFW readback mismatch: %s", file.Target)
+			}
 		}
 		if err = fs.SetAttributes(ctx, temp, 0, 0, file.Mode); err != nil {
 			return err
@@ -178,7 +197,7 @@ func missingGuest(err error) bool {
 	return errors.As(err, &status) && status.Code == 2
 }
 
-func guestFileHash(ctx context.Context, fs GuestFilesystem, name string) (string, bool, error) {
+func guestFileHash(ctx context.Context, fs GuestFilesystem, name string, progress *guestTransferProgress) (string, bool, error) {
 	info, err := fs.Stat(ctx, name)
 	if missingGuest(err) {
 		return "", false, nil
@@ -190,7 +209,8 @@ func guestFileHash(ctx context.Context, fs GuestFilesystem, name string) (string
 		return "", true, fmt.Errorf("invalid guest file: %s", name)
 	}
 	h := sha256.New()
-	n, err := fs.ReadFile(ctx, name, h, int64(info.Size))
+	progress.total = int64(info.Size)
+	n, err := fs.ReadFile(ctx, name, io.MultiWriter(h, progress), int64(info.Size))
 	if err != nil {
 		return "", true, err
 	}
@@ -198,6 +218,30 @@ func guestFileHash(ctx context.Context, fs GuestFilesystem, name string) (string
 		return "", true, errors.New("guest file changed during hashing")
 	}
 	return hex.EncodeToString(h.Sum(nil)), true, nil
+}
+
+type guestTransferProgress struct {
+	emit         func(string)
+	phase        string
+	bytes, total int64
+	last         time.Time
+}
+
+func newGuestTransferProgress(emit func(string), phase string, total int64) *guestTransferProgress {
+	p := &guestTransferProgress{emit: emit, phase: phase, total: total, last: time.Now()}
+	if emit != nil {
+		emit(phase)
+	}
+	return p
+}
+
+func (p *guestTransferProgress) Write(data []byte) (int, error) {
+	p.bytes += int64(len(data))
+	if p.emit != nil && (p.bytes == p.total || time.Since(p.last) >= 500*time.Millisecond) {
+		p.emit(fmt.Sprintf("%s · %d/%d bytes", p.phase, p.bytes, p.total))
+		p.last = time.Now()
+	}
+	return len(data), nil
 }
 
 func guestParents(ctx context.Context, fs GuestFilesystem, directory string) error {
