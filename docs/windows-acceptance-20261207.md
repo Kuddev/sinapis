@@ -56,7 +56,18 @@ python .\scripts\accept_native.py resume `
 绑定只修改输入，原输入备份位于 `preparation/TASK_ID/inputs.before-guest-install.json`；
 恢复步骤仍应为 completed，恢复成功回执的内容应保持不变。
 
-修复传输故障后可直接执行下面的命令，安装器沿用已校验文件继续：
+绑定完成后，无论中断发生在上传、首次启动还是完成设置，均使用 `--resume-only` 接续。
+它直接读取任务保存的输入，继续记录验收证据；安装器沿用已校验文件，已完成的恢复和安装
+步骤不重复执行。每次选新的证据目录：
+
+```powershell
+python .\scripts\accept_native.py resume --resume-only `
+  --cli .\sinapisctl.exe --control-dir "$env:APPDATA\sinapis" `
+  --task 71ba9740ed0ba27b166bc7a337321dde `
+  --evidence 'E:\Sinapis\restore-debug\acceptance-20261207\resume-02'
+```
+
+也可直接使用 CLI：
 
 ```powershell
 .\sinapisctl.exe task resume --data-dir "$env:APPDATA\sinapis" 71ba9740ed0ba27b166bc7a337321dde

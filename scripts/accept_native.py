@@ -65,16 +65,17 @@ def digest(path):
 
 
 def resume_install(args, recorder):
-    # Only paths enter this document. The daemon reads the existing secret file.
-    inputs = {name: str(getattr(args, name)) for name in
-              ("restore_directory", "host_key_file", "password_file", "payload_manifest")}
-    document = recorder.evidence / "install-inputs.json"
-    write_json(document, inputs)
-    bound = recorder.run("attach-install", ["--json", "task", "attach-install", "--data-dir", str(args.control_dir),
-                          "--inputs", str(document), args.task], args.timeout)
-    bound_task = bound.get("task") if isinstance(bound, dict) else None
-    if not isinstance(bound_task, dict) or bound_task.get("id") != args.task or bound_task.get("state") != "waiting":
-        raise AcceptanceError("binding did not return the selected task")
+    if not args.resume_only:
+        # Only paths enter this document. The daemon reads the existing secret file.
+        inputs = {name: str(getattr(args, name)) for name in
+                  ("restore_directory", "host_key_file", "password_file", "payload_manifest")}
+        document = recorder.evidence / "install-inputs.json"
+        write_json(document, inputs)
+        bound = recorder.run("attach-install", ["--json", "task", "attach-install", "--data-dir", str(args.control_dir),
+                              "--inputs", str(document), args.task], args.timeout)
+        bound_task = bound.get("task") if isinstance(bound, dict) else None
+        if not isinstance(bound_task, dict) or bound_task.get("id") != args.task or bound_task.get("state") != "waiting":
+            raise AcceptanceError("binding did not return the selected task")
     result = recorder.run("resume", ["--json", "task", "resume", "--data-dir", str(args.control_dir), args.task], args.timeout)
     task = result.get("task") if isinstance(result, dict) else None
     if not isinstance(task, dict) or task.get("id") != args.task:
@@ -136,8 +137,10 @@ def parser():
         command.add_argument("--timeout", type=int, default=14400 if mode == "resume" else 600)
         if mode == "resume":
             command.add_argument("--task", required=True)
+            command.add_argument("--resume-only", action="store_true",
+                                 help="Continue the saved installation/boot without rebinding inputs")
             for name in ("restore-directory", "host-key-file", "password-file", "payload-manifest"):
-                command.add_argument("--" + name, type=Path, required=True)
+                command.add_argument("--" + name, type=Path)
         else:
             command.add_argument("--vm-directory", type=Path, required=True)
             command.add_argument("--ipa", type=Path, required=True)
@@ -154,6 +157,13 @@ def main(argv=None):
         raise AcceptanceError("CLI file or timeout is invalid")
     if args.mode == "resume" and not re.fullmatch(r"[0-9a-f]{32}", args.task):
         raise AcceptanceError("task ID must contain 32 lowercase hexadecimal characters")
+    if args.mode == "resume":
+        names = ("restore_directory", "host_key_file", "password_file", "payload_manifest")
+        supplied = [name for name in names if getattr(args, name) is not None]
+        if args.resume_only and supplied:
+            raise AcceptanceError("--resume-only uses the saved inputs; omit installation input paths")
+        if not args.resume_only and len(supplied) != len(names):
+            raise AcceptanceError("provide all four installation input paths, or use --resume-only after binding")
     root = Path(__file__).resolve().parents[1]
     if (root / ".git").exists() and args.evidence.is_relative_to(root):
         raise AcceptanceError("keep acceptance evidence outside the source repository")

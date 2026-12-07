@@ -33,7 +33,8 @@ class AcceptanceTests(unittest.TestCase):
     def resume_args(self):
         return argparse.Namespace(task=self.task, control_dir=self.root / "control",
                                   restore_directory=self.root / "SSH_Restore", host_key_file=self.root / "host.pub",
-                                  password_file=self.root / "password", payload_manifest=self.root / "payload.json", timeout=10)
+                                  password_file=self.root / "password", payload_manifest=self.root / "payload.json", timeout=10,
+                                  resume_only=False)
 
     def resume_replies(self, state="completed"):
         steps = [{"id": name, "state": "completed"} for name in
@@ -52,6 +53,28 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual([call[0] for call in recorder.calls], ["attach-install", "resume"])
         self.assertEqual(recorder.report["task"]["state"], "completed")
         self.assertIn(str(args.control_dir), recorder.calls[0][1])
+
+    def test_resume_after_install_continues_boot_without_rebinding(self):
+        args = self.resume_args()
+        args.resume_only = True
+        recorder = FakeRecorder(self.root, {"resume": self.resume_replies()["resume"]})
+        acceptance.resume_install(args, recorder)
+        self.assertEqual([call[0] for call in recorder.calls], ["resume"])
+        self.assertEqual(recorder.report["task"]["state"], "completed")
+        self.assertFalse((self.root / "install-inputs.json").exists())
+
+    def test_resume_argument_validation_precedes_evidence_creation(self):
+        evidence = self.root / "evidence"
+        argv = ["resume", "--cli", sys.executable, "--control-dir", str(self.root / "control"),
+                "--evidence", str(evidence), "--task", self.task]
+        for extra in ([], ["--resume-only", "--password-file", str(self.root / "password")]):
+            with self.subTest(extra=extra), self.assertRaises(acceptance.AcceptanceError):
+                acceptance.main(argv + extra)
+            self.assertFalse(evidence.exists())
+        with patch.object(acceptance.Recorder, "run", return_value=self.resume_replies()["resume"]) as run:
+            self.assertEqual(acceptance.main(argv + ["--resume-only"]), 0)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0], "resume")
 
     def test_successful_process_exit_does_not_accept_waiting_or_incomplete_task(self):
         for mode in ("waiting", "failed", "missing boot", "malformed"):
