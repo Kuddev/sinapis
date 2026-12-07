@@ -252,6 +252,8 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 				if client != nil {
 					break
 				}
+				// 恢复助手退出时会取消认证，保留各次错误才能区分 USB 等待与 SSH 握手失败。
+				progress(fmt.Sprintf("等待 SSH ramdisk 认证：%v", last), 0, 0)
 				timer := time.NewTimer(2 * time.Second)
 				select {
 				case <-sshCtx.Done():
