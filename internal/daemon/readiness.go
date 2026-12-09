@@ -34,7 +34,7 @@ func (m *Manager) WaitReady(ctx context.Context, id string) (vm.Record, error) {
 	}
 	var last error
 	for {
-		probe, stop := context.WithTimeout(ctx, 2*time.Minute)
+		probe, stop := context.WithTimeout(ctx, 30*time.Second)
 		_, last = p.channels.client.Health(probe)
 		stop()
 		if last == nil {

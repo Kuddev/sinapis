@@ -81,48 +81,58 @@ func prepareNative(spec *vm.Spec, qmp string) (*exec.Cmd, *nativeChannels, error
 	s.http = &http.Server{Handler: s.client.BridgeHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, WriteTimeout: 10 * time.Minute, MaxHeaderBytes: 64 << 10}
 	s.wg.Add(2)
 	go func() { defer s.wg.Done(); _ = s.http.Serve(bridge) }()
-	go func() {
-		defer s.wg.Done()
-		first := true
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			mux, err := nativevsock.New(conn, spec.CID)
-			if err != nil {
-				conn.Close()
-				continue
-			}
-			s.mu.Lock()
-			select {
-			case <-s.closed:
-				s.mu.Unlock()
-				mux.Close()
-				return
-			default:
-			}
-			s.mux = mux
-			if first {
-				close(s.ready)
-				first = false
-			}
+	go func() { defer s.wg.Done(); s.acceptLoop(spec.CID) }()
+	return cmd, s, nil
+}
+
+func (s *nativeChannels) acceptLoop(cid uint32) {
+	first := true
+	for {
+		conn, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		mux, err := nativevsock.New(conn, cid)
+		if err != nil {
+			conn.Close()
+			continue
+		}
+		s.mu.Lock()
+		select {
+		case <-s.closed:
 			s.mu.Unlock()
+			mux.Close()
+			return
+		default:
+		}
+		// QEMU on Windows can establish a replacement chardev socket after a
+		// virtio reset while the previous loopback socket has not delivered EOF.
+		// Accept immediately and replace the stale mux instead of blocking on it.
+		previous := s.mux
+		s.mux = mux
+		if first {
+			close(s.ready)
+			first = false
+		}
+		s.mu.Unlock()
+		if previous != nil {
+			previous.Close()
+		}
+		s.wg.Add(1)
+		go func(current *nativevsock.Mux) {
+			defer s.wg.Done()
 			select {
 			case <-s.closed:
-				mux.Close()
-				return
-			case <-mux.Done():
+			case <-current.Done():
 			}
-			mux.Close()
+			current.Close()
 			s.mu.Lock()
-			if s.mux == mux {
+			if s.mux == current {
 				s.mux = nil
 			}
 			s.mu.Unlock()
-		}
-	}()
-	return cmd, s, nil
+		}(mux)
+	}
 }
 
 func (s *nativeChannels) Close() {

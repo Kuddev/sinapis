@@ -272,14 +272,20 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 		m.mu.Unlock()
 		return vm.Record{}, errors.New("没有由当前 daemon 管理的活动引擎；未发送信号")
 	}
-	spec, done := p.record.Spec, p.done
+	spec, done, qmp := p.record.Spec, p.done, p.qmp
 	m.mu.Unlock()
 	grace, cancel := context.WithTimeout(ctx, 10*time.Second)
 	err := engine.Shutdown(grace, spec)
 	cancel()
-	if err != nil && spec.Engine == "vphone-linux" {
-		dir, _ := m.library.Directory(id)
-		err = engine.PowerDown(ctx, filepath.Join(dir, "qmp.sock"))
+	if err != nil && (spec.Engine == "vphone-linux" || spec.Engine == "sinapis-ios") {
+		target := qmp
+		if target == "" && spec.Engine == "vphone-linux" {
+			dir, _ := m.library.Directory(id)
+			target = filepath.Join(dir, "qmp.sock")
+		}
+		if target != "" {
+			err = engine.PowerDown(ctx, target)
+		}
 	}
 	if err != nil {
 		return vm.Record{}, fmt.Errorf("无法请求正常关机；设备仍可能运行：%w", err)

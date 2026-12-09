@@ -3,16 +3,13 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"time"
 
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/vm"
@@ -89,41 +86,12 @@ func Shutdown(ctx context.Context, spec vm.Spec) error {
 }
 
 // PowerDown uses ACPI's normal guest shutdown request, not QMP quit.
-func PowerDown(ctx context.Context, path string) error {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+func PowerDown(ctx context.Context, endpoint string) error {
+	m, err := openMonitor(ctx, endpoint)
 	if err != nil {
-		return err
+		return monitorError(ctx, err)
 	}
-	defer conn.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	conn.SetDeadline(deadline)
-	decoder, encoder := json.NewDecoder(conn), json.NewEncoder(conn)
-	var greeting map[string]json.RawMessage
-	if err := decoder.Decode(&greeting); err != nil {
-		return err
-	}
-	if _, ok := greeting["QMP"]; !ok {
-		return errors.New("控制通道没有返回 QMP greeting")
-	}
-	for _, command := range []string{"qmp_capabilities", "system_powerdown"} {
-		if err := encoder.Encode(map[string]string{"execute": command}); err != nil {
-			return err
-		}
-		for {
-			var response map[string]json.RawMessage
-			if err := decoder.Decode(&response); err != nil {
-				return err
-			}
-			if raw, ok := response["error"]; ok {
-				return fmt.Errorf("QMP %s：%s", command, raw)
-			}
-			if _, ok := response["return"]; ok {
-				break
-			}
-		}
-	}
-	return nil
+	defer m.close()
+	_, err = m.call("system_powerdown")
+	return monitorError(ctx, err)
 }
