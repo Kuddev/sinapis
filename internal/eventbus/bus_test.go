@@ -131,3 +131,40 @@ func TestDurableBusHasOneWriter(t *testing.T) {
 		t.Fatal("two durable writers accepted")
 	}
 }
+
+func TestOpenCompactsOversizedJournalAndPreservesMonotonicSequence(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "events")
+	b, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 512<<10)
+	for i := range payload {
+		payload[i] = byte('a' + (i % 26))
+	}
+	var last Event
+	for i := 0; i < 36; i++ {
+		last, err = b.Publish(Event{Type: "task.progress", TaskID: "big", Payload: payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	next, err := reopened.Publish(Event{Type: "task.step", TaskID: "big"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Seq <= last.Seq {
+		t.Fatalf("sequence regressed: next=%d last=%d", next.Seq, last.Seq)
+	}
+	if reopened.payloadBytes > MaxRingPayloadBytes {
+		t.Fatalf("ring payload bytes exceeded limit: %d > %d", reopened.payloadBytes, MaxRingPayloadBytes)
+	}
+}

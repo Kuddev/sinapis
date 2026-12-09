@@ -17,7 +17,11 @@ import (
 	"github.com/Kuddev/sinapis/internal/filelock"
 )
 
-const Capacity = 65_536
+const (
+	Capacity            = 65_536
+	MaxRingPayloadBytes = 8 << 20
+	MaxJournalBytes     = 16 << 20
+)
 
 var ErrCursorExpired = errors.New("event cursor expired; reload a snapshot")
 var ErrClosed = errors.New("event bus closed")
@@ -53,10 +57,13 @@ type Bus struct {
 	mu           sync.Mutex
 	ring         [Capacity]*Event
 	first, count int
+	payloadBytes int
 	seq          uint64
 	changed      chan struct{}
 	closed       bool
+	path         string
 	file         *os.File
+	fileSize     int64
 	owner        *filelock.Lock
 	reserved     uint64
 }
@@ -80,16 +87,43 @@ func Open(root string) (*Bus, error) {
 			owner.Close()
 		}
 	}()
-	file, err := os.OpenFile(filepath.Join(root, "events.jsonl"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
+	path := filepath.Join(root, "events.jsonl")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, err
 	}
-	b := &Bus{changed: make(chan struct{}), file: file, owner: owner}
-	scanner := bufio.NewScanner(file)
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	b := &Bus{changed: make(chan struct{}), path: path, file: file, fileSize: info.Size(), owner: owner}
+	truncatedTail := false
+	var reader io.Reader = file
+	if info.Size() > MaxJournalBytes {
+		offset := info.Size() - MaxJournalBytes
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			file.Close()
+			return nil, err
+		}
+		br := bufio.NewReaderSize(file, 64<<10)
+		// Discard the partial line split by seeking into the middle of the file.
+		if _, err := br.ReadBytes('\n'); err != nil && !errors.Is(err, io.EOF) {
+			file.Close()
+			return nil, err
+		}
+		reader = br
+		truncatedTail = true
+	}
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), 2<<20)
 	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
 		var e Event
-		if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
+		if err := json.Unmarshal(line, &e); err != nil {
 			file.Close()
 			return nil, fmt.Errorf("invalid durable event: %w", err)
 		}
@@ -112,9 +146,25 @@ func Open(root string) (*Bus, error) {
 		file.Close()
 		return nil, err
 	}
+	if truncatedTail {
+		// The last reservation line may precede the tail window. Advance the
+		// reservation past any sequence that could have been issued before restart.
+		minReserved := b.seq + Capacity
+		if minReserved < b.seq {
+			minReserved = ^uint64(0)
+		}
+		if b.reserved < minReserved {
+			b.reserved = minReserved
+		}
+	}
 	// Reservations prevent reuse of volatile sequence numbers after a crash.
 	// Holes remain explicit and cause non-durable subscriptions to reload.
 	b.seq = max(b.seq, b.reserved)
+	if truncatedTail {
+		if err := b.compactLocked(); err != nil {
+			return nil, err
+		}
+	}
 	opened = true
 	return b, nil
 }
@@ -129,14 +179,32 @@ func validType(value string) bool {
 	return false
 }
 
-func (b *Bus) append(e Event) {
-	if b.count == Capacity {
-		b.ring[b.first] = &e
-		b.first = (b.first + 1) % Capacity
+func isDurableType(kind string) bool {
+	return strings.HasPrefix(kind, "task.") || kind == "audit"
+}
+
+func (b *Bus) evictOldest() {
+	if b.count == 0 {
 		return
 	}
+	if old := b.ring[b.first]; old != nil {
+		b.payloadBytes -= len(old.Payload)
+	}
+	b.ring[b.first] = nil
+	b.first = (b.first + 1) % Capacity
+	b.count--
+}
+
+func (b *Bus) append(e Event) {
+	if b.count == Capacity {
+		b.evictOldest()
+	}
 	b.ring[(b.first+b.count)%Capacity] = &e
+	b.payloadBytes += len(e.Payload)
 	b.count++
+	for b.count > 1 && b.payloadBytes > MaxRingPayloadBytes {
+		b.evictOldest()
+	}
 }
 
 func (b *Bus) Publish(e Event) (Event, error) {
@@ -165,7 +233,7 @@ func (b *Bus) Publish(e Event) (Event, error) {
 	e = clone(e)
 	e.Seq = b.seq + 1
 	e.Time = time.Now().UTC()
-	if b.file != nil && (strings.HasPrefix(e.Type, "task.") || e.Type == "audit") {
+	if b.file != nil && isDurableType(e.Type) {
 		line, err := json.Marshal(e)
 		if err != nil {
 			return Event{}, err
@@ -176,9 +244,32 @@ func (b *Bus) Publish(e Event) (Event, error) {
 	}
 	b.seq = e.Seq
 	b.append(e)
+	if b.file != nil && b.fileSize > MaxJournalBytes*2 {
+		if err := b.compactLocked(); err != nil {
+			return Event{}, err
+		}
+	}
 	close(b.changed)
 	b.changed = make(chan struct{})
 	return clone(e), nil
+}
+
+func (b *Bus) failPersistenceLocked(err error) error {
+	// A failed append or compaction may leave persistence uncertain. Never
+	// publish later events using a sequence whose durability is unknown.
+	if !b.closed {
+		b.closed = true
+		close(b.changed)
+	}
+	if b.file != nil {
+		b.file.Close()
+		b.file = nil
+	}
+	if b.owner != nil {
+		b.owner.Close()
+		b.owner = nil
+	}
+	return err
 }
 
 func (b *Bus) write(line []byte) error {
@@ -188,17 +279,86 @@ func (b *Bus) write(line []byte) error {
 		err = io.ErrShortWrite
 	}
 	if err == nil {
+		b.fileSize += int64(n)
 		err = b.file.Sync()
 	}
 	if err != nil {
-		// A failed append may be partially durable. Never publish later events
-		// using a sequence whose persistence is uncertain.
-		b.closed = true
-		close(b.changed)
-		b.file.Close()
-		b.owner.Close()
+		return b.failPersistenceLocked(err)
 	}
-	return err
+	return nil
+}
+
+func (b *Bus) compactLocked() error {
+	if b.path == "" {
+		return nil
+	}
+	tmpPath := b.path + ".compact.tmp"
+	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return b.failPersistenceLocked(err)
+	}
+	var written int64
+	writeLine := func(v Event) error {
+		line, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		line = append(line, '\n')
+		n, err := tmp.Write(line)
+		if err == nil && n != len(line) {
+			err = io.ErrShortWrite
+		}
+		written += int64(n)
+		return err
+	}
+	reserve := max(b.reserved, b.seq)
+	if reserve > 0 {
+		if err := writeLine(Event{Seq: reserve, Type: "sequence.reserve"}); err != nil {
+			tmp.Close()
+			os.Remove(tmpPath)
+			return b.failPersistenceLocked(err)
+		}
+	}
+	for i := 0; i < b.count; i++ {
+		e := b.ring[(b.first+i)%Capacity]
+		if e == nil || !isDurableType(e.Type) {
+			continue
+		}
+		if err := writeLine(*e); err != nil {
+			tmp.Close()
+			os.Remove(tmpPath)
+			return b.failPersistenceLocked(err)
+		}
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return b.failPersistenceLocked(err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return b.failPersistenceLocked(err)
+	}
+	if b.file != nil {
+		if err := b.file.Close(); err != nil {
+			os.Remove(tmpPath)
+			b.file = nil
+			return b.failPersistenceLocked(err)
+		}
+		b.file = nil
+	}
+	if err := os.Rename(tmpPath, b.path); err != nil {
+		os.Remove(tmpPath)
+		return b.failPersistenceLocked(err)
+	}
+	reopened, err := os.OpenFile(b.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
+	if err != nil {
+		return b.failPersistenceLocked(err)
+	}
+	b.file = reopened
+	b.fileSize = written
+	b.reserved = reserve
+	return nil
 }
 
 func (b *Bus) Last() uint64 { b.mu.Lock(); defer b.mu.Unlock(); return b.seq }
