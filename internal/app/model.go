@@ -68,6 +68,9 @@ type Model struct {
 	pendingSettings            *uiapi.Settings
 	logQuery                   string
 	deviceMenuOpen             bool
+	detailMenuOpen             bool
+	sortMenuOpen               bool
+	sortOrder                  string
 	menuDevice                 string
 
 	initial                                                *ui.EffectState[uiapi.Snapshot, int]
@@ -134,7 +137,7 @@ type Model struct {
 func New(backend uiapi.Backend) *Model {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Model{backend: backend, ctx: ctx, close: cancel, inbox: make(chan message, 16),
-		page: "library", detailTab: "overview", grid: true, launchAfter: true,
+		page: "library", detailTab: "overview", grid: true, launchAfter: true, sortOrder: "recent",
 		logFollow: true, filter: "all", appearance: design.Light, status: "正在读取资料库", loading: true}
 	if backend != nil {
 		m.initial = ui.NewEffect[uiapi.Snapshot, int](backend.Load)

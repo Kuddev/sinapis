@@ -138,7 +138,7 @@ func (m *Model) deviceInstallCard(c ui.C) {
 			c.After(func() { i.details = false; m.run(request) })
 		}
 		if ui.Button(c, m.tr("导出诊断包")).Outline().Disabled(m.busy).Clicked() {
-			m.call(c, "diagnostics", i.deviceID)
+			c.After(m.exportDiagnostics)
 		}
 	})
 }

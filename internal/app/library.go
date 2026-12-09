@@ -6,8 +6,28 @@ import (
 	"github.com/Kuddev/mujica-ui/ui"
 	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"sort"
 	"strings"
 )
+
+func isActiveDeviceState(state string) bool {
+	return state == "running" || state == "starting" || state == "paused"
+}
+
+func isPreparingState(state string) bool {
+	return state == "preparing" || state == "provisioning" || state == "waiting" || state == "running-task"
+}
+
+func (m *Model) sortOrderLabel() string {
+	switch m.sortOrder {
+	case "name":
+		return "按名称"
+	case "state":
+		return "按状态"
+	default:
+		return "最近使用"
+	}
+}
 
 func (m *Model) reindex() {
 	m.indexDock()
@@ -20,7 +40,7 @@ func (m *Model) reindex() {
 		if !releasedSystem(d.System) {
 			continue
 		}
-		if m.filter == "running" && d.State != "running" {
+		if m.filter == "running" && !isActiveDeviceState(d.State) {
 			continue
 		}
 		if m.filter != "all" && m.filter != "running" && d.System != m.filter {
@@ -30,7 +50,18 @@ func (m *Model) reindex() {
 			continue
 		}
 		m.visibleDevices = append(m.visibleDevices, i)
-		m.deviceRows = append(m.deviceRows, d.Name)
+	}
+	if m.sortOrder == "name" {
+		sort.SliceStable(m.visibleDevices, func(i, j int) bool {
+			return strings.ToLower(m.state.Devices[m.visibleDevices[i]].Name) < strings.ToLower(m.state.Devices[m.visibleDevices[j]].Name)
+		})
+	} else if m.sortOrder == "state" {
+		sort.SliceStable(m.visibleDevices, func(i, j int) bool {
+			return dockRank(m.state.Devices[m.visibleDevices[i]].State) < dockRank(m.state.Devices[m.visibleDevices[j]].State)
+		})
+	}
+	for _, idx := range m.visibleDevices {
+		m.deviceRows = append(m.deviceRows, m.state.Devices[idx].Name)
 	}
 }
 func (m *Model) library(c ui.C) {
@@ -46,11 +77,37 @@ func (m *Model) library(c ui.C) {
 			c.After(m.reindex)
 		}
 		ui.Spacer(c)
-		ui.Button(c, m.tr("最近使用")).Ghost().Icon(lucide.ChevronDown)
-		if ui.Button(c, m.tr("网格视图")).Icon(lucide.LayoutGrid).IconOnly().Ghost().Clicked() {
+		if ui.Button(c, m.tr("导入设备")).Ghost().Small().Clicked() {
+			c.After(func() { m.registrationOpen = true })
+		}
+		sortBtn := ui.Button(c, m.tr(m.sortOrderLabel())).Ghost().Icon(lucide.ChevronDown)
+		if sortBtn.Clicked() {
+			c.After(func() { m.sortMenuOpen = true })
+		}
+		ui.Menu(c, sortBtn, &m.sortMenuOpen, func(menu *ui.MenuItems) {
+			for _, item := range []struct{ id, label string }{{"recent", "最近使用"}, {"name", "按名称"}, {"state", "按状态"}} {
+				item := item
+				if menu.Item(m.tr(item.label)).Clicked() {
+					c.After(func() { m.sortOrder = item.id; m.reindex() })
+				}
+			}
+		})
+		gridBtn := ui.Button(c, m.tr("网格视图")).Icon(lucide.LayoutGrid).IconOnly().Tooltip(m.tr("网格视图"))
+		if m.grid {
+			gridBtn.Tonal()
+		} else {
+			gridBtn.Ghost()
+		}
+		if gridBtn.Clicked() {
 			c.After(func() { m.grid = true })
 		}
-		if ui.Button(c, m.tr("列表视图")).Icon(lucide.List).IconOnly().Ghost().Clicked() {
+		listBtn := ui.Button(c, m.tr("列表视图")).Icon(lucide.List).IconOnly().Tooltip(m.tr("列表视图"))
+		if !m.grid {
+			listBtn.Tonal()
+		} else {
+			listBtn.Ghost()
+		}
+		if listBtn.Clicked() {
 			c.After(func() { m.grid = false })
 		}
 	})
@@ -170,7 +227,9 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) ui.Box 
 	})
 	if surface.DoubleClicked() {
 		c.After(func() {
-			if device.State == "running" {
+			if isPreparingState(device.State) {
+				m.navigate("tasks")
+			} else if isActiveDeviceState(device.State) && m.canDisplay(device) {
 				m.openDevice(device.ID)
 			} else if device.Capabilities["start"].Available {
 				m.run(uiapi.Request{Action: "start", ID: device.ID})
@@ -179,7 +238,7 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) ui.Box 
 	} else if surface.Clicked() {
 		c.After(func() {
 			m.selected = device.ID
-			if device.State == "provisioning" {
+			if isPreparingState(device.State) {
 				m.navigate("tasks")
 			} else {
 				m.navigate("detail")
@@ -206,21 +265,49 @@ func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
 		ui.Row(c).Size(design.ButtonS, design.ButtonS).Reveal(row.State().HoverWithin || row.State().FocusWithin).Children(func() { m.powerButton(c, device) })
 	})
 	if row.Clicked() {
-		c.After(func() { m.selected = device.ID; m.navigate("detail") })
+		c.After(func() {
+			m.selected = device.ID
+			if isPreparingState(device.State) {
+				m.navigate("tasks")
+			} else {
+				m.navigate("detail")
+			}
+		})
 	}
 }
 func (m *Model) powerButton(c ui.C, device *uiapi.Device) {
 	action, label, icon := "start", "启动", lucide.Play
-	if device.State == "running" {
+	switch device.State {
+	case "running", "starting":
 		action, label, icon = "stop", "关机", lucide.Square
+	case "paused":
+		action, label, icon = "resume", "继续", lucide.Play
 	}
-	if ui.Button(c, m.tr(label)).Icon(icon).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Disabled(!device.Capabilities[action].Available || m.busy).Clicked() {
+	if ui.Button(c, m.tr(label)).Icon(icon).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr(label)).Disabled(!device.Capabilities[action].Available || m.busy).Clicked() {
 		m.call(c, action, device.ID)
 	}
 }
 func (m *Model) deviceMenu(c ui.C, menu *ui.MenuItems, device *uiapi.Device) {
-	if m.canDisplay(device) && menu.Item(m.tr("打开画面")).Clicked() {
+	if m.canDisplay(device) && isActiveDeviceState(device.State) && menu.Item(m.tr("打开画面")).Clicked() {
 		c.After(func() { m.openDevice(device.ID) })
+	}
+	if device.Capabilities["start"].Available {
+		if menu.Item(m.tr("启动")).Clicked() {
+			m.call(c, "start", device.ID)
+		}
+		if menu.Item(m.tr("忽略内存预留并启动")).Clicked() {
+			id := device.ID
+			c.After(func() { m.run(uiapi.Request{Action: "start", ID: id, Force: true}) })
+		}
+	}
+	if device.Capabilities["resume"].Available && menu.Item(m.tr("继续")).Clicked() {
+		m.call(c, "resume", device.ID)
+	}
+	if device.Capabilities["pause"].Available && menu.Item(m.tr("暂停")).Clicked() {
+		m.call(c, "pause", device.ID)
+	}
+	if device.Capabilities["stop"].Available && menu.Item(m.tr("关机")).Clicked() {
+		m.call(c, "stop", device.ID)
 	}
 	if menu.Item(m.tr("打开详情")).Clicked() {
 		c.After(func() { m.selected = device.ID; m.navigate("detail") })
@@ -232,11 +319,20 @@ func (m *Model) deviceMenu(c ui.C, menu *ui.MenuItems, device *uiapi.Device) {
 }
 func (m *Model) deviceAction(c ui.C, device *uiapi.Device, quiet bool) {
 	action, label, icon := "start", "启动", lucide.Play
-	if device.State == "running" {
+	switch device.State {
+	case "running", "starting":
 		if !m.canDisplay(device) {
 			return
 		}
 		action, label, icon = "console.embed", "打开", lucide.Monitor
+	case "paused":
+		if device.Capabilities["resume"].Available {
+			action, label, icon = "resume", "继续", lucide.Play
+		} else if m.canDisplay(device) {
+			action, label, icon = "console.embed", "打开", lucide.Monitor
+		} else {
+			return
+		}
 	}
 	b := ui.Button(c, m.tr(label)).Icon(icon).Disabled(!device.Capabilities[action].Available || m.busy)
 	if quiet {
@@ -269,7 +365,7 @@ func stateLabel(state string) string {
 		return "运行中"
 	case "stopped":
 		return "已停止"
-	case "provisioning", "waiting", "running-task":
+	case "preparing", "provisioning", "waiting", "running-task":
 		return "准备中"
 	case "starting":
 		return "正在启动"

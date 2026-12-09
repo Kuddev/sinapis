@@ -28,7 +28,19 @@ func (m *Model) refreshPresentation() {
 	if running > 0 {
 		m.librarySubtitle = fmt.Sprintf("%d 台运行中 · 共 %d 台", running, total)
 	}
-	m.hostValues = [4]string{fmt.Sprintf("%d 线程", m.state.Environment.CPUs), fmt.Sprintf("%d GB", m.state.Environment.MemoryGiB), fmt.Sprintf("%d GB 可用", m.state.Environment.FreeDiskGiB), "按设备自动选择"}
+	cpuText := m.tr("检测中…")
+	if m.state.Environment.CPUs > 0 {
+		cpuText = fmt.Sprintf("%d 线程", m.state.Environment.CPUs)
+	}
+	memText := m.tr("检测中…")
+	if m.state.Environment.MemoryGiB > 0 {
+		memText = fmt.Sprintf("%d GB", m.state.Environment.MemoryGiB)
+	}
+	diskText := m.tr("检测中…")
+	if m.state.Environment.FreeDiskGiB > 0 {
+		diskText = fmt.Sprintf("%d GB 可用", m.state.Environment.FreeDiskGiB)
+	}
+	m.hostValues = [4]string{cpuText, memText, diskText, m.tr("按设备自动选择")}
 	m.taskCount = countLabel(m.activeTasks())
 }
 func (m *Model) labels(d *uiapi.Device) deviceLabels {

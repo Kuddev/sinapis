@@ -405,5 +405,11 @@ var english = map[string]string{
 	"磁盘空间":             "Disk space",
 	"芥子不分发任何 Apple 文件，系统由本机直接从 Apple 下载，补丁在本机生成。Apple 许可仅允许在 Apple 硬件上虚拟化，请仅用于个人学习与研究。": "Sinapis distributes no Apple files. Your computer downloads systems directly from Apple and generates patches locally. Apple licenses virtualization on Apple hardware; use only for personal learning and research.",
 	"最小化": "Minimize", "最大化": "Maximize", "还原": "Restore", "关闭": "Close", "已保存": "Saved",
-	"请选择机型": "Choose a model",
+	"请选择机型":        "Choose a model",
+	"仍然启动":         "Start anyway",
+	"忽略内存预留并启动":    "Start ignoring memory reserve",
+	"按名称":          "By name",
+	"按状态":          "By status",
+	"检测中…":         "Checking…",
+	"本机可用物理内存低于默认预留，可直接点击“仍然启动”使用系统分页内存运行，或关闭部分应用后重试。": "Available physical memory is below the default reserve. Click \"Start anyway\" to run using virtual memory, or close some apps and retry.",
 }

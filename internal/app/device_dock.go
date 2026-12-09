@@ -15,7 +15,7 @@ func dockRank(state string) int {
 	switch state {
 	case "running":
 		return 0
-	case "starting", "provisioning", "waiting":
+	case "starting", "preparing", "provisioning", "waiting":
 		return 1
 	case "paused":
 		return 2
@@ -111,11 +111,11 @@ func (m *Model) dockRow(c ui.C, device *uiapi.Device, compact bool) {
 			ui.Text(c, device.Name).FontSize(design.FontSmall).Weight(gfx.WeightMedium).Color(color).Grow(1).Ellipsis()
 			visible := row.State().HoverWithin || row.State().FocusWithin
 			ui.Stack(c).Size(design.SidebarDeviceIcon, design.SidebarDeviceIcon).Children(func() {
-				if device.State == "running" && m.canDisplay(device) {
+				if isActiveDeviceState(device.State) && m.canDisplay(device) {
 					if ui.Button(c, m.tr("打开画面")).Icon(lucide.Monitor).IconOnly().Ghost().Size(design.SidebarDeviceIcon, design.SidebarDeviceIcon).Reveal(visible).Clicked() {
 						c.After(func() { m.openDevice(device.ID) })
 					}
-				} else if device.Capabilities["start"].Available && device.State == "stopped" {
+				} else if device.Capabilities["start"].Available && (device.State == "stopped" || device.State == "failed") {
 					if ui.Button(c, m.tr("启动")).Icon(lucide.Play).IconOnly().Ghost().Size(design.SidebarDeviceIcon, design.SidebarDeviceIcon).Disabled(m.busy).Reveal(visible).Clicked() {
 						m.call(c, "start", device.ID)
 					}
@@ -129,13 +129,22 @@ func (m *Model) dockRow(c ui.C, device *uiapi.Device, compact bool) {
 		row.Tooltip(m.labels(device).DockHint)
 	}
 	if row.DoubleClicked() {
-		if device.State == "running" {
+		if isPreparingState(device.State) {
+			c.After(func() { m.navigate("tasks") })
+		} else if isActiveDeviceState(device.State) && m.canDisplay(device) {
 			c.After(func() { m.openDevice(device.ID) })
-		} else if device.State == "stopped" && device.Capabilities["start"].Available {
+		} else if (device.State == "stopped" || device.State == "failed") && device.Capabilities["start"].Available {
 			m.call(c, "start", device.ID)
 		}
 	} else if row.Clicked() {
-		c.After(func() { m.selected = device.ID; m.navigate("detail") })
+		c.After(func() {
+			m.selected = device.ID
+			if isPreparingState(device.State) {
+				m.navigate("tasks")
+			} else {
+				m.navigate("detail")
+			}
+		})
 	}
 	ui.ContextMenu(c, row, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
 }

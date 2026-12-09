@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -77,8 +78,12 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 	}
 	snapshot := uiapi.Snapshot{Revision: revision, Systems: systemRoutes(), Tasks: tasks,
 		Environment: uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}}
+	registeredDirs := make(map[string]struct{}, len(records))
 	for _, record := range records {
 		snapshot.Devices = append(snapshot.Devices, device(record, confirmed))
+		if key := normalizedDeviceDir(record.Directory); key != "" {
+			registeredDirs[key] = struct{}{}
+		}
 	}
 	taskStore := b.taskStore()
 	prepared, err := taskStore.List()
@@ -99,6 +104,9 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 		}
 		snapshot.Tasks = append(snapshot.Tasks, task)
 		if task.State != "completed" && task.State != "cancelled" {
+			if _, exists := registeredDirs[normalizedDeviceDir(record.Request.Directory)]; exists {
+				continue
+			}
 			snapshot.Devices = append(snapshot.Devices, uiapi.Device{ID: task.DeviceID, Name: record.Request.Name, System: record.Request.System, Version: record.Request.Version, Model: record.Request.Model, Directory: record.Request.Directory, State: "preparing", Progress: task.Progress, Resources: record.Request.Resources})
 		}
 	}
@@ -176,6 +184,8 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 	d.Resources = uiapi.Resources{CPUs: record.CPUs, MemoryGiB: record.MemoryGiB, DiskGiB: record.DiskGiB}
 	if record.Engine == "sinapis-ios" {
 		d.Accelerator = "ARM64 → x86-64 转译"
+		d.Network = "NAT (virtio-net)"
+		d.Display = nativeDisplaySummary(record.Directory, record.DisplayHz)
 	}
 	if d.Endpoint == "" && runtime.GOOS == "linux" && record.Engine == "vphone-linux" {
 		d.Endpoint = fmt.Sprintf("vsock://%d:1339", record.CID)
@@ -292,4 +302,34 @@ func provisionReason(system string) string {
 		return "需要对应平台的 reims 或 VZ 运行时；Apple 安装器目录、解包和系统安装步骤尚未接入。"
 	}
 	return "该系统的置备配方将在后续版本提供。"
+}
+
+func normalizedDeviceDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		cleaned = filepath.Clean(resolved)
+	}
+	if runtime.GOOS == "windows" {
+		cleaned = strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func nativeDisplaySummary(dir string, hz int) string {
+	if hz <= 0 {
+		hz = engine.DefaultDisplayHz
+	}
+	if dir != "" {
+		if raw, err := os.ReadFile(filepath.Join(dir, "gfx-res")); err == nil {
+			res := strings.TrimSpace(string(raw))
+			if res != "" {
+				return fmt.Sprintf("%s @ %d Hz", strings.ReplaceAll(res, "x", "×"), hz)
+			}
+		}
+	}
+	return fmt.Sprintf("原生共享画面 @ %d Hz", hz)
 }

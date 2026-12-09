@@ -393,8 +393,14 @@ func (m *Model) deviceOverlay(c ui.C, d *uiapi.Device) {
 			c.After(func() { v.err = ""; m.syncDisplay() })
 		}
 		if (d.State == "stopped" || d.State == "crashed" || d.State == "failed") && d.Capabilities["start"].Available {
-			if ui.Button(c, m.tr("启动")).Solid().Clicked() {
+			if ui.Button(c, m.tr("启动")).Solid().Disabled(m.busy).Clicked() {
 				m.call(c, "start", d.ID)
+			}
+			if m.failed && m.lastRequest.Action == "start" && m.lastRequest.ID == d.ID && isMemoryAdmissionError(m.detail) {
+				if ui.Button(c, m.tr("仍然启动")).Outline().Color(design.White).Disabled(m.busy).Clicked() {
+					id := d.ID
+					c.After(func() { m.run(uiapi.Request{Action: "start", ID: id, Force: true}) })
+				}
 			}
 		}
 		if d.State == "paused" && d.Capabilities["resume"].Available && ui.Button(c, m.tr("继续")).Solid().Clicked() {
@@ -414,7 +420,7 @@ func (m *Model) deviceOverlay(c ui.C, d *uiapi.Device) {
 				c.After(func() { m.logsOpen = true })
 			}
 			if v.err != "" && ui.Button(c, m.tr("导出诊断包")).Ghost().Color(design.White).Clicked() {
-				m.call(c, "diagnostics", d.ID)
+				c.After(m.exportDiagnostics)
 			}
 		}
 	})
@@ -557,13 +563,17 @@ func (m *Model) deviceToolbar(c ui.C) {
 			c.After(func() { v.menuOpen = true; v.focused = false; v.input.reset() })
 		}
 		ui.Menu(c, more, &v.menuOpen, func(menu *ui.MenuItems) {
-			for _, action := range []struct{ id, label string }{{"restart", "重启设备"}, {"stop", "关机"}, {"force-stop", "强制关机"}} {
+			for _, action := range []struct{ id, label string }{{"resume", "继续"}, {"pause", "暂停"}, {"restart", "重启设备"}, {"stop", "关机"}, {"force-stop", "强制关机"}} {
 				action := action
 				if d.Capabilities[action.id].Available && menu.Item(m.tr(action.label)).Clicked() {
 					m.call(c, action.id, d.ID)
 				}
 			}
-			if menu.Item(m.tr("使用系统光标")).Clicked() {
+			cursorLabel := m.tr("使用系统光标")
+			if v.systemCursor {
+				cursorLabel = "✓ " + cursorLabel
+			}
+			if menu.Item(cursorLabel).Clicked() {
 				c.After(func() { v.systemCursor = !v.systemCursor })
 			}
 			if menu.Item(m.tr("查看日志")).Clicked() {

@@ -56,15 +56,23 @@ func (m *Model) deviceDetail(c ui.C) {
 				m.statusPill(c, device.State)
 				ui.Row(c).Gap(design.S8).MarginTop(design.S8).Children(func() {
 					m.deviceAction(c, device, false)
-					if device.State == "running" {
-						if ui.Button(c, m.tr("关机")).Outline().Large().Disabled(!device.Capabilities["stop"].Available).Clicked() {
+					if isActiveDeviceState(device.State) {
+						if ui.Button(c, m.tr("关机")).Outline().Large().Disabled(!device.Capabilities["stop"].Available || m.busy).Clicked() {
 							m.call(c, "stop", device.ID)
 						}
-						if ui.Button(c, m.tr("暂停")).Outline().Large().Disabled(!device.Capabilities["pause"].Available).Clicked() {
+						if device.State == "paused" {
+							if m.canDisplay(device) && ui.Button(c, m.tr("打开画面")).Outline().Large().Clicked() {
+								c.After(func() { m.openDevice(device.ID) })
+							}
+						} else if ui.Button(c, m.tr("暂停")).Outline().Large().Disabled(!device.Capabilities["pause"].Available || m.busy).Clicked() {
 							m.call(c, "pause", device.ID)
 						}
 					}
-					ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Large()
+					more := ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Large()
+					if more.Clicked() {
+						c.After(func() { m.detailMenuOpen = true })
+					}
+					ui.Menu(c, more, &m.detailMenuOpen, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
 				})
 				ui.Row(c).Gap(design.S24).MarginTop(design.S8).Children(func() {
 					for _, item := range []struct{ value, label string }{{resourceValue(device.Resources.CPUs, ""), "核数"}, {resourceValue(device.Resources.MemoryGiB, "GB"), "内存"}, {resourceValue(device.Resources.DiskGiB, "GB"), "磁盘"}} {
@@ -287,7 +295,7 @@ func (m *Model) pathPicker(c ui.C, label string, path *string, editable bool) {
 }
 func known(value string) string {
 	if value == "" {
-		return "未运行"
+		return "—"
 	}
 	return value
 }

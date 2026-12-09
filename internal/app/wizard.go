@@ -46,19 +46,7 @@ func (m *Model) chooseSystem(system string) {
 	m.setPreset("均衡")
 }
 func (m *Model) setPreset(name string) {
-	cpu, memory := design.DefaultCPU, design.DefaultMemory
-	switch name {
-	case "流畅":
-		cpu, memory = design.PerformanceCPU, design.PerformanceMemory
-	case "节省":
-		cpu, memory = design.EconomyCPU, design.EconomyMemory
-	}
-	if m.state.Environment.CPUs > 0 {
-		cpu = min(cpu, max(1, m.state.Environment.CPUs/2))
-	}
-	if m.state.Environment.MemoryGiB > 0 {
-		memory = min(memory, max(1, int(m.state.Environment.MemoryGiB/2)))
-	}
+	cpu, memory := m.presetSpec(name)
 	m.form.CPU.Value, m.form.Memory.Value = float32(cpu), float32(memory)
 	m.form.Preset = name
 }
@@ -171,6 +159,9 @@ func (m *Model) systemGallery(c ui.C) {
 	ui.Text(c, m.tr("系统")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 	ui.Row(c).FillWidth().Gap(design.S16).Children(func() { m.selectTile(c, "ios", m.form.System == "ios", false) })
 	ui.Wrap(c, m.tr("需要 Windows 11 或 Linux · 16 GB 内存 · 准备位置至少可用 60 GiB，建议 100 GiB")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
+	if ui.Button(c, m.tr("已有虚拟机？导入设备")).Link().Clicked() {
+		c.After(func() { m.closeWizard(); m.registrationOpen = true })
+	}
 }
 func (m *Model) selectTile(c ui.C, system string, selected, advance bool) {
 	name, description, download, estimate := "iPhone", "真实 iOS 26 · 可安装 .ipa 应用", "约 15 GB", "首次约 2–3 小时"
@@ -266,23 +257,41 @@ func (m *Model) fieldLabel(c ui.C, label string) {
 func (m *Model) callCatalog(c ui.C) {
 	c.After(func() { m.run(uiapi.Request{Action: "catalog", ID: "refresh", System: m.form.System}) })
 }
+func (m *Model) presetSpec(name string) (int, int) {
+	cpu, memory := design.DefaultCPU, design.DefaultMemory
+	switch name {
+	case "流畅":
+		cpu, memory = design.PerformanceCPU, design.PerformanceMemory
+	case "节省":
+		cpu, memory = design.EconomyCPU, design.EconomyMemory
+	}
+	if m.state.Environment.CPUs > 0 {
+		cpu = min(cpu, max(1, m.state.Environment.CPUs/2))
+	}
+	if m.state.Environment.MemoryGiB > 0 {
+		memory = min(memory, max(1, int(m.state.Environment.MemoryGiB/2)))
+	}
+	return cpu, memory
+}
 func (m *Model) resourcePicker(c ui.C) {
 	m.fieldLabel(c, "性能")
 	ui.Row(c).FillWidth().Gap(design.S12).Children(func() {
-		for _, preset := range []struct{ name, detail string }{{"流畅", "8 核 · 8 GB"}, {"均衡", "6 核 · 6 GB"}, {"节省", "4 核 · 4 GB"}} {
+		for _, preset := range []string{"流畅", "均衡", "节省"} {
 			preset := preset
-			b := ui.ButtonBase(c, m.tr(preset.name)).Basis(design.Zero).Grow(1).Height(design.PresetHeight).Pad(design.S12).Radius(design.RLG).Border(design.Hairline, m.palette.Hairline)
-			if m.form.Preset == preset.name {
+			pCPU, pMem := m.presetSpec(preset)
+			detail := fmt.Sprintf("%d 核 · %d GB", pCPU, pMem)
+			b := ui.ButtonBase(c, m.tr(preset)).Basis(design.Zero).Grow(1).Height(design.PresetHeight).Pad(design.S12).Radius(design.RLG).Border(design.Hairline, m.palette.Hairline)
+			if m.form.Preset == preset {
 				b.Background(m.palette.Tonal.Over(m.palette.Surface)).Stroke(design.Stroke, m.palette.Accent)
 			}
 			b.Children(func() {
 				ui.Column(c).Fill().Center().Gap(design.S8).Children(func() {
-					ui.Text(c, m.tr(preset.name)).FontSize(design.FontH3).Bold()
-					ui.Text(c, preset.detail).FontSize(design.FontCaption).Color(m.palette.Secondary)
+					ui.Text(c, m.tr(preset)).FontSize(design.FontH3).Bold()
+					ui.Text(c, detail).FontSize(design.FontCaption).Color(m.palette.Secondary)
 				})
 			})
 			if b.Clicked() {
-				c.After(func() { m.setPreset(preset.name) })
+				c.After(func() { m.setPreset(preset) })
 			}
 		}
 	})
@@ -292,7 +301,15 @@ func (m *Model) resourcePicker(c ui.C) {
 	if m.form.Custom {
 		cpu := max(1, m.state.Environment.CPUs/2)
 		memory := max(1, int(m.state.Environment.MemoryGiB/2))
+		ui.Row(c).FillWidth().Items(ui.Center).Children(func() {
+			ui.Text(c, m.tr("处理器")).FontSize(design.FontSmall).Color(m.palette.Secondary).Grow(1)
+			ui.Text(c, fmt.Sprintf("%.0f 核", m.form.CPU.Value)).FontSize(design.FontSmall).Bold()
+		})
 		ui.Slider(c, &m.form.CPU).Range(1, float32(cpu)).Step(1).FillWidth().Label(m.tr("处理器"))
+		ui.Row(c).FillWidth().Items(ui.Center).Children(func() {
+			ui.Text(c, m.tr("内存")).FontSize(design.FontSmall).Color(m.palette.Secondary).Grow(1)
+			ui.Text(c, fmt.Sprintf("%.0f GB", m.form.Memory.Value)).FontSize(design.FontSmall).Bold()
+		})
 		ui.Slider(c, &m.form.Memory).Range(1, float32(memory)).Step(1).FillWidth().Label(m.tr("内存"))
 	}
 	m.diskField(c)

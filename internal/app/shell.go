@@ -189,7 +189,7 @@ func (m *Model) toolbar(c ui.C) {
 		return
 	}
 	ui.Row(c.Part("toolbar")).FillWidth().Height(design.TitlebarHeight).PadX(design.S20).Gap(design.S12).Items(ui.Center).MovesWindow().Children(func() {
-		if m.collapsed || c.Bounds().Width < design.CompactWidth {
+		if m.collapsed && c.Bounds().Width >= design.CompactWidth {
 			if ui.Button(c, m.tr("展开侧栏")).Icon(lucide.PanelLeftOpen).IconOnly().Ghost().Clicked() {
 				c.After(func() { m.collapsed = false })
 			}
@@ -217,11 +217,36 @@ func shadowOne(d *ui.DrawContext) {
 		d.Canvas.Shadow(d.Rect, design.RXL, s.Style, s.Color)
 	}
 }
+func isMemoryAdmissionError(detail string) bool {
+	return strings.Contains(strings.ToLower(detail), "insufficient available memory")
+}
+
+func (m *Model) canForceStartLastRequest() bool {
+	return m.lastRequest.Action == "start" && m.lastRequest.ID != "" && !m.lastRequest.Force && isMemoryAdmissionError(m.detail)
+}
+
+func (m *Model) formatFeedbackDetail(detail string) string {
+	if isMemoryAdmissionError(detail) {
+		return m.tr("本机可用物理内存低于默认预留，可直接点击“仍然启动”使用系统分页内存运行，或关闭部分应用后重试。") + " (" + detail + ")"
+	}
+	return detail
+}
+
 func (m *Model) feedback(c ui.C) {
-	ui.Row(c).FillWidth().Pad(design.S12).Gap(design.S8).Radius(design.RNav).Background(m.palette.Danger).Children(func() {
-		ui.Wrap(c, m.detail).FontSize(design.FontCaption).Color(m.palette.DangerText).Grow(1)
-		if ui.Button(c, m.tr("重试")).Outline().Small().Clicked() {
+	ui.Row(c).FillWidth().Pad(design.S12).Gap(design.S8).Items(ui.Center).Radius(design.RNav).Background(m.palette.Danger).Children(func() {
+		ui.Wrap(c, m.formatFeedbackDetail(m.detail)).FontSize(design.FontCaption).Color(m.palette.DangerText).Grow(1)
+		if m.canForceStartLastRequest() {
+			if ui.Button(c, m.tr("仍然启动")).Solid().Small().Disabled(m.busy).Clicked() {
+				req := m.lastRequest
+				req.Force = true
+				c.After(func() { m.run(req) })
+			}
+		}
+		if ui.Button(c, m.tr("重试")).Outline().Small().Disabled(m.busy).Clicked() {
 			c.After(func() { m.run(m.lastRequest) })
+		}
+		if ui.Button(c, m.tr("关闭")).Icon(lucide.X).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Clicked() {
+			c.After(func() { m.failed = false; m.detail = "" })
 		}
 	})
 }

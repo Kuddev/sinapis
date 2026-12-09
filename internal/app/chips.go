@@ -15,7 +15,7 @@ func (m *Model) led(c ui.C, state string, pulse bool) {
 		color = m.palette.Paused
 	case "failed", "needs_attention", "crashed":
 		color = m.palette.Error
-	case "provisioning", "waiting", "starting":
+	case "preparing", "provisioning", "waiting", "starting":
 		color = m.palette.Accent
 	}
 	id := ui.ID(c.Part("status-led"))

@@ -147,7 +147,7 @@ func (s *stagePaint) screen(c *gfx.Canvas, r gfx.Rect, radius float32) {
 			label = "iOS 26"
 		}
 	}
-	if s.state == "provisioning" || s.state == "waiting" {
+	if s.state == "preparing" || s.state == "provisioning" || s.state == "waiting" {
 		c.Rounded(r, radius, design.Black.WithAlpha(design.PreparingScrim))
 		side := min(design.RingMedium, r.Width-design.S8)
 		progressRect := gfx.Rect{X: r.X + (r.Width-side)*design.Half, Y: r.Y + (r.Height-side)*design.Half, Width: side, Height: side}

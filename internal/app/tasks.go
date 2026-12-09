@@ -58,7 +58,7 @@ func (m *Model) tasks(c ui.C) {
 				})
 			}
 			if task.Error != "" {
-				m.callout(c, task.Error)
+				m.callout(c, m.formatFeedbackDetail(task.Error))
 			}
 		})
 	})
