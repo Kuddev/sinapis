@@ -34,10 +34,14 @@ func (d Driver) catalogInputs(r provision.Record) (Inputs, error) {
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
 	}
+	scale := r.Request.Resources.DisplayScale
+	if scale == 0 {
+		scale = 1
+	}
 	return Inputs{Schema: 1, CatalogID: v.ID, Version: v.Version, Model: v.Model, Runtime: directory,
 		FirmwareHelper: filepath.Join(directory, "sinapis-firmware"+suffix),
 		OpenAVB:        filepath.Join(directory, "OpenAVB.bin"), OpenSEP: filepath.Join(directory, "OpenSEP.bin"),
-		IPhone: Image{URL: v.URL}, CloudOS: Image{URL: v.PCC.URL}, Scale: 1, DisplayHz: engine.DefaultDisplayHz}, nil
+		IPhone: Image{URL: v.URL}, CloudOS: Image{URL: v.PCC.URL}, Scale: scale, DisplayHz: engine.DefaultDisplayHz}, nil
 }
 
 func matchesSelection(p Inputs, r provision.Record) bool {

@@ -287,6 +287,7 @@ var english = map[string]string{
 	"规格":            "Specifications",
 	"处理器":           "Processor",
 	"显示":            "Display",
+	"显示倍率":          "Display scale",
 	"日志":            "Logs",
 	"机型":            "Model",
 	"拖入 .ipa 文件以安装": "Drop an .ipa file to install",

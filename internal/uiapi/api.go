@@ -16,6 +16,8 @@ type Resources struct {
 	CPUs      int `json:"cpus"`
 	MemoryGiB int `json:"memory_gib"`
 	DiskGiB   int `json:"disk_gib"`
+	// 0 保留准备清单的倍率，避免旧客户端覆盖已有配置。
+	DisplayScale int `json:"display_scale,omitempty"`
 }
 
 // 稀疏磁盘容量由用户指定；默认值和宿主准备空间不能作为客体容量下限。

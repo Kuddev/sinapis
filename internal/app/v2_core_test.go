@@ -58,7 +58,7 @@ func TestV2ThreeStepCreateAlwaysDispatches(t *testing.T) {
 	click(t, d, "创建设备")
 	select {
 	case request := <-record.requests:
-		if request.Action != "provision" || request.System != "ios" || request.Version == "" || request.Resources.CPUs < 1 {
+		if request.Action != "provision" || request.System != "ios" || request.Version == "" || request.Resources.CPUs < 1 || request.Resources.DisplayScale != 1 {
 			t.Fatalf("invalid create request %+v", request)
 		}
 	case <-time.After(time.Second):
@@ -69,6 +69,52 @@ func TestV2ThreeStepCreateAlwaysDispatches(t *testing.T) {
 	}
 	if m.page != "tasks" || m.form.Open {
 		t.Fatal("create did not open task page")
+	}
+}
+
+func TestWizardDisplayScaleSelectionDispatches(t *testing.T) {
+	m := v2Scenario("wizard-config", "light")
+	record := requestRecorder{requests: make(chan uiapi.Request, 1)}
+	m.backend = record
+	d := driver(t, m, 1280, 800)
+	if err := d.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	click(t, d, "显示倍率")
+	if err := d.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	click(t, d, "2x")
+	if m.form.DisplayScale != 2 {
+		t.Fatalf("selected display scale = %d", m.form.DisplayScale)
+	}
+	click(t, d, "下一步")
+	if err := d.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	confirmation := "2x · 786 × 1704 px"
+	confirmed := false
+	for _, label := range d.Snapshot().Labels {
+		if label.Value == confirmation {
+			confirmed = true
+			break
+		}
+	}
+	if !confirmed {
+		t.Fatalf("confirmation page did not display the selected resolution %q", confirmation)
+	}
+	if err := d.Scroll(gfx.ScrollEvent{X: 640, Y: 440, DeltaY: 2000, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	click(t, d, "我已了解")
+	click(t, d, "创建设备")
+	select {
+	case request := <-record.requests:
+		if request.Resources.DisplayScale != 2 {
+			t.Fatalf("display scale was not dispatched: %+v", request.Resources)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("selected display scale did not reach backend")
 	}
 }
 
@@ -124,7 +170,7 @@ func TestWizardDiskInputBoundsAndDispatch(t *testing.T) {
 			click(t, d, "创建设备")
 			select {
 			case request := <-recorder.requests:
-				if request.Resources.DiskGiB != 32 {
+				if request.Resources.DiskGiB != 32 || request.Resources.DisplayScale != 1 {
 					t.Fatal(request)
 				}
 			case <-time.After(time.Second):

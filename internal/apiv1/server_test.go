@@ -19,13 +19,17 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-type backendFixture struct{ calls atomic.Int32 }
+type backendFixture struct {
+	calls        atomic.Int32
+	displayScale atomic.Int32
+}
 
 func (f *backendFixture) Load(context.Context) (uiapi.Snapshot, error) {
 	return uiapi.Snapshot{Revision: 17, Settings: uiapi.Settings{LimitMBps: 42}, Devices: []uiapi.Device{{ID: "vm", Name: "Fixture"}}}, nil
 }
 func (f *backendFixture) Run(ctx context.Context, r uiapi.Request, emit func(uiapi.Event)) (uiapi.Event, error) {
 	f.calls.Add(1)
+	f.displayScale.Store(int32(r.Resources.DisplayScale))
 	if r.Name == "wait" {
 		<-ctx.Done()
 		return uiapi.Event{}, ctx.Err()
@@ -37,6 +41,25 @@ func (f *backendFixture) Run(ctx context.Context, r uiapi.Request, emit func(uia
 	snap, _ := f.Load(ctx)
 	return uiapi.Event{Snapshot: &snap, Stage: r.Action}, nil
 }
+
+func TestProvisionDisplayScaleCrossesAPIAndIsValidated(t *testing.T) {
+	c, _, backend := startAPI(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := c.Run(ctx, uiapi.Request{Action: "provision", Resources: uiapi.Resources{DisplayScale: 3}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := backend.displayScale.Load(); got != 3 {
+		t.Fatalf("API converted display scale %d; want 3", got)
+	}
+	if _, err := c.Run(ctx, uiapi.Request{Action: "provision", Resources: uiapi.Resources{DisplayScale: 4}}, nil); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid display scale returned %v", err)
+	}
+	if calls := backend.calls.Load(); calls != 1 {
+		t.Fatalf("invalid display scale reached backend; calls=%d", calls)
+	}
+}
+
 func startAPI(t *testing.T) (*Client, *Server, *backendFixture) {
 	t.Helper()
 	root, err := os.MkdirTemp("", "sp-api-")

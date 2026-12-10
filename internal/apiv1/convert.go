@@ -20,13 +20,13 @@ func instant(n int64) time.Time {
 	return time.Unix(0, n).UTC()
 }
 func resources(v uiapi.Resources) *pb.Resources {
-	return &pb.Resources{Cpu: int32(v.CPUs), RamMb: int64(v.MemoryGiB) * 1024, DiskGb: int64(v.DiskGiB)}
+	return &pb.Resources{Cpu: int32(v.CPUs), RamMb: int64(v.MemoryGiB) * 1024, DiskGb: int64(v.DiskGiB), DisplayScale: int32(v.DisplayScale)}
 }
 func resourceUI(v *pb.Resources) uiapi.Resources {
 	if v == nil {
 		return uiapi.Resources{}
 	}
-	return uiapi.Resources{CPUs: int(v.Cpu), MemoryGiB: int(v.RamMb / 1024), DiskGiB: int(v.DiskGb)}
+	return uiapi.Resources{CPUs: int(v.Cpu), MemoryGiB: int(v.RamMb / 1024), DiskGiB: int(v.DiskGb), DisplayScale: int(v.DisplayScale)}
 }
 func preferences(v uiapi.Settings) *pb.Preferences {
 	r := &pb.Preferences{Appearance: v.Appearance, Language: v.Language, ReduceMotion: v.ReduceMotion, Proxy: v.Proxy, Mirror: v.Mirror, Onboarded: v.Onboarded, StartAtLogin: v.StartAtLogin, CheckUpdates: v.CheckUpdates, AutoUpdateEngines: v.AutoUpdateEngines, CrashReports: v.CrashReports, CloseBehavior: v.CloseBehavior, ProxyMode: v.ProxyMode, ProxyHost: v.ProxyHost, ProxyPort: v.ProxyPort, DownloadSource: v.DownloadSource, Trim: v.Trim, DataDir: v.DataDir, LegacyWslDistro: v.WSLDistro, LegacyWslHelper: v.WSLHelper, DownloadConcurrency: int32(v.DownloadConcurrency), LimitMbps: int32(v.LimitMBps), TranslationThreads: int32(v.TranslationThreads)}

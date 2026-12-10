@@ -23,6 +23,7 @@ func runProvision(ctx context.Context, args []string, out, errOut io.Writer) err
 	cpu := f.Int("cpus", 4, "客体 CPU 数")
 	memory := f.Int("memory-gib", 4, "客体内存 GiB")
 	disk := f.Int("disk-gib", 64, "稀疏客体磁盘容量 GiB")
+	scale := f.Int("scale", 0, "显示倍率 1、2 或 3；0 使用准备清单")
 	cid := f.Uint("cid", 3, "唯一的客体 vsock CID")
 	noStart := f.Bool("no-start", false, "只连接已有 daemon")
 	if err := f.Parse(args); err != nil {
@@ -33,6 +34,9 @@ func runProvision(ctx context.Context, args []string, out, errOut io.Writer) err
 	}
 	if f.NArg() != 0 || *directory == "" || *version == "" || uint64(*cid) >= 1<<32 {
 		return errors.New("vm provision 需要 --directory、--version 和有效 CID")
+	}
+	if *scale < 0 || *scale > 3 {
+		return errors.New("vm provision 的 --scale 必须为 0、1、2 或 3")
 	}
 	path, err := filepath.Abs(*directory)
 	if err != nil {
@@ -45,7 +49,7 @@ func runProvision(ctx context.Context, args []string, out, errOut io.Writer) err
 			return err
 		}
 	}
-	request := uiapi.Request{Action: "provision", Engine: uiapi.NativeIOSEngine, System: "ios", Name: *name, Model: *model, Version: *version, Directory: path, Path: inputPath, GuestCID: uint32(*cid), Resources: uiapi.Resources{CPUs: *cpu, MemoryGiB: *memory, DiskGiB: *disk}}
+	request := uiapi.Request{Action: "provision", Engine: uiapi.NativeIOSEngine, System: "ios", Name: *name, Model: *model, Version: *version, Directory: path, Path: inputPath, GuestCID: uint32(*cid), Resources: uiapi.Resources{CPUs: *cpu, MemoryGiB: *memory, DiskGiB: *disk, DisplayScale: *scale}}
 	client := apiv1.NewClient(*root)
 	client.NoStart = *noStart
 	defer client.Close()

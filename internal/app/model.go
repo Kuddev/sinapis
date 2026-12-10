@@ -33,6 +33,7 @@ type wizard struct {
 	DiskText                     string
 	Versions                     []uiapi.Version
 	CPU, Memory, Disk            ui.SliderState
+	DisplayScale                 int
 	Accepted                     bool
 }
 

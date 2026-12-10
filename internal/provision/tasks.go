@@ -94,6 +94,9 @@ func (s Store) Create(ctx context.Context, r uiapi.Request) (Record, error) {
 	return s.CreateRecipe(ctx, r, builtinDefinition(r.System))
 }
 func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Definition) (Record, error) {
+	if r.Resources.DisplayScale != 0 && (r.System != "ios" || r.Resources.DisplayScale < 1 || r.Resources.DisplayScale > 3) {
+		return Record{}, errors.New("iOS 显示倍率须为 1、2 或 3")
+	}
 	if r.System == "ios" && (r.Resources.DiskGiB < uiapi.MinDiskGiB || r.Resources.DiskGiB > uiapi.MaxDiskGiB) {
 		return Record{}, fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB", uiapi.MinDiskGiB, uiapi.MaxDiskGiB)
 	}
