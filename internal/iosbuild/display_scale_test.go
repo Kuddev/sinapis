@@ -3,7 +3,12 @@ package iosbuild
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/Kuddev/sinapis/internal/filelock"
 )
 
 func displayScaleFixture(store uint32) []byte {
@@ -63,5 +68,56 @@ func TestDisplayScaleRejectsAmbiguousOrUnrelatedInstructions(t *testing.T) {
 		if out, _, err := ConfigureDisplayScaleNVRAM(valid, scale); err == nil || out != nil {
 			t.Fatal("invalid scale accepted", scale, err)
 		}
+	}
+}
+
+func TestConfigureBundleDisplayScaleUpdatesFilesAndRejectsLockedBundle(t *testing.T) {
+	dir := t.TempDir()
+	nvramPath := filepath.Join(dir, "nvram.bin")
+	if err := os.WriteFile(nvramPath, displayScaleFixture(0xb9000d69), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gfx-res"), []byte("393x852\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initialMeta, _ := json.Marshal(Bundle{Directory: dir, Model: "iPhone17,3", Scale: 1, DisplayHz: 120, CID: 3})
+	if err := os.WriteFile(filepath.Join(dir, "sinapis-bundle.json"), initialMeta, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	update, err := ConfigureBundleDisplayScale(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if update.Scale != 2 || update.Width != 786 || update.Height != 1704 || !update.NVRAMChanged || !update.ResChanged || !update.MetaChanged {
+		t.Fatalf("unexpected update result: %+v", update)
+	}
+	res, err := os.ReadFile(filepath.Join(dir, "gfx-res"))
+	if err != nil || string(res) != "786x1704\n" {
+		t.Fatalf("unexpected gfx-res: %q err=%v", string(res), err)
+	}
+	rawMeta, err := os.ReadFile(filepath.Join(dir, "sinapis-bundle.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotMeta Bundle
+	if err := json.Unmarshal(rawMeta, &gotMeta); err != nil || gotMeta.Scale != 2 {
+		t.Fatalf("unexpected bundle metadata: %+v err=%v", gotMeta, err)
+	}
+
+	// Idempotent re-application changes nothing.
+	again, err := ConfigureBundleDisplayScale(dir, 2)
+	if err != nil || again.NVRAMChanged || again.ResChanged || again.MetaChanged {
+		t.Fatalf("expected idempotent no-op, got %+v err=%v", again, err)
+	}
+
+	// Rejects updates while the bundle owner lock is held (running VM).
+	lock, err := filelock.Acquire(filepath.Join(dir, ".sinapis-owner.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := ConfigureBundleDisplayScale(dir, 3); err == nil {
+		t.Fatal("expected locked bundle to reject display-scale change")
 	}
 }
