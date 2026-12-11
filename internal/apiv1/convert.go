@@ -2,9 +2,11 @@ package apiv1
 
 import (
 	"errors"
+	"time"
+
 	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
 	"github.com/Kuddev/sinapis/internal/uiapi"
-	"time"
+	"google.golang.org/protobuf/proto"
 )
 
 func nanos(t time.Time) int64 {
@@ -126,6 +128,9 @@ func versionUI(v *pb.Version) uiapi.Version {
 }
 func operation(v uiapi.Request) *pb.Operation {
 	r := &pb.Operation{Force: v.Force, CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, Id: v.ID, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resources(v.Resources), Launch: v.Launch, GuestCid: v.GuestCID}
+	if v.Action == "input.type" {
+		r.Path = v.Text
+	}
 	if v.Settings != nil {
 		r.Settings = preferences(*v.Settings)
 	}
@@ -133,6 +138,9 @@ func operation(v uiapi.Request) *pb.Operation {
 }
 func operationUI(v *pb.Operation) uiapi.Request {
 	r := uiapi.Request{Force: v.Force, CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, ID: v.Id, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resourceUI(v.Resources), Launch: v.Launch, GuestCID: v.GuestCid}
+	if v.Action == "input.type" {
+		r.Text = v.Path
+	}
 	if v.Settings != nil {
 		p := preferencesUI(v.Settings)
 		r.Settings = &p
@@ -250,6 +258,14 @@ func update(v uiapi.Event) *pb.Update {
 	}
 	return r
 }
+
+// MarshalTaskProgress serializes a daemon-owned preparation update for the
+// durable event stream, so progress can continue after the initiating RPC ends.
+func MarshalTaskProgress(task uiapi.Task) ([]byte, error) {
+	copy := task.Clone()
+	return proto.Marshal(update(uiapi.Event{Task: &copy}))
+}
+
 func updateUI(v *pb.Update) uiapi.Event {
 	r := uiapi.Event{ResultJSON: append([]byte(nil), v.ResultJson...), Stage: v.Stage, Detail: v.Detail, Bytes: v.Bytes, Total: v.Total, Installed: v.Installed, Launched: v.Launched, Frontmost: v.Frontmost, BundleID: v.BundleId, Finished: v.Finished}
 	if v.Error != "" {

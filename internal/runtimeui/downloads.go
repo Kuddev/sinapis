@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -47,6 +48,16 @@ func (b *Backend) download(ctx context.Context, request uiapi.Request, emit func
 	recipe := *selected
 	recipe.Artifacts = append([]store.Artifact(nil), recipe.Artifacts...)
 	_, cacheDir, _, mirror := b.config()
+	downloadOptions := b.downloadOptions()
+	if downloadOptions.DownloadSource == "apple" {
+		mirror = ""
+	}
+	if mirror == "" {
+		mirror = downloadOptions.Mirror
+	}
+	if downloadOptions.DownloadSource != "" && downloadOptions.DownloadSource != "auto" && downloadOptions.DownloadSource != "apple" {
+		return uiapi.Event{}, fmt.Errorf("不支持的下载源设置 %q", downloadOptions.DownloadSource)
+	}
 	if request.CacheDir != "" {
 		cacheDir = request.CacheDir
 	}
@@ -224,6 +235,12 @@ func appendLog(task *uiapi.Task, text string) {
 }
 
 func boundedLogs(content string) []uiapi.Log {
+	return boundedLogsAt(content, time.Now().UTC())
+}
+
+var logTimestamp = regexp.MustCompile(`^(?:\[)?(\d{4}-\d{2}-\d{2}[T ][0-9:.+Z-]+|\d{2}:\d{2}:\d{2})(?:\])?`)
+
+func boundedLogsAt(content string, collectedAt time.Time) []uiapi.Log {
 	if len(content) > 128<<10 {
 		content = content[len(content)-(128<<10):]
 	}
@@ -231,7 +248,20 @@ func boundedLogs(content string) []uiapi.Log {
 	first := max(len(lines)-maxTaskLogs, 0)
 	logs := make([]uiapi.Log, 0, len(lines)-first)
 	for i := first; i < len(lines); i++ {
-		logs = append(logs, uiapi.Log{Sequence: uint64(i + 1), Text: boundedText(lines[i])})
+		at := collectedAt
+		if match := logTimestamp.FindStringSubmatch(lines[i]); len(match) == 2 {
+			for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999", "15:04:05"} {
+				parsed, err := time.Parse(layout, match[1])
+				if err == nil {
+					if layout == "15:04:05" {
+						parsed = time.Date(collectedAt.Year(), collectedAt.Month(), collectedAt.Day(), parsed.Hour(), parsed.Minute(), parsed.Second(), 0, collectedAt.Location())
+					}
+					at = parsed.UTC()
+					break
+				}
+			}
+		}
+		logs = append(logs, uiapi.Log{Sequence: uint64(i + 1), At: at, Text: boundedText(lines[i])})
 	}
 	return logs
 }

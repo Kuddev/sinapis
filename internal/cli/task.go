@@ -14,8 +14,8 @@ import (
 )
 
 func runTask(ctx context.Context, args []string, out, errOut io.Writer) error {
-	if len(args) == 0 || (args[0] != "resume" && args[0] != "retry" && args[0] != "cancel" && args[0] != "attach-install") {
-		return errors.New("用法：sinapis task resume|retry|cancel|attach-install [--data-dir DIR] [--inputs INSTALL.json] TASK_ID")
+	if len(args) == 0 || (args[0] != "resume" && args[0] != "retry" && args[0] != "pause" && args[0] != "cancel" && args[0] != "attach-install") {
+		return errors.New("用法：sinapis task resume|retry|pause|cancel|attach-install [--data-dir DIR] [--inputs INSTALL.json] TASK_ID")
 	}
 	f := flag.NewFlagSet("task "+args[0], flag.ContinueOnError)
 	f.SetOutput(errOut)

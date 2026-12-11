@@ -40,6 +40,7 @@ type Backend struct {
 	Catalog                 func() ([]recipes.Recipe, error)
 	CheckUpdate             func(context.Context) (string, error)
 	Provisioner             provision.Driver
+	OnTask                  func(uiapi.Task)
 
 	mu           sync.Mutex
 	records      []vm.Record
@@ -66,7 +67,8 @@ func (b *Backend) Configure(settings uiapi.Settings) {
 	}
 	b.Options.WSLDistro, b.Options.WSLHelper = settings.WSLDistro, settings.WSLHelper
 	b.Proxy, b.Mirror = settings.Proxy, settings.Mirror
-	b.Network = store.Options{ProxyMode: settings.ProxyMode, Proxy: settings.Proxy, ProxyHost: settings.ProxyHost, ProxyPort: settings.ProxyPort, Connections: settings.DownloadConcurrency, LimitMBps: settings.LimitMBps}
+	b.Options.TranslationThreads = settings.TranslationThreads
+	b.Network = store.Options{ProxyMode: settings.ProxyMode, Proxy: settings.Proxy, ProxyHost: settings.ProxyHost, ProxyPort: settings.ProxyPort, Mirror: settings.Mirror, Connections: settings.DownloadConcurrency, LimitMBps: settings.LimitMBps, DownloadSource: settings.DownloadSource}
 	if settings.DataDir != "" {
 		b.CacheDir = filepath.Join(settings.DataDir, "store")
 	}
@@ -165,7 +167,7 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		event, err = b.download(ctx, request, emit)
 	case "task.attach-install":
 		event, err = b.prepare(ctx, request, emit)
-	case "task.resume", "task.retry", "task.cancel":
+	case "task.resume", "task.retry", "task.pause", "task.cancel":
 		if !strings.HasPrefix(request.ID, "runtime:") {
 			event, err = b.prepare(ctx, request, emit)
 			return finish(event, err)

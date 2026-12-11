@@ -7,7 +7,12 @@ func (b *Backend) downloadOptions() store.Options {
 	defer b.mu.Unlock()
 	options := b.Network
 	options.Proxy = b.Proxy
+	options.DownloadSource = b.downloadSourceLocked()
 	return options
+}
+
+func (b *Backend) downloadSourceLocked() string {
+	return b.Network.DownloadSource
 }
 
 func (b *Backend) downloadCache(root, override string) (*store.Cache, error) {

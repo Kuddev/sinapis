@@ -9,7 +9,7 @@ func systems(os, arch string) []uiapi.System {
 	mac := uiapi.System{ID: "macos", Name: "Mac", Resources: uiapi.Resources{CPUs: 4, MemoryGiB: 8, DiskGiB: 100}}
 	switch os {
 	case "windows":
-		ios.Engine, ios.Method, ios.Detail = "vphone-linux", "WSL2 · 实验性 · 较慢", "先配置 WSL2 和 vphone-linux 运行时。"
+		ios.Engine, ios.Method, ios.Detail = "vphone-linux", "Windows 原生兼容引擎", "先配置可用的 iOS 引擎运行时。"
 		mac.Engine, mac.Method, mac.Detail = "reims", "WHP", "先配置 Windows Hypervisor Platform 和 reims 运行时。"
 	case "linux":
 		ios.Engine, ios.Method, ios.Detail = "vphone-linux", "原生 Linux · 实验性", "需要 vphone-linux 支持的主机和运行时。"

@@ -44,7 +44,7 @@ func route(action string) (policy, bool) {
 		return policy{"Vms", "operate", true}, true
 	case "register", "provision":
 		return policy{"Vms", "install", true}, true
-	case "task.resume", "task.retry", "task.cancel":
+	case "task.resume", "task.retry", "task.pause", "task.cancel":
 		return policy{"Tasks", "operate", true}, true
 	case "task.attach-install":
 		return policy{"Tasks", "install", true}, true
@@ -54,6 +54,10 @@ func route(action string) (policy, bool) {
 		return policy{"Engines", "read", false}, true
 	case "guest.health", "connect", "apps.list":
 		return policy{"Devices", "read", false}, true
+	case "input.type":
+		return policy{"Devices", "operate", true}, true
+	case "device.screenshot":
+		return policy{"Devices", "files", true}, true
 	case "ipa.inspect", "inspect":
 		return policy{"Devices", "files", false}, true
 	case "ipa.install", "install":

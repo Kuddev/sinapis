@@ -121,7 +121,7 @@ func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		}
 	case "doctor":
 		event, err = s.doctor(ctx)
-	case "guest.health", "ipa.inspect", "ipa.install", "app.launch", "connect", "inspect", "install", "launch", "apps.list":
+	case "guest.health", "ipa.inspect", "ipa.install", "app.launch", "connect", "inspect", "install", "launch", "apps.list", "input.type", "device.screenshot":
 		event, err = s.guest(ctx, request, emit)
 	case "path.open":
 		event, err = s.openPath(ctx, request.Path)

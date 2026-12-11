@@ -8,9 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Kuddev/sinapis/internal/control"
 	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/provision"
+	"github.com/Kuddev/sinapis/internal/service"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/recipes"
 )
 
 type preparationDriverFunc func(context.Context, provision.Record, string, func(uiapi.Step)) error
@@ -39,23 +42,21 @@ func TestCancelRunningPreparationWaitsForCleanup(t *testing.T) {
 				<-release
 				return ctx.Err()
 			})
-			runDone := make(chan error, 1)
-			joined := false
 			t.Cleanup(func() {
 				stop()
 				releaseCleanup()
-				if !joined {
-					<-runDone
-				}
 			})
 			directory := filepath.Join(t.TempDir(), "VM")
-			go func() {
-				_, err := b.Run(ctx, uiapi.Request{Action: "provision", System: "ios", Name: "iPhone", Version: "26.6.2", Directory: directory, Resources: uiapi.Resources{CPUs: 4, MemoryGiB: 4, DiskGiB: 64}}, nil)
-				runDone <- err
-			}()
-			var id string
+			accepted, err := b.Run(ctx, uiapi.Request{Action: "provision", System: "ios", Name: "iPhone", Version: "26.6.2", Directory: directory, Resources: uiapi.Resources{CPUs: 4, MemoryGiB: 4, DiskGiB: 64}}, nil)
+			if err != nil || accepted.Task == nil || accepted.Task.State == "completed" {
+				t.Fatalf("provision did not return an accepted task: %+v %v", accepted, err)
+			}
+			id := accepted.Task.ID
 			select {
-			case id = <-started:
+			case got := <-started:
+				if got != id {
+					t.Fatalf("worker started task %s, accepted %s", got, id)
+				}
 			case <-ctx.Done():
 				t.Fatal("preparation did not start")
 			}
@@ -99,12 +100,15 @@ func TestCancelRunningPreparationWaitsForCleanup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			runErr := <-runDone
-			joined = true
-			if !errors.Is(runErr, context.Canceled) {
-				t.Fatalf("worker = %v", runErr)
+			var saved provision.Record
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				saved, err = b.taskStore().Read(id)
+				if err == nil && saved.Task.State == "cancelled" {
+					break
+				}
+				time.Sleep(time.Millisecond)
 			}
-			saved, err := b.taskStore().Read(id)
 			if err != nil || saved.Task.State != "cancelled" || saved.Task.Steps[0].State != "completed" || saved.Task.Steps[1].State != "waiting" {
 				t.Fatalf("saved = %+v, %v", saved.Task, err)
 			}
@@ -114,8 +118,19 @@ func TestCancelRunningPreparationWaitsForCleanup(t *testing.T) {
 				return nil
 			})
 			event, err := b.Run(ctx, uiapi.Request{Action: "task.resume", ID: id}, nil)
-			if err != nil || event.Task.State != "completed" || len(resumed) != 8 || resumed[0] != "firmware" {
-				t.Fatalf("resume = %+v, %v, steps %v", event.Task, err, resumed)
+			if err != nil || event.Task.State == "failed" {
+				t.Fatalf("resume was not accepted: %+v, %v", event.Task, err)
+			}
+			deadline = time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				saved, err = b.taskStore().Read(id)
+				if err == nil && saved.Task.State == "completed" {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if err != nil || saved.Task.State != "completed" || len(resumed) != 8 || resumed[0] != "firmware" {
+				t.Fatalf("resume = %+v, %v, steps %v", saved.Task, err, resumed)
 			}
 		})
 	}
@@ -176,4 +191,103 @@ func TestRefreshKeepsActivePreparationProgress(t *testing.T) {
 	if task.Steps[1].Bytes != 64 || task.Steps[1].Rate != 20 || task.Progress <= 1.0/9 {
 		t.Fatal("activation refresh replaced live progress with a persisted checkpoint", task)
 	}
+}
+
+func TestConcurrentTaskControlsAndDoctorDoNotCrossCancel(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "library")
+	b := New(control.Options{DataDir: filepath.Join(root, "data")}, filepath.Join(root, "data", "store"), "")
+	b.Catalog = func() ([]recipes.Recipe, error) { return nil, nil }
+	b.Controller = &fakeController{}
+	started := make(chan string, 2)
+	var activeMu sync.Mutex
+	active := make(map[string]bool)
+	b.Provisioner = preparationDriverFunc(func(ctx context.Context, record provision.Record, step string, _ func(uiapi.Step)) error {
+		if step == "engine" {
+			return nil
+		}
+		activeMu.Lock()
+		complete := active[record.Task.ID]
+		activeMu.Unlock()
+		if complete {
+			return nil
+		}
+		started <- record.Task.ID
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	create := func(name string) string {
+		t.Helper()
+		event, err := b.Run(context.Background(), uiapi.Request{Action: "provision", System: "ios", Name: name, Version: "26.6.2", Directory: filepath.Join(t.TempDir(), name), Resources: uiapi.Resources{CPUs: 4, MemoryGiB: 4, DiskGiB: 16}}, nil)
+		if err != nil || event.Task == nil {
+			t.Fatalf("create %s: %+v %v", name, event, err)
+		}
+		return event.Task.ID
+	}
+	first, second := create("first"), create("second")
+	seen := map[string]bool{<-started: true, <-started: true}
+	if !seen[first] || !seen[second] {
+		t.Fatalf("workers started for unexpected tasks: %v", seen)
+	}
+	serviceBackend := service.New(root)
+	serviceBackend.DefaultDataDir = filepath.Join(root, "data")
+	serviceBackend.Runtime = b
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	results := make(chan error, 4)
+	for _, operation := range []struct {
+		name string
+		run  func() error
+	}{
+		{"doctor", func() error { _, err := serviceBackend.Run(ctx, uiapi.Request{Action: "doctor"}, nil); return err }},
+		{"vm.list", func() error { _, err := serviceBackend.Run(ctx, uiapi.Request{Action: "refresh"}, nil); return err }},
+		{"pause", func() error {
+			event, err := b.Run(ctx, uiapi.Request{Action: "task.pause", ID: first}, nil)
+			if err == nil && event.Task.State != "paused" {
+				return errors.New("pause did not persist paused state")
+			}
+			return err
+		}},
+		{"cancel", func() error {
+			event, err := b.Run(ctx, uiapi.Request{Action: "task.cancel", ID: second}, nil)
+			if err == nil && event.Task.State != "cancelled" {
+				return errors.New("cancel did not persist cancelled state")
+			}
+			return err
+		}},
+	} {
+		wg.Add(1)
+		go func(operation func() error) { defer wg.Done(); results <- operation() }(operation.run)
+	}
+	wg.Wait()
+	close(results)
+	for err := range results {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstRecord, err := b.taskStore().Read(first)
+	if err != nil || firstRecord.Task.State != "paused" || !firstRecord.Task.CanResume {
+		t.Fatalf("paused task = %+v, %v", firstRecord.Task, err)
+	}
+	secondRecord, err := b.taskStore().Read(second)
+	if err != nil || secondRecord.Task.State != "cancelled" {
+		t.Fatalf("cancelled task = %+v, %v", secondRecord.Task, err)
+	}
+	activeMu.Lock()
+	active[first] = true
+	activeMu.Unlock()
+	resumed, err := b.Run(ctx, uiapi.Request{Action: "task.resume", ID: first}, nil)
+	if err != nil || resumed.Task == nil || resumed.Task.ID != first {
+		t.Fatalf("resume acceptance = %+v, %v", resumed, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		firstRecord, err = b.taskStore().Read(first)
+		if err == nil && firstRecord.Task.State == "completed" {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("resumed task did not finish: %+v, %v", firstRecord.Task, err)
 }

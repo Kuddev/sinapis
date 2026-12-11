@@ -67,6 +67,13 @@ func TestNativeCommandTranslationSettings(t *testing.T) {
 					}
 				}
 			}
+			threaded, err := NativeCommand(spec, NativeOptions{SharedMemory: "/proc/self/fd/3", Headless: true, TranslationThreads: 8})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(threaded.Args, "8,maxcpus=9") {
+				t.Fatalf("translation thread setting did not reach QEMU vCPU threads: %v", threaded.Args)
+			}
 		})
 	}
 }

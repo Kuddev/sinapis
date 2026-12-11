@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -343,7 +345,19 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 			client := *d.HTTPClient
 			cache.Client = &client
 		}
-		cache.Client.CheckRedirect = appleRedirect
+		mirrorURL, mirrorHost := d.firmwareMirror(source.URL)
+		cache.Client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("固件下载重定向过多")
+			}
+			if mirrorHost != "" && via[0].URL.Host == mirrorHost {
+				if req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Fragment != "" {
+					return errors.New("镜像重定向必须保持 HTTPS")
+				}
+				return nil
+			}
+			return appleRedirect(req, via)
+		}
 		update := func(p store.Progress) {
 			label := "下载 Apple 固件"
 			if p.Stage == "verify" {
@@ -358,9 +372,20 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 		}
 		var result store.Result
 		if source.SHA256 != "" {
-			result, err = cache.Fetch(ctx, store.Artifact{ID: filepath.Base(destination), URLs: []string{source.URL}, SHA256: source.SHA256}, update)
+			urls := []string{source.URL}
+			if mirrorURL != "" {
+				urls = []string{mirrorURL, source.URL}
+			}
+			result, err = cache.Fetch(ctx, store.Artifact{ID: filepath.Base(destination), URLs: urls, SHA256: source.SHA256}, update)
 		} else {
-			result, err = cache.DownloadSource(ctx, source.URL, destination, update)
+			if mirrorURL != "" {
+				result, err = cache.DownloadSource(ctx, mirrorURL, destination+".mirror", update)
+				if err != nil && ctx.Err() == nil {
+					result, err = cache.DownloadSource(ctx, source.URL, destination, update)
+				}
+			} else {
+				result, err = cache.DownloadSource(ctx, source.URL, destination, update)
+			}
 		}
 		if err != nil {
 			return imageReceipt{}, err
@@ -376,6 +401,26 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 	}
 	progress("本地 IPSW 字节已检查", n, n)
 	return imageReceipt{Path: source.Path, Bytes: n, ObservedSHA256: hash, ChecksumVerified: source.SHA256 != ""}, nil
+}
+
+func (d Driver) firmwareMirror(source string) (string, string) {
+	if d.DownloadOptions == nil || d.DownloadOptions.DownloadSource != "auto" || d.DownloadOptions.Mirror == "" {
+		return "", ""
+	}
+	base, err := url.Parse(d.DownloadOptions.Mirror)
+	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.Fragment != "" {
+		return "", ""
+	}
+	original, err := url.Parse(source)
+	if err != nil || original.Host == "" {
+		return "", ""
+	}
+	if path.Ext(base.Path) != ".ipsw" {
+		base.Path = path.Join(base.Path, path.Base(original.Path))
+	}
+	base.RawQuery = ""
+	base.ForceQuery = false
+	return base.String(), base.Host
 }
 
 func verifiedImages(ctx context.Context, work string) (imageReceipt, imageReceipt, error) {

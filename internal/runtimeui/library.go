@@ -15,6 +15,7 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/guest"
+	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
@@ -76,8 +77,18 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 	if err != nil {
 		return uiapi.Snapshot{}, err
 	}
-	snapshot := uiapi.Snapshot{Revision: revision, Systems: systemRoutes(), Tasks: tasks,
-		Environment: uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}}
+	environment := uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
+	if report := host.Inspect(); len(report.Checks) > 0 {
+		for _, check := range report.Checks {
+			if check.Resource == "memory" {
+				environment.MemoryGiB = check.Bytes >> 30
+			}
+			if check.Resource == "disk" {
+				environment.FreeDiskGiB = check.Bytes >> 30
+			}
+		}
+	}
+	snapshot := uiapi.Snapshot{Revision: revision, Systems: systemRoutes(), Tasks: tasks, Environment: environment}
 	registeredDirs := make(map[string]struct{}, len(records))
 	for _, record := range records {
 		snapshot.Devices = append(snapshot.Devices, device(record, confirmed))

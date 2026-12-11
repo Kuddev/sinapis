@@ -205,6 +205,8 @@ type Request struct {
 	GuestCID                                                             uint32
 	Action                                                               string
 	ID, System, Name, Version, Model, Directory, Runtime, Endpoint, Path string
+	Text                                                                 string
+	MaxDimension                                                         int
 	Resources                                                            Resources
 	Launch                                                               bool
 	Settings                                                             *Settings

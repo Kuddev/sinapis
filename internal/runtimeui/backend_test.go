@@ -334,3 +334,27 @@ func TestLogsAreBoundedAndMissingCapabilitiesAreExplicit(t *testing.T) {
 		}
 	}
 }
+
+func TestLogTimestampsUseSourceTimeOrCollectionTime(t *testing.T) {
+	collected := time.Date(2026, 12, 11, 12, 30, 0, 0, time.FixedZone("CST", 8*60*60))
+	logs := boundedLogsAt("[2026-12-10T01:02:03Z] boot\n01:02:04 resumed\nplain line\n", collected)
+	if len(logs) != 3 {
+		t.Fatal(logs)
+	}
+	if got := logs[0].At.UTC().Format(time.RFC3339); got != "2026-12-10T01:02:03Z" {
+		t.Fatalf("RFC3339 timestamp = %s", got)
+	}
+	if got := logs[1].At.In(collected.Location()).Format("2006-01-02 15:04:05"); got != "2026-12-11 01:02:04" {
+		t.Fatalf("time-only timestamp = %s", got)
+	}
+	if !logs[2].At.Equal(collected.UTC()) {
+		t.Fatalf("collection timestamp = %s, want %s", logs[2].At, collected.UTC())
+	}
+}
+
+func TestLibraryColdLoadReportsPhysicalMemory(t *testing.T) {
+	snapshot, err := testBackend(t).Load(context.Background())
+	if err != nil || snapshot.Environment.MemoryGiB == 0 {
+		t.Fatalf("cold environment memory = %d, err=%v", snapshot.Environment.MemoryGiB, err)
+	}
+}

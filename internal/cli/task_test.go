@@ -60,8 +60,19 @@ func TestTaskCLIResumesPersistedNativePreparation(t *testing.T) {
 		if err := Run(ctx, []string{"task", action, "--data-dir", root, "--no-start", r.Task.ID}, &out, &logs); err != nil {
 			t.Fatal(action, err)
 		}
-		actual, err := store.Read(r.Task.ID)
-		if err != nil || actual.Task.State != "waiting" || !strings.Contains(actual.Task.Error, input) || !strings.Contains(out.String(), r.Task.ID) {
+		if !strings.Contains(out.String(), r.Task.ID) {
+			t.Fatalf("accepted task ID missing from CLI result: %s", out.String())
+		}
+		var actual provision.Record
+		deadline = time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			actual, err = store.Read(r.Task.ID)
+			if err == nil && (actual.Task.State == "waiting" || actual.Task.State == "failed") && strings.Contains(actual.Task.Error, input) {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if err != nil || (actual.Task.State != "waiting" && actual.Task.State != "failed") || !strings.Contains(actual.Task.Error, input) {
 			t.Fatalf("wrong persisted result: %+v, %v, %s", actual.Task, err, out.String())
 		}
 	}
@@ -74,8 +85,8 @@ func TestTaskCLIResumesPersistedNativePreparation(t *testing.T) {
 	if err := protojson.Unmarshal(out.Bytes(), &update); err != nil || update.GetTask().GetId() != r.Task.ID {
 		t.Fatalf("JSON stdout lost the task result: %s, %v", out.String(), err)
 	}
-	if !strings.Contains(logs.String(), "准备引擎") {
-		t.Fatal("JSON mode suppressed task progress on stderr", logs.String())
+	if !strings.Contains(logs.String(), "设备准备已接受") {
+		t.Fatal("JSON mode did not report task acceptance on stderr", logs.String())
 	}
 	if err := Run(ctx, []string{"task", "cancel", "--data-dir", root, "--no-start", r.Task.ID}, &out, &logs); err != nil {
 		t.Fatal(err)
@@ -90,14 +101,23 @@ func TestTaskCLIResumesPersistedNativePreparation(t *testing.T) {
 	out.Reset()
 	logs.Reset()
 	if err := Run(ctx, []string{"task", "retry", "--data-dir", root, "--no-start", r.Task.ID}, &out, &logs); err == nil {
-		t.Fatal("malformed native inputs unexpectedly succeeded")
+		deadline = time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			actual, err = store.Read(r.Task.ID)
+			if err == nil && actual.Task.State == "failed" {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if err != nil || actual.Task.State != "failed" {
+			t.Fatalf("malformed native inputs did not fail in background: %+v %v", actual.Task, err)
+		}
+	} else {
+		t.Fatalf("malformed native inputs were rejected before worker start: %v", err)
 	}
-	var failure struct{ Task *uiapi.Task }
-	if err := json.Unmarshal(out.Bytes(), &failure); err != nil || failure.Task == nil || failure.Task.ID != r.Task.ID || failure.Task.State != "failed" {
-		t.Fatalf("CLI lost the failed task result: %s, %v", out.String(), err)
-	}
-	if !strings.Contains(logs.String(), "准备引擎") {
-		t.Fatal("CLI omitted the active preparation step", logs.String())
+	var accepted struct{ Task *uiapi.Task }
+	if err := json.Unmarshal(out.Bytes(), &accepted); err != nil || accepted.Task == nil || accepted.Task.ID != r.Task.ID {
+		t.Fatalf("CLI lost the accepted task result: %s, %v", out.String(), err)
 	}
 	for _, args := range [][]string{{"task"}, {"task", "start"}, {"task", "retry"}, {"task", "resume", "../outside"}, {"task", "cancel", r.Task.ID, "extra"}, {"task", "attach-install", r.Task.ID}, {"task", "resume", "--inputs", "unexpected.json", r.Task.ID}} {
 		if err := Run(ctx, args, &out, &logs); err == nil {

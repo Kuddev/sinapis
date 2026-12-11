@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/apiv1"
+	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
@@ -63,7 +64,20 @@ func TestDaemonKeepsExplicitExistingDataRoot(t *testing.T) {
 		Directory: filepath.Join(root, "new-bundle"), Path: inputs,
 		Resources: uiapi.Resources{CPUs: 2, MemoryGiB: 4, DiskGiB: 16},
 	}, nil)
-	if err != nil || event.Task == nil || event.Task.State != "waiting" || !strings.Contains(event.Task.Error, inputs) {
+	if err != nil || event.Task == nil || event.Task.ID == "" || event.Task.State == "failed" {
 		t.Fatalf("daemon did not invoke the native driver with the RPC inputs: %+v, %v", event.Task, err)
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	store := provision.Store{Root: filepath.Join(root, "tasks")}
+	for time.Now().Before(deadline) {
+		record, readErr := store.Read(event.Task.ID)
+		if readErr == nil && (record.Task.State == "failed" || record.Task.State == "waiting") {
+			if !strings.Contains(record.Task.Error, inputs) {
+				t.Fatalf("native driver failure did not retain the supplied input path: %+v", record.Task)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("background native preparation did not publish a final task state")
 }

@@ -67,6 +67,13 @@ func Serve(ctx context.Context, root string) error {
 	}
 	runtime := runtimeui.New(control.Options{DataDir: root}, filepath.Join(root, "store"), "")
 	runtime.EnableNativeProvisioning()
+	runtime.OnTask = func(task uiapi.Task) {
+		payload, err := apiv1.MarshalTaskProgress(task)
+		if err != nil {
+			return
+		}
+		_, _ = bus.Publish(eventbus.Event{Type: "task.progress", VMID: task.DeviceID, TaskID: task.ID, Payload: payload})
+	}
 	admission := &scheduler.Admission{}
 	var managersMu sync.Mutex
 	managers := make(map[string]*daemon.Manager)
@@ -83,6 +90,7 @@ func Serve(ctx context.Context, root string) error {
 			manager.OnState = func(record vm.Record) { bus.Publish(eventbus.Event{Type: "engine.state", VMID: record.ID}) }
 			managers[options.DataDir] = manager
 		}
+		manager.SetTranslationThreads(options.TranslationThreads)
 		return controller{manager}
 	}
 	backend.Runtime = runtime

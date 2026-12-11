@@ -316,6 +316,30 @@ func (s Store) Cancel(ctx context.Context, id string) (Record, error) {
 	return r, s.save(ctx, r)
 }
 
+// Pause records a resumable checkpoint without discarding completed steps.
+// Active executions should cancel their worker first so Store.Run can persist
+// the exact step boundary; this method covers a task discovered after restart.
+func (s Store) Pause(ctx context.Context, id string) (Record, error) {
+	lock, err := s.lock(id)
+	if err != nil {
+		return Record{}, err
+	}
+	defer lock.Close()
+	r, err := s.Read(id)
+	if err != nil {
+		return Record{}, err
+	}
+	if r.Task.State == "completed" || r.Task.State == "cancelled" {
+		return r, nil
+	}
+	r.Task.State = "paused"
+	r.Task.CanCancel = true
+	r.Task.CanPause = false
+	r.Task.CanResume = true
+	r.Task.Updated = time.Now().UTC()
+	return r, s.save(ctx, r)
+}
+
 // Driver completes one checkpoint. It must verify persisted output when retried.
 type Driver interface {
 	RunStep(context.Context, Record, string, func(uiapi.Step)) error

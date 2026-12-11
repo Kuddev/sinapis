@@ -1,10 +1,16 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/guest"
@@ -84,6 +90,38 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 			return uiapi.Event{}, err
 		}
 		return uiapi.Event{ResultJSON: reply, Stage: "客体代理已连接", Detail: string(reply)}, nil
+	case "input.type":
+		if err := client.TypeText(ctx, request.Text); err != nil {
+			return uiapi.Event{}, err
+		}
+		return uiapi.Event{Stage: "文本已注入", Detail: fmt.Sprintf("已发送 %d 字节 UTF-8 文本", len(request.Text))}, nil
+	case "device.screenshot":
+		if !filepath.IsAbs(request.Path) || filepath.Base(request.Path) == "." || filepath.Base(request.Path) == string(filepath.Separator) || !strings.EqualFold(filepath.Ext(request.Path), ".png") {
+			return uiapi.Event{}, errors.New("截图目标必须是 .png 绝对文件路径")
+		}
+		maxDimension := request.MaxDimension
+		if maxDimension == 0 {
+			maxDimension = 4096
+		}
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		shot, err := client.Screenshot(ctx, maxDimension)
+		if err != nil {
+			return uiapi.Event{}, err
+		}
+		image, err := jpeg.Decode(bytes.NewReader(shot.Data))
+		if err != nil {
+			return uiapi.Event{}, fmt.Errorf("解码客体截图：%w", err)
+		}
+		var encoded bytes.Buffer
+		if err := png.Encode(&encoded, image); err != nil {
+			return uiapi.Event{}, fmt.Errorf("编码 PNG 截图：%w", err)
+		}
+		if err := writeScreenshot(request.Path, encoded.Bytes()); err != nil {
+			return uiapi.Event{}, err
+		}
+		data, _ := json.Marshal(map[string]any{"path": request.Path, "width": shot.Width, "height": shot.Height, "format": "png", "bytes": encoded.Len()})
+		return uiapi.Event{ResultJSON: data, Stage: "截图已保存", Detail: request.Path}, nil
 	case "ipa.install", "install":
 		ctx, cancel := context.WithTimeout(ctx, guestOperationTimeout)
 		defer cancel()
@@ -133,6 +171,37 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 		}
 		return event, err
 	}
+}
+
+func writeScreenshot(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return fmt.Errorf("创建截图目录：%w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".sinapis-screenshot-*.png")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("写入截图：%w", err)
+	}
+	return nil
 }
 
 func (s *Service) endpoint(ctx context.Context, request uiapi.Request) (string, error) {

@@ -33,14 +33,6 @@ func platformChecks(directory string) []Check {
 	if err == nil {
 		windows.FreeLibrary(loader)
 	}
-	detail := "Vulkan 加载器可用；实际 GPU 特性在引擎初始化时验证"
-	if err != nil {
-		detail = "未找到 Vulkan 加载器；请安装显卡厂商驱动后重新检测"
-	}
-	state := "warning"
-	if err != nil {
-		state = "missing"
-	}
-	checks = append(checks, Check{Name: "Vulkan 加载器", Available: err == nil, State: state, Blocking: err != nil, Detail: detail})
+	checks = append(checks, vulkanLoaderCheck(err == nil))
 	return checks
 }

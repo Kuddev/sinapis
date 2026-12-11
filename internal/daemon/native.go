@@ -31,7 +31,7 @@ type nativeChannels struct {
 	wg       sync.WaitGroup
 }
 
-func prepareNative(spec *vm.Spec, qmp string) (*exec.Cmd, *nativeChannels, error) {
+func prepareNative(spec *vm.Spec, qmp string, translationThreads int) (*exec.Cmd, *nativeChannels, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, err
@@ -48,7 +48,7 @@ func prepareNative(spec *vm.Spec, qmp string) (*exec.Cmd, *nativeChannels, error
 		return nil, nil, err
 	}
 	s := &nativeChannels{listener: l, ram: ram, ready: make(chan struct{}), closed: make(chan struct{})}
-	cmd, err := engine.NativeCommand(*spec, engine.NativeOptions{QMP: qmp, GuestTransport: l.Addr().String(), SharedMemory: ramPath})
+	cmd, err := engine.NativeCommand(*spec, engine.NativeOptions{QMP: qmp, GuestTransport: l.Addr().String(), SharedMemory: ramPath, TranslationThreads: translationThreads})
 	if err != nil {
 		l.Close()
 		bridge.Close()

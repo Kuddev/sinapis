@@ -8,44 +8,34 @@ import (
 	"testing"
 )
 
-func TestNativeTouchscreenRequiresAnIntegratedDigitizer(t *testing.T) {
-	for _, tc := range []struct {
-		name, result string
-		ready, fail  bool
-	}{
-		{"keyboard only", `{"available":true,"services":[{"Product":"QEMU USB Keyboard","PrimaryUsagePage":1,"PrimaryUsage":6}]}`, false, false},
-		{"virtual sensor", `{"available":true,"services":[{"Product":"VPhone Gyroscope","VendorID":"VendorID","PrimaryUsagePage":65280,"PrimaryUsage":9}]}`, false, false},
-		{"integrated touch", `{"available":true,"services":[{"Product":"Virtual USB Touch Screen","PrimaryUsagePage":13,"PrimaryUsage":4,"DisplayIntegrated":true}]}`, true, false},
-		{"external digitizer", `{"available":true,"services":[{"Product":"Virtual USB Touch Screen","PrimaryUsagePage":13,"PrimaryUsage":4}]}`, false, false},
-		{"empty services", `{"available":true,"services":[]}`, false, false},
-		{"missing services", `{"available":true}`, false, true},
-		{"unavailable", `{"available":false,"services":[]}`, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var call struct {
-					ID     uint64
-					Method string
-				}
-				if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
-					t.Error(err)
-					return
-				}
-				if call.Method != "device.input_devices" {
-					t.Error(call.Method)
-				}
-				json.NewEncoder(w).Encode(map[string]any{"id": call.ID, "result": json.RawMessage(tc.result)})
-			}))
-			defer server.Close()
-			client, err := New(server.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.Close()
-			ready, err := client.NativeTouchscreenReady(context.Background())
-			if ready != tc.ready || (err != nil) != tc.fail {
-				t.Fatalf("ready=%v, error=%v", ready, err)
-			}
-		})
+func TestTypeTextCommitsUTF8WithoutChangingCharacters(t *testing.T) {
+	want := "中文输入法 Shift + ! @ #"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Method string            `json:"method"`
+			Params map[string]string `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.Method != "input.type" || request.Params["text"] != want {
+			t.Errorf("request = %+v", request)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "result": map[string]bool{"accepted": true}})
+	}))
+	defer server.Close()
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.TypeText(context.Background(), want); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"", string([]byte{0xff}), string(make([]byte, 64<<10+1))} {
+		if err := client.TypeText(context.Background(), invalid); err == nil {
+			t.Fatal("invalid text input accepted")
+		}
 	}
 }

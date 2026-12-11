@@ -20,6 +20,7 @@ type NativeOptions struct {
 	QMP, GuestTransport, USBTransport string
 	SharedMemory                      string
 	Headless                          bool
+	TranslationThreads                int
 }
 
 func NativeExecutable(directory string) string {
@@ -84,6 +85,9 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	cpus, memory := spec.CPUs, spec.MemoryGiB
 	if cpus == 0 {
 		cpus = 4
+	}
+	if options.TranslationThreads > 0 {
+		cpus = options.TranslationThreads
 	}
 	if memory == 0 {
 		memory = 6

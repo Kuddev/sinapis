@@ -14,8 +14,10 @@ import (
 // manual; an empty mode preserves the explicit URL used by older CLI clients.
 type Options struct {
 	ProxyMode, Proxy, ProxyHost, ProxyPort string
+	Mirror                                 string
 	Connections                            int
 	LimitMBps                              int
+	DownloadSource                         string
 }
 
 func ProxyFor(o Options) (func(*http.Request) (*url.URL, error), error) {

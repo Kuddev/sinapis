@@ -16,26 +16,14 @@ type preparationRun struct {
 	cancel              context.CancelFunc
 	done                chan struct{}
 	requested, finished bool
+	request             string
 	record              provision.Record
 	latest              uiapi.Task
 	cancelErr           error
 }
 
-func (b *Backend) runPreparation(ctx context.Context, store provision.Store, id string, emit func(uiapi.Task)) (provision.Record, error) {
+func (b *Backend) runPreparation(ctx context.Context, store provision.Store, id string, run *preparationRun, emit func(uiapi.Task)) (provision.Record, error) {
 	key := filepath.Join(store.Root, id)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	run := &preparationRun{cancel: cancel, done: make(chan struct{})}
-	b.mu.Lock()
-	if b.preparations[key] != nil {
-		b.mu.Unlock()
-		return provision.Record{}, filelock.ErrBusy
-	}
-	if b.preparations == nil {
-		b.preparations = make(map[string]*preparationRun)
-	}
-	b.preparations[key] = run
-	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
 		delete(b.preparations, key)
@@ -43,7 +31,7 @@ func (b *Backend) runPreparation(ctx context.Context, store provision.Store, id 
 		close(run.done)
 	}()
 
-	record, err := store.Run(ctx, id, b.Provisioner, func(task uiapi.Task) {
+	progress := func(task uiapi.Task) {
 		// 刷新资料库读取同一份实时进度，避免窗口激活时回到磁盘上的阶段起点。
 		run.mu.Lock()
 		run.latest = task.Clone()
@@ -51,11 +39,12 @@ func (b *Backend) runPreparation(ctx context.Context, store provision.Store, id 
 		if emit != nil {
 			emit(task)
 		}
-	})
+	}
+	record, err := store.Run(ctx, id, b.Provisioner, progress)
 	run.mu.Lock()
 	// The worker has released its task and VM locks. Persist cancellation here
 	// even if the requesting client disconnected while engine cleanup ran.
-	if run.requested {
+	if run.requested && run.request == "cancel" {
 		var cancelled provision.Record
 		cancelled, run.cancelErr = store.Cancel(context.WithoutCancel(ctx), id)
 		if run.cancelErr == nil {
@@ -82,6 +71,7 @@ func (b *Backend) cancelPreparation(ctx context.Context, store provision.Store, 
 		return store.Cancel(ctx, id)
 	}
 	run.requested = true
+	run.request = "cancel"
 	run.cancel()
 	run.mu.Unlock()
 	select {
@@ -90,6 +80,70 @@ func (b *Backend) cancelPreparation(ctx context.Context, store provision.Store, 
 	case <-run.done:
 		return run.record, run.cancelErr
 	}
+}
+
+func (b *Backend) pausePreparation(ctx context.Context, store provision.Store, id string) (provision.Record, error) {
+	b.mu.Lock()
+	run := b.preparations[filepath.Join(store.Root, id)]
+	b.mu.Unlock()
+	if run == nil {
+		return store.Pause(ctx, id)
+	}
+	run.mu.Lock()
+	if run.finished {
+		record := run.record
+		run.mu.Unlock()
+		return record, nil
+	}
+	run.requested = true
+	run.request = "pause"
+	run.cancel()
+	run.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return provision.Record{}, ctx.Err()
+	case <-run.done:
+		return run.record, run.cancelErr
+	}
+}
+
+func (b *Backend) startPreparation(store provision.Store, id string, emit func(uiapi.Event)) (provision.Record, error) {
+	if b.Provisioner == nil {
+		return store.Read(id)
+	}
+	key := filepath.Join(store.Root, id)
+	b.mu.Lock()
+	if b.preparations == nil {
+		b.preparations = make(map[string]*preparationRun)
+	}
+	if b.preparations[key] != nil {
+		b.mu.Unlock()
+		return provision.Record{}, filelock.ErrBusy
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &preparationRun{cancel: cancel, done: make(chan struct{})}
+	b.preparations[key] = run
+	b.mu.Unlock()
+	go func() {
+		_, _ = b.runPreparation(ctx, store, id, run, func(task uiapi.Task) {
+			b.mu.Lock()
+			publish := b.OnTask
+			b.mu.Unlock()
+			if publish != nil {
+				publish(task.Clone())
+			}
+		})
+		cancel()
+	}()
+	record, err := store.Read(id)
+	if err != nil {
+		return record, err
+	}
+	if emit != nil {
+		task := record.Task.Clone()
+		emit(uiapi.Event{Task: &task, Stage: "设备准备已接受，后台继续执行"})
+	}
+	return record, nil
 }
 
 func (b *Backend) taskStore() provision.Store {
@@ -109,6 +163,8 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 			return uiapi.Event{}, errors.New("当前准备驱动不支持绑定安装输入")
 		}
 		record, err = store.BindInputs(ctx, request.ID, request.Path, binder)
+	} else if request.Action == "task.pause" {
+		record, err = b.pausePreparation(ctx, store, request.ID)
 	} else if request.Action == "task.cancel" {
 		record, err = b.cancelPreparation(ctx, store, request.ID)
 	} else {
@@ -117,17 +173,17 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 	if err != nil {
 		return uiapi.Event{}, err
 	}
-	if request.Action != "task.cancel" && request.Action != "task.attach-install" {
-		record, err = b.runPreparation(ctx, store, record.Task.ID, func(task uiapi.Task) {
-			if emit != nil {
-				emit(uiapi.Event{Task: &task, Stage: "正在准备设备"})
-			}
-		})
+	if request.Action == "provision" || request.Action == "task.resume" || request.Action == "task.retry" {
+		record, err = b.startPreparation(store, record.Task.ID, emit)
 	}
 	task := record.Task.Clone()
 	stage := "设备准备进度已保存"
 	if request.Action == "task.attach-install" {
 		stage = "安装输入已绑定，可恢复任务"
+	} else if request.Action == "task.pause" {
+		stage = "设备准备已暂停"
+	} else if request.Action == "provision" || request.Action == "task.resume" || request.Action == "task.retry" {
+		stage = "设备准备已接受，后台继续执行"
 	}
 	if task.State == "completed" {
 		stage = "设备已准备完成"

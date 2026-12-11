@@ -51,11 +51,15 @@ func Validate(spec vm.Spec) error {
 }
 
 func Command(spec vm.Spec, qmp string) (*exec.Cmd, error) {
+	return CommandWithOptions(spec, qmp, 0)
+}
+
+func CommandWithOptions(spec vm.Spec, qmp string, translationThreads int) (*exec.Cmd, error) {
 	if err := Validate(spec); err != nil {
 		return nil, err
 	}
 	if spec.Engine == "sinapis-ios" {
-		return NativeCommand(spec, NativeOptions{QMP: qmp})
+		return NativeCommand(spec, NativeOptions{QMP: qmp, TranslationThreads: translationThreads})
 	}
 	if spec.Engine == "vphone-cli" {
 		// The upstream library is the parent directory of the VM's bundle.
@@ -64,6 +68,10 @@ func Command(spec vm.Spec, qmp string) (*exec.Cmd, error) {
 	cmd := exec.Command("bash", filepath.Join(spec.Runtime, "run-vphone.sh"), spec.Directory, "-qmp", "unix:"+qmp+",server=on,wait=off")
 	cmd.Dir = spec.Runtime
 	cmd.Env = append(os.Environ(), "CID="+strconv.FormatUint(uint64(spec.CID), 10), "GFX=1", "WINDOW=1", "TOOLBAR=0", "VSOCK=vhost", "REIMS_VGPU_WINDOW_TITLE=Sinapis · "+spec.Name)
+	if translationThreads > 0 {
+		threads := strconv.Itoa(translationThreads)
+		cmd.Env = append(cmd.Env, "SMP="+threads, "LP_NUM_THREADS="+threads)
+	}
 	return cmd, nil
 }
 

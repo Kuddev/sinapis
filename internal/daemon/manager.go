@@ -25,15 +25,22 @@ type process struct {
 	channels *nativeChannels
 }
 type Manager struct {
-	Admission *scheduler.Admission
-	OnState   func(vm.Record)
-	mu        sync.Mutex
-	library   vm.Library
-	active    map[string]*process
+	Admission          *scheduler.Admission
+	OnState            func(vm.Record)
+	translationThreads int
+	mu                 sync.Mutex
+	library            vm.Library
+	active             map[string]*process
 }
 
 func NewManager(root string) *Manager {
 	return &Manager{library: vm.Library{Root: root}, active: map[string]*process{}}
+}
+
+func (m *Manager) SetTranslationThreads(threads int) {
+	m.mu.Lock()
+	m.translationThreads = threads
+	m.mu.Unlock()
 }
 
 func (m *Manager) Create(spec vm.Spec) (vm.Spec, error) {
@@ -141,9 +148,9 @@ func (m *Manager) StartWithOptions(id string, force bool) (vm.Record, error) {
 	var cmd *exec.Cmd
 	var channels *nativeChannels
 	if spec.Engine == "sinapis-ios" {
-		cmd, channels, err = prepareNative(&spec, qmp)
+		cmd, channels, err = prepareNative(&spec, qmp, m.translationThreads)
 	} else {
-		cmd, err = engine.Command(spec, qmp)
+		cmd, err = engine.CommandWithOptions(spec, qmp, m.translationThreads)
 	}
 	if err != nil {
 		lock.Close()

@@ -16,7 +16,10 @@ import (
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
-type Options struct{ DataDir, WSLDistro, WSLHelper string }
+type Options struct {
+	DataDir, WSLDistro, WSLHelper string
+	TranslationThreads            int
+}
 
 // useWSL is an explicit compatibility route; native IPC is the Windows default.
 func (o Options) useWSL() bool { return runtime.GOOS == "windows" && o.WSLDistro != "" }
