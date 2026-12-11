@@ -198,15 +198,18 @@ func inspectThin(r io.Reader, size uint64) (thinMeta, error) {
 		}
 	}
 	cpuType := order.Uint32(header[4:8])
-	commands, length := order.Uint32(header[16:]), order.Uint32(header[20:])
-	if order.Uint32(header[12:]) != 2 || commands > 65536 || length > maxLoadCommandBytes || size < headerSize || uint64(length) > size-headerSize {
+	commands, totalCmdLen := order.Uint32(header[16:]), order.Uint32(header[20:])
+	if order.Uint32(header[12:]) != 2 || commands > 65536 || totalCmdLen > maxLoadCommandBytes || size < headerSize || uint64(totalCmdLen) > size-headerSize {
 		return thinMeta{}, errors.New("Mach-O 头或加载命令长度无效")
 	}
-	data := make([]byte, length)
+	data := make([]byte, totalCmdLen)
 	if _, err := io.ReadFull(r, data); err != nil {
 		return thinMeta{}, err
 	}
+	cmdEnd := headerSize + uint64(totalCmdLen)
 	meta := thinMeta{arm64: wide && cpuType == cpuTypeARM64}
+	var hasSig bool
+	var sigOff, sigSize uint64
 	for range commands {
 		if len(data) < 8 {
 			return thinMeta{}, errors.New("Mach-O 加载命令被截断")
@@ -231,12 +234,12 @@ func inspectThin(r io.Reader, size uint64) (thinMeta, error) {
 			if length < 16 {
 				return thinMeta{}, errors.New("Mach-O 代码签名命令被截断")
 			}
-			sigOff := uint64(order.Uint32(data[8:12]))
-			sigSize := uint64(order.Uint32(data[12:16]))
-			if sigSize == 0 || sigOff > size || sigSize > size-sigOff {
+			off := uint64(order.Uint32(data[8:12]))
+			sz := uint64(order.Uint32(data[12:16]))
+			if sz < 12 || off < cmdEnd || off > size || sz > size-off {
 				return thinMeta{}, errors.New("Mach-O 代码签名区间越界")
 			}
-			meta.codeSigned = true
+			hasSig, sigOff, sigSize = true, off, sz
 		case lcBuildVersion:
 			if length < 24 {
 				return thinMeta{}, errors.New("Mach-O 构建版本信息被截断")
@@ -249,6 +252,21 @@ func inspectThin(r io.Reader, size uint64) (thinMeta, error) {
 	}
 	if len(data) != 0 {
 		return thinMeta{}, errors.New("Mach-O 加载命令数量不符")
+	}
+	if hasSig {
+		if _, err := io.CopyN(io.Discard, r, int64(sigOff-cmdEnd)); err != nil {
+			return thinMeta{}, errors.New("Mach-O 代码签名数据被截断")
+		}
+		var superBlob [12]byte
+		if _, err := io.ReadFull(r, superBlob[:]); err != nil {
+			return thinMeta{}, errors.New("Mach-O 代码签名头被截断")
+		}
+		sbMagic := binary.BigEndian.Uint32(superBlob[0:4])
+		sbLen := uint64(binary.BigEndian.Uint32(superBlob[4:8]))
+		if sbMagic != 0xfade0cc0 || sbLen < 12 || sbLen > sigSize {
+			return thinMeta{}, errors.New("Mach-O 代码签名 SuperBlob 无效")
+		}
+		meta.codeSigned = true
 	}
 	return meta, nil
 }

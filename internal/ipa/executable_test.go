@@ -24,6 +24,11 @@ func TestExecutableRejectsEncryptedAndMalformedArchives(t *testing.T) {
 		{"x86_64 arch", testfixture.X86MachO(), ErrUnsupportedArch, false},
 		{"non executable", []byte("synthetic invalid executable"), errors.New("invalid"), false},
 		{"truncated commands", testfixture.MachO(false)[:40], errors.New("invalid"), false},
+		{"corrupt superblob", func() []byte {
+			b := append([]byte(nil), testfixture.MachO(false)...)
+			copy(b[len(b)-64:len(b)-60], []byte{0, 0, 0, 0})
+			return b
+		}(), errors.New("invalid"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			archive := testfixture.Archive(t,

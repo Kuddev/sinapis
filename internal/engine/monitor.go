@@ -95,8 +95,16 @@ func openMonitor(ctx context.Context, endpoint string) (*monitor, error) {
 func (m *monitor) close() { m.stopCancellation(); m.conn.Close() }
 
 func (m *monitor) call(command string) (json.RawMessage, error) {
+	return m.callWithArgs(command, nil)
+}
+
+func (m *monitor) callWithArgs(command string, arguments any) (json.RawMessage, error) {
 	m.sequence++
-	if err := m.encoder.Encode(map[string]any{"execute": command, "id": m.sequence}); err != nil {
+	req := map[string]any{"execute": command, "id": m.sequence}
+	if arguments != nil {
+		req["arguments"] = arguments
+	}
+	if err := m.encoder.Encode(req); err != nil {
 		return nil, err
 	}
 	for i := 0; i < 128; i++ {

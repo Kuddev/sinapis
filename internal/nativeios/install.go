@@ -207,6 +207,34 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 		progress("沿用已停止的 SSH ramdisk，继续根快照与 NVRAM 准备", 0, 0)
 		return finishGuestInstall(ctx, bundle, work, &receipt)
 	}
+	if !receipt.GuestFilesVerified && (inputs.APFSHelper != "" || d.OfflineAPFS != nil) {
+		opener := d.OfflineAPFS
+		if opener == nil {
+			opener = defaultAPFSOpener(inputs.APFSHelper)
+		}
+		diskPath := filepath.Join(bundle.Directory, "Disk.img")
+		owner, lockErr := filelock.Acquire(filepath.Join(bundle.Directory, ".sinapis-owner.lock"))
+		if lockErr == nil {
+			vols, discErr := DiscoverOfflineVolumes(ctx, diskPath, payload, opener, 8)
+			if discErr == nil {
+				progress("检测到兼容的离线 APFS 卷，开始直写客体文件", 0, 0)
+				written, writeErr := InstallPayloadOffline(ctx, diskPath, filepath.Dir(inputs.GuestInstall.PayloadManifest), payload, vols, opener, progress)
+				if writeErr == nil {
+					receipt.GuestFilesVerified = true
+					if saveErr := writeJSON(name, receipt); saveErr != nil {
+						owner.Close()
+						return saveErr
+					}
+					progress(fmt.Sprintf("离线 APFS 直写完成（%d 字节已校验），跳过大文件 SFTP 上传", written), written, written)
+				} else {
+					progress(fmt.Sprintf("离线 APFS 直写失败（%v），自动回退 32 窗口 SFTP 流水线", writeErr), 0, 0)
+				}
+			} else {
+				progress(fmt.Sprintf("离线 APFS 不可用（%v），自动回退 32 窗口 SFTP 流水线", discErr), 0, 0)
+			}
+			owner.Close()
+		}
+	}
 	if _, err := iosbuild.RestoreCommand(ctx, iosbuild.RestoreOptions{Helper: inputs.RestoreHelper, RestoreDir: inputs.GuestInstall.RestoreDirectory, CacheDir: filepath.Join(work, "ramdisk-cache"), ECID: bundle.ECID, VUSB: "127.0.0.1:1", USBMux: "127.0.0.1:2", BootRamdisk: true}); err != nil {
 		return err
 	}

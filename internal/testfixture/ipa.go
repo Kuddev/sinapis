@@ -108,10 +108,14 @@ func buildMachO(cpuType, platform uint32, encrypted, signed bool) []byte {
 	}
 	off += 24
 	if signed {
-		// LC_CODE_SIGNATURE (16 bytes)
-		for i, value := range []uint32{0x1d, 16, headerEnd + payloadLen, sigLen} {
+		// LC_CODE_SIGNATURE (16 bytes) + minimal CS_SuperBlob header at signature offset.
+		sigStart := headerEnd + payloadLen
+		for i, value := range []uint32{0x1d, 16, sigStart, sigLen} {
 			binary.LittleEndian.PutUint32(data[off+i*4:], value)
 		}
+		binary.BigEndian.PutUint32(data[sigStart:], 0xfade0cc0)
+		binary.BigEndian.PutUint32(data[sigStart+4:], sigLen)
+		binary.BigEndian.PutUint32(data[sigStart+8:], 0)
 	}
 	copy(data[headerEnd:], bytes.Repeat([]byte("synthetic-test-only"), 1024))
 	return data

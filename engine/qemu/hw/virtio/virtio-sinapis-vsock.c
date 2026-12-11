@@ -48,12 +48,17 @@ struct SinapisVSockPCI {
     SinapisVSock vdev;
 };
 
-static bool ready(SinapisVSock *s)
+static bool driver_running(SinapisVSock *s)
 {
     VirtIODevice *vdev = VIRTIO_DEVICE(s);
-    return s->connected && !virtio_device_disabled(vdev) &&
+    return !virtio_device_disabled(vdev) &&
            (vdev->status & VIRTIO_CONFIG_S_DRIVER_OK) &&
            runstate_is_running();
+}
+
+static bool ready(SinapisVSock *s)
+{
+    return s->connected && driver_running(s);
 }
 
 static void reset_event(SinapisVSock *s)
@@ -227,7 +232,13 @@ bad_packet:
     virtio_error(VIRTIO_DEVICE(s), "invalid vsock transmit packet");
 }
 
-static void clear_pending(SinapisVSock *s)
+typedef enum PendingDisposition {
+    CLEAR_DETACH = 0,
+    CLEAR_PUSH,
+    CLEAR_UNPOP,
+} PendingDisposition;
+
+static void clear_pending(SinapisVSock *s, PendingDisposition mode)
 {
     if (s->watch) {
         g_source_remove(s->watch);
@@ -235,7 +246,14 @@ static void clear_pending(SinapisVSock *s)
     }
     qemu_bh_cancel(s->continue_tx);
     if (s->pending) {
-        virtqueue_detach_element(s->tx, s->pending, 0);
+        if (mode == CLEAR_PUSH) {
+            virtqueue_push(s->tx, s->pending, 0);
+            virtio_notify(VIRTIO_DEVICE(s), s->tx);
+        } else if (mode == CLEAR_UNPOP) {
+            virtqueue_unpop(s->tx, s->pending, 0);
+        } else {
+            virtqueue_detach_element(s->tx, s->pending, 0);
+        }
         g_clear_pointer(&s->pending, g_free);
     }
     s->received = s->sent = s->sending = 0;
@@ -245,26 +263,38 @@ static void clear_pending(SinapisVSock *s)
 static void chr_event(void *opaque, QEMUChrEvent event)
 {
     SinapisVSock *s = opaque;
+    VirtIODevice *vdev = VIRTIO_DEVICE(s);
     if (event == CHR_EVENT_CLOSED) {
         s->connected = false;
-        clear_pending(s);
+        if (driver_running(s)) {
+            clear_pending(s, CLEAR_PUSH);
+        } else if (!virtio_device_disabled(vdev) &&
+                   (vdev->status & VIRTIO_CONFIG_S_DRIVER_OK)) {
+            clear_pending(s, CLEAR_UNPOP);
+        } else {
+            clear_pending(s, CLEAR_DETACH);
+        }
         s->transport_reset = true;
-        if (runstate_is_running()) {
+        if (driver_running(s)) {
             reset_event(s);
         }
     } else if (event == CHR_EVENT_OPENED) {
         s->connected = true;
-        transmit(s);
+        handle_queue(vdev, NULL);
     }
 }
 
 static void handle_queue(VirtIODevice *vdev, VirtQueue *vq)
 {
     SinapisVSock *s = SINAPIS_VSOCK(vdev);
-    if (!ready(s)) {
+    if (!driver_running(s)) {
         return;
     }
+    /* Deliver pending transport reset even before the host daemon reconnects. */
     reset_event(s);
+    if (!s->connected) {
+        return;
+    }
     receive_packet(s);
     qemu_chr_fe_accept_input(&s->chr);
     transmit(s);
@@ -287,7 +317,7 @@ static int set_status(VirtIODevice *vdev, uint8_t status)
 static void reset_device(VirtIODevice *vdev)
 {
     SinapisVSock *s = SINAPIS_VSOCK(vdev);
-    clear_pending(s);
+    clear_pending(s, CLEAR_DETACH);
     s->transport_reset = false;
     /* A socket client can still be connecting during initial virtio reset. */
     if (s->connected) {
@@ -333,7 +363,7 @@ static void unrealize(DeviceState *dev)
     SinapisVSock *s = SINAPIS_VSOCK(dev);
     qemu_chr_fe_set_handlers(&s->chr, NULL, NULL, NULL, NULL, NULL, NULL, false);
     qemu_del_vm_change_state_handler(s->vmstate);
-    clear_pending(s);
+    clear_pending(s, CLEAR_DETACH);
     qemu_bh_delete(s->continue_tx);
     qemu_chr_fe_deinit(&s->chr, false);
     virtio_delete_queue(s->rx);
@@ -342,8 +372,55 @@ static void unrealize(DeviceState *dev)
     virtio_cleanup(VIRTIO_DEVICE(s));
 }
 
+static int vsock_pre_save(void *opaque)
+{
+    SinapisVSock *s = opaque;
+    /*
+     * Unpop any pending TX descriptor before disconnecting the chardev:
+     * pre_save runs after ram_save_complete so we must not write guest RAM
+     * (virtqueue_push) or raise IRQs here, and disconnecting first would
+     * synchronously invoke chr_event while runstate is paused.
+     */
+    bool disconnect = s->connected && ((s->pending && s->sent > 0) || s->received > 0);
+    clear_pending(s, CLEAR_UNPOP);
+    if (disconnect) {
+        qemu_chr_fe_disconnect(&s->chr);
+    }
+    return 0;
+}
+
+static int vsock_pre_load(void *opaque)
+{
+    SinapisVSock *s = opaque;
+    clear_pending(s, CLEAR_DETACH);
+    if (s->connected) {
+        qemu_chr_fe_disconnect(&s->chr);
+    }
+    return 0;
+}
+
+static int vsock_post_load(void *opaque, int version_id)
+{
+    SinapisVSock *s = opaque;
+    s->transport_reset = true;
+    if (driver_running(s)) {
+        reset_event(s);
+    }
+    return 0;
+}
+
 static const VMStateDescription vmstate = {
-    .name = "sinapis-vsock", .unmigratable = true,
+    .name = "sinapis-vsock",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .pre_save = vsock_pre_save,
+    .pre_load = vsock_pre_load,
+    .post_load = vsock_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_VIRTIO_DEVICE,
+        VMSTATE_UINT64(guest_cid, SinapisVSock),
+        VMSTATE_END_OF_LIST()
+    },
 };
 
 static const Property properties[] = {

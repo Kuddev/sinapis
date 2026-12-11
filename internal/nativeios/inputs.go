@@ -28,6 +28,7 @@ type Inputs struct {
 	Runtime               string         `json:"runtime"`
 	FirmwareHelper        string         `json:"firmware_helper"`
 	RestoreHelper         string         `json:"restore_helper,omitempty"`
+	APFSHelper            string         `json:"apfs_helper,omitempty"`
 	PreparedRestore       string         `json:"prepared_restore,omitempty"`
 	GuestInstall          *InstallInputs `json:"guest_install,omitempty"`
 	GuestInstallPin       *installPin    `json:"guest_install_pin,omitempty"`
@@ -125,6 +126,9 @@ func (p Inputs) validate() error {
 	}
 	if p.RestoreHelper != "" && !absolute(p.RestoreHelper) {
 		return errors.New("native restore helper path must be absolute")
+	}
+	if p.APFSHelper != "" && !absolute(p.APFSHelper) {
+		return errors.New("native APFS helper path must be absolute")
 	}
 	if p.GuestInstall != nil {
 		if err := p.GuestInstall.validate(); err != nil {
