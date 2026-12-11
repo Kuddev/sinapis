@@ -136,9 +136,21 @@ func (s *stagePaint) screen(c *gfx.Canvas, r gfx.Rect, radius float32) {
 		c.Unclip()
 		return
 	}
-	c.FillGradient(r, radius, design.WallpaperAngle, []gfx.GradientStop{gfx.Stop(0, colors[0]), gfx.Stop(design.Half, colors[1]), gfx.Stop(1, colors[2])})
+	if s.system == "" || s.system == "ios" {
+		drawCoverBitmap(c, design.DefaultWallpaper(s.palette.Dark), r)
+		maskScreenCorners(c, r, radius, s.palette.Body)
+	} else {
+		c.FillGradient(r, radius, design.WallpaperAngle, []gfx.GradientStop{gfx.Stop(0, colors[0]), gfx.Stop(design.Half, colors[1]), gfx.Stop(1, colors[2])})
+	}
 	c.Clip(r)
 	radial(c, gfx.Rect{X: r.X - r.Width*design.SoftHighlightInset, Y: r.Y - r.Height*design.SoftHighlightInset, Width: r.Width * design.WallpaperHighlightRadius * design.Two, Height: r.Height * design.WallpaperHighlightRadius}, design.White.WithAlpha(design.WallpaperHighlightAlpha))
+	if (s.system == "" || s.system == "ios") && r.Width >= design.S48 {
+		// Subtle home indicator on the mini phone preview.
+		barW := r.Width * design.PhoneMiniHomeBarWidth
+		barH := max(design.PhoneMiniHomeBarMin, r.Height*design.PhoneMiniHomeBarHeight)
+		barRect := gfx.Rect{X: r.X + (r.Width-barW)*design.Half, Y: r.Y + r.Height - barH*design.PhoneMiniHomeBarOffset, Width: barW, Height: barH}
+		c.Rounded(barRect, barH*design.Half, design.White.WithAlpha(design.PhoneMiniHomeBarAlpha))
+	}
 	label := s.version
 	if label == "" {
 		if s.system == "macos" {
@@ -183,10 +195,13 @@ func (s *stagePaint) phone(c *gfx.Canvas, stage gfx.Rect) {
 	c.RoundedBorder(r, radius, design.Hairline, s.palette.BodyBorder, s.palette.Body)
 	c.RoundedOutline(insetRect(r, design.Hairline), radius-design.Hairline, design.Hairline, s.palette.BodyHighlight)
 	s.screen(c, insetRect(r, b), radius-b)
-	camera := w * design.PhoneCameraRatio
-	c.Rounded(gfx.Rect{X: r.X + (w-camera)*design.Half, Y: r.Y + b + h*design.PhoneCameraY - camera*design.Half, Width: camera, Height: camera}, camera*design.Half, s.palette.Camera)
+	islandW := w * design.PhoneMiniIslandWidth
+	islandH := max(design.PhoneMiniIslandMinHeight, w*design.PhoneMiniIslandHeight)
+	islandRect := gfx.Rect{X: r.X + (w-islandW)*design.Half, Y: r.Y + b + h*design.PhoneCameraY, Width: islandW, Height: islandH}
+	c.Rounded(islandRect, islandH*design.Half, s.palette.Camera)
 	if h >= design.PhoneButtonsMinHeight {
 		c.Rounded(gfx.Rect{X: r.X + w, Y: r.Y + h*design.PhoneButtonRightY, Width: design.Stroke, Height: h * design.PhoneButtonRightHeight}, design.Hairline, s.palette.BodyHighlight.Over(s.palette.Body))
+		c.Rounded(gfx.Rect{X: r.X - design.Stroke, Y: r.Y + h*design.PhoneButtonActionY, Width: design.Stroke, Height: h * design.PhoneButtonActionHeight}, design.Hairline, s.palette.BodyHighlight.Over(s.palette.Body))
 		for _, y := range []float32{design.PhoneButtonLeftY, design.PhoneButtonLeft2Y} {
 			c.Rounded(gfx.Rect{X: r.X - design.Stroke, Y: r.Y + h*y, Width: design.Stroke, Height: h * design.PhoneButtonLeftHeight}, design.Hairline, s.palette.BodyHighlight.Over(s.palette.Body))
 		}

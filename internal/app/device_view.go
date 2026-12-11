@@ -251,11 +251,26 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 	for _, s := range design.Shadow(3, true) {
 		c.Shadow(g.body, g.radius, s.Style, s.Color)
 	}
+	drawPhoneHardwareButtons(c, g, p)
 	c.RoundedBorder(g.body, g.radius, design.Hairline, p.BodyBorder, p.Body)
 	c.RoundedOutline(insetRect(g.body, design.Hairline), g.radius-design.Hairline, design.Hairline, p.BodyHighlight)
 	c.Fill(g.screen, design.Black)
-	if v.frame != nil {
+	wallpaper := design.DefaultWallpaper(true)
+	if v.frame == nil {
+		drawCoverBitmap(c, wallpaper, g.screen)
+		drawStandbyPhoneChrome(c, g.screen, v.model.settings.Language == "en")
+	} else {
 		f := v.frame.Frame
+		if v.revealAt >= 0 {
+			duration := design.DeviceReveal
+			if v.model.settings.ReduceMotion {
+				duration = design.Fast
+			}
+			progress := min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
+			if progress < design.One {
+				drawCoverBitmap(c, wallpaper, g.screen)
+			}
+		}
 		c.DrawBitmap(gfx.Bitmap{Pix: f.BGRA, Width: f.Width, Height: f.Height, Stride: f.Stride, ID: uint64(v.screenID.Scope())<<32 | uint64(v.screenID.Name()), Version: v.version}, g.screen)
 		if v.revealAt >= 0 {
 			duration := design.DeviceReveal
@@ -264,7 +279,7 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 			}
 			progress := min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
 			if progress < design.One {
-				c.Fill(g.screen, design.Black.WithAlpha(design.One-progress))
+				c.Fill(g.screen, design.Black.WithAlpha((design.One-progress)*design.DeviceRevealVeilAlpha))
 				c.RequestFrameIn(design.FrameInterval)
 			}
 		}
@@ -300,6 +315,110 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 	if d.State.FocusVisible {
 		c.RoundedOutline(g.body, g.radius, design.FocusWidth, v.model.palette.Accent)
 	}
+}
+
+func drawCoverBitmap(c *gfx.Canvas, bm gfx.Bitmap, dst gfx.Rect) {
+	if len(bm.Pix) == 0 || bm.Width <= 0 || bm.Height <= 0 || dst.Width <= 0 || dst.Height <= 0 {
+		return
+	}
+	c.Clip(dst)
+	src := gfx.Rect{Width: float32(bm.Width), Height: float32(bm.Height)}
+	scale := max(dst.Width/src.Width, dst.Height/src.Height)
+	src.Width, src.Height = dst.Width/scale, dst.Height/scale
+	src.X = (float32(bm.Width) - src.Width) * design.Half
+	src.Y = (float32(bm.Height) - src.Height) * design.Half
+	c.DrawBitmapRegion(bm, src, dst)
+	c.Unclip()
+}
+
+func drawPhoneHardwareButtons(c *gfx.Canvas, g deviceGeometry, p design.Palette) {
+	b := g.body
+	railColor := p.BodyHighlight.Over(p.BodyBorder)
+	thickness := max(design.PhoneRailMinThickness, g.border*design.PhoneRailBorderRatio)
+	radius := thickness * design.Half
+	outset := thickness * design.PhoneRailOutsetRatio
+	inset := thickness * design.PhoneRailInsetRatio
+	if b.Height >= b.Width {
+		// Portrait: left Action + Volume Up + Volume Down; right Side Power button.
+		c.Rounded(gfx.Rect{X: b.X - outset, Y: b.Y + b.Height*design.PhoneButtonActionY, Width: thickness, Height: b.Height * design.PhoneRailActionHeight}, radius, railColor)
+		c.Rounded(gfx.Rect{X: b.X - outset, Y: b.Y + b.Height*design.PhoneRailVol1Y, Width: thickness, Height: b.Height * design.PhoneRailVolHeight}, radius, railColor)
+		c.Rounded(gfx.Rect{X: b.X - outset, Y: b.Y + b.Height*design.PhoneRailVol2Y, Width: thickness, Height: b.Height * design.PhoneRailVolHeight}, radius, railColor)
+		c.Rounded(gfx.Rect{X: b.X + b.Width - inset, Y: b.Y + b.Height*design.PhoneRailPowerY, Width: thickness, Height: b.Height * design.PhoneRailPowerHeight}, radius, railColor)
+		return
+	}
+	// Landscape: physical buttons rotate to top/bottom titanium edges.
+	c.Rounded(gfx.Rect{X: b.X + b.Width*design.PhoneRailVol1Y, Y: b.Y - outset, Width: b.Width * design.PhoneRailVolHeight, Height: thickness}, radius, railColor)
+	c.Rounded(gfx.Rect{X: b.X + b.Width*design.PhoneRailVol2Y, Y: b.Y - outset, Width: b.Width * design.PhoneRailVolHeight, Height: thickness}, radius, railColor)
+	c.Rounded(gfx.Rect{X: b.X + b.Width*design.PhoneRailPowerY, Y: b.Y + b.Height - inset, Width: b.Width * design.PhoneRailPowerHeight, Height: thickness}, radius, railColor)
+}
+
+// drawStandbyPhoneChrome paints authentic iPhone standby details (Dynamic Island,
+// live lockscreen clock/date, and Home Indicator) over the default wallpaper while
+// no live iOS framebuffer is active. Never drawn over live guest pixels.
+func drawStandbyPhoneChrome(c *gfx.Canvas, screen gfx.Rect, english bool) {
+	if screen.Width < design.PhoneStandbyMinWidth || screen.Height < design.PhoneStandbyMinHeight {
+		return
+	}
+	portrait := screen.Height >= screen.Width
+	if portrait {
+		islandW := clampFloat32(screen.Width*design.PhoneIslandWidthRatio, design.PhoneIslandMinWidth, design.PhoneIslandMaxWidth)
+		islandH := clampFloat32(screen.Width*design.PhoneIslandHeightRatio, design.PhoneIslandMinHeight, design.PhoneIslandMaxHeight)
+		islandTop := max(design.PhoneIslandTopMin, screen.Height*design.PhoneIslandTopRatio)
+		island := gfx.Rect{
+			X:      screen.X + (screen.Width-islandW)*design.Half,
+			Y:      screen.Y + islandTop,
+			Width:  islandW,
+			Height: islandH,
+		}
+		c.Rounded(island, islandH*design.Half, design.Black)
+		lens := islandH * design.PhoneIslandLensRatio
+		lensRect := gfx.Rect{
+			X:      island.X + island.Width - islandH*design.PhoneIslandLensOffset,
+			Y:      island.Y + (islandH-lens)*design.Half,
+			Width:  lens,
+			Height: lens,
+		}
+		c.Rounded(lensRect, lens*design.Half, design.CameraLens)
+
+		now := time.Now()
+		dateText := formatStandbyDate(now, english)
+		clockText := now.Format("15:04")
+		dateSize := clampFloat32(screen.Width*design.PhoneStandbyDateRatio, design.PhoneStandbyDateMin, design.PhoneStandbyDateMax)
+		clockSize := clampFloat32(screen.Width*design.PhoneStandbyClockRatio, design.PhoneStandbyClockMin, design.PhoneStandbyClockMax)
+		dateY := island.Y + islandH + screen.Height*design.PhoneStandbyDateGap
+		dateRect := gfx.Rect{X: screen.X, Y: dateY, Width: screen.Width, Height: dateSize * design.PhoneStandbyDateLine}
+		clockRect := gfx.Rect{X: screen.X, Y: dateY + dateSize*design.PhoneStandbyClockOffset, Width: screen.Width, Height: clockSize * design.PhoneStandbyClockLine}
+		c.LabelCenter(dateText, dateRect, gfx.TextStyle{Size: dateSize, Weight: gfx.WeightMedium, Color: design.White.WithAlpha(design.PhoneStandbyDateAlpha)})
+		c.LabelCenter(clockText, clockRect, gfx.TextStyle{Size: clockSize, Weight: gfx.WeightSemibold, Color: design.White.WithAlpha(design.PhoneStandbyClockAlpha)})
+	}
+	barW := clampFloat32(screen.Width*design.PhoneHomeBarWidthRatio, design.PhoneHomeBarMinWidth, design.PhoneHomeBarMaxWidth)
+	barH := design.PhoneHomeBarHeight
+	barBottom := max(design.PhoneHomeBarBottomMin, screen.Height*design.PhoneHomeBarBottomRatio)
+	barRect := gfx.Rect{
+		X:      screen.X + (screen.Width-barW)*design.Half,
+		Y:      screen.Y + screen.Height - barBottom - barH,
+		Width:  barW,
+		Height: barH,
+	}
+	c.Rounded(barRect, barH*design.Half, design.White.WithAlpha(design.PhoneHomeBarAlpha))
+}
+
+func formatStandbyDate(t time.Time, english bool) string {
+	if english {
+		return t.Format("Monday, Jan 2")
+	}
+	weekdays := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+	return t.Format("1月2日 ") + weekdays[t.Weekday()]
+}
+
+func clampFloat32(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 // The bitmap API clips rectangles. Opaque inverse corner paths keep BGRA pixels
