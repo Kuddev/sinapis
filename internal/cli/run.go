@@ -44,6 +44,7 @@ const Help = `Sinapis / 芥子 v0.1 开发预览
   sinapis ios crashes [--endpoint ...] [--bundle-id ID] [--limit 100] [--cursor ...]
   sinapis ios crash [--endpoint ...] GUEST_REPORT_PATH
   sinapis ios screenshot [--endpoint ...] --output FILE.jpg [--max-dimension 1920]
+  sinapis ios ui snapshot|query|click|fill|wait|assert [--endpoint ...] [--selector SEL]
   sinapis ios bridge [--endpoint vsock://3:1339] [--listen 127.0.0.1:1339]
 
 先启动已有的完整 iOS VM。标志放在 FILE / BUNDLE_ID 之前。
@@ -104,6 +105,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	command := args[1]
 	if command == "bridge" {
 		return runBridge(ctx, args[2:], out, errOut)
+	}
+	if command == "ui" {
+		return runIOSUI(ctx, args[2:], out, errOut)
 	}
 	if command == "prepare-guest" {
 		return runPrepareGuest(ctx, args[2:], out, errOut)

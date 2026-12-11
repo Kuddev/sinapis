@@ -123,8 +123,8 @@ func TestMCPStdioLifecycleAndAllTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 18 {
-		t.Fatalf("expected 18 MCP tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 25 {
+		t.Fatalf("expected 25 MCP tools, got %d", len(listResp.Result.Tools))
 	}
 
 	// Verify ios_screenshot returns multimodal base64 image block.

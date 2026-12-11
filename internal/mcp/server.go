@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/uitree"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -49,8 +51,12 @@ type Backend interface {
 }
 
 type Server struct {
-	Backend       Backend
-	UITreeTimeout time.Duration
+	Backend            Backend
+	UITreeTimeout      time.Duration
+	UITreePollInterval time.Duration
+
+	sessionsMu sync.Mutex
+	sessions   map[string]*uitree.Session
 }
 
 type rpcRequest struct {
@@ -222,7 +228,7 @@ func (s *Server) Tools() []toolDefinition {
 		return schema
 	}
 	epProp := map[string]any{"type": "string", "description": "Guest endpoint (e.g. vsock://3:1339 or http://127.0.0.1:1339). Optional when a single running VM exists."}
-	return []toolDefinition{
+	tools := []toolDefinition{
 		{Name: "vm_list", Description: "List all Sinapis VMs and their runtime status.", InputSchema: obj(map[string]any{})},
 		{Name: "vm_start", Description: "Start a Sinapis VM by ID.", InputSchema: obj(map[string]any{"id": map[string]any{"type": "string"}, "force": map[string]any{"type": "boolean"}}, "id")},
 		{Name: "vm_stop", Description: "Gracefully stop a Sinapis VM by ID.", InputSchema: obj(map[string]any{"id": map[string]any{"type": "string"}}, "id")},
@@ -240,8 +246,9 @@ func (s *Server) Tools() []toolDefinition {
 		{Name: "ios_type", Description: "Type UTF-8 text into the active iOS input field.", InputSchema: obj(map[string]any{"endpoint": epProp, "text": map[string]any{"type": "string"}}, "text")},
 		{Name: "ios_logs", Description: "Collect bounded iOS syslog lines.", InputSchema: obj(map[string]any{"endpoint": epProp, "process": map[string]any{"type": "string"}, "seconds": map[string]any{"type": "number"}, "max_lines": map[string]any{"type": "integer"}, "level": map[string]any{"type": "string"}})},
 		{Name: "ios_crashes", Description: "List iOS crash reports.", InputSchema: obj(map[string]any{"endpoint": epProp, "bundle_id": map[string]any{"type": "string"}, "cursor": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}})},
-		{Name: "ios_ui_tree", Description: "Query the iOS accessibility UI tree; degrades with guidance to ios_screenshot on timeout.", InputSchema: obj(map[string]any{"endpoint": epProp})},
+		{Name: "ios_ui_tree", Description: "Query the raw iOS accessibility UI tree; degrades with guidance to ios_screenshot on timeout.", InputSchema: obj(map[string]any{"endpoint": epProp})},
 	}
+	return append(tools, s.uiToolDefinitions(obj, epProp)...)
 }
 
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (toolResult, *rpcError) {
@@ -272,6 +279,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}
+		s.resetAllUISessions()
 		return jsonResult(dev), nil
 
 	case "vm_stop":
@@ -285,6 +293,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}
+		s.resetAllUISessions()
 		return jsonResult(dev), nil
 
 	case "vm_snapshot_create":
@@ -326,6 +335,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}
+		s.resetAllUISessions()
 		return jsonResult(rec), nil
 
 	case "ios_health":
@@ -567,12 +577,18 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return rawJSONResult(res), nil
 
 	default:
+		if res, rpcErr, handled := s.callUITool(ctx, name, rawArgs); handled {
+			return res, rpcErr
+		}
 		return toolResult{}, &rpcError{Code: -32601, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}
 }
 
 func jsonResult(v any) toolResult {
-	b, _ := json.Marshal(v)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return errorResult("marshal tool result: " + err.Error())
+	}
 	return toolResult{Content: []contentBlock{{Type: "text", Text: string(b)}}}
 }
 
