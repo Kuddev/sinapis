@@ -549,51 +549,53 @@ func (m *Model) deviceOverlay(c ui.C, d *uiapi.Device) {
 		return
 	}
 	r := v.geometry.screen
-	ui.Column(c).Absolute().Left(r.X - v.area.X + design.S12).Top(r.Y - v.area.Y).Width(max(design.Zero, r.Width-design.S24)).Height(r.Height).Center().Gap(design.S8).Children(func() {
-		if (d.State == "starting" || d.State == "running") && v.frame == nil && v.err == "" {
-			ui.Spinner(c).Size(design.Icon20, design.Icon20).Color(design.White.WithAlpha(design.DeviceMutedAlpha))
-		}
-		ui.Wrap(c, m.tr(label)).FillWidth().FontSize(design.FontBody).Bold().Color(design.White).TextCenter()
-		if v.err != "" {
-			ui.Wrap(c, v.err).FillWidth().MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
-		}
-		if (d.State == "crashed" || d.State == "failed") && d.Detail != "" {
-			ui.Wrap(c, d.Detail).FillWidth().MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
-		}
-		if v.err != "" && ui.Button(c, m.tr("重新连接")).Solid().Small().Clicked() {
-			c.After(func() { v.err = ""; m.syncDisplay() })
-		}
-		if (d.State == "stopped" || d.State == "crashed" || d.State == "failed") && d.Capabilities["start"].Available {
-			if ui.Button(c, m.tr("启动")).Solid().Disabled(m.busy).Clicked() {
-				m.call(c, "start", d.ID)
+	ui.Column(c).Absolute().Left(r.X - v.area.X + design.S16).Top(r.Y - v.area.Y).Width(max(design.Zero, r.Width-design.S32)).Height(r.Height).Center().Children(func() {
+		ui.Column(c).PadX(design.S20).PadY(design.S12).Radius(design.RXL).Background(design.Black.WithAlpha(design.DarkOverlayAlpha)).Border(design.Hairline, design.White.WithAlpha(design.SelectionAlpha)).Center().Gap(design.S8).Children(func() {
+			if (d.State == "starting" || d.State == "running") && v.frame == nil && v.err == "" {
+				ui.Spinner(c).Size(design.Icon20, design.Icon20).Color(design.White.WithAlpha(design.DeviceMutedAlpha))
 			}
-			if m.failed && m.lastRequest.Action == "start" && m.lastRequest.ID == d.ID && isMemoryAdmissionError(m.detail) {
-				if ui.Button(c, m.tr("仍然启动")).Outline().Color(design.White).Disabled(m.busy).Clicked() {
-					id := d.ID
-					c.After(func() { m.run(uiapi.Request{Action: "start", ID: id, Force: true}) })
+			ui.Wrap(c, m.tr(label)).FontSize(design.FontBody).Bold().Color(design.White).TextCenter()
+			if v.err != "" {
+				ui.Wrap(c, v.err).MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
+			}
+			if (d.State == "crashed" || d.State == "failed") && d.Detail != "" {
+				ui.Wrap(c, d.Detail).MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
+			}
+			if v.err != "" && ui.Button(c, m.tr("重新连接")).Solid().Small().Clicked() {
+				c.After(func() { v.err = ""; m.syncDisplay() })
+			}
+			if (d.State == "stopped" || d.State == "crashed" || d.State == "failed") && d.Capabilities["start"].Available {
+				if ui.Button(c, m.tr("启动")).Solid().Disabled(m.busy).Clicked() {
+					m.call(c, "start", d.ID)
+				}
+				if m.failed && m.lastRequest.Action == "start" && m.lastRequest.ID == d.ID && isMemoryAdmissionError(m.detail) {
+					if ui.Button(c, m.tr("仍然启动")).Outline().Color(design.White).Disabled(m.busy).Clicked() {
+						id := d.ID
+						c.After(func() { m.run(uiapi.Request{Action: "start", ID: id, Force: true}) })
+					}
 				}
 			}
-		}
-		if d.State == "paused" && d.Capabilities["resume"].Available && ui.Button(c, m.tr("继续")).Solid().Clicked() {
-			m.call(c, "resume", d.ID)
-		}
-		if v.unresponsive() {
-			if ui.Button(c, m.tr("继续等待")).Ghost().Color(design.White).Clicked() {
-				c.After(func() { v.healthKnown = false })
+			if d.State == "paused" && d.Capabilities["resume"].Available && ui.Button(c, m.tr("继续")).Solid().Clicked() {
+				m.call(c, "resume", d.ID)
 			}
-			if d.Capabilities["restart"].Available && ui.Button(c, m.tr("重启设备")).Outline().Color(design.White).Clicked() {
-				m.call(c, "restart", d.ID)
+			if v.unresponsive() {
+				if ui.Button(c, m.tr("继续等待")).Ghost().Color(design.White).Clicked() {
+					c.After(func() { v.healthKnown = false })
+				}
+				if d.Capabilities["restart"].Available && ui.Button(c, m.tr("重启设备")).Outline().Color(design.White).Clicked() {
+					m.call(c, "restart", d.ID)
+				}
 			}
-		}
-		if v.err != "" || d.State == "stopped" || d.State == "crashed" || d.State == "failed" {
-			if ui.Button(c, m.tr("查看日志")).Ghost().Color(design.White).Clicked() {
-				m.call(c, "logs", d.ID)
-				c.After(func() { m.logsOpen = true })
+			if v.err != "" || d.State == "stopped" || d.State == "crashed" || d.State == "failed" {
+				if ui.Button(c, m.tr("查看日志")).Ghost().Color(design.White).Clicked() {
+					m.call(c, "logs", d.ID)
+					c.After(func() { m.logsOpen = true })
+				}
+				if v.err != "" && ui.Button(c, m.tr("导出诊断包")).Ghost().Color(design.White).Clicked() {
+					c.After(m.exportDiagnostics)
+				}
 			}
-			if v.err != "" && ui.Button(c, m.tr("导出诊断包")).Ghost().Color(design.White).Clicked() {
-				c.After(m.exportDiagnostics)
-			}
-		}
+		})
 	})
 }
 

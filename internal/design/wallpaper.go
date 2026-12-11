@@ -85,49 +85,49 @@ func renderDefaultWallpaper(w, h int, dark bool) gfx.Bitmap {
 		for x := 0; x < w; x++ {
 			nx := float64(x) * invW
 
-			// Base twilight gradient (top deep navy -> mid indigo -> bottom obsidian).
-			r := 8.0 + 18.0*(1.0-ny) + 10.0*math.Sin(ny*math.Pi)
-			g := 13.0 + 24.0*(1.0-ny) + 18.0*math.Sin(ny*math.Pi)
-			b := 28.0 + 46.0*(1.0-ny) + 32.0*math.Sin(ny*math.Pi)
+			// Base twilight gradient (deep midnight sapphire -> twilight indigo -> obsidian).
+			r := 7.0 + 14.0*(1.0-ny) + 8.0*math.Sin(ny*math.Pi)
+			g := 11.0 + 20.0*(1.0-ny) + 14.0*math.Sin(ny*math.Pi)
+			b := 26.0 + 42.0*(1.0-ny) + 28.0*math.Sin(ny*math.Pi)
 
-			// Diagonal silk wave 1: luminous sapphire-cyan ribbon sweeping bottom-left to upper-right.
+			// Diagonal silk wave 1: deep cobalt-sapphire ribbon sweeping bottom-left to upper-right.
 			wave1 := 0.56 - 0.34*nx + 0.08*math.Sin(nx*5.4+0.6) + 0.04*math.Cos(ny*4.2)
-			d1 := (ny - wave1)
-			band1 := math.Exp(-d1 * d1 / 0.022)
-			r += 24.0 * band1
-			g += 118.0 * band1
-			b += 205.0 * band1
+			d1 := ny - wave1
+			band1 := math.Exp(-d1 * d1 / 0.024)
+			r += 22.0 * band1
+			g += 86.0 * band1
+			b += 178.0 * band1
 
-			// Silk wave 2: translucent glacial-teal aurora crest crossing center.
-			wave2 := 0.44 + 0.26*nx + 0.09*math.Sin(nx*4.1-0.9) - 0.03*math.Sin(ny*6.0)
-			d2 := (ny - wave2)
-			band2 := math.Exp(-d2 * d2 / 0.016)
-			r += 32.0 * band2
-			g += 176.0 * band2
-			b += 168.0 * band2
+			// Silk wave 2: translucent teal-cerulean aurora crest (controlled peak to avoid white blowout).
+			wave2 := 0.46 + 0.28*nx + 0.09*math.Sin(nx*4.1-0.9) - 0.03*math.Sin(ny*6.0)
+			d2 := ny - wave2
+			band2 := math.Exp(-d2 * d2 / 0.015)
+			r += 18.0 * band2
+			g += 112.0 * band2
+			b += 138.0 * band2
 
-			// Warm coral-amber silk specular highlight along lower-right curve.
-			dx3 := (nx - 0.72) / 0.44
-			dy3 := (ny - 0.64) / 0.26
+			// Warm titanium-rose / amber silk rim light along lower-right curve.
+			dx3 := (nx - 0.74) / 0.42
+			dy3 := (ny - 0.64) / 0.25
 			glow3 := math.Exp(-(dx3*dx3 + dy3*dy3))
-			wave3 := math.Exp(-math.Pow(ny-(0.66-0.18*math.Sin(nx*3.8)), 2) / 0.012)
-			warm := 0.65*glow3 + 0.55*wave3
-			r += 165.0 * warm
-			g += 72.0 * warm
-			b += 92.0 * warm
+			wave3 := math.Exp(-math.Pow(ny-(0.66-0.18*math.Sin(nx*3.8)), 2) / 0.011)
+			warm := 0.58*glow3 + 0.48*wave3
+			r += 156.0 * warm
+			g += 62.0 * warm
+			b += 96.0 * warm
 
-			// Soft top-center ambient halo so lockscreen clock reads cleanly.
-			dxTop := (nx - 0.50) / 0.65
-			dyTop := (ny - 0.22) / 0.28
+			// Soft top-center indigo halo so lockscreen clock reads cleanly.
+			dxTop := (nx - 0.50) / 0.62
+			dyTop := (ny - 0.20) / 0.26
 			halo := math.Exp(-(dxTop*dxTop + dyTop*dyTop))
-			r += 18.0 * halo
-			g += 30.0 * halo
-			b += 54.0 * halo
+			r += 14.0 * halo
+			g += 24.0 * halo
+			b += 48.0 * halo
 
 			// Gentle edge vignette for tactile OLED bezel depth.
 			vx := (nx - 0.5) * 2.0
 			vy := (ny - 0.5) * 2.0
-			vig := 1.0 - 0.22*(vx*vx*0.55+vy*vy*0.45)
+			vig := 1.0 - 0.26*(vx*vx*0.55+vy*vy*0.45)
 
 			// Ordered 2x2 Bayer micro-dither (±0.5 LSB) to prevent banding.
 			dither := (float64(((x&1)<<1)|(y&1)) - 1.5) * 0.35

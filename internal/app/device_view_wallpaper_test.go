@@ -1,9 +1,12 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/Kuddev/mujica-ui/headless"
 	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
@@ -83,4 +86,73 @@ func TestFormatStandbyDateLocales(t *testing.T) {
 	if got := formatStandbyDate(ts, true); got != "Friday, Dec 11" {
 		t.Fatalf("en standby date=%q, want Friday, Dec 11", got)
 	}
+}
+
+func TestRenderSinapisPreviews(t *testing.T) {
+	outDir := os.Getenv("SINAPIS_RENDER_PREVIEWS")
+	if outDir == "" {
+		t.Skip("set SINAPIS_RENDER_PREVIEWS=<dir> to export preview PNGs")
+	}
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Raw default wallpaper PNG.
+	wp, err := design.DefaultWallpaperPNG(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "01-default-wallpaper.png"), wp, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	renderModel := func(name string, m *Model, width, height int) {
+		cfg := m.Config()
+		cfg.Width = width
+		cfg.Height = height
+		sess, err := headless.Open(cfg, nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open(%s): %v", name, err)
+		}
+		defer sess.Close()
+		_ = sess.Rest()
+		_ = sess.Wait(time.Second)
+		target := filepath.Join(outDir, name)
+		if err := sess.Screenshot(target); err != nil {
+			t.Fatalf("Screenshot(%s): %v", name, err)
+		}
+	}
+
+	// 2. Device view standby (real-phone bezel + side buttons + default wallpaper + Dynamic Island + lockscreen clock + Home bar).
+	dm, _ := displayModel()
+	dm.settings.Appearance = "dark"
+	dm.applyTheme()
+	dm.state.Devices[0].Name = "iPhone 17 Pro"
+	dm.state.Devices[0].Version = "iOS 26.3"
+	dm.state.Devices[0].State = "running"
+	renderModel("02-device-standby-dark.png", dm, 1280, 800)
+
+	// 3. Library dark theme with iOS phone card showing default wallpaper.
+	ld := configured(3)
+	ld.settings.Appearance = "dark"
+	ld.applyTheme()
+	ld.state.Devices[0].Name = "iPhone 17 Pro"
+	ld.state.Devices[0].Version = "iOS 26.3"
+	ld.state.Devices[0].State = "running"
+	ld.state.Devices[2].Name = "iPhone Air 测试机"
+	ld.state.Devices[2].Version = "iOS 26.3"
+	ld.state.Devices[2].State = "stopped"
+	renderModel("03-library-dark.png", ld, 1280, 800)
+
+	// 4. Library light theme.
+	ll := configured(3)
+	ll.settings.Appearance = "light"
+	ll.applyTheme()
+	ll.state.Devices[0].Name = "iPhone 17 Pro"
+	ll.state.Devices[0].Version = "iOS 26.3"
+	ll.state.Devices[0].State = "running"
+	ll.state.Devices[2].Name = "iPhone Air 测试机"
+	ll.state.Devices[2].Version = "iOS 26.3"
+	ll.state.Devices[2].State = "stopped"
+	renderModel("04-library-light.png", ll, 1280, 800)
 }
