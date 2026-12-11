@@ -184,7 +184,7 @@ func TestSFTPWriteBatchRejectsFailedAndDuplicateReplies(t *testing.T) {
 					sendStatus(t, c, second, 3)
 				}
 			})
-			if err := s.writeBatch(context.Background(), [][]byte{[]byte("first"), []byte("second")}); err == nil {
+			if err := s.writeStream(context.Background(), []byte("h"), bytes.NewReader(make([]byte, sftpWriteChunk+16)), sftpWriteChunk+16); err == nil {
 				t.Fatal("invalid batch was accepted")
 			}
 		})

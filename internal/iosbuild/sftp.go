@@ -36,7 +36,8 @@ const (
 	sftpOK            = 0
 	sftpEOF           = 1
 	maxSFTPPacket     = 1 << 20
-	sftpWriteWindow   = 16
+	sftpWriteWindow   = 32
+	sftpWriteChunk    = 32 << 10
 	SFTPServerCommand = "/usr/libexec/sftp-server"
 )
 
@@ -179,77 +180,149 @@ func (s *SFTP) readPacket() ([]byte, error) {
 	return response, nil
 }
 
-// 批内读写并行，避免 SSH 窗口背压让双方同时等待；每批最多驻留 512 KiB。
-// SFTP v3 允许响应乱序，必须按请求编号收齐确认后才提交下一批。
-func (s *SFTP) writeBatch(ctx context.Context, payloads [][]byte) (err error) {
-	if len(payloads) == 0 || len(payloads) > sftpWriteWindow {
-		return errors.New("invalid SFTP write window")
+// writeStream pipelines SFTP write packets using a continuous sliding window
+// (up to sftpWriteWindow packets in flight) with zero batch-drain stalls.
+// SFTP v3 permits out-of-order replies; every request ID must be acknowledged
+// once with sftpOK before the stream succeeds.
+func (s *SFTP) writeStream(ctx context.Context, handle []byte, source io.Reader, size int64) (err error) {
+	if size == 0 {
+		return ctx.Err()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	setDeadline := func() error {
+		deadline := time.Now().Add(30 * time.Second)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		return s.conn.SetDeadline(deadline)
 	}
-	if err = s.conn.SetDeadline(deadline); err != nil {
+	if err = setDeadline(); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() { s.conn.Close() })
 	defer stop()
-	pending := make(map[uint32]bool, len(payloads))
-	for i := range payloads {
-		s.next++
-		pending[s.next] = true
-		payloads[i] = append(put32(nil, s.next), payloads[i]...)
+
+	totalChunks := (size + sftpWriteChunk - 1) / sftpWriteChunk
+	var pendingMu sync.Mutex
+	pending := make(map[uint32]struct{}, sftpWriteWindow)
+	credits := make(chan struct{}, sftpWriteWindow)
+	for range sftpWriteWindow {
+		credits <- struct{}{}
 	}
-	written := make(chan error, 1)
+	recvErr := make(chan error, 1)
 	go func() {
-		for _, body := range payloads {
-			if e := s.writePacket(sftpWrite, body); e != nil {
-				written <- e
+		for range totalChunks {
+			response, e := s.readPacket()
+			if e != nil {
+				recvErr <- e
 				return
 			}
+			if len(response) < 5 || response[0] != sftpStatus {
+				s.conn.Close()
+				recvErr <- errors.New("SFTP 写入没有确认")
+				return
+			}
+			id := binary.BigEndian.Uint32(response[1:5])
+			pendingMu.Lock()
+			_, ok := pending[id]
+			if ok {
+				delete(pending, id)
+			}
+			pendingMu.Unlock()
+			if !ok {
+				s.conn.Close()
+				recvErr <- errors.New("SFTP 响应编号不匹配或重复")
+				return
+			}
+			reader := packetReader{data: response[5:]}
+			code := reader.u32()
+			message := reader.text()
+			_ = reader.text()
+			if reader.err != nil {
+				s.conn.Close()
+				recvErr <- reader.err
+				return
+			}
+			if len(reader.data) != 0 {
+				s.conn.Close()
+				recvErr <- errors.New("SFTP 写入确认格式无效")
+				return
+			}
+			if code != sftpOK {
+				s.conn.Close()
+				recvErr <- &SFTPError{Code: code, Message: message}
+				return
+			}
+			credits <- struct{}{}
 		}
-		written <- nil
+		recvErr <- nil
 	}()
-	defer func() {
-		// 错误后的在途响应不可供下一次调用消费；关闭通道并等待发送协程退出。
-		if err != nil {
+
+	var sendErr error
+	buffer := make([]byte, sftpWriteChunk)
+	var offset int64
+	var sentCount int
+	for offset < size {
+		select {
+		case <-credits:
+		case e := <-recvErr:
+			if e == nil {
+				e = errors.New("SFTP 写入接收提前结束")
+			}
 			s.conn.Close()
-		}
-		err = errors.Join(err, <-written)
-	}()
-	for range payloads {
-		response, e := s.readPacket()
-		if e != nil {
 			return e
+		case <-ctx.Done():
+			s.conn.Close()
+			return errors.Join(ctx.Err(), <-recvErr)
 		}
-		if len(response) < 5 || response[0] != sftpStatus {
-			return errors.New("SFTP 写入没有确认")
+		chunk := min(int64(len(buffer)), size-offset)
+		n, readErr := io.ReadFull(source, buffer[:chunk])
+		if readErr != nil {
+			sendErr = readErr
+			break
 		}
-		id := binary.BigEndian.Uint32(response[1:5])
-		if !pending[id] {
-			return errors.New("SFTP 响应编号不匹配或重复")
+		if sentCount%sftpWriteWindow == 0 {
+			if e := setDeadline(); e != nil {
+				sendErr = e
+				break
+			}
 		}
-		delete(pending, id)
-		reader := packetReader{data: response[5:]}
-		code := reader.u32()
-		message := reader.text()
-		_ = reader.text()
-		if reader.err != nil {
-			return reader.err
+		s.next++
+		id := s.next
+		pendingMu.Lock()
+		pending[id] = struct{}{}
+		pendingMu.Unlock()
+
+		body := make([]byte, 0, 4+4+len(handle)+8+4+n)
+		body = put32(body, id)
+		body = putString(body, handle)
+		body = put64(body, uint64(offset))
+		body = putString(body, buffer[:n])
+		if e := s.writePacket(sftpWrite, body); e != nil {
+			sendErr = e
+			break
 		}
-		if len(reader.data) != 0 {
-			return errors.New("SFTP 写入确认格式无效")
-		}
-		if code != sftpOK {
-			return &SFTPError{Code: code, Message: message}
-		}
+		offset += int64(n)
+		sentCount++
 	}
-	return nil
+
+	if sendErr != nil {
+		s.conn.Close()
+		rErr := <-recvErr
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.Join(sendErr, rErr)
+	}
+	if e := setDeadline(); e != nil {
+		s.conn.Close()
+		return errors.Join(e, <-recvErr)
+	}
+	return <-recvErr
 }
 
 func (s *SFTP) call(ctx context.Context, kind byte, body []byte) (byte, []byte, error) {
@@ -453,21 +526,8 @@ func (s *SFTP) WriteFile(ctx context.Context, name string, source io.Reader, siz
 		defer cancel()
 		err = errors.Join(err, s.closeHandle(cleanup, handle))
 	}()
-	buffer := make([]byte, 32<<10)
-	var offset int64
-	for offset < size {
-		payloads := make([][]byte, 0, sftpWriteWindow)
-		for len(payloads) < sftpWriteWindow && offset < size {
-			n, err := io.ReadFull(source, buffer[:min(int64(len(buffer)), size-offset)])
-			if err != nil {
-				return err
-			}
-			payloads = append(payloads, putString(put64(putString(nil, handle), uint64(offset)), buffer[:n]))
-			offset += int64(n)
-		}
-		if err := s.writeBatch(ctx, payloads); err != nil {
-			return err
-		}
+	if err := s.writeStream(ctx, handle, source, size); err != nil {
+		return err
 	}
 	var extra [1]byte
 	if n, err := source.Read(extra[:]); n != 0 || err != io.EOF {
