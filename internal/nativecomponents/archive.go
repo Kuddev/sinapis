@@ -1,7 +1,9 @@
 package nativecomponents
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -114,6 +116,9 @@ func (u *unpacker) source(ctx context.Context, s Source, cached, scratch string)
 		}
 		cached = f.Name()
 	}
+	if isGzipFile(cached) {
+		return u.unpackTarGz(ctx, cached)
+	}
 	z, err := zip.OpenReader(cached)
 	if err != nil {
 		return err
@@ -146,6 +151,69 @@ func (u *unpacker) source(ctx context.Context, s Source, cached, scratch string)
 		}
 	}
 	return nil
+}
+
+func isGzipFile(filename string) bool {
+	f, err := os.Open(filename)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [2]byte
+	n, err := io.ReadFull(f, magic[:])
+	return err == nil && n == 2 && magic[0] == 0x1f && magic[1] == 0x8b
+}
+
+func (u *unpacker) unpackTarGz(ctx context.Context, filename string) error {
+	f, err := os.Open(filename)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(&contextReader{ctx, f})
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	entries := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		entries++
+		if entries > maxFiles*2 {
+			return errors.New("component tar.gz has too many entries")
+		}
+		name := strings.TrimPrefix(hdr.Name, "./")
+		if name == "" || name == "." {
+			continue
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if !safeName(strings.TrimSuffix(name, "/")) {
+				return fmt.Errorf("invalid component directory %q", hdr.Name)
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if hdr.Size < 0 || hdr.Size > maxFileBytes {
+				return fmt.Errorf("invalid component tar.gz entry %q", hdr.Name)
+			}
+			if err := u.add(ctx, name, tr, hdr.Size, os.FileMode(hdr.Mode)); err != nil {
+				return err
+			}
+		case tar.TypeXHeader, tar.TypeXGlobalHeader:
+			continue
+		default:
+			return fmt.Errorf("unsupported component tar.gz entry %q", hdr.Name)
+		}
+	}
 }
 
 type contextReader struct {

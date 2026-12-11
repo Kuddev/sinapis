@@ -1,6 +1,7 @@
 package nativecomponents
 
 import (
+	"os"
 	"strings"
 
 	"github.com/Kuddev/sinapis/internal/store"
@@ -8,20 +9,18 @@ import (
 
 const romSource = "https://raw.githubusercontent.com/Lakr233/vphone-cli/1316940501398ea279f960ee7d838f93885730d4/VPhoneExecutable/VPhoneVirtualization/Resources/"
 
-// WindowsPackages contains independently downloadable components with verified
-// native builds. Firmware preparation and guest payload packages are added when
-// their complete Windows implementations have passed the corresponding gates.
-// Each call returns independent values so callers cannot mutate the built-ins.
-func WindowsPackages() []Package {
-	engine := Package{ID: "ios-engine", Platform: "windows-amd64", Required: []string{"manifest.json", "qemu-system-aarch64.exe", "qemu-img.exe", "reims_vgpu_c.dll", "vulkan-1.dll", "licenses/QEMU-COPYING"}, Sources: []Source{{
-		Artifact: store.Artifact{ID: "ios-engine", Name: "原生 iOS 引擎", Version: "30e0966", Size: 380071282, SHA256: "f245ca872545f7dd5d4349d54050a5dba278a935b79802849c66d19f4fd58a9a", URLs: []string{"https://nightly.link/Kuddev/sinapis/actions/runs/47599714780/sinapis-engine-ios-windows-amd64-graphics.zip"}},
-		ZIPEntry: "sinapis-engine-ios-windows-amd64-graphics.zip",
-	}}}
-	restore := Package{ID: "ios-restore", Platform: "windows-amd64", Required: []string{"manifest.json", "sinapis-restore-core.exe", "NOTICE"}, Sources: []Source{{
-		Artifact: store.Artifact{ID: "ios-restore", Name: "iOS 恢复工具", Version: "d5417a9", Size: 8213431, SHA256: "01240f2eefc737e35adf6b254cd864167d88f3ef5e7fdfd5d175b273a49a1e0a", URLs: []string{"https://nightly.link/Kuddev/sinapis/actions/runs/47640889258/sinapis-native-restore-windows-amd64.zip"}},
-		ZIPEntry: "sinapis-native-restore-windows-amd64.zip",
-	}}}
-	roms := Package{ID: "ios-boot-roms", Platform: "windows-amd64"}
+const defaultReleaseBaseURL = "https://github.com/Kuddev/sinapis/releases/download/native-components"
+
+func releaseURL(name, fallback string) string {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("SINAPIS_RELEASE_BASE_URL")), "/")
+	if base == "" {
+		return fallback
+	}
+	return base + "/" + strings.TrimLeft(name, "/")
+}
+
+func bootROMsPackage(platform string) Package {
+	roms := Package{ID: "ios-boot-roms", Platform: platform}
 	for _, file := range []struct {
 		name string
 		size int64
@@ -38,5 +37,61 @@ func WindowsPackages() []Package {
 		roms.Sources = append(roms.Sources, Source{File: file.name, Artifact: store.Artifact{ID: "ios-rom-" + strings.ReplaceAll(file.name, "/", "-"), Name: file.name, Version: "1316940", URLs: []string{romSource + file.name}, SHA256: file.hash, Size: file.size}})
 		roms.Required = append(roms.Required, file.name)
 	}
-	return []Package{engine, restore, roms}
+	return roms
+}
+
+// WindowsPackages contains independently downloadable components with verified
+// native builds. Release URLs can be overridden with SINAPIS_RELEASE_BASE_URL
+// while the embedded SHA-256 digests remain the trust anchor.
+// Each call returns independent values so callers cannot mutate the built-ins.
+func WindowsPackages() []Package {
+	engine := Package{ID: "ios-engine", Platform: "windows-amd64", Required: []string{"manifest.json", "qemu-system-aarch64.exe", "qemu-img.exe", "reims_vgpu_c.dll", "vulkan-1.dll", "licenses/QEMU-COPYING"}, Sources: []Source{{
+		Artifact: store.Artifact{ID: "ios-engine", Name: "原生 iOS 引擎", Version: "30e0966", Size: 380071282, SHA256: "f245ca872545f7dd5d4349d54050a5dba278a935b79802849c66d19f4fd58a9a", URLs: []string{releaseURL("sinapis-engine-ios-windows-amd64-graphics.zip", defaultReleaseBaseURL+"/sinapis-engine-ios-windows-amd64-graphics.zip"), "https://nightly.link/Kuddev/sinapis/actions/runs/47599714780/sinapis-engine-ios-windows-amd64-graphics.zip"}},
+		ZIPEntry: "sinapis-engine-ios-windows-amd64-graphics.zip",
+	}}}
+	restore := Package{ID: "ios-restore", Platform: "windows-amd64", Required: []string{"manifest.json", "sinapis-restore-core.exe", "NOTICE"}, Sources: []Source{{
+		Artifact: store.Artifact{ID: "ios-restore", Name: "iOS 恢复工具", Version: "d5417a9", Size: 8213431, SHA256: "01240f2eefc737e35adf6b254cd864167d88f3ef5e7fdfd5d175b273a49a1e0a", URLs: []string{releaseURL("sinapis-native-restore-windows-amd64.zip", defaultReleaseBaseURL+"/sinapis-native-restore-windows-amd64.zip"), "https://nightly.link/Kuddev/sinapis/actions/runs/47640889258/sinapis-native-restore-windows-amd64.zip"}},
+		ZIPEntry: "sinapis-native-restore-windows-amd64.zip",
+	}}}
+	return []Package{engine, restore, bootROMsPackage("windows-amd64")}
+}
+
+// LinuxPackages returns verified Linux amd64 native iOS components (engine and
+// boot ROMs). The release base URL can be overridden via SINAPIS_RELEASE_BASE_URL
+// while SHA-256 digests remain pinned to verified builds.
+func LinuxPackages() []Package {
+	engine := Package{
+		ID:       "ios-engine",
+		Platform: "linux-amd64",
+		Required: []string{"manifest.json", "qemu-system-aarch64", "qemu-img", "lib/libreims_vgpu_c.so", "QEMU-COPYING", "NOTICE"},
+		Sources: []Source{{
+			Artifact: store.Artifact{
+				ID:      "ios-engine-linux",
+				Name:    "原生 iOS 引擎（Linux x64）",
+				Version: "b766c36",
+				Size:    111089394,
+				SHA256:  "78d2ae78ff286cefc0d537a92d86d5d296495cc4e03d351e45bcbdbc767da9b0",
+				URLs: []string{
+					releaseURL("sinapis-ios-engine-linux-amd64.tar.gz", defaultReleaseBaseURL+"/sinapis-ios-engine-linux-amd64.tar.gz"),
+				},
+			},
+		}},
+	}
+	return []Package{engine, bootROMsPackage("linux-amd64")}
+}
+
+// PackagesFor returns the verified native component catalog for the requested
+// host OS and architecture.
+func PackagesFor(goos, goarch string) []Package {
+	if goarch != "amd64" {
+		return nil
+	}
+	switch goos {
+	case "windows":
+		return WindowsPackages()
+	case "linux":
+		return LinuxPackages()
+	default:
+		return nil
+	}
 }

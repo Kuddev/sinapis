@@ -58,12 +58,52 @@ jobs:
           python engine/restore/test_core.py "$build_dir/sinapis-restore-core.exe"
           python engine/restore/test_components.py "$build_dir/sinapis-restore-components-probe.exe"
           python engine/restore/test_download.py "$build_dir/sinapis-restore-download-probe.exe" --https
-          python engine/restore/package.py --build "$build_dir" --prefix "$prefix_dir" \
+          python engine/restore/package.py --platform windows-amd64 --build "$build_dir" --prefix "$prefix_dir" \
             --system-prefix "$(cygpath -m "$MINGW_PREFIX")" --deps "$deps_dir" --sources "$source_dir" --output "$(cygpath -m "$RUNNER_TEMP/sinapis-restore-package")"
       - name: Save helper binaries and corresponding source
         uses: actions/upload-artifact@v4
         with:
           name: sinapis-native-restore-windows-amd64
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/sinapis-restore-package/*.zip
+            ${{ runner.temp }}/sinapis-restore-package/SHA256SUMS.txt
+
+  linux-restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake libtool pkg-config cmake ninja-build patchelf \
+            libssl-dev libcurl4-openssl-dev zlib1g-dev libusb-1.0-0-dev
+      - name: Stage pinned source and build Linux native helpers
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/sinapis-restore-sources"
+          build_dir="$RUNNER_TEMP/sinapis-restore-build"
+          prefix_dir="$RUNNER_TEMP/sinapis-restore-prefix"
+          deps_dir="$RUNNER_TEMP/sinapis-restore-deps"
+          python3 engine/restore/stage_sources.py "$source_dir"
+          python3 engine/restore/build_dependencies.py "$deps_dir" "$prefix_dir"
+          export PKG_CONFIG_PATH="$prefix_dir/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          cmake -S engine/restore -B "$build_dir" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DSINAPIS_RESTORE_SOURCES="$source_dir" \
+            -DSINAPIS_FULL_RESTORE=ON -DCMAKE_PREFIX_PATH="$prefix_dir"
+          cmake --build "$build_dir" --parallel 2
+          python3 engine/restore/test_probe.py "$build_dir"
+          python3 engine/restore/test_core.py "$build_dir/sinapis-restore-core"
+          python3 engine/restore/test_components.py "$build_dir/sinapis-restore-components-probe"
+          python3 engine/restore/test_download.py "$build_dir/sinapis-restore-download-probe" --https
+          python3 engine/restore/package.py --platform linux-amd64 --build "$build_dir" --prefix "$prefix_dir" \
+            --deps "$deps_dir" --sources "$source_dir" --output "$RUNNER_TEMP/sinapis-restore-package"
+      - name: Save Linux helper binaries and corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-native-restore-linux-amd64
           retention-days: 14
           path: |
             ${{ runner.temp }}/sinapis-restore-package/*.zip
