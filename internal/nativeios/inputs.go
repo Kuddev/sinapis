@@ -28,6 +28,7 @@ type Inputs struct {
 	Runtime               string         `json:"runtime"`
 	FirmwareHelper        string         `json:"firmware_helper"`
 	RestoreHelper         string         `json:"restore_helper,omitempty"`
+	APFSHelper            string         `json:"apfs_helper,omitempty"`
 	PreparedRestore       string         `json:"prepared_restore,omitempty"`
 	GuestInstall          *InstallInputs `json:"guest_install,omitempty"`
 	GuestInstallPin       *installPin    `json:"guest_install_pin,omitempty"`

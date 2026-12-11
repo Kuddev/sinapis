@@ -342,8 +342,36 @@ static void unrealize(DeviceState *dev)
     virtio_cleanup(VIRTIO_DEVICE(s));
 }
 
+static int vsock_pre_save(void *opaque)
+{
+    SinapisVSock *s = opaque;
+    /* Drop transient host socket buffers before serializing VM state. */
+    clear_pending(s);
+    return 0;
+}
+
+static int vsock_post_load(void *opaque, int version_id)
+{
+    SinapisVSock *s = opaque;
+    clear_pending(s);
+    s->transport_reset = true;
+    if (runstate_is_running()) {
+        reset_event(s);
+    }
+    return 0;
+}
+
 static const VMStateDescription vmstate = {
-    .name = "sinapis-vsock", .unmigratable = true,
+    .name = "sinapis-vsock",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .pre_save = vsock_pre_save,
+    .post_load = vsock_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_VIRTIO_DEVICE,
+        VMSTATE_UINT64(guest_cid, SinapisVSock),
+        VMSTATE_END_OF_LIST()
+    },
 };
 
 static const Property properties[] = {
