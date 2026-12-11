@@ -25,13 +25,14 @@ type BootController interface {
 }
 
 type bootReceipt struct {
-	TaskID        string
-	VMID          string
-	ECID          uint64
-	GuestReady    bool
-	MigrationDone bool
-	AutoLockNever bool
-	Unlocked      bool
+	TaskID           string
+	VMID             string
+	ECID             uint64
+	GuestReady       bool
+	MigrationDone    bool
+	AutoLockNever    bool
+	WallpaperApplied bool
+	Unlocked         bool
 }
 
 func (d Driver) boot(ctx context.Context, r provision.Record, work string, inputs Inputs, progress func(string, int64, int64)) error {
@@ -175,6 +176,11 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 		return fmt.Errorf("configure guest Auto-Lock: %w", err)
 	}
 	boot.AutoLockNever = true
+	if !boot.WallpaperApplied {
+		if applied, err := ApplyDefaultWallpaper(ctx, client); err == nil && applied {
+			boot.WallpaperApplied = true
+		}
+	}
 	if err := client.UnlockScreen(ctx); err != nil {
 		return err
 	}

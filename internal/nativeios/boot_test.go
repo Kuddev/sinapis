@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -89,8 +90,16 @@ func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
 		t.Fatal("retry restarted an active VM")
 	}
 	var methods []string
+	var wallpaperUploaded bool
 	autoLockNever := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodPut && request.URL.Path == "/v1/files/content" {
+			_, _ = io.Copy(io.Discard, request.Body)
+			wallpaperUploaded = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
 		var call struct {
 			ID     uint64 `json:"id"`
 			Method string `json:"method"`
@@ -114,6 +123,7 @@ func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
 		case "script.eval":
 			autoLockNever = true
 			result["ok"] = true
+			result["result"] = true
 		case "screen.unlock":
 			result["locked"] = false
 		default:
@@ -127,10 +137,10 @@ func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
 		t.Fatal(err)
 	}
 	var boot bootReceipt
-	if err := readJSON(filepath.Join(work, "boot.json"), &boot); err != nil || !boot.GuestReady || !boot.MigrationDone || !boot.AutoLockNever || !boot.Unlocked || boot.VMID != controller.record.ID {
-		t.Fatal(boot, err)
+	if err := readJSON(filepath.Join(work, "boot.json"), &boot); err != nil || !boot.GuestReady || !boot.MigrationDone || !boot.AutoLockNever || !boot.WallpaperApplied || !boot.Unlocked || !wallpaperUploaded || boot.VMID != controller.record.ID {
+		t.Fatal(boot, wallpaperUploaded, err)
 	}
-	if !slices.Equal(methods, []string{"setup.status", "setup.skip", "display.auto_lock", "script.eval", "display.auto_lock", "screen.unlock"}) {
+	if !slices.Equal(methods, []string{"setup.status", "setup.skip", "display.auto_lock", "script.eval", "display.auto_lock", "script.eval", "screen.unlock"}) {
 		t.Fatal(methods)
 	}
 }
