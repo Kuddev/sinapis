@@ -129,6 +129,79 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 	}
 }
 
+func TestShaderCacheEnvWindowsAndLinuxAndTCGTuning(t *testing.T) {
+	vmDir := filepath.Join(t.TempDir(), "vm-ios")
+	linuxEnv := shaderCacheEnv(vmDir, "linux", func(string) string { return "" })
+	for _, want := range []string{
+		"MESA_SHADER_CACHE_DIR=" + filepath.Join(vmDir, "cache", "shaders"),
+		"MESA_SHADER_CACHE_MAX_SIZE=512M",
+		"MESA_SHADER_CACHE_DISABLE=false",
+		"XDG_CACHE_HOME=" + filepath.Join(vmDir, "cache"),
+	} {
+		if !slices.Contains(linuxEnv, want) {
+			t.Fatalf("linux shader env missing %s: %v", want, linuxEnv)
+		}
+	}
+	winEnv := shaderCacheEnv(vmDir, "windows", func(string) string { return "" })
+	for _, want := range []string{
+		"MESA_SHADER_CACHE_DIR=" + filepath.Join(vmDir, "cache", "shaders"),
+		"MESA_SHADER_CACHE_MAX_SIZE=512M",
+		"DXVK_STATE_CACHE_PATH=" + filepath.Join(vmDir, "cache", "dxvk"),
+		"VK_ICD_CACHE_DIR=" + filepath.Join(vmDir, "cache", "shaders"),
+	} {
+		if !slices.Contains(winEnv, want) {
+			t.Fatalf("windows shader env missing %s: %v", want, winEnv)
+		}
+	}
+	// Existing caller override must be preserved.
+	overrideEnv := shaderCacheEnv(vmDir, "linux", func(k string) string {
+		if k == "MESA_SHADER_CACHE_DIR" {
+			return "/custom/shaders"
+		}
+		return ""
+	})
+	for _, entry := range overrideEnv {
+		if strings.HasPrefix(entry, "MESA_SHADER_CACHE_DIR=") {
+			t.Fatalf("explicit MESA_SHADER_CACHE_DIR was overwritten: %v", overrideEnv)
+		}
+	}
+
+	if got := RecommendedTBSizeMB(8); got != 512 {
+		t.Fatalf("8 GiB host TB size=%d, want 512", got)
+	}
+	if got := RecommendedTBSizeMB(12); got != 1024 {
+		t.Fatalf("12 GiB host TB size=%d, want 1024", got)
+	}
+	if got := RecommendedTBSizeMB(32); got != 2048 {
+		t.Fatalf("32 GiB host TB size=%d, want 2048", got)
+	}
+
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "1024")
+	t.Setenv("SINAPIS_DISPLAY_HZ", "60")
+	spec := nativeFixture(t)
+	if err := os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(t.TempDir(), "ram")
+	if runtime.GOOS == "linux" {
+		shared = "/proc/self/fd/3"
+	}
+	cmd, err := NativeCommand(spec, NativeOptions{SharedMemory: shared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(cmd.Args, "\n")
+	if !strings.Contains(joined, "tcg,thread=multi,tb-size=1024") {
+		t.Fatalf("expected SINAPIS_TCG_TB_SIZE=1024 in args: %s", joined)
+	}
+	if !strings.Contains(joined, "gfx-modes=1290x2796@60") {
+		t.Fatalf("expected SINAPIS_DISPLAY_HZ=60 in args: %s", joined)
+	}
+	if _, err := os.Stat(filepath.Join(spec.Directory, "cache", "shaders")); err != nil {
+		t.Fatalf("shader cache dir not created: %v", err)
+	}
+}
+
 func TestCoreCannotClaimGraphicIOS(t *testing.T) {
 	spec := nativeFixture(t)
 	os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":false}}`), 0600)

@@ -358,6 +358,17 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 			}
 			return appleRedirect(req, via)
 		}
+		// When the caller has not pinned a whole-archive IPSW SHA-256, try pure-Go
+		// HTTP Range ZIP64 selective extraction directly to a tree directory first.
+		// For CloudOS (~8-10 GiB), this skips multi-gigabyte unused rootfs blobs and
+		// avoids writing a duplicate intermediate .ipsw archive on Windows and Linux.
+		if source.SHA256 == "" && strings.HasSuffix(destination, ".ipsw") {
+			if receipt, ok, rangeErr := d.tryObtainRemoteZIP(ctx, cache.Client, source.URL, mirrorURL, destination, progress); ok {
+				return receipt, nil
+			} else if rangeErr != nil && ctx.Err() != nil {
+				return imageReceipt{}, ctx.Err()
+			}
+		}
 		update := func(p store.Progress) {
 			label := "下载 Apple 固件"
 			if p.Stage == "verify" {
@@ -401,6 +412,56 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 	}
 	progress("本地 IPSW 字节已检查", n, n)
 	return imageReceipt{Path: source.Path, Bytes: n, ObservedSHA256: hash, ChecksumVerified: source.SHA256 != ""}, nil
+}
+
+func (d Driver) tryObtainRemoteZIP(ctx context.Context, client *http.Client, originURL, mirrorURL, destination string, progress func(string, int64, int64)) (imageReceipt, bool, error) {
+	urls := []string{originURL}
+	if mirrorURL != "" {
+		urls = []string{mirrorURL, originURL}
+	}
+	var match func(string) bool
+	if strings.EqualFold(filepath.Base(destination), "cloudos.ipsw") {
+		match = iosbuild.CloudOSMergeMatcher
+	}
+	treeDir := strings.TrimSuffix(destination, ".ipsw") + ".tree"
+	var lastErr error
+	for _, rawURL := range urls {
+		rz, err := iosbuild.OpenRemoteZIP(ctx, client, rawURL)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return imageReceipt{}, false, ctx.Err()
+			}
+			continue
+		}
+		if err := os.RemoveAll(treeDir); err != nil {
+			lastErr = err
+			continue
+		}
+		opts := iosbuild.RemoteExtractOptions{
+			Progress: func(_ string, done, total int64) {
+				progress("按需分片拉取固件", done, total)
+			},
+		}
+		_, err = rz.ExtractSelected(ctx, treeDir, match, opts)
+		if err != nil {
+			_ = os.RemoveAll(treeDir)
+			lastErr = err
+			if ctx.Err() != nil {
+				return imageReceipt{}, false, ctx.Err()
+			}
+			continue
+		}
+		n, hash, err := treeDigest(ctx, treeDir)
+		if err != nil {
+			_ = os.RemoveAll(treeDir)
+			lastErr = err
+			continue
+		}
+		progress("固件按需拉取并校验完成", n, n)
+		return imageReceipt{Directory: true, Path: treeDir, Bytes: n, ObservedSHA256: hash}, true, nil
+	}
+	return imageReceipt{}, false, lastErr
 }
 
 func (d Driver) firmwareMirror(source string) (string, string) {

@@ -14,13 +14,113 @@ import (
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
-const DefaultDisplayHz = 120
+const (
+	DefaultDisplayHz   = 120
+	DefaultDisplayHz60 = 60
+	DefaultTCG_TBSize  = 2048
+)
 
 type NativeOptions struct {
 	QMP, GuestTransport, USBTransport string
 	SharedMemory                      string
 	Headless                          bool
 	TranslationThreads                int
+	TBSizeMB                          int
+}
+
+// RecommendedTBSizeMB selects a safe QEMU TCG translation block cache size for
+// the host's physical memory so 12 GiB hosts avoid OOM while 16 GiB+ hosts keep
+// full 2048 MiB JIT cache capacity.
+func RecommendedTBSizeMB(hostMemoryGiB int) int {
+	switch {
+	case hostMemoryGiB <= 0:
+		return DefaultTCG_TBSize
+	case hostMemoryGiB < 12:
+		return 512
+	case hostMemoryGiB < 16:
+		return 1024
+	default:
+		return DefaultTCG_TBSize
+	}
+}
+
+func resolveTBSizeMB(option int, getenv func(string) string) int {
+	tb := option
+	if tb <= 0 && getenv != nil {
+		if raw := strings.TrimSpace(getenv("SINAPIS_TCG_TB_SIZE")); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil {
+				tb = parsed
+			}
+		}
+	}
+	if tb <= 0 {
+		return DefaultTCG_TBSize
+	}
+	if tb < 256 {
+		return 256
+	}
+	if tb > 4096 {
+		return 4096
+	}
+	return tb
+}
+
+func resolveDisplayHz(specHz int, getenv func(string) string) int {
+	if specHz > 0 {
+		return specHz
+	}
+	if getenv != nil {
+		if raw := strings.TrimSpace(getenv("SINAPIS_DISPLAY_HZ")); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil && (parsed == 60 || parsed == 120) {
+				return parsed
+			}
+		}
+	}
+	return DefaultDisplayHz
+}
+
+// shaderCacheEnv builds persistent Vulkan/Mesa/DXVK shader cache environment
+// overrides scoped inside the VM directory so both Windows and Linux avoid
+// recompiling guest graphics shaders on every cold boot.
+func shaderCacheEnv(vmDir, goos string, getenv func(string) string) []string {
+	cacheRoot := filepath.Join(vmDir, "cache")
+	shaderDir := filepath.Join(cacheRoot, "shaders")
+	dxvkDir := filepath.Join(cacheRoot, "dxvk")
+	pairs := []string{
+		"MESA_SHADER_CACHE_DIR=" + shaderDir,
+		"MESA_SHADER_CACHE_MAX_SIZE=512M",
+		"MESA_SHADER_CACHE_DISABLE=false",
+	}
+	if goos == "windows" {
+		pairs = append(pairs,
+			"DXVK_STATE_CACHE_PATH="+dxvkDir,
+			"VK_ICD_CACHE_DIR="+shaderDir,
+		)
+	} else {
+		pairs = append(pairs,
+			"XDG_CACHE_HOME="+cacheRoot,
+		)
+	}
+	var env []string
+	for _, entry := range pairs {
+		key, _, _ := strings.Cut(entry, "=")
+		if getenv == nil || getenv(key) == "" {
+			env = append(env, entry)
+		}
+	}
+	return env
+}
+
+func ensureShaderCacheDirs(vmDir string) error {
+	for _, dir := range []string{
+		filepath.Join(vmDir, "cache", "shaders"),
+		filepath.Join(vmDir, "cache", "dxvk"),
+	} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func NativeExecutable(directory string) string {
@@ -92,13 +192,11 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	if memory == 0 {
 		memory = 6
 	}
-	hz := spec.DisplayHz
-	if hz == 0 {
-		hz = DefaultDisplayHz
-	}
+	hz := resolveDisplayHz(spec.DisplayHz, os.Getenv)
+	tbSize := resolveTBSizeMB(options.TBSizeMB, os.Getenv)
 	rom := filepath.Join(spec.Directory, "OpenSEP.bin")
 	machine := fmt.Sprintf("vresearch101,ecid=0x%x,sep-rom=%s", ecid, rom)
-	args := []string{"-accel", "tcg,thread=multi,tb-size=2048", "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none", "-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="}
+	args := []string{"-accel", fmt.Sprintf("tcg,thread=multi,tb-size=%d", tbSize), "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none", "-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="}
 	if !options.Headless {
 		// The daemon captures stdout in engine.log, including guest boot and
 		// panic diagnostics that QEMU's default virtual console would hide.
@@ -186,9 +284,13 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	cmd.Dir = spec.Directory
 	cmd.Env = append(os.Environ(), "REIMS_VGPU_WINDOW=0", "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name, "REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz))
 	if !options.Headless {
+		if err := ensureShaderCacheDirs(spec.Directory); err != nil {
+			return nil, fmt.Errorf("准备图形着色器缓存目录失败：%w", err)
+		}
 		// iOS accepts the USB touchscreen as its built-in digitizer only when
 		// the fixed QEMU xHCI reports the root ports as non-removable.
 		cmd.Env = append(cmd.Env, "VPHONE_XHCI_NONREMOVABLE=0x1fe")
+		cmd.Env = append(cmd.Env, shaderCacheEnv(spec.Directory, runtime.GOOS, os.Getenv)...)
 	}
 	// 恢复系统和 SSH 安装同样执行 ARM 客体；CPU 转译参数与是否创建图形设备无关。
 	// 沿用正常启动已固定的上游参数，并保留显式覆盖以进行同机性能对照。

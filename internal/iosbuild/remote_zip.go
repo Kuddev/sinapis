@@ -38,6 +38,35 @@ type RemoteZIP struct {
 	source *remoteRangeReaderAt
 }
 
+// CloudOSMergeMatcher selects only the CloudOS IPSW entries actually consumed
+// by MergeRestoreTree and inspectTree, skipping multi-gigabyte unused rootfs
+// payloads (*.dmg.aea) during HTTP Range extraction on both Windows and Linux.
+func CloudOSMergeMatcher(name string) bool {
+	cleaned := strings.TrimSuffix(name, "/")
+	if cleaned == "BuildManifest.plist" || cleaned == "Restore.plist" {
+		return true
+	}
+	for _, prefix := range []string{
+		"Firmware/agx/",
+		"Firmware/all_flash/",
+		"Firmware/ane/",
+		"Firmware/dfu/",
+		"Firmware/pmp/",
+	} {
+		if cleaned == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	if !strings.Contains(cleaned, "/") {
+		return strings.HasPrefix(cleaned, "kernelcache.") || strings.HasSuffix(cleaned, ".dmg")
+	}
+	if path.Dir(cleaned) == "Firmware" {
+		base := path.Base(cleaned)
+		return strings.HasSuffix(base, ".im4p") || strings.HasSuffix(base, ".dmg.trustcache")
+	}
+	return false
+}
+
 type RemoteExtractOptions struct {
 	Concurrency int
 	ChunkBytes  int64
