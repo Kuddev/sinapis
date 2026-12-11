@@ -86,10 +86,34 @@ func (m *Model) view(c ui.C) {
 	m.registerDialog(c)
 	m.engineDrawer(c)
 	m.doctorDrawer(c)
+	m.licenseDialog(c)
 	ui.Toasts(c, &m.toasts)
-	if m.page != "device" && ui.Shortcut(c, ui.Primary, "n") {
-		c.After(func() { m.openWizard("") })
+	if m.page != "device" {
+		if ui.Shortcut(c, ui.Primary, "n") {
+			c.After(func() { m.openWizard("") })
+		}
+		if ui.Shortcut(c, ui.Primary, "b") {
+			c.After(func() { m.collapsed = !m.collapsed })
+		}
+		if ui.Shortcut(c, ui.Primary, ",") {
+			c.After(func() { m.navigate("settings") })
+		}
 	}
+}
+func (m *Model) licenseDialog(c ui.C) {
+	title := m.licenseTitle
+	if title == "" {
+		title = m.tr("许可与第三方声明")
+	}
+	ui.ModalWith(c, &m.licenseOpen, title, ui.ModalSpec{Width: design.WizardWidth, Height: design.DetailStageWidth}, func() {
+		ui.Scroll(c).FillWidth().Grow(1).Shrink(1).Children(func() {
+			ui.Wrap(c, m.licenseBody).FillWidth().FontSize(design.FontMono).LineHeight(design.LineMono).Mono()
+		})
+	}, func() {
+		if ui.Button(c, m.tr("关闭")).Solid().Clicked() {
+			c.After(func() { m.licenseOpen = false })
+		}
+	})
 }
 func (m *Model) sidebar(c ui.C) {
 	compact := m.compactSidebar(c.Bounds().Width)
@@ -98,11 +122,11 @@ func (m *Model) sidebar(c ui.C) {
 		width = design.SidebarCompact
 	}
 	m.sidebarID = ui.ID(c.Part("selected-row"))
-	ui.Column(c.Part("sidebar")).Width(width).FillHeight().Background(m.palette.Sidebar).Border(design.Hairline, m.palette.Hairline).Children(func() {
+	ui.Column(c.Part("sidebar")).Width(width).FillHeight().Background(m.palette.Sidebar).Border(design.Hairline, m.palette.Hairline).Draw(m.sidebarDraw).DrawOver(m.sidebarEntrance.after).Children(func() {
 		ui.Row(c).Height(design.TitlebarHeight).FillWidth().PadX(design.S16).Gap(design.S6).Items(ui.Center).MovesWindow().Children(func() {
-			ui.Icon(c, lucide.Leaf).Size(design.SpecChipHeight, design.SpecChipHeight).Color(m.palette.Accent)
+			ui.Slot(c).Size(design.SpecChipHeight, design.SpecChipHeight).Draw(drawSinapisMark)
 			if !compact {
-				ui.Text(c, "芥子").FontSize(design.FontH3).Bold()
+				ui.Text(c, m.tr("芥子")).FontSize(design.FontH3).Bold()
 				ui.Text(c, "Sinapis").FontSize(design.FontMicro).Color(m.palette.Tertiary)
 				ui.Spacer(c)
 			}
@@ -110,7 +134,7 @@ func (m *Model) sidebar(c ui.C) {
 			if compact {
 				icon = lucide.PanelLeftOpen
 			}
-			if !compact && ui.Button(c, m.tr("收起侧栏")).Icon(icon).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr("收起侧栏")).Clicked() {
+			if !compact && ui.Button(c, m.tr("收起侧栏")).Icon(icon).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr("收起侧栏  Ctrl+B")).Clicked() {
 				c.After(func() { m.collapsed = true })
 			}
 		})
@@ -150,11 +174,19 @@ func (m *Model) sidebar(c ui.C) {
 		ui.Spacer(c)
 		ui.Column(c).FillWidth().Pad(design.S12).Gap(design.S8).Children(func() {
 			label := m.environmentLabel()
-			b := ui.ButtonBase(c, m.tr(label)).Height(design.SidebarEnvironmentHeight).FillWidth().PadX(design.S12).Gap(design.S8).Radius(design.RNav).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Children(func() {
-				m.led(c, m.environmentState(), false)
+			envState := m.environmentState()
+			envBG, envBorder, envText := m.palette.Surface, m.palette.Hairline, m.palette.Text
+			switch envState {
+			case "failed":
+				envBG, envBorder, envText = m.palette.Danger, m.palette.Error, m.palette.DangerText
+			case "paused":
+				envBG, envBorder, envText = m.palette.Warning, m.palette.Paused, m.palette.WarningText
+			}
+			b := ui.ButtonBase(c, m.tr(label)).Height(design.SidebarEnvironmentHeight).FillWidth().PadX(design.S12).Gap(design.S8).Radius(design.RNav).Background(envBG).Border(design.Hairline, envBorder).Children(func() {
+				m.led(c, envState, false)
 				if !compact {
-					ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Grow(1)
-					ui.Icon(c, lucide.ChevronRight).Size(design.Icon14, design.Icon14)
+					ui.Text(c, m.tr(label)).FontSize(design.FontSmall).Color(envText).Grow(1)
+					ui.Icon(c, lucide.ChevronRight).Size(design.Icon14, design.Icon14).Color(envText)
 				}
 			})
 			if b.Clicked() {
@@ -314,6 +346,9 @@ func pageMotionKey(page string) string {
 func (m *Model) navigate(page string) {
 	if page == m.page {
 		return
+	}
+	if m.page == "settings" {
+		m.flushDirtySettings()
 	}
 	if page != "device" {
 		m.deviceView.autoOpen = ""

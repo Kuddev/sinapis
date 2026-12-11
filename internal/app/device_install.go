@@ -11,12 +11,12 @@ import (
 )
 
 type installFeedback struct {
-	bundleID                                                        string
-	operation                                                       uint64
-	deviceID, path, name, stage, detail                             string
-	active, failed, installed, launched, frontmost, launch, details bool
-	bytes, total                                                    int64
-	finishedAt                                                      time.Duration
+	bundleID                                                                   string
+	operation                                                                  uint64
+	deviceID, path, name, stage, detail                                        string
+	active, failed, installed, launched, frontmost, launch, details, dismissed bool
+	bytes, total                                                               int64
+	finishedAt                                                                 time.Duration
 }
 
 func (m *Model) acceptInstall(event uiapi.Event) {
@@ -61,7 +61,7 @@ func (m *Model) acceptInstall(event uiapi.Event) {
 
 func (m *Model) installVisible() bool {
 	i := &m.installation
-	return i.deviceID == m.selected && i.deviceID != "" && (i.active || i.failed || i.details || m.now-i.finishedAt < design.DeviceInstallHold)
+	return !i.dismissed && i.deviceID == m.selected && i.deviceID != "" && (i.active || i.failed || i.details || m.now-i.finishedAt < design.DeviceInstallHold)
 }
 
 func (m *Model) deviceDropOverlay(c ui.C) {
@@ -105,6 +105,9 @@ func (m *Model) deviceInstallCard(c ui.C) {
 		case i.failed:
 			if ui.Button(c, m.tr("查看详情")).Ghost().Small().Color(design.White).Clicked() {
 				c.After(func() { i.details = true })
+			}
+			if ui.Button(c, m.tr("关闭")).Icon(lucide.X).IconOnly().Ghost().Small().Color(design.White).Tooltip(m.tr("关闭")).Clicked() {
+				c.After(func() { i.dismissed = true; i.details = false })
 			}
 		case i.active && i.total > 0:
 			progress := float32(i.bytes) / float32(i.total)

@@ -22,15 +22,15 @@ func (m *Model) refreshPresentation() {
 		if d.State == "running" {
 			running++
 		}
-		m.deviceLabels[d.ID] = deviceLabels{resourceValue(d.Resources.CPUs, "核"), resourceValue(d.Resources.MemoryGiB, "GB"), resourceValue(d.Resources.DiskGiB, "GB"), d.Name + " · " + m.tr(stateLabel(d.State))}
+		m.deviceLabels[d.ID] = deviceLabels{m.resourceValue(d.Resources.CPUs, m.tr("核")), m.resourceValue(d.Resources.MemoryGiB, "GB"), m.resourceValue(d.Resources.DiskGiB, "GB"), d.Name + " · " + m.tr(stateLabel(d.State))}
 	}
-	m.librarySubtitle = fmt.Sprintf("共 %d 台", total)
+	m.librarySubtitle = fmt.Sprintf(m.tr("共 %d 台"), total)
 	if running > 0 {
-		m.librarySubtitle = fmt.Sprintf("%d 台运行中 · 共 %d 台", running, total)
+		m.librarySubtitle = fmt.Sprintf(m.tr("%d 台运行中 · 共 %d 台"), running, total)
 	}
 	cpuText := m.tr("检测中…")
 	if m.state.Environment.CPUs > 0 {
-		cpuText = fmt.Sprintf("%d 线程", m.state.Environment.CPUs)
+		cpuText = fmt.Sprintf(m.tr("%d 线程"), m.state.Environment.CPUs)
 	}
 	memText := m.tr("检测中…")
 	if m.state.Environment.MemoryGiB > 0 {
@@ -38,16 +38,17 @@ func (m *Model) refreshPresentation() {
 	}
 	diskText := m.tr("检测中…")
 	if m.state.Environment.FreeDiskGiB > 0 {
-		diskText = fmt.Sprintf("%d GB 可用", m.state.Environment.FreeDiskGiB)
+		diskText = fmt.Sprintf(m.tr("%d GB 可用"), m.state.Environment.FreeDiskGiB)
 	}
-	m.hostValues = [4]string{cpuText, memText, diskText, m.tr("按设备自动选择")}
+	accelText := m.tr("Vulkan · ARM64 转译")
+	m.hostValues = [4]string{cpuText, memText, diskText, accelText}
 	m.taskCount = countLabel(m.activeTasks())
 }
 func (m *Model) labels(d *uiapi.Device) deviceLabels {
 	if v, ok := m.deviceLabels[d.ID]; ok {
 		return v
 	}
-	v := deviceLabels{resourceValue(d.Resources.CPUs, "核"), resourceValue(d.Resources.MemoryGiB, "GB"), resourceValue(d.Resources.DiskGiB, "GB"), d.Name + " · " + m.tr(stateLabel(d.State))}
+	v := deviceLabels{m.resourceValue(d.Resources.CPUs, m.tr("核")), m.resourceValue(d.Resources.MemoryGiB, "GB"), m.resourceValue(d.Resources.DiskGiB, "GB"), d.Name + " · " + m.tr(stateLabel(d.State))}
 	m.deviceLabels[d.ID] = v
 	return v
 }

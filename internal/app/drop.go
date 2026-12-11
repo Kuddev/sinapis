@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/mujica-ui/ui"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"strings"
 )
@@ -21,6 +22,10 @@ func (m *Model) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
 	if device == nil || device.System != "ios" || device.State != "running" || !device.Capabilities["app.install"].Available || m.busy || m.loading || m.form.Open || m.logsOpen || m.doctorOpen || m.commandOpen || m.registrationOpen || m.installation.details {
 		wasActive := m.dropActive
 		m.dropActive, m.dropDevice = false, ""
+		if event.Phase == gfx.FileDropDrop && device != nil && device.System == "ios" && device.State != "running" && len(event.Paths) == 1 && strings.EqualFold(pathExtension(event.Paths[0]), ".ipa") {
+			m.toasts.Show(m.tr("设备未运行"), m.tr("请先启动设备再安装应用"), ui.ToastWarning)
+			return gfx.EventResult{Repaint: true}
+		}
 		return gfx.EventResult{Repaint: wasActive}
 	}
 	valid := len(event.Paths) == 1 && strings.EqualFold(pathExtension(event.Paths[0]), ".ipa")
@@ -39,6 +44,7 @@ func (m *Model) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
 	m.dropActive, m.dropDevice = false, ""
 	if valid {
 		m.ipaPath = event.Paths[0]
+		m.ipaPaths[device.ID] = event.Paths[0]
 		m.run(uiapi.Request{Action: "install", ID: device.ID, Endpoint: device.Endpoint, Path: m.ipaPath, Launch: m.launchAfter})
 	}
 	return gfx.EventResult{Handled: valid, Repaint: true}

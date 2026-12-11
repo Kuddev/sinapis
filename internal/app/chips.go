@@ -54,8 +54,8 @@ func (m *Model) specChip(c ui.C, icon gfx.Icon, label string) {
 }
 func (m *Model) engineDrawer(c ui.C) {
 	ui.Drawer(c, &m.engineOpen, m.tr("详细信息"), ui.DrawerSpec{Size: design.SheetWidth, TopInset: design.TitlebarHeight}, func() {
-		ui.Text(c, m.engineSelected).FontSize(design.FontH2).Bold()
-		ui.Wrap(c, "vphone-linux · qemu-vphone · reims-vgpu · metal2vulkan").FillWidth().FontSize(design.FontMono).Mono()
+		ui.Text(c, m.tr(m.engineSelected)).FontSize(design.FontH2).Bold()
+		ui.Wrap(c, "Sinapis Native iOS Engine · QEMU ARM64 TCG · Apple-PV · Vulkan").FillWidth().FontSize(design.FontMono).Mono()
 		ui.Wrap(c, m.tr("组件版本与第三方许可")).FillWidth()
 	}, nil)
 }

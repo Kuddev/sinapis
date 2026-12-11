@@ -91,14 +91,25 @@ func (m *Model) dockRow(c ui.C, device *uiapi.Device, compact bool) {
 	if compact {
 		height, iconSize = design.SidebarCompactDeviceHeight, design.SidebarDeviceCompactIcon
 	}
-	row := ui.ButtonBase(c, device.Name).FillWidth().Height(height).PadX(design.S8).Gap(design.S12).Radius(design.RMD).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(m.palette.Hover)).Pressed(ui.Look{}.Background(m.palette.Pressed)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent))
+	justify := ui.Start
+	if compact {
+		justify = ui.Center
+	}
+	row := ui.ButtonBase(c, device.Name).FillWidth().Height(height).PadX(design.S8).Gap(design.S12).Radius(design.RMD).Items(ui.Center).Justify(justify).Hover(ui.Look{}.Background(m.palette.Hover)).Pressed(ui.Look{}.Background(m.palette.Pressed)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent))
 	selected := (m.page == "detail" || m.page == "device") && m.selected == device.ID
 	if selected {
 		row.Background(m.palette.Selected)
 	}
 	row.Children(func() {
 		ui.Column(c).Size(iconSize, iconSize).Radius(design.RSM).Background(design.OSAccent[device.System].WithAlpha(design.SelectionAlpha)).Center().Children(func() {
-			ui.Icon(c, lucide.Smartphone).Size(design.Icon14, design.Icon14).Color(design.OSAccent[device.System])
+			if isPreparingState(device.State) && device.Progress > 0 {
+				progress := device.Progress
+				ui.Slot(c).Size(design.Icon18, design.Icon18).Draw(func(d *ui.DrawContext) {
+					ring(d.Canvas, d.Rect, progress, design.Stroke, m.palette.Pressed, m.palette.Accent)
+				})
+			} else {
+				ui.Icon(c, lucide.Smartphone).Size(design.Icon14, design.Icon14).Color(design.OSAccent[device.System])
+			}
 			if device.State != "stopped" && device.State != "" {
 				ui.Row(c).Absolute().Right(-design.S2).Bottom(-design.S2).Pad(design.S2).Radius(design.RFull).Background(m.palette.Sidebar).Children(func() { m.led(c, device.State, false) })
 			}

@@ -30,7 +30,7 @@ func main() {
 	case "linux":
 		app.SetInterfaceFontFamily("Noto Sans, Noto Sans CJK SC")
 	case "windows":
-		app.SetInterfaceFontFamily("Segoe UI Variable")
+		app.SetInterfaceFontFamily("Segoe UI Variable, Microsoft YaHei UI")
 	case "darwin":
 		app.SetInterfaceFontFamily("")
 	}

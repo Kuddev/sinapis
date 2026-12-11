@@ -23,7 +23,10 @@ func (m *Model) settingsPage(c ui.C) {
 					b.Background(m.palette.Selected)
 				}
 				if b.Clicked() {
-					c.After(func() { m.settingsSection = section })
+					c.After(func() {
+						m.flushDirtySettings()
+						m.settingsSection = section
+					})
 				}
 			}
 		})
@@ -79,19 +82,10 @@ func (m *Model) settingSwitch(c ui.C, label, desc string, value *bool) {
 
 func (m *Model) settingsGeneral(c ui.C) {
 	m.settingsGroup(c, "通用", func() {
-		m.settingSwitch(c, "开机自启", "", &m.settings.StartAtLogin)
-		m.settingRow(c, "关闭窗口时", "", func() {
+		m.settingRow(c, "关闭窗口时", "选择关闭主窗口时是退出所有设备还是保持后台运行", func() {
 			options := []string{"exit", "tray"}
-			if ui.Select(c, &m.settings.CloseBehavior, options, m.closeBehaviorLabel).Label(m.tr("关闭窗口时")).Disabled(true).Changed() {
+			if ui.Select(c, &m.settings.CloseBehavior, options, m.closeBehaviorLabel).Label(m.tr("关闭窗口时")).Changed() {
 				c.After(m.saveSettings)
-			}
-		})
-		m.settingRow(c, "检查更新", "", func() {
-			if ui.Switch(c, &m.settings.CheckUpdates, "").Label(m.tr("检查更新")).Changed() {
-				c.After(m.saveSettings)
-			}
-			if ui.Button(c, m.tr("立即检查")).Ghost().Small().Clicked() {
-				m.call(c, "update.check", "")
 			}
 		})
 	})
@@ -102,12 +96,29 @@ func (m *Model) settingsAppearance(c ui.C) {
 			for _, option := range appearanceOptions {
 				option := option
 				ui.Column(c.Key(option.id)).Width(design.ThemePreviewWidth).Gap(design.S6).Children(func() {
-					dark := option.id == "dark"
-					p := design.Colors(design.Light, false)
-					if dark {
-						p = design.Colors(design.Dark, false)
+					lightP := design.Colors(design.Light, false)
+					darkP := design.Colors(design.Dark, false)
+					p := lightP
+					if option.id == "dark" {
+						p = darkP
 					}
 					b := ui.Row(c).Size(design.ThemePreviewWidth, design.ThemePreviewHeight).Radius(design.RNav).Clip().Hit(ui.ID(c), m.tr(option.label)).Background(p.Canvas).Border(design.Hairline, m.palette.Hairline).Children(func() {
+						if option.id == "system" {
+							ui.Row(c).Basis(design.Zero).Grow(1).FillHeight().Background(lightP.Canvas).Children(func() {
+								ui.Column(c).Width(design.ThemePreviewSidebar).FillHeight().Background(lightP.Sidebar)
+								ui.Column(c).Grow(1).Pad(design.S6).Gap(design.S4).Children(func() {
+									ui.Column(c).FillWidth().Height(design.S8).Radius(design.RXS).Background(lightP.Surface)
+									ui.Column(c).FillWidth().Grow(1).Radius(design.RXS).Background(lightP.Surface)
+								})
+							})
+							ui.Row(c).Basis(design.Zero).Grow(1).FillHeight().Background(darkP.Canvas).Children(func() {
+								ui.Column(c).Grow(1).Pad(design.S6).Gap(design.S4).Children(func() {
+									ui.Column(c).FillWidth().Height(design.S8).Radius(design.RXS).Background(darkP.Surface)
+									ui.Column(c).FillWidth().Grow(1).Radius(design.RXS).Background(darkP.Surface)
+								})
+							})
+							return
+						}
 						ui.Column(c).Width(design.ThemePreviewSidebar).FillHeight().Background(p.Sidebar)
 						ui.Column(c).Grow(1).Pad(design.S8).Gap(design.S4).Children(func() {
 							ui.Column(c).FillWidth().Height(design.S8).Radius(design.RXS).Background(p.Surface)
@@ -128,7 +139,7 @@ func (m *Model) settingsAppearance(c ui.C) {
 			ui.Row(c).PadX(design.S20).Gap(design.S8).Children(func() {
 				for _, option := range []struct{ id, label string }{{"classic-light", "Classic 浅色"}, {"classic-dark", "Classic 深色"}} {
 					option := option
-					if ui.Button(c, option.label).Ghost().Small().Clicked() {
+					if ui.Button(c, m.tr(option.label)).Ghost().Small().Clicked() {
 						c.After(func() { m.settings.Appearance = option.id; m.applyTheme(); m.saveSettings() })
 					}
 				}
@@ -148,7 +159,7 @@ func (m *Model) settingsAppearance(c ui.C) {
 				}
 				return "简体中文"
 			}).Label(m.tr("语言")).Changed() {
-				c.After(func() { m.updateTaskCaption(); m.saveSettings() })
+				c.After(func() { m.reindex(); m.updateTaskCaption(); m.saveSettings() })
 			}
 		})
 	})
@@ -161,7 +172,7 @@ func (m *Model) settingsStorage(c ui.C) {
 			m.storageBar(c, design.SettingsStorageHeight)
 			if m.state.CacheBytes == 0 {
 				ui.Text(c, m.tr("无需清理")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
-			} else if m.state.CacheBytes > 0 && ui.Button(c, fmt.Sprintf("清理 %s", sizeLabel(m.state.CacheBytes))).Outline().Small().Clicked() {
+			} else if m.state.CacheBytes > 0 && ui.Button(c, fmt.Sprintf(m.tr("清理 %s"), sizeLabel(m.state.CacheBytes))).Outline().Small().Clicked() {
 				c.After(func() { m.cleanConfirm = true })
 			}
 		})
@@ -199,7 +210,7 @@ func (m *Model) settingsNetwork(c ui.C) {
 		})
 		m.settingRow(c, "同时下载", "", func() {
 			ui.Row(c).Width(design.SettingsStepperWidth).Height(design.ButtonM).Items(ui.Center).Radius(design.RMD).Border(design.Hairline, m.palette.Strong).Children(func() {
-				if ui.Button(c, m.tr("减少同时下载数")).Icon(lucide.ChevronLeft).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency <= 1).Clicked() {
+				if ui.Button(c, m.tr("减少同时下载数")).Icon(design.MinusIcon).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency <= 1).Clicked() {
 					c.After(func() { m.settings.DownloadConcurrency--; m.saveSettings() })
 				}
 				ui.Text(c, fmt.Sprint(m.settings.DownloadConcurrency)).Grow(1).TextCenter().FontSize(design.FontSmall).Bold()
@@ -209,16 +220,20 @@ func (m *Model) settingsNetwork(c ui.C) {
 			})
 		})
 		m.settingRow(c, "限速", "", func() {
-			limits := []int{0, 10, 5}
-			if m.settings.LimitMBps > 0 && m.settings.LimitMBps != 10 && m.settings.LimitMBps != 5 {
+			limits := []int{0, 5, 10, 20, 50}
+			has := false
+			for _, v := range limits {
+				if v == m.settings.LimitMBps {
+					has = true
+					break
+				}
+			}
+			if m.settings.LimitMBps > 0 && !has {
 				limits = append(limits, m.settings.LimitMBps)
 			}
 			if ui.Select(c, &m.settings.LimitMBps, limits, func(v int) string {
 				if v == 0 {
 					return m.tr("不限")
-				}
-				if v < 0 {
-					return m.tr("自定义")
 				}
 				return fmt.Sprintf("%d MB/s", v)
 			}).Label(m.tr("限速")).Changed() {
@@ -260,12 +275,12 @@ func (m *Model) settingsPrivacy(c ui.C) {
 func (m *Model) settingsAbout(c ui.C) {
 	m.settingsGroup(c, "关于", func() {
 		ui.Column(c).FillWidth().Pad(design.S20).Gap(design.S12).Children(func() {
-			ui.Icon(c, lucide.Leaf).Size(design.Icon64, design.Icon64).Color(m.palette.Accent)
-			ui.Text(c, "芥子 Sinapis").FontSize(design.FontH2).Bold()
+			ui.Slot(c).Size(design.Icon64, design.Icon64).Draw(drawSinapisMark)
+			ui.Text(c, m.tr("芥子 Sinapis")).FontSize(design.FontH2).Bold()
 			ui.Text(c, "v0.1.1-preview").FontSize(design.FontMono).Mono().Color(m.palette.Tertiary)
 			ui.Row(c).Gap(design.S8).Children(func() {
-				if ui.Button(c, m.tr("检查更新")).Outline().Clicked() {
-					m.call(c, "update.check", "")
+				if ui.Button(c, m.tr("检查更新")).Icon(lucide.ExternalLink).Outline().Clicked() {
+					c.After(func() { m.openURL(projectReleasesURL) })
 				}
 				if ui.Button(c, m.tr("查看许可")).Ghost().Clicked() {
 					m.call(c, "notices", "")
@@ -275,9 +290,12 @@ func (m *Model) settingsAbout(c ui.C) {
 				label := label
 				if ui.Button(c, m.tr(label)).Link().Clicked() {
 					c.After(func() {
-						if label == "常见问题" {
+						switch label {
+						case "常见问题":
 							m.navigate("help")
-						} else {
+						case "项目主页":
+							m.openURL(projectHomepageURL)
+						default:
 							m.run(uiapi.Request{Action: "notices"})
 						}
 					})
@@ -285,6 +303,24 @@ func (m *Model) settingsAbout(c ui.C) {
 			}
 		})
 	})
+}
+func (m *Model) openURL(raw string) {
+	if err := openExternalURL(raw); err != nil {
+		m.toasts.Show(m.tr("无法打开链接"), err.Error(), ui.ToastError)
+	}
+}
+func (m *Model) flushDirtySettings() {
+	dirty := false
+	for _, field := range m.settingsFields {
+		if field.dirty {
+			field.dirty = false
+			dirty = true
+		}
+		field.focused = false
+	}
+	if dirty {
+		m.saveSettings()
+	}
 }
 func (m *Model) savedText(c ui.C, value *string, label string, width float32) {
 	field := m.settingsFields[label]
@@ -311,23 +347,74 @@ func (m *Model) saveSettings() {
 	}
 	m.run(uiapi.Request{Action: "settings", Settings: &copy})
 }
+func (m *Model) diskFreeBytes() int64 {
+	if m.state.Environment.FreeDiskGiB > 0 {
+		return int64(m.state.Environment.FreeDiskGiB) * design.GigaBytes
+	}
+	return 0
+}
 func (m *Model) storageBar(c ui.C, height float32) {
-	ui.Column(c).FillWidth().Height(height).Radius(design.RFull).Background(m.palette.Pressed).Children(func() {
-		if m.state.CacheBytes > 0 {
-			ui.Column(c).WidthPercent(design.StorageCacheShare).FillHeight().Radius(design.RFull).Background(m.palette.Paused)
+	free := m.diskFreeBytes()
+	var vmBytes int64
+	for _, d := range m.state.Devices {
+		if d.Resources.DiskGiB > 0 {
+			vmBytes += int64(d.Resources.DiskGiB) * 1024 * 1024 * 1024
+		}
+	}
+	total := free + m.state.CacheBytes + vmBytes
+	var cachePct, vmPct float32
+	if total > 0 {
+		cachePct = float32(m.state.CacheBytes) * 100 / float32(total)
+		vmPct = float32(vmBytes) * 100 / float32(total)
+		if m.state.CacheBytes > 0 && cachePct < 2 {
+			cachePct = 2
+		}
+		if vmBytes > 0 && vmPct < 2 {
+			vmPct = 2
+		}
+		if cachePct+vmPct > 100 {
+			scale := 100 / (cachePct + vmPct)
+			cachePct *= scale
+			vmPct *= scale
+		}
+	}
+	ui.Row(c).FillWidth().Height(height).Radius(design.RFull).Clip().Background(m.palette.Pressed).Children(func() {
+		if vmPct > 0 {
+			ui.Column(c).WidthPercent(vmPct).FillHeight().Background(m.palette.Accent)
+		}
+		if cachePct > 0 {
+			ui.Column(c).WidthPercent(cachePct).FillHeight().Background(m.palette.Paused)
 		}
 	})
-	ui.Text(c, m.tr("缓存")+" "+sizeLabel(m.state.CacheBytes)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+	summary := m.tr("缓存") + " " + sizeLabel(m.state.CacheBytes)
+	if vmBytes > 0 {
+		summary += " · " + m.tr("设备") + " " + sizeLabel(vmBytes)
+	}
+	if free > 0 {
+		summary += " · " + fmt.Sprintf(m.tr("剩余 %s"), sizeLabel(free))
+	}
+	ui.Text(c, summary).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+}
+func (m *Model) finishOnboarding() {
+	if m.busy && m.cancelTask != nil && m.lastRequest.Action == "doctor" {
+		m.cancelTask()
+		m.operation++
+		m.busy, m.cancelTask = false, nil
+	}
+	copy := m.settings
+	copy.Onboarded = true
+	m.settings.Onboarded = true
+	if m.busy {
+		m.pendingSettings = &copy
+		return
+	}
+	m.run(uiapi.Request{Action: "settings", Settings: &copy})
 }
 func (m *Model) onboard(c ui.C) {
 	ui.Column(c).Fill().Background(m.palette.Canvas).Children(func() {
-		ui.Row(c).FillWidth().Height(design.TitlebarHeight).PadSides(design.Zero, design.ToolbarCaptionWidth+design.S24, design.Zero, design.S24).Justify(ui.End).Children(func() {
+		ui.Row(c).FillWidth().Height(design.TitlebarHeight).PadSides(design.Zero, design.ToolbarCaptionWidth+design.S24, design.Zero, design.S24).Items(ui.Center).Justify(ui.End).MovesWindow().Children(func() {
 			if ui.Button(c, m.tr("跳过")).Ghost().Small().Clicked() {
-				c.After(func() {
-					copy := m.settings
-					copy.Onboarded = true
-					m.run(uiapi.Request{Action: "settings", Settings: &copy})
-				})
+				c.After(m.finishOnboarding)
 			}
 		})
 		ui.Column(c).Grow(1).Width(design.OnboardWidth).Self(ui.Center).Justify(ui.Center).Gap(design.S20).Children(func() {
@@ -341,26 +428,40 @@ func (m *Model) onboard(c ui.C) {
 				}
 			case 1:
 				ui.Text(c, m.tr("检查这台电脑")).FontSize(design.FontH1).Bold()
+				if m.busy && len(m.state.Environment.Checks) == 0 {
+					ui.Row(c).FillWidth().Gap(design.S8).Items(ui.Center).Children(func() {
+						ui.Spinner(c).Size(design.Icon16, design.Icon16)
+						ui.Text(c, m.tr("正在检查这台电脑…")).FontSize(design.FontSmall).Color(m.palette.Secondary)
+					})
+				}
 				ui.Scroll(c).FillWidth().Grow(1).Shrink(1).Gap(design.S12).Children(func() {
 					for _, check := range m.state.Environment.Checks {
 						m.checkRow(c, check)
 					}
 				})
-				if ui.Button(c, m.tr("继续")).Solid().Large().Self(ui.End).Clicked() {
-					c.After(func() { m.onboarding = 2 })
-				}
+				ui.Row(c).FillWidth().Children(func() {
+					if ui.Button(c, m.tr("上一步")).Outline().Large().Clicked() {
+						c.After(func() { m.onboarding = 0 })
+					}
+					ui.Spacer(c)
+					if ui.Button(c, m.tr("继续")).Solid().Large().Clicked() {
+						c.After(func() { m.onboarding = 2 })
+					}
+				})
 			case 2:
 				ui.Text(c, m.tr("选择数据位置")).FontSize(design.FontH1).Bold()
 				m.pathPicker(c, "数据位置", &m.settings.DataDir, true)
 				m.storageBar(c, design.StorageHeight)
-				ui.Wrap(c, m.tr("建议选择剩余空间大于 150 GB 的磁盘")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
-				if ui.Button(c, m.tr("完成")).Solid().Large().Self(ui.End).Disabled(m.settings.DataDir == "").Clicked() {
-					c.After(func() {
-						copy := m.settings
-						copy.Onboarded = true
-						m.run(uiapi.Request{Action: "settings", Settings: &copy})
-					})
-				}
+				ui.Wrap(c, m.tr("建议选择剩余空间大于 100 GB 的磁盘")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
+				ui.Row(c).FillWidth().Children(func() {
+					if ui.Button(c, m.tr("上一步")).Outline().Large().Clicked() {
+						c.After(func() { m.onboarding = 1 })
+					}
+					ui.Spacer(c)
+					if ui.Button(c, m.tr("完成")).Solid().Large().Disabled(m.settings.DataDir == "").Clicked() {
+						c.After(m.finishOnboarding)
+					}
+				})
 			}
 		})
 		ui.Row(c).FillWidth().Height(design.S40).Gap(design.S8).Justify(ui.Center).Children(func() {

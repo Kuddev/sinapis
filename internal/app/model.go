@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,7 +21,14 @@ import (
 type message struct {
 	observation bool
 	operation   uint64
+	background  bool
 	event       uiapi.Event
+}
+
+type bgOperation struct {
+	action string
+	taskID string
+	cancel context.CancelFunc
 }
 
 type wizard struct {
@@ -115,6 +123,14 @@ type Model struct {
 	lastRequest                                            uiapi.Request
 	operation                                              uint64
 	cancelTask                                             context.CancelFunc
+	bgOps                                                  map[uint64]*bgOperation
+	licenseOpen                                            bool
+	licenseTitle, licenseBody                              string
+	logErrorsOnly                                          bool
+	logCopiedAt                                            time.Duration
+	doctorCopiedKey                                        string
+	doctorCopiedAt                                         time.Duration
+	ipaPaths                                               map[string]string
 	ctx                                                    context.Context
 	close                                                  context.CancelFunc
 	closed                                                 sync.Once
@@ -155,6 +171,8 @@ func New(backend uiapi.Backend) *Model {
 	m.stages = make(map[string]*stagePaint)
 	m.dropTargets = make(map[gfx.ID]string)
 	m.stepVisuals = make(map[string]*stepVisual)
+	m.bgOps = make(map[uint64]*bgOperation)
+	m.ipaPaths = make(map[string]string)
 	m.sidebarEntrance = newEntrance(design.Startup, 0, gfx.Point{Y: design.S6})
 	m.workspaceEntrance = newEntrance(design.Startup, design.StartupDelay, gfx.Point{Y: design.S6})
 	m.wizardEntrance = newEntrance(design.Normal, 0, gfx.Point{X: design.S16})
@@ -259,8 +277,19 @@ func (m *Model) publish(e message, final bool) {
 	}
 }
 
+func isBackgroundAction(action string) bool {
+	return action == "provision" || action == "task.resume" || action == "task.retry" || action == "task.pause" || action == "task.cancel"
+}
+
 func (m *Model) run(request uiapi.Request) {
-	if m.busy || m.loading || m.backend == nil {
+	if m.loading || m.backend == nil {
+		return
+	}
+	if isBackgroundAction(request.Action) {
+		m.runBackground(request)
+		return
+	}
+	if m.busy {
 		return
 	}
 	m.sampleEventTime()
@@ -277,7 +306,7 @@ func (m *Model) run(request uiapi.Request) {
 	}
 	if request.Action == "launch" && m.installation.installed && m.installation.bundleID == request.ID {
 		m.installation.operation = op
-		m.installation.active, m.installation.failed = true, false
+		m.installation.active, m.installation.failed, m.installation.dismissed = true, false, false
 		m.installation.stage = "启动应用"
 	}
 	if request.Action == "start" {
@@ -293,6 +322,67 @@ func (m *Model) run(request uiapi.Request) {
 		result, err := m.backend.Run(ctx, request, func(e uiapi.Event) { m.publish(message{operation: op, event: e}, false) })
 		result.Err, result.Finished = err, true
 		m.publish(message{operation: op, event: result}, true)
+	}()
+}
+
+// runBackground executes long-running preparation or task operations without
+// locking out short foreground actions (starting another VM, doctor, settings,
+// pause/cancel, or app installation).
+func (m *Model) runBackground(request uiapi.Request) {
+	m.sampleEventTime()
+	m.operation++
+	op := m.operation
+	m.lastRequest = request
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.bgOps[op] = &bgOperation{action: request.Action, taskID: request.ID, cancel: cancel}
+	go func() {
+		defer cancel()
+		result, err := m.backend.Run(ctx, request, func(e uiapi.Event) {
+			m.publish(message{operation: op, background: true, event: e}, false)
+		})
+		result.Err, result.Finished = err, true
+		m.publish(message{operation: op, background: true, event: result}, true)
+	}()
+}
+
+func (m *Model) cancelTaskByID(taskID string) {
+	if taskID == "" {
+		return
+	}
+	for _, op := range m.bgOps {
+		if op.taskID == taskID && op.cancel != nil {
+			op.cancel()
+		}
+	}
+	if m.busy && m.cancelTask != nil && m.lastRequest.ID == taskID &&
+		(m.lastRequest.Action == "provision" || strings.HasPrefix(m.lastRequest.Action, "task.")) {
+		m.cancelTask()
+	}
+	m.run(uiapi.Request{Action: "task.cancel", ID: taskID})
+}
+
+func (m *Model) pauseTaskByID(taskID string) {
+	if taskID == "" {
+		return
+	}
+	for _, op := range m.bgOps {
+		if op.taskID == taskID && op.cancel != nil {
+			op.cancel()
+		}
+	}
+	m.run(uiapi.Request{Action: "task.pause", ID: taskID})
+}
+
+func (m *Model) sendDeviceText(text string) {
+	d := m.currentDevice()
+	if text == "" || m.backend == nil || d == nil || d.State != "running" {
+		return
+	}
+	req := uiapi.Request{Action: "input.type", ID: d.ID, Endpoint: d.Endpoint, Path: text}
+	go func() {
+		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+		defer cancel()
+		_, _ = m.backend.Run(ctx, req, func(uiapi.Event) {})
 	}()
 }
 
@@ -322,6 +412,50 @@ func (m *Model) sampleEventTime() {
 }
 
 func (m *Model) accept(msg message) {
+	if msg.background {
+		op, ok := m.bgOps[msg.operation]
+		if !ok {
+			return
+		}
+		e := msg.event
+		if e.Snapshot != nil && e.Err == nil && e.Snapshot.Revision >= m.state.Revision {
+			dirty := m.settings != m.state.Settings
+			environment := retainEnvironmentReport(m.state.Environment, e.Snapshot.Environment)
+			m.state = *e.Snapshot
+			m.state.Environment = environment
+			m.state.Settings = normalizeUISettings(m.state.Settings)
+			if !dirty {
+				m.settings = m.state.Settings
+			}
+			m.applyTheme()
+			m.reindex()
+		}
+		if e.Task != nil {
+			if op.taskID == "" && e.Task.ID != "" {
+				op.taskID = e.Task.ID
+			}
+			m.notifyTask(*e.Task)
+			m.acceptTask(*e.Task)
+		}
+		if e.Finished {
+			delete(m.bgOps, msg.operation)
+			if e.Err != nil && !errors.Is(e.Err, context.Canceled) {
+				m.toasts.Show(m.tr("需要处理"), e.Err.Error(), ui.ToastError)
+			} else if e.Err == nil && (e.Task == nil || e.Task.State == "completed" || e.Task.State == "complete") {
+				title := m.tr(actionLabel(op.action))
+				if e.Stage != "" {
+					title = m.tr(e.Stage)
+				}
+				m.toasts.Show(title, e.Detail, ui.ToastSuccess)
+				if op.action == "provision" {
+					go func(t string) {
+						_ = native.SendNotification(native.Notification{Title: t, Body: "Sinapis · 芥子"})
+					}(title)
+				}
+			}
+		}
+		return
+	}
 	if msg.operation != 0 && msg.operation != m.operation {
 		return
 	}
@@ -402,6 +536,18 @@ func (m *Model) accept(msg message) {
 		if m.lastRequest.Action == "settings" {
 			m.settingsSaved = true
 			m.savedAt = m.now
+		} else if m.lastRequest.Action == "register" {
+			m.registrationOpen = false
+			m.registrationName, m.registrationDir, m.registrationRuntime, m.endpoint = "", "", "", ""
+			m.toasts.Show(m.tr("设备已导入"), e.Detail, ui.ToastSuccess)
+		} else if m.lastRequest.Action == "notices" {
+			body := e.Detail
+			if body == "" {
+				body = m.tr("当前构建未附带许可说明文本。")
+			}
+			m.licenseTitle = m.tr("许可与第三方声明")
+			m.licenseBody = body
+			m.licenseOpen = true
 		} else if m.notifyCompletion() && (e.Task == nil || e.Task.State == "completed" || e.Task.State == "complete") {
 			m.toasts.Show(m.tr(m.status), m.detail, ui.ToastSuccess)
 		}

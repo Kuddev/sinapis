@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	native "github.com/Kuddev/mujica-ui/app"
 	"github.com/Kuddev/mujica-ui/gfx"
 	"github.com/Kuddev/mujica-ui/icons/lucide"
 	"github.com/Kuddev/mujica-ui/ui"
@@ -51,7 +53,12 @@ func (m *Model) setPreset(name string) {
 	m.form.Preset = name
 }
 func (m *Model) newDevice(c ui.C) {
-	ui.ModalWith(c, &m.form.Open, m.tr("新建设备"), ui.ModalSpec{Width: design.WizardWidth, Height: design.WizardHeight}, func() {
+	wasOpen := m.form.Open
+	height := design.WizardHeight
+	if avail := c.Bounds().Height - design.S48*design.Two; avail > design.Zero && avail < height {
+		height = avail
+	}
+	ui.ModalWith(c, &m.form.Open, m.tr("新建设备"), ui.ModalSpec{Width: design.WizardWidth, Height: height}, func() {
 		m.stepper(c)
 		if m.wizardPaintStep != m.form.Step {
 			m.wizardEntrance.started = false
@@ -61,7 +68,7 @@ func (m *Model) newDevice(c ui.C) {
 			}
 			m.wizardPaintStep = m.form.Step
 		}
-		ui.Scroll(c).FillWidth().Grow(1).Gap(design.S20).PadTop(design.S8).Draw(m.wizardEntrance.before).DrawOver(m.wizardEntrance.after).Children(func() {
+		ui.Scroll(c).FillWidth().Grow(1).Shrink(1).Gap(design.S12).PadTop(design.S8).PadBottom(design.S16).Draw(m.wizardEntrance.before).DrawOver(m.wizardEntrance.after).Children(func() {
 			switch m.form.Step {
 			case 0:
 				m.systemGallery(c)
@@ -89,20 +96,18 @@ func (m *Model) newDevice(c ui.C) {
 					}
 				})
 			}
-		} else if ui.Button(c, m.tr("创建设备")).Solid().Disabled(!m.form.Accepted || m.form.Name == "" || !m.canAdvance() || m.busy || m.blockingEnvironmentCheck() != nil).Clicked() {
+		} else if ui.Button(c, m.tr("创建设备")).Solid().Disabled(!m.form.Accepted || strings.TrimSpace(m.form.Name) == "" || !m.canAdvance() || m.busy || m.blockingEnvironmentCheck() != nil).Clicked() {
 			c.After(func() {
-				request := uiapi.Request{Action: "provision", System: m.form.System, Name: m.form.Name, Version: m.form.Version, Model: m.form.Model, Directory: m.form.Directory, Resources: uiapi.Resources{CPUs: int(m.form.CPU.Value), MemoryGiB: int(m.form.Memory.Value), DiskGiB: int(m.form.Disk.Value)}}
+				request := uiapi.Request{Action: "provision", System: m.form.System, Name: strings.TrimSpace(m.form.Name), Version: m.form.Version, Model: m.form.Model, Directory: strings.TrimSpace(m.form.Directory), Resources: uiapi.Resources{CPUs: int(m.form.CPU.Value), MemoryGiB: int(m.form.Memory.Value), DiskGiB: int(m.form.Disk.Value)}}
 				m.run(request)
 				m.form.Open = false
 				m.navigate("tasks")
 			})
 		}
 	})
-	c.After(func() {
-		if !m.form.Open {
-			m.closeWizard()
-		}
-	})
+	if wasOpen && !m.form.Open {
+		c.After(m.closeWizard)
+	}
 }
 
 func (m *Model) closeWizard() {
@@ -198,32 +203,40 @@ func (m *Model) selectTile(c ui.C, system string, selected, advance bool) {
 	}
 }
 func (m *Model) versionPicker(c ui.C) {
-	m.fieldLabel(c, "系统版本")
-	if len(m.form.Versions) == 0 {
-		ui.Wrap(c, m.tr("正在读取系统版本")).FillWidth().FontSize(design.FontSmall).Color(m.palette.Tertiary)
-		if !m.busy && ui.Button(c, m.tr("重新读取")).Outline().Small().Clicked() {
-			m.callCatalog(c)
-		}
-	} else {
-		choices := make([]string, 0, len(m.form.Versions))
-		for _, v := range m.form.Versions {
-			choices = append(choices, v.ID)
-		}
-		if ui.Select(c, &m.form.Version, choices, func(id string) string {
-			for _, v := range m.form.Versions {
-				if v.ID == id {
-					return v.Name + " · " + sizeLabel(v.Bytes)
+	ui.Row(c).FillWidth().Gap(design.S12).Children(func() {
+		ui.Column(c).Basis(design.Zero).Grow(1).Gap(design.S6).Children(func() {
+			m.fieldLabel(c, "设备名称")
+			ui.TextField(c, &m.form.Name, m.tr("设备名称"), "iPhone").FillWidth()
+		})
+		ui.Column(c).Basis(design.Zero).Grow(1).Gap(design.S6).Children(func() {
+			m.fieldLabel(c, "系统版本")
+			if len(m.form.Versions) == 0 {
+				ui.Wrap(c, m.tr("正在读取系统版本")).FillWidth().FontSize(design.FontSmall).Color(m.palette.Tertiary)
+				if !m.busy && ui.Button(c, m.tr("重新读取")).Outline().Small().Clicked() {
+					m.callCatalog(c)
+				}
+			} else {
+				choices := make([]string, 0, len(m.form.Versions))
+				for _, v := range m.form.Versions {
+					choices = append(choices, v.ID)
+				}
+				if ui.Select(c, &m.form.Version, choices, func(id string) string {
+					for _, v := range m.form.Versions {
+						if v.ID == id {
+							return v.Name + " · " + sizeLabel(v.Bytes)
+						}
+					}
+					return id
+				}).FillWidth().Height(design.PathHeight).Label(m.tr("系统版本")).Changed() {
+					for _, v := range m.form.Versions {
+						if v.ID == m.form.Version {
+							m.form.Model = v.Model
+						}
+					}
 				}
 			}
-			return id
-		}).FillWidth().Height(design.PathHeight).Label(m.tr("系统版本")).Changed() {
-			for _, v := range m.form.Versions {
-				if v.ID == m.form.Version {
-					m.form.Model = v.Model
-				}
-			}
-		}
-	}
+		})
+	})
 	if m.form.System == "ios" {
 		m.fieldLabel(c, "机型")
 		models := make([]string, 0, len(m.form.Versions))
@@ -279,7 +292,7 @@ func (m *Model) resourcePicker(c ui.C) {
 		for _, preset := range []string{"流畅", "均衡", "节省"} {
 			preset := preset
 			pCPU, pMem := m.presetSpec(preset)
-			detail := fmt.Sprintf("%d 核 · %d GB", pCPU, pMem)
+			detail := fmt.Sprintf(m.tr("%d 核 · %d GB"), pCPU, pMem)
 			b := ui.ButtonBase(c, m.tr(preset)).Basis(design.Zero).Grow(1).Height(design.PresetHeight).Pad(design.S12).Radius(design.RLG).Border(design.Hairline, m.palette.Hairline)
 			if m.form.Preset == preset {
 				b.Background(m.palette.Tonal.Over(m.palette.Surface)).Stroke(design.Stroke, m.palette.Accent)
@@ -299,22 +312,44 @@ func (m *Model) resourcePicker(c ui.C) {
 		c.After(func() { m.form.Custom = !m.form.Custom })
 	}
 	if m.form.Custom {
-		cpu := max(1, m.state.Environment.CPUs/2)
-		memory := max(1, int(m.state.Environment.MemoryGiB/2))
+		cpuMax := m.state.Environment.CPUs / 2
+		if cpuMax < 2 {
+			cpuMax = max(8, int(m.form.CPU.Value))
+		}
+		memMax := int(m.state.Environment.MemoryGiB / 2)
+		if memMax < 2 {
+			memMax = max(16, int(m.form.Memory.Value))
+		}
 		ui.Row(c).FillWidth().Items(ui.Center).Children(func() {
 			ui.Text(c, m.tr("处理器")).FontSize(design.FontSmall).Color(m.palette.Secondary).Grow(1)
-			ui.Text(c, fmt.Sprintf("%.0f 核", m.form.CPU.Value)).FontSize(design.FontSmall).Bold()
+			ui.Text(c, fmt.Sprintf(m.tr("%.0f 核"), m.form.CPU.Value)).FontSize(design.FontSmall).Bold()
 		})
-		ui.Slider(c, &m.form.CPU).Range(1, float32(cpu)).Step(1).FillWidth().Label(m.tr("处理器"))
+		ui.Slider(c, &m.form.CPU).Range(1, float32(cpuMax)).Step(1).FillWidth().Label(m.tr("处理器"))
 		ui.Row(c).FillWidth().Items(ui.Center).Children(func() {
 			ui.Text(c, m.tr("内存")).FontSize(design.FontSmall).Color(m.palette.Secondary).Grow(1)
 			ui.Text(c, fmt.Sprintf("%.0f GB", m.form.Memory.Value)).FontSize(design.FontSmall).Bold()
 		})
-		ui.Slider(c, &m.form.Memory).Range(1, float32(memory)).Step(1).FillWidth().Label(m.tr("内存"))
+		ui.Slider(c, &m.form.Memory).Range(1, float32(memMax)).Step(1).FillWidth().Label(m.tr("内存"))
 	}
 	m.diskField(c)
 	m.fieldLabel(c, "存储位置")
-	ui.TextField(c, &m.form.Directory, m.tr("存储位置"), filepath.Join(m.settings.DataDir, "vms")).FillWidth().Mono()
+	ui.Row(c).FillWidth().Gap(design.S8).Items(ui.Center).Children(func() {
+		ui.TextField(c, &m.form.Directory, m.tr("存储位置"), filepath.Join(m.settings.DataDir, "vms")).Grow(1).Mono()
+		if ui.Button(c, m.tr("浏览…")).Outline().Small().Clicked() {
+			c.After(func() {
+				value, err := native.OpenDirectory(native.OpenDirectoryOptions{Title: m.tr("选择存储位置")})
+				if err != nil {
+					if !errors.Is(err, native.ErrCanceled) {
+						m.toasts.Show(m.tr("无法选择目录"), err.Error(), ui.ToastError)
+					}
+					return
+				}
+				if value != "" {
+					m.form.Directory = value
+				}
+			})
+		}
+	})
 	ui.Wrap(c, m.tr("留空时自动建立独立设备目录；开始准备前会检查数据位置和设备位置的可用空间。")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
 }
 
@@ -349,15 +384,16 @@ func (m *Model) confirmProvision(c ui.C) {
 			}
 		}
 		m.property(c, "系统", version)
-		m.property(c, "处理器", fmt.Sprintf("%.0f 核", m.form.CPU.Value))
+		m.property(c, "处理器", fmt.Sprintf(m.tr("%.0f 核"), m.form.CPU.Value))
 		m.property(c, "内存", fmt.Sprintf("%.0f GB", m.form.Memory.Value))
-		m.property(c, "磁盘", fmt.Sprintf("%.0f GiB · 按需增长", m.form.Disk.Value))
+		m.property(c, "磁盘", fmt.Sprintf(m.tr("%.0f GiB · 按需增长"), m.form.Disk.Value))
 		dir := m.form.Directory
 		if dir == "" {
 			dir = filepath.Join(m.settings.DataDir, "vms") + m.tr("（自动建立设备目录）")
 		}
 		m.property(c, "位置", dir)
 	})
+	m.storageBar(c, design.StorageHeight)
 	size := m.tr("约 15 GB")
 	for _, v := range m.form.Versions {
 		if v.ID == m.form.Version && v.Bytes > 0 {

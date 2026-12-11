@@ -2,7 +2,6 @@ package app
 
 import (
 	"math"
-	"strings"
 	"time"
 
 	native "github.com/Kuddev/mujica-ui/app"
@@ -56,30 +55,63 @@ func fitDevice(area gfx.Rect, width, height int, scale float32, toolbar bool) de
 	}
 	maxH := max(design.Zero, area.Height-design.S24*design.Two)
 	maxW := max(design.Zero, area.Width-design.S24*design.Two-toolWidth)
-	w := maxH * ratio / (design.One - design.Two*design.PhoneBorderRatio*(design.One-ratio))
-	w = min(w, maxW)
-	b := max(design.S2, w*design.PhoneBorderRatio)
-	sw := max(design.Zero, w-b*design.Two)
+	// Derive bezel thickness from the short side so landscape devices keep the
+	// same physical bezel width and corner radius as portrait devices.
+	borderFromScreen := func(sw, sh float32) float32 {
+		short := min(sw, sh)
+		return max(design.S2, short*design.PhoneBorderRatio/(design.One-design.Two*design.PhoneBorderRatio))
+	}
+	// Estimate max screen dimensions inside (maxW, maxH) accounting for bezel.
+	sw := maxW
 	sh := sw / ratio
-	if width > 0 && height > 0 {
-		s := sw * scale / float32(width)
-		if s >= design.DevicePixelSnapMin && s <= design.DevicePixelSnapMax || s > design.One {
-			sw, sh = float32(width)/scale, float32(height)/scale
+	if sh > maxH {
+		sh = maxH
+		sw = sh * ratio
+	}
+	for range 3 {
+		b := borderFromScreen(sw, sh)
+		availW := max(design.Zero, maxW-b*design.Two)
+		availH := max(design.Zero, maxH-b*design.Two)
+		sw = availW
+		sh = sw / ratio
+		if sh > availH {
+			sh = availH
+			sw = sh * ratio
 		}
 	}
-	b = max(design.S2, sw*design.PhoneBorderRatio/(design.One-design.Two*design.PhoneBorderRatio))
+	if width > 0 && height > 0 {
+		nativeW, nativeH := float32(width)/scale, float32(height)/scale
+		s := sw * scale / float32(width)
+		nativeB := borderFromScreen(nativeW, nativeH)
+		fitsNative := nativeW+nativeB*design.Two <= maxW && nativeH+nativeB*design.Two <= maxH
+		if s > design.One || (fitsNative && s >= design.DevicePixelSnapMin && s <= design.DevicePixelSnapMax) {
+			sw, sh = nativeW, nativeH
+		}
+	}
+	b := borderFromScreen(sw, sh)
 	w, h := sw+b*design.Two, sh+b*design.Two
 	x, y := area.X+(area.Width-w-toolWidth)*design.Half, area.Y+(area.Height-h)*design.Half
 	sx := float32(math.Round(float64((x+b)*scale))) / scale
 	sy := float32(math.Round(float64((y+b)*scale))) / scale
-	return deviceGeometry{body: gfx.Rect{X: sx - b, Y: sy - b, Width: w, Height: h}, screen: gfx.Rect{X: sx, Y: sy, Width: sw, Height: sh}, tools: gfx.Rect{X: sx - b + w + design.S16, Width: design.DeviceToolbarWidth}, radius: w * design.PhoneRadiusRatio, border: b}
+	shortBody := min(w, h)
+	return deviceGeometry{body: gfx.Rect{X: sx - b, Y: sy - b, Width: w, Height: h}, screen: gfx.Rect{X: sx, Y: sy, Width: sw, Height: sh}, tools: gfx.Rect{X: sx - b + w + design.S16, Width: design.DeviceToolbarWidth}, radius: shortBody * design.PhoneRadiusRatio, border: b}
 }
 
 func (v *deviceView) init(m *Model) {
 	v.model = m
 	v.pixelScale = 1
 	v.input.send = func(events []*agentv1.InputEvent) { m.enqueueDeviceInput(uiapi.DisplayInput{Events: events}) }
-	v.textInput = native.TextInput{KeyReleases: true, DisableIME: true, HideNativeOverlays: true}
+	v.textInput = native.TextInput{
+		KeyReleases:        true,
+		DisableIME:         false,
+		HideNativeOverlays: true,
+		OnEvent: func(e native.TextEvent) (native.TextState, error) {
+			if (e.Kind == native.TextInsert || e.Kind == native.TextPaste) && e.Text != "" {
+				m.sendDeviceText(e.Text)
+			}
+			return native.TextState{}, nil
+		},
+	}
 	v.handlers = ui.Handlers{Role: gfx.RoleTerminal, Pointer: v.pointer, Key: v.key, Scroll: v.scroll, Text: func(native.TextInputContext) *native.TextInput {
 		if !v.focused || !v.canInput(uiapi.InputKeyboard) {
 			return nil
@@ -292,8 +324,28 @@ func maskScreenCorners(c *gfx.Canvas, r gfx.Rect, radius float32, color gfx.Colo
 	}
 }
 
+func (v *deviceView) overlayBlocksInput() bool {
+	d := v.model.currentDevice()
+	if d == nil {
+		return true
+	}
+	if v.unresponsive() || v.err != "" {
+		return true
+	}
+	switch d.State {
+	case "paused", "stopped", "crashed", "failed":
+		return true
+	}
+	return false
+}
+
 func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
 	v.model.sampleEventTime()
+	if v.overlayBlocksInput() {
+		v.pointerInside = false
+		v.input.cancelTouch()
+		return gfx.EventResult{Handled: e.Kind == gfx.PointerDown}
+	}
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary && e.Modifiers&gfx.ModifierAlt != 0 && !v.canInput(uiapi.InputMultitouch) {
 		return gfx.EventResult{Handled: true}
 	}
@@ -339,7 +391,7 @@ func (v *deviceView) key(e gfx.KeyEvent) gfx.EventResult {
 
 func (v *deviceView) scroll(e gfx.ScrollEvent) gfx.EventResult {
 	v.model.sampleEventTime()
-	if !v.canInput(uiapi.InputTouch) {
+	if v.overlayBlocksInput() || !v.canInput(uiapi.InputTouch) {
 		return gfx.EventResult{}
 	}
 	f := v.frame.Frame
@@ -431,8 +483,8 @@ var deviceButtons = []struct {
 	icon                 gfx.Icon
 	group                int
 }{
-	{"home", "主屏幕", "主屏幕  Ctrl+Shift+H", lucide.Circle, 0}, {"multitask", "多任务", "多任务", lucide.Copy, 0},
-	{"lock", "锁定或唤醒", "锁定或唤醒  Ctrl+L", lucide.Lock, 1}, {"volume_up", "音量 +", "音量 +  Ctrl+↑", lucide.ArrowUp, 1}, {"volume_down", "音量 −", "音量 −  Ctrl+↓", lucide.ArrowDown, 1},
+	{"home", "主屏幕", "主屏幕  Ctrl+Shift+H", lucide.House, 0}, {"multitask", "多任务", "多任务  双击 Ctrl+Shift+H", design.MultitaskIcon, 0},
+	{"lock", "锁定或唤醒", "锁定或唤醒  Ctrl+L", lucide.Lock, 1}, {"volume_up", "音量 +", "音量 +  Ctrl+↑", design.VolumeUpIcon, 1}, {"volume_down", "音量 −", "音量 −  Ctrl+↓", design.VolumeDownIcon, 1},
 	{"rotate_right", "旋转", "旋转  Ctrl+→", lucide.RotateCw, 2},
 }
 
@@ -489,6 +541,18 @@ func (m *Model) deviceButton(name string) {
 	m.enqueueDeviceInput(uiapi.DisplayInput{Button: name})
 }
 
+func matchCtrlLetter(text string, letter byte) bool {
+	if len(text) != 1 {
+		return false
+	}
+	c := text[0]
+	if c == letter || c == letter-'a'+'A' {
+		return true
+	}
+	// Windows/X11 often deliver ASCII control codes (Ctrl+A=0x01 .. Ctrl+Z=0x1a).
+	return letter >= 'a' && letter <= 'z' && c == letter-'a'+1
+}
+
 func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 	m.sampleEventTime()
 	if m.page != "device" || m.form.Open || m.logsOpen || m.doctorOpen || m.commandOpen || m.installation.details {
@@ -501,8 +565,20 @@ func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if e.Modifiers == gfx.ModifierControl && matchCtrlLetter(e.Text, 'b') {
+		if !e.Release && !e.Repeat {
+			m.collapsed = !m.collapsed
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if e.Modifiers == gfx.ModifierControl && matchCtrlLetter(e.Text, 's') {
+		if !e.Release && !e.Repeat {
+			m.captureDeviceScreenshot()
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	button := ""
-	if e.Modifiers == gfx.ModifierControl|gfx.ModifierShift && strings.EqualFold(e.Text, "h") {
+	if e.Modifiers == gfx.ModifierControl|gfx.ModifierShift && matchCtrlLetter(e.Text, 'h') {
 		button = "home"
 		if v.homeAt > 0 && m.now-v.homeAt <= design.DeviceHomeDouble {
 			button = "multitask"
@@ -518,7 +594,7 @@ func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 		case gfx.KeyRight:
 			button = "rotate_right"
 		}
-		if strings.EqualFold(e.Text, "l") {
+		if matchCtrlLetter(e.Text, 'l') {
 			button = "lock"
 		}
 	}
@@ -535,6 +611,24 @@ func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 	return gfx.EventResult{}
 }
 
+func (m *Model) captureDeviceScreenshot() {
+	d := m.currentDevice()
+	if d == nil || d.State != "running" {
+		return
+	}
+	path, err := native.SaveFile(native.SaveFileOptions{Title: m.tr("保存截图"), SuggestedName: d.Name + ".png", DefaultExtension: "png", Filters: []native.FileFilter{{Name: "PNG", Pattern: "*.png"}}})
+	if err != nil {
+		if err != native.ErrCanceled {
+			m.toasts.Show(m.tr("无法保存截图"), err.Error(), ui.ToastError)
+		}
+		return
+	}
+	if path == "" {
+		return
+	}
+	m.run(uiapi.Request{Action: "device.screenshot", ID: d.ID, Endpoint: d.Endpoint, Path: path})
+}
+
 func (m *Model) deviceToolbar(c ui.C) {
 	d := m.currentDevice()
 	if d == nil {
@@ -542,6 +636,11 @@ func (m *Model) deviceToolbar(c ui.C) {
 	}
 	v := &m.deviceView
 	ui.Row(c.Part("toolbar")).FillWidth().Height(design.TitlebarHeight).PadX(design.S20).Gap(design.S8).Items(ui.Center).MovesWindow().Children(func() {
+		if m.collapsed && c.Bounds().Width >= design.DeviceCollapseWidth {
+			if ui.Button(c, m.tr("展开侧栏")).Icon(lucide.PanelLeftOpen).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr("展开侧栏  Ctrl+B")).Clicked() {
+				c.After(func() { m.collapsed = false })
+			}
+		}
 		if ui.Button(c, m.tr("返回")).Icon(lucide.ChevronLeft).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Clicked() {
 			c.After(m.leaveDevice)
 		}
@@ -555,6 +654,9 @@ func (m *Model) deviceToolbar(c ui.C) {
 			})
 		}
 		ui.Spacer(c)
+		if d.State == "running" && ui.Button(c, m.tr("截图")).Icon(design.CameraIcon).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Tooltip(m.tr("截图  Ctrl+S")).Clicked() {
+			c.After(m.captureDeviceScreenshot)
+		}
 		if d.Capabilities["app.install"].Available && ui.Button(c, m.tr("安装应用")).Icon(lucide.Upload).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Tooltip(m.tr("安装应用")).Clicked() {
 			c.After(func() { m.chooseDeviceIPA(d) })
 		}
