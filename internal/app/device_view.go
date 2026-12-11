@@ -571,6 +571,12 @@ func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if e.Modifiers == gfx.ModifierControl|gfx.ModifierShift && matchCtrlLetter(e.Text, 'f') {
+		if !e.Release && !e.Repeat {
+			m.collapsed = !m.collapsed
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if e.Modifiers == gfx.ModifierControl && matchCtrlLetter(e.Text, 's') {
 		if !e.Release && !e.Repeat {
 			m.captureDeviceScreenshot()

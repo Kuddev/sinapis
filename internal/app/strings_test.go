@@ -63,7 +63,7 @@ func TestStaticUITranslationsCovered(t *testing.T) {
 				}
 			case *ast.FuncDecl:
 				switch decl.Name.Name {
-				case "actionLabel", "stateLabel", "stepLabel", "runtimeLabel":
+				case "actionLabel", "stateLabel", "stepLabel", "runtimeLabel", "engineLabel":
 					ast.Inspect(decl.Body, func(n ast.Node) bool {
 						if result, ok := n.(*ast.ReturnStmt); ok {
 							for _, value := range result.Results {

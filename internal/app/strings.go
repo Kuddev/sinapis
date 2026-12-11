@@ -476,5 +476,7 @@ var english = map[string]string{
 	"为什么 iOS 在这台电脑上较慢？":         "Why is iOS slower on this computer?",
 	"这台电脑是 x86-64 架构，iOS 需要经过 ARM64 → x86-64 转译才能运行。": "This computer is x86-64, so iOS runs through ARM64 → x86-64 instruction translation.",
 	"能运行 App Store 下载的应用吗？":     "Can it run apps downloaded from the App Store?",
+	"镜像地址":                      "Mirror URL",
+	"留空时直连官方源；填入自定义 HTTPS 镜像前缀可加速组件下载": "Leave empty for official sources, or enter a custom HTTPS mirror prefix for faster downloads",
 	"不能。加密的 IPA 不受支持，芥子也不提供解密。":  "No. Encrypted App Store IPAs are not supported and Sinapis does not provide decryption.",
 }

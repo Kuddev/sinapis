@@ -208,6 +208,11 @@ func (m *Model) settingsNetwork(c ui.C) {
 				c.After(m.saveSettings)
 			}
 		})
+		if m.settings.DownloadSource == "auto" {
+			m.settingRow(c, "镜像地址", "留空时直连官方源；填入自定义 HTTPS 镜像前缀可加速组件下载", func() {
+				m.savedText(c, &m.settings.Mirror, "镜像地址", design.ProxyHostWidth)
+			})
+		}
 		m.settingRow(c, "同时下载", "", func() {
 			ui.Row(c).Width(design.SettingsStepperWidth).Height(design.ButtonM).Items(ui.Center).Radius(design.RMD).Border(design.Hairline, m.palette.Strong).Children(func() {
 				if ui.Button(c, m.tr("减少同时下载数")).Icon(design.MinusIcon).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency <= 1).Clicked() {
