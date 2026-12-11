@@ -97,12 +97,21 @@ func TestEngineHelper(t *testing.T) {
 	encoder, decoder := json.NewEncoder(c), json.NewDecoder(c)
 	encoder.Encode(map[string]any{"QMP": map[string]any{}})
 	for {
-		var request map[string]string
+		var request struct {
+			Execute string          `json:"execute"`
+			ID      json.RawMessage `json:"id"`
+		}
 		if err := decoder.Decode(&request); err != nil {
 			os.Exit(23)
 		}
-		encoder.Encode(map[string]any{"return": map[string]any{}})
-		if request["execute"] == "system_powerdown" {
+		result := any(map[string]any{})
+		if request.Execute == "query-status" {
+			result = map[string]any{"status": "running", "running": true}
+		}
+		if err := encoder.Encode(map[string]any{"id": json.RawMessage(request.ID), "return": result}); err != nil {
+			os.Exit(24)
+		}
+		if request.Execute == "system_powerdown" || request.Execute == "quit" {
 			return
 		}
 	}

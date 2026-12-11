@@ -102,6 +102,65 @@ func TestPauseFailureAndCancellation(t *testing.T) {
 	}
 }
 
+func TestQMPCommandIDsRoundTrip(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		dec, enc := json.NewDecoder(conn), json.NewEncoder(conn)
+		_ = enc.Encode(map[string]any{"QMP": map[string]any{}})
+		for {
+			var request struct {
+				Execute string          `json:"execute"`
+				ID      json.RawMessage `json:"id"`
+			}
+			if err := dec.Decode(&request); err != nil {
+				return
+			}
+			result := any(map[string]any{})
+			switch request.Execute {
+			case "query-status":
+				result = map[string]any{"status": "running", "running": true}
+			case "system_powerdown", "quit":
+				result = map[string]any{"accepted": true}
+			}
+			if err := enc.Encode(map[string]any{"id": json.RawMessage(request.ID), "return": result}); err != nil {
+				return
+			}
+		}
+	}()
+
+	m, err := openMonitor(context.Background(), "tcp://"+listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := m.state()
+	if err != nil || state.Status != "running" {
+		t.Fatalf("query-status: %+v %v", state, err)
+	}
+	if _, err := m.call("system_powerdown"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.call("quit"); err != nil {
+		t.Fatal(err)
+	}
+	m.close()
+	select {
+	case <-serverDone:
+	case <-time.After(time.Second):
+		t.Fatal("QMP mock did not finish")
+	}
+}
+
 func TestRejectRemoteQMP(t *testing.T) {
 	for _, value := range []string{"tcp://0.0.0.0:4444", "tcp://192.168.1.1:4444", "tcp://localhost:4444", "tcp://127.0.0.1:0", "tcp://127.0.0.1:4444/path", "tcp://user:pass@127.0.0.1:4444", "tcp://127.0.0.1:4444?x=1"} {
 		if _, _, err := monitorAddress(value); err == nil {
