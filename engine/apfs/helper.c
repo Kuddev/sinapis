@@ -15,6 +15,8 @@
 #include <io.h>
 #include <wchar.h>
 #else
+#include <sys/file.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #endif
 
@@ -23,6 +25,44 @@
 #define IO_BUFFER_BYTES (256U * 1024U)
 #define MAX_PARTITION_INDEX 128U
 #define MAX_VOLUME_INDEX 128U
+
+static uint64_t g_slice_offset = 0;
+static uint64_t g_slice_size = 0;
+
+static int slice_get_capacity(struct lkl_disk disk, unsigned long long *res) {
+    unsigned long long backing = 0;
+    int ret = lkl_dev_blk_ops.get_capacity(disk, &backing);
+    if (ret < 0) return ret;
+    if (g_slice_offset > backing || g_slice_size > backing - g_slice_offset) {
+        return -LKL_EINVAL;
+    }
+    *res = (unsigned long long)g_slice_size;
+    return 0;
+}
+
+static int slice_request(struct lkl_disk disk, struct lkl_blk_req *req) {
+    if (req->type == LKL_DEV_BLK_TYPE_READ || req->type == LKL_DEV_BLK_TYPE_WRITE) {
+        uint64_t total = 0;
+        for (int i = 0; i < req->count; ++i) {
+            uint64_t len = (uint64_t)req->buf[i].iov_len;
+            if (len > g_slice_size - total) return LKL_DEV_BLK_STATUS_IOERR;
+            total += len;
+        }
+        uint64_t max_sector = g_slice_size / 512ULL;
+        if ((uint64_t)req->sector > max_sector) return LKL_DEV_BLK_STATUS_IOERR;
+        uint64_t byte_off = (uint64_t)req->sector * 512ULL;
+        if (total > g_slice_size - byte_off) return LKL_DEV_BLK_STATUS_IOERR;
+        struct lkl_blk_req shifted = *req;
+        shifted.sector += (unsigned long long)(g_slice_offset / 512ULL);
+        return lkl_dev_blk_ops.request(disk, &shifted);
+    }
+    return lkl_dev_blk_ops.request(disk, req);
+}
+
+static struct lkl_dev_blk_ops g_slice_blk_ops = {
+    .get_capacity = slice_get_capacity,
+    .request = slice_request,
+};
 
 static uint32_t get32(const unsigned char *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -64,7 +104,7 @@ static int session(int writable) {
         if (read_exact(name, path_bytes)) { status = -1; break; }
         name[path_bytes] = 0;
         if (strlen(name) != path_bytes || !valid_path(name)) { status = -1; break; }
-        if (!writable && op >= 3 && op <= 6) { status = respond(-LKL_EROFS, 0); break; }
+        if (!writable && ((op >= 3 && op <= 6) || op == 9)) { status = respond(-LKL_EROFS, 0); break; }
         int ret = 0;
         if (op == 1 || op == 2) {
             if (size) { status = -1; break; }
@@ -91,6 +131,13 @@ static int session(int writable) {
             }
             lkl_sys_close(fd);
             if (fflush(stdout)) { status = -1; break; }
+            continue;
+        }
+        if (op == 8) {
+            if (size) { status = -1; break; }
+            ret = lkl_sys_readlinkat(LKL_AT_FDCWD, name, target, MAX_PATH_BYTES);
+            if (ret < 0) { if (respond(ret, 0)) { status = -1; break; } continue; }
+            if (respond(0, (uint64_t)ret) || (ret > 0 && fwrite(target, 1, (size_t)ret, stdout) != (size_t)ret) || fflush(stdout)) { status = -1; break; }
             continue;
         }
         if (op == 3) {
@@ -138,6 +185,11 @@ static int session(int writable) {
         } else if (op == 7) {
             if (size) { status = -1; break; }
             ret = lkl_sys_sync();
+        } else if (op == 9) {
+            if (!size || size > MAX_PATH_BYTES || read_exact(target, size)) { status = -1; break; }
+            target[size] = 0;
+            if (strlen(target) != size || !valid_path(target)) { status = -1; break; }
+            ret = lkl_sys_renameat(LKL_AT_FDCWD, name, LKL_AT_FDCWD, target);
         } else { status = respond(-LKL_ENOSYS, 0); break; }
         if (respond(ret, 0)) { status = -1; break; }
         if (ret < 0) { status = -1; break; }
@@ -158,10 +210,31 @@ static int parse_u32_decimal(const char *s, unsigned int max_val, unsigned int *
     return 0;
 }
 
+static int parse_u64_decimal(const char *s, uint64_t *out) {
+    if (!s || !*s) return -1;
+    uint64_t v = 0;
+    for (const char *p = s; *p; ++p) {
+        if (*p < '0' || *p > '9') return -1;
+        uint64_t d = (uint64_t)(*p - '0');
+        if (v > (UINT64_MAX - d) / 10ULL) return -1;
+        v = v * 10ULL + d;
+    }
+    *out = v;
+    return 0;
+}
+
+static int parse_option_ascii(const char *arg, unsigned int *part, unsigned int *vol, uint64_t *offset, uint64_t *size) {
+    if (!strncmp(arg, "part=", 5)) return parse_u32_decimal(arg + 5, MAX_PARTITION_INDEX, part);
+    if (!strncmp(arg, "vol=", 4)) return parse_u32_decimal(arg + 4, MAX_VOLUME_INDEX, vol);
+    if (!strncmp(arg, "offset=", 7)) return parse_u64_decimal(arg + 7, offset);
+    if (!strncmp(arg, "size=", 5)) return parse_u64_decimal(arg + 5, size);
+    return -1;
+}
+
 static void log_kernel(const char *message, int size) { fwrite(message, 1, size, stderr); }
 
 #ifdef _WIN32
-static int parse_woption(const wchar_t *arg, unsigned int *part, unsigned int *vol) {
+static int parse_woption(const wchar_t *arg, unsigned int *part, unsigned int *vol, uint64_t *offset, uint64_t *size) {
     char buf[64];
     size_t i = 0;
     for (; arg[i] && i + 1 < sizeof(buf); ++i) {
@@ -170,20 +243,22 @@ static int parse_woption(const wchar_t *arg, unsigned int *part, unsigned int *v
     }
     if (arg[i]) return -1;
     buf[i] = 0;
-    if (!strncmp(buf, "part=", 5)) return parse_u32_decimal(buf + 5, MAX_PARTITION_INDEX, part);
-    if (!strncmp(buf, "vol=", 4)) return parse_u32_decimal(buf + 4, MAX_VOLUME_INDEX, vol);
-    return -1;
+    return parse_option_ascii(buf, part, vol, offset, size);
 }
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc < 4 || argc > 6 || wcscmp(argv[1], L"session") || (wcscmp(argv[3], L"read") && wcscmp(argv[3], L"write"))) {
-        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write [part=N] [vol=M]\n"); return 2;
+    if (argc < 4 || argc > 8 || wcscmp(argv[1], L"session") || (wcscmp(argv[3], L"read") && wcscmp(argv[3], L"write"))) {
+        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write [part=N] [vol=M] [offset=B] [size=B]\n"); return 2;
     }
     unsigned int part = 0, vol = 0;
+    uint64_t slice_offset = 0, slice_size = 0;
     for (int i = 4; i < argc; ++i) {
-        if (parse_woption(argv[i], &part, &vol) != 0) {
+        if (parse_woption(argv[i], &part, &vol, &slice_offset, &slice_size) != 0) {
             fprintf(stderr, "invalid option\n"); return 2;
         }
+    }
+    if ((slice_offset % 512ULL) != 0 || (slice_size % 512ULL) != 0 || (slice_offset > 0 && slice_size == 0) || (slice_size > 0 && part > 0)) {
+        fprintf(stderr, "invalid slice geometry\n"); return 2;
     }
     const int writable = !wcscmp(argv[3], L"write");
     struct lkl_disk disk = {0};
@@ -191,27 +266,35 @@ int wmain(int argc, wchar_t **argv) {
     disk.handle = CreateFileW(argv[2], GENERIC_READ | (writable ? GENERIC_WRITE : 0), 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (disk.handle == INVALID_HANDLE_VALUE) { fprintf(stderr, "cannot open image: %lu\n", GetLastError()); return 1; }
 #else
-static int parse_option(const char *arg, unsigned int *part, unsigned int *vol) {
-    if (!strncmp(arg, "part=", 5)) return parse_u32_decimal(arg + 5, MAX_PARTITION_INDEX, part);
-    if (!strncmp(arg, "vol=", 4)) return parse_u32_decimal(arg + 4, MAX_VOLUME_INDEX, vol);
-    return -1;
-}
-
 int main(int argc, char **argv) {
-    if (argc < 4 || argc > 6 || strcmp(argv[1], "session") || (strcmp(argv[3], "read") && strcmp(argv[3], "write"))) {
-        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write [part=N] [vol=M]\n"); return 2;
+    if (argc < 4 || argc > 8 || strcmp(argv[1], "session") || (strcmp(argv[3], "read") && strcmp(argv[3], "write"))) {
+        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write [part=N] [vol=M] [offset=B] [size=B]\n"); return 2;
     }
     unsigned int part = 0, vol = 0;
+    uint64_t slice_offset = 0, slice_size = 0;
     for (int i = 4; i < argc; ++i) {
-        if (parse_option(argv[i], &part, &vol) != 0) {
+        if (parse_option_ascii(argv[i], &part, &vol, &slice_offset, &slice_size) != 0) {
             fprintf(stderr, "invalid option: %s\n", argv[i]); return 2;
         }
+    }
+    if ((slice_offset % 512ULL) != 0 || (slice_size % 512ULL) != 0 || (slice_offset > 0 && slice_size == 0) || (slice_size > 0 && part > 0)) {
+        fprintf(stderr, "invalid slice geometry\n"); return 2;
     }
     const int writable = !strcmp(argv[3], "write");
     struct lkl_disk disk = {0};
     disk.fd = open(argv[2], (writable ? O_RDWR : O_RDONLY) | O_NOFOLLOW);
     if (disk.fd < 0) { perror("open image"); return 1; }
+    if (writable && flock(disk.fd, LOCK_EX | LOCK_NB) != 0) {
+        perror("lock image");
+        close(disk.fd);
+        return 1;
+    }
 #endif
+    if (slice_size > 0) {
+        g_slice_offset = slice_offset;
+        g_slice_size = slice_size;
+        disk.ops = &g_slice_blk_ops;
+    }
     lkl_host_ops.print = log_kernel;
     if (lkl_init(&lkl_host_ops) < 0) { fprintf(stderr, "cannot initialize filesystem worker\n"); return 1; }
     int id = lkl_disk_add(&disk);

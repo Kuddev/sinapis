@@ -23,13 +23,26 @@ var AppleAPFSPartitionTypeGUID = [16]byte{
 }
 
 type GPTPartition struct {
-	Index      uint32 // 1-based GPT partition number matching LKL/Linux part index
+	Index      uint32 // 1-based GPT partition number
+	SectorSize uint64
 	TypeGUID   [16]byte
 	UniqueGUID [16]byte
 	FirstLBA   uint64
 	LastLBA    uint64
 	Attributes uint64
 	Name       string
+}
+
+// ByteRange returns the validated byte offset and byte size of the partition.
+func (p GPTPartition) ByteRange() (offset uint64, size uint64, ok bool) {
+	if p.SectorSize == 0 || p.LastLBA < p.FirstLBA {
+		return 0, 0, false
+	}
+	sectors := p.LastLBA - p.FirstLBA + 1
+	if p.FirstLBA > ^uint64(0)/p.SectorSize || sectors > ^uint64(0)/p.SectorSize {
+		return 0, 0, false
+	}
+	return p.FirstLBA * p.SectorSize, sectors * p.SectorSize, true
 }
 
 type GPTTable struct {
@@ -88,6 +101,10 @@ func parseGPTAtSector(r io.ReaderAt, imageSize int64, sector uint64) (GPTTable, 
 	if numEntries == 0 || numEntries > 4096 || entrySize < 128 || entrySize > 4096 {
 		return GPTTable{}, fmt.Errorf("invalid GPT entry geometry count=%d size=%d", numEntries, entrySize)
 	}
+	maxLBA := uint64(imageSize) / sector
+	if partLBA > maxLBA {
+		return GPTTable{}, errors.New("GPT partition array LBA exceeds image bounds")
+	}
 	arrayOffset := partLBA * sector
 	arrayLen := uint64(numEntries) * uint64(entrySize)
 	if arrayOffset > uint64(imageSize) || arrayLen > uint64(imageSize)-arrayOffset {
@@ -112,10 +129,14 @@ func parseGPTAtSector(r io.ReaderAt, imageSize int64, sector uint64) (GPTTable, 
 		copy(uniqueGUID[:], raw[16:32])
 		first := binary.LittleEndian.Uint64(raw[32:40])
 		last := binary.LittleEndian.Uint64(raw[40:48])
+		if first > last || last >= maxLBA {
+			return GPTTable{}, fmt.Errorf("GPT partition %d LBA range [%d, %d] out of bounds", i+1, first, last)
+		}
 		attrs := binary.LittleEndian.Uint64(raw[48:56])
 		name := decodeUTF16LE(raw[56:128])
 		parts = append(parts, GPTPartition{
 			Index:      i + 1,
+			SectorSize: sector,
 			TypeGUID:   typeGUID,
 			UniqueGUID: uniqueGUID,
 			FirstLBA:   first,

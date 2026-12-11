@@ -53,30 +53,34 @@ func runHMCSnapshot(ctx context.Context, endpoint, op, name string) error {
 		return fmt.Errorf("解析 QMP %s 输出失败：%w", op, err)
 	}
 	trimmed := strings.TrimSpace(output)
-	if trimmed != "" && isHMCErrorOutput(trimmed) {
+	if trimmed != "" && !isHMCWarningOnly(trimmed) {
 		return classifySnapshotError(errors.New(trimmed), trimmed)
 	}
 	return nil
 }
 
-func isHMCErrorOutput(output string) bool {
-	lower := strings.ToLower(output)
-	for _, needle := range []string{
-		"error", "failed", "cannot", "unmigratable", "not supported",
-		"doesn't support", "does not support", "no writable", "blocker",
-		"not found", "invalid", "state is not",
-	} {
-		if strings.Contains(lower, needle) {
-			return true
+func isHMCWarningOnly(output string) bool {
+	lines := strings.Split(output, "\n")
+	sawWarning := false
+	for _, line := range lines {
+		l := strings.TrimSpace(line)
+		if l == "" {
+			continue
 		}
+		if !strings.HasPrefix(strings.ToLower(l), "warning:") {
+			return false
+		}
+		sawWarning = true
 	}
-	return false
+	return sawWarning
 }
 
 func classifySnapshotError(err error, output string) error {
 	combined := strings.ToLower(err.Error() + " " + output)
 	for _, needle := range []string{
-		"unmigratable", "migration blocker", "apple-gfx", "sinapis-vsock",
+		"non-migratable", "unmigratable", "migration blocker", "migration is disabled",
+		"apple-gfx", "sinapis-vsock",
+		"no block device can accept snapshots", "no block device supports snapshots",
 		"does not support snapshots", "doesn't support snapshots", "no writable",
 	} {
 		if strings.Contains(combined, needle) {

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"hash/crc32"
 	"io"
 	"os"
@@ -26,6 +27,7 @@ type memAPFSVolume struct {
 	symlinks map[string]string
 	synced   bool
 	closed   bool
+	onClose  func()
 }
 
 func newMemAPFSVolume() *memAPFSVolume {
@@ -65,6 +67,16 @@ func (m *memAPFSVolume) ReadFile(_ context.Context, name string, out io.Writer, 
 	return int64(n), err
 }
 
+func (m *memAPFSVolume) Readlink(_ context.Context, name string) (string, error) {
+	m.mu.Lock()
+	target, ok := m.symlinks[name]
+	m.mu.Unlock()
+	if !ok {
+		return "", os.ErrNotExist
+	}
+	return target, nil
+}
+
 func (m *memAPFSVolume) WriteFile(_ context.Context, name string, in io.Reader, size int64, _ uint32) error {
 	buf := make([]byte, size)
 	if _, err := io.ReadFull(in, buf); err != nil {
@@ -73,6 +85,18 @@ func (m *memAPFSVolume) WriteFile(_ context.Context, name string, in io.Reader, 
 	m.mu.Lock()
 	m.files[name] = buf
 	m.mu.Unlock()
+	return nil
+}
+
+func (m *memAPFSVolume) Rename(_ context.Context, oldName, newName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data, ok := m.files[oldName]
+	if !ok {
+		return os.ErrNotExist
+	}
+	delete(m.files, oldName)
+	m.files[newName] = data
 	return nil
 }
 
@@ -109,7 +133,12 @@ func (m *memAPFSVolume) Sync(_ context.Context) error {
 func (m *memAPFSVolume) Close() error {
 	m.mu.Lock()
 	m.closed = true
+	cb := m.onClose
+	m.onClose = nil
 	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 	return nil
 }
 
@@ -157,19 +186,33 @@ func TestOfflineAPFSDiscoveryInstallAndDigestVerification(t *testing.T) {
 	sysVol := newMemAPFSVolume()
 	sysVol.files["/System/Library/CoreServices/SystemVersion.plist"] = sysVer
 	prebootVol := newMemAPFSVolume()
-	prebootVol.dirs["/Cryptexes"] = true
+	// Realistic iOS Preboot layout: top-level <boot-uuid> directory, no /Cryptexes.
+	prebootVol.dirs["/AABBCCDD-1122-3344-5566-77889900AABB"] = true
 	dataVol := newMemAPFSVolume()
 	dataVol.dirs["/mobile"] = true
 
+	var activeWritable int
 	vols := map[uint32]*memAPFSVolume{0: sysVol, 1: dataVol, 4: prebootVol}
-	opener := func(_ context.Context, _ string, _ bool, part, vol uint32) (OfflineAPFSVolume, error) {
-		if part != 1 {
+	opener := func(_ context.Context, _ string, writable bool, part iosbuild.GPTPartition, vol uint32) (OfflineAPFSVolume, error) {
+		if part.Index != 1 {
 			return nil, os.ErrNotExist
 		}
-		if v, ok := vols[vol]; ok {
-			return v, nil
+		if off, sz, ok := part.ByteRange(); !ok || off != 10*4096 || sz != 41*4096 {
+			return nil, errors.New("unexpected partition byte range")
 		}
-		return nil, os.ErrNotExist
+		v, ok := vols[vol]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		if writable {
+			if activeWritable > 0 {
+				t.Errorf("concurrent writable APFS volume open detected (active=%d)", activeWritable)
+				return nil, errors.New("container already locked")
+			}
+			activeWritable++
+			v.onClose = func() { activeWritable-- }
+		}
+		return v, nil
 	}
 
 	payloadDir := filepath.Join(dir, "payload")
@@ -187,11 +230,11 @@ func TestOfflineAPFSDiscoveryInstallAndDigestVerification(t *testing.T) {
 		Version: "26.6.2",
 		Build:   "23G90",
 		Directories: []GuestDirectory{
-			{Path: "/mnt6/Cryptexes/OS"},
+			{Path: "/mnt6/AABBCCDD-1122-3344-5566-77889900AABB/usr/standalone/firmware"},
 		},
 		Files: []iosbuild.GuestFile{
 			{Source: "vphoned", Target: "/mnt1/usr/local/bin/vphoned", Bytes: int64(len(blob)), Mode: 0o755, SHA256: hex.EncodeToString(sum[:])},
-			{Source: "vphoned", Target: "/mnt6/Cryptexes/OS/cache.bin", Bytes: int64(len(blob)), Mode: 0o644, SHA256: hex.EncodeToString(sum[:])},
+			{Source: "vphoned", Target: "/mnt6/AABBCCDD-1122-3344-5566-77889900AABB/usr/standalone/firmware/devicetree.img4", Bytes: int64(len(blob)), Mode: 0o644, SHA256: hex.EncodeToString(sum[:])},
 		},
 		Aliases: []GuestAlias{
 			{Path: "/mnt1/usr/lib/libdemo.dylib", Target: "/System/Cryptexes/OS/usr/lib/libdemo.dylib"},
@@ -202,7 +245,7 @@ func TestOfflineAPFSDiscoveryInstallAndDigestVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiscoverOfflineVolumes: %v", err)
 	}
-	if discovered.Partition != 1 || discovered.Volumes["/mnt1"] != 0 || discovered.Volumes["/mnt6"] != 4 {
+	if discovered.Partition.Index != 1 || discovered.Volumes["/mnt1"] != 0 || discovered.Volumes["/mnt6"] != 4 {
 		t.Fatalf("unexpected volume map: %+v", discovered)
 	}
 
@@ -218,8 +261,8 @@ func TestOfflineAPFSDiscoveryInstallAndDigestVerification(t *testing.T) {
 	if !bytes.Equal(sysVol.files["/usr/local/bin/vphoned"], blob) {
 		t.Fatal("vphoned missing in system volume")
 	}
-	if !bytes.Equal(prebootVol.files["/Cryptexes/OS/cache.bin"], blob) {
-		t.Fatal("cache.bin missing in preboot volume")
+	if !bytes.Equal(prebootVol.files["/AABBCCDD-1122-3344-5566-77889900AABB/usr/standalone/firmware/devicetree.img4"], blob) {
+		t.Fatal("devicetree missing in preboot volume")
 	}
 	if sysVol.symlinks["/usr/lib/libdemo.dylib"] != "/System/Cryptexes/OS/usr/lib/libdemo.dylib" {
 		t.Fatal("alias symlink not written")
@@ -229,13 +272,34 @@ func TestOfflineAPFSDiscoveryInstallAndDigestVerification(t *testing.T) {
 	}
 	t.Logf("Offline APFS direct install verified %d bytes in %v", written, elapsed)
 
-	// Verify digest mismatch is rejected.
-	badPayload := payload
+	// Re-running with identical SHA256 should succeed idempotently.
+	if _, err := InstallPayloadOffline(context.Background(), diskPath, payloadDir, payload, discovered, opener, nil); err != nil {
+		t.Fatalf("idempotent re-install failed: %v", err)
+	}
+
+	// Refuse overwriting unexpected existing file when PreviousSHA256 is empty.
+	sysVol.files["/usr/local/bin/existing"] = []byte("stock-content")
+	overwritePayload := payload
+	overwritePayload.Directories = nil
+	overwritePayload.Aliases = nil
+	overwritePayload.Files = []iosbuild.GuestFile{{
+		Source: "vphoned", Target: "/mnt1/usr/local/bin/existing", Bytes: int64(len(blob)), Mode: 0o644,
+		SHA256: hex.EncodeToString(sum[:]),
+	}}
+	if _, err := InstallPayloadOffline(context.Background(), diskPath, payloadDir, overwritePayload, discovered, opener, nil); err == nil {
+		t.Fatal("overwrote existing file without PreviousSHA256")
+	}
+
+	// Verify digest mismatch is rejected and leaves no partial file or corrupted original.
+	badPayload := overwritePayload
 	badPayload.Files = []iosbuild.GuestFile{{
 		Source: "vphoned", Target: "/mnt1/usr/local/bin/bad", Bytes: int64(len(blob)), Mode: 0o644,
 		SHA256: strings.Repeat("0", 64),
 	}}
 	if _, err := InstallPayloadOffline(context.Background(), diskPath, payloadDir, badPayload, discovered, opener, nil); err == nil {
 		t.Fatal("accepted SHA-256 digest mismatch")
+	}
+	if _, exists := sysVol.files["/usr/local/bin/bad"]; exists {
+		t.Fatal("failed write left destination file behind")
 	}
 }

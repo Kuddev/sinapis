@@ -127,6 +127,9 @@ func (p Inputs) validate() error {
 	if p.RestoreHelper != "" && !absolute(p.RestoreHelper) {
 		return errors.New("native restore helper path must be absolute")
 	}
+	if p.APFSHelper != "" && !absolute(p.APFSHelper) {
+		return errors.New("native APFS helper path must be absolute")
+	}
 	if p.GuestInstall != nil {
 		if err := p.GuestInstall.validate(); err != nil {
 			return err

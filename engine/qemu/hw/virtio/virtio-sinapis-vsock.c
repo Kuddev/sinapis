@@ -48,12 +48,17 @@ struct SinapisVSockPCI {
     SinapisVSock vdev;
 };
 
-static bool ready(SinapisVSock *s)
+static bool driver_running(SinapisVSock *s)
 {
     VirtIODevice *vdev = VIRTIO_DEVICE(s);
-    return s->connected && !virtio_device_disabled(vdev) &&
+    return !virtio_device_disabled(vdev) &&
            (vdev->status & VIRTIO_CONFIG_S_DRIVER_OK) &&
            runstate_is_running();
+}
+
+static bool ready(SinapisVSock *s)
+{
+    return s->connected && driver_running(s);
 }
 
 static void reset_event(SinapisVSock *s)
@@ -254,17 +259,21 @@ static void chr_event(void *opaque, QEMUChrEvent event)
         }
     } else if (event == CHR_EVENT_OPENED) {
         s->connected = true;
-        transmit(s);
+        handle_queue(VIRTIO_DEVICE(s), NULL);
     }
 }
 
 static void handle_queue(VirtIODevice *vdev, VirtQueue *vq)
 {
     SinapisVSock *s = SINAPIS_VSOCK(vdev);
-    if (!ready(s)) {
+    if (!driver_running(s)) {
         return;
     }
+    /* Deliver pending transport reset even before the host daemon reconnects. */
     reset_event(s);
+    if (!s->connected) {
+        return;
+    }
     receive_packet(s);
     qemu_chr_fe_accept_input(&s->chr);
     transmit(s);
@@ -345,7 +354,21 @@ static void unrealize(DeviceState *dev)
 static int vsock_pre_save(void *opaque)
 {
     SinapisVSock *s = opaque;
-    /* Drop transient host socket buffers before serializing VM state. */
+    /*
+     * Disconnect the host chardev if a partial frame is in flight so resuming
+     * after savevm cannot desynchronize the framed stream; clear_pending then
+     * returns any uncompleted TX descriptor cleanly to the virtqueue.
+     */
+    if (s->connected && ((s->pending && s->sent > 0) || s->received > 0)) {
+        qemu_chr_fe_disconnect(&s->chr);
+    }
+    clear_pending(s);
+    return 0;
+}
+
+static int vsock_pre_load(void *opaque)
+{
+    SinapisVSock *s = opaque;
     clear_pending(s);
     return 0;
 }
@@ -353,9 +376,8 @@ static int vsock_pre_save(void *opaque)
 static int vsock_post_load(void *opaque, int version_id)
 {
     SinapisVSock *s = opaque;
-    clear_pending(s);
     s->transport_reset = true;
-    if (runstate_is_running()) {
+    if (driver_running(s)) {
         reset_event(s);
     }
     return 0;
@@ -366,6 +388,7 @@ static const VMStateDescription vmstate = {
     .version_id = 1,
     .minimum_version_id = 1,
     .pre_save = vsock_pre_save,
+    .pre_load = vsock_pre_load,
     .post_load = vsock_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_VIRTIO_DEVICE,

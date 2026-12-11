@@ -96,3 +96,19 @@ func TestParseGPTRejectsCorruptCRC(t *testing.T) {
 		t.Fatal("accepted corrupted GPT header CRC")
 	}
 }
+
+func TestParseGPTRejectsOverflowPartLBA(t *testing.T) {
+	img := buildTestGPTImage(t, 4096, []struct {
+		guid        [16]byte
+		first, last uint64
+		name        string
+	}{{AppleAPFSPartitionTypeGUID, 40, 80, "Container"}})
+	hdr := img[4096 : 4096+92]
+	// 1<<52 * 4096 overflows uint64 to 0; must be rejected before multiplying.
+	binary.LittleEndian.PutUint64(hdr[72:80], 1<<52)
+	copy(hdr[16:20], []byte{0, 0, 0, 0})
+	binary.LittleEndian.PutUint32(hdr[16:20], crc32.ChecksumIEEE(hdr))
+	if _, err := ParseGPT(bytes.NewReader(img), int64(len(img))); err == nil {
+		t.Fatal("accepted overflowing partLBA")
+	}
+}

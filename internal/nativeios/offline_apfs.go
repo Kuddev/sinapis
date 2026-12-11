@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/Kuddev/sinapis/internal/iosbuild"
@@ -23,7 +24,9 @@ import (
 type OfflineAPFSVolume interface {
 	Stat(ctx context.Context, name string) (iosbuild.RemoteFile, error)
 	ReadFile(ctx context.Context, name string, out io.Writer, limit int64) (int64, error)
+	Readlink(ctx context.Context, name string) (string, error)
 	WriteFile(ctx context.Context, name string, in io.Reader, size int64, mode uint32) error
+	Rename(ctx context.Context, oldName, newName string) error
 	Mkdir(ctx context.Context, name string, mode uint32) error
 	Symlink(ctx context.Context, name, target string) error
 	Remove(ctx context.Context, name string) error
@@ -31,13 +34,13 @@ type OfflineAPFSVolume interface {
 	Close() error
 }
 
-// OfflineAPFSOpener opens one APFS volume inside a GPT disk image.
-type OfflineAPFSOpener func(ctx context.Context, diskPath string, writable bool, part, vol uint32) (OfflineAPFSVolume, error)
+// OfflineAPFSOpener opens one APFS volume inside a GPT disk image partition slice.
+type OfflineAPFSOpener func(ctx context.Context, diskPath string, writable bool, part iosbuild.GPTPartition, vol uint32) (OfflineAPFSVolume, error)
 
 // OfflineVolumeMap maps mount prefixes ("/mnt1", "/mnt2", "/mnt6") to their
 // discovered APFS volume indices inside the GPT Apple APFS partition.
 type OfflineVolumeMap struct {
-	Partition uint32
+	Partition iosbuild.GPTPartition
 	Volumes   map[string]uint32
 }
 
@@ -57,14 +60,40 @@ func splitMountPrefix(guestPath string) (mount string, rel string, ok bool) {
 }
 
 func defaultAPFSOpener(helper string) OfflineAPFSOpener {
-	return func(ctx context.Context, diskPath string, writable bool, part, vol uint32) (OfflineAPFSVolume, error) {
-		return iosbuild.OpenAPFSImageWithVolume(ctx, helper, diskPath, writable, part, vol)
+	return func(ctx context.Context, diskPath string, writable bool, part iosbuild.GPTPartition, vol uint32) (OfflineAPFSVolume, error) {
+		offset, size, ok := part.ByteRange()
+		if !ok {
+			return nil, fmt.Errorf("invalid GPT partition %d byte range", part.Index)
+		}
+		return iosbuild.OpenAPFSImageSlice(ctx, helper, diskPath, writable, offset, size, vol)
 	}
 }
 
+func prebootProbePaths(payload InstallPayload) []string {
+	seen := map[string]struct{}{}
+	var probes []string
+	add := func(p string) {
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			probes = append(probes, p)
+		}
+	}
+	for _, f := range payload.Files {
+		if m, rel, ok := splitMountPrefix(f.Target); ok && m == "/mnt6" {
+			parts := strings.Split(strings.TrimPrefix(rel, "/"), "/")
+			if len(parts) > 0 && parts[0] != "" {
+				add("/" + parts[0])
+			}
+		}
+	}
+	add("/active")
+	add("/Cryptexes")
+	return probes
+}
+
 // DiscoverOfflineVolumes scans the GPT APFS partition and probes up to maxVols
-// APFS volumes read-only to identify System (/mnt1), Data (/mnt2), and Preboot
-// (/mnt6) without booting QEMU.
+// APFS volumes read-only (strictly one volume at a time) to identify System
+// (/mnt1), Data (/mnt2), and Preboot (/mnt6) without booting QEMU.
 func DiscoverOfflineVolumes(
 	ctx context.Context,
 	diskPath string,
@@ -80,11 +109,12 @@ func DiscoverOfflineVolumes(
 		maxVols = 8
 	}
 	found := OfflineVolumeMap{
-		Partition: part.Index,
+		Partition: part,
 		Volumes:   map[string]uint32{},
 	}
+	prebootProbes := prebootProbePaths(payload)
 	for vol := uint32(0); vol < maxVols; vol++ {
-		img, err := opener(ctx, diskPath, false, part.Index, vol)
+		img, err := opener(ctx, diskPath, false, part, vol)
 		if err != nil {
 			continue
 		}
@@ -96,13 +126,23 @@ func DiscoverOfflineVolumes(
 				version.ProductVersion == payload.Version && version.ProductBuildVersion == payload.Build {
 				found.Volumes["/mnt1"] = vol
 			}
-		} else if _, err := img.Stat(ctx, "/Cryptexes"); err == nil {
-			if _, taken := found.Volumes["/mnt6"]; !taken {
-				found.Volumes["/mnt6"] = vol
+		} else {
+			matchedPreboot := false
+			for _, probe := range prebootProbes {
+				if _, err := img.Stat(ctx, probe); err == nil {
+					if _, taken := found.Volumes["/mnt6"]; !taken {
+						found.Volumes["/mnt6"] = vol
+					}
+					matchedPreboot = true
+					break
+				}
 			}
-		} else if _, err := img.Stat(ctx, "/mobile"); err == nil {
-			if _, taken := found.Volumes["/mnt2"]; !taken {
-				found.Volumes["/mnt2"] = vol
+			if !matchedPreboot {
+				if _, err := img.Stat(ctx, "/mobile"); err == nil {
+					if _, taken := found.Volumes["/mnt2"]; !taken {
+						found.Volumes["/mnt2"] = vol
+					}
+				}
 			}
 		}
 		_ = img.Close()
@@ -153,8 +193,16 @@ func ensureOfflineDir(ctx context.Context, vol OfflineAPFSVolume, dir string) er
 	return nil
 }
 
-// InstallPayloadOffline writes directories, files (with SHA-256 readback check),
-// and symlinks directly to the target APFS volumes without launching QEMU.
+type volumeWork struct {
+	dirs    []GuestDirectory
+	files   []iosbuild.GuestFile
+	aliases []GuestAlias
+}
+
+// InstallPayloadOffline writes directories, files (atomically via staging file
+// + SHA-256 readback + rename), and symlinks directly to the target APFS
+// volumes strictly ONE volume at a time so the APFS container is never opened
+// concurrently by two LKL workers.
 func InstallPayloadOffline(
 	ctx context.Context,
 	diskPath string,
@@ -164,73 +212,117 @@ func InstallPayloadOffline(
 	opener OfflineAPFSOpener,
 	progress func(string, int64, int64),
 ) (int64, error) {
-	opened := map[string]OfflineAPFSVolume{}
-	defer func() {
-		for _, v := range opened {
-			_ = v.Close()
+	byMount := map[string]*volumeWork{}
+	ensureWork := func(mount string) *volumeWork {
+		if w, ok := byMount[mount]; ok {
+			return w
 		}
-	}()
-	getVol := func(mount string) (OfflineAPFSVolume, error) {
-		if v, ok := opened[mount]; ok {
-			return v, nil
-		}
-		idx, ok := volumes.Volumes[mount]
-		if !ok {
-			return nil, fmt.Errorf("offline APFS volume not mapped for %s", mount)
-		}
-		v, err := opener(ctx, diskPath, true, volumes.Partition, idx)
-		if err != nil {
-			return nil, err
-		}
-		opened[mount] = v
-		return v, nil
+		w := &volumeWork{}
+		byMount[mount] = w
+		return w
 	}
 
 	for _, d := range payload.Directories {
-		mount, rel, ok := splitMountPrefix(d.Path)
+		mount, _, ok := splitMountPrefix(d.Path)
 		if !ok {
 			return 0, fmt.Errorf("unsupported offline mount path: %s", d.Path)
 		}
-		v, err := getVol(mount)
-		if err != nil {
-			return 0, err
-		}
-		if info, err := v.Stat(ctx, rel); err == nil && info.Mode&0o170000 == 0o120000 {
-			if d.ReplaceSymlinkTarget == "" {
-				return 0, fmt.Errorf("unexpected symlink at %s", d.Path)
-			}
-			if err := v.Remove(ctx, rel); err != nil {
-				return 0, err
-			}
-		}
-		if err := ensureOfflineDir(ctx, v, rel); err != nil {
-			return 0, err
-		}
+		ensureWork(mount).dirs = append(ensureWork(mount).dirs, d)
 	}
-
 	var totalBytes int64
 	for _, f := range payload.Files {
+		mount, _, ok := splitMountPrefix(f.Target)
+		if !ok {
+			return 0, fmt.Errorf("unsupported offline file target: %s", f.Target)
+		}
+		ensureWork(mount).files = append(ensureWork(mount).files, f)
 		totalBytes += f.Bytes
 	}
-	var writtenBytes int64
-	for _, f := range payload.Files {
-		mount, rel, ok := splitMountPrefix(f.Target)
+	for _, a := range payload.Aliases {
+		mount, _, ok := splitMountPrefix(a.Path)
 		if !ok {
-			return writtenBytes, fmt.Errorf("unsupported offline file target: %s", f.Target)
+			return 0, fmt.Errorf("unsupported offline alias path: %s", a.Path)
 		}
-		v, err := getVol(mount)
+		ensureWork(mount).aliases = append(ensureWork(mount).aliases, a)
+	}
+
+	// Deterministic mount order; strictly one writable LKL APFS session at a time.
+	mounts := make([]string, 0, len(byMount))
+	for mount := range byMount {
+		mounts = append(mounts, mount)
+	}
+	sort.Strings(mounts)
+
+	var writtenBytes int64
+	for _, mount := range mounts {
+		idx, ok := volumes.Volumes[mount]
+		if !ok {
+			return writtenBytes, fmt.Errorf("offline APFS volume not mapped for %s", mount)
+		}
+		v, err := opener(ctx, diskPath, true, volumes.Partition, idx)
 		if err != nil {
 			return writtenBytes, err
 		}
-		if f.PreviousSHA256 != "" {
-			prevHasher := sha256.New()
-			if _, err := v.ReadFile(ctx, rel, prevHasher, 512<<20); err != nil {
-				return writtenBytes, fmt.Errorf("offline APFS read previous %s: %w", f.Target, err)
+		work := byMount[mount]
+		mountBytes, workErr := applyOfflineVolumeWork(ctx, v, payloadDir, work, writtenBytes, totalBytes, progress)
+		writtenBytes = mountBytes
+		if workErr != nil {
+			_ = v.Close()
+			return writtenBytes, workErr
+		}
+		if err := v.Sync(ctx); err != nil {
+			_ = v.Close()
+			return writtenBytes, fmt.Errorf("offline APFS sync %s: %w", mount, err)
+		}
+		if err := v.Close(); err != nil {
+			return writtenBytes, fmt.Errorf("offline APFS close %s: %w", mount, err)
+		}
+	}
+	return writtenBytes, nil
+}
+
+func applyOfflineVolumeWork(
+	ctx context.Context,
+	v OfflineAPFSVolume,
+	payloadDir string,
+	work *volumeWork,
+	writtenBytes, totalBytes int64,
+	progress func(string, int64, int64),
+) (int64, error) {
+	for _, d := range work.dirs {
+		_, rel, _ := splitMountPrefix(d.Path)
+		if info, err := v.Stat(ctx, rel); err == nil && info.Mode&0o170000 == 0o120000 {
+			if d.ReplaceSymlinkTarget == "" {
+				return writtenBytes, fmt.Errorf("unexpected symlink at %s", d.Path)
 			}
-			gotPrev := hex.EncodeToString(prevHasher.Sum(nil))
-			if !strings.EqualFold(gotPrev, f.PreviousSHA256) && !strings.EqualFold(gotPrev, f.SHA256) {
-				return writtenBytes, fmt.Errorf("offline APFS previous digest mismatch for %s", f.Target)
+			gotTarget, err := v.Readlink(ctx, rel)
+			if err != nil {
+				return writtenBytes, fmt.Errorf("offline APFS readlink %s: %w", d.Path, err)
 			}
+			if gotTarget != d.ReplaceSymlinkTarget {
+				return writtenBytes, fmt.Errorf("offline APFS symlink target mismatch at %s: got %q, want %q", d.Path, gotTarget, d.ReplaceSymlinkTarget)
+			}
+			if err := v.Remove(ctx, rel); err != nil {
+				return writtenBytes, err
+			}
+		}
+		if err := ensureOfflineDir(ctx, v, rel); err != nil {
+			return writtenBytes, err
+		}
+	}
+
+	for _, f := range work.files {
+		_, rel, _ := splitMountPrefix(f.Target)
+		skipWrite, err := checkOfflineExistingFile(ctx, v, rel, f)
+		if err != nil {
+			return writtenBytes, err
+		}
+		if skipWrite {
+			writtenBytes += f.Bytes
+			if progress != nil {
+				progress("离线 APFS 直写客体文件", writtenBytes, totalBytes)
+			}
+			continue
 		}
 		if err := ensureOfflineDir(ctx, v, path.Dir(rel)); err != nil {
 			return writtenBytes, err
@@ -244,21 +336,37 @@ func InstallPayloadOffline(
 		if mode == 0 {
 			mode = 0o644
 		}
-		writeErr := v.WriteFile(ctx, rel, src, f.Bytes, mode)
+		// Stage to a sibling temporary path, verify SHA-256 readback, then atomically
+		// rename onto rel so a partial failure never corrupts the stock file.
+		tag := f.SHA256
+		if len(tag) > 12 {
+			tag = tag[:12]
+		}
+		if tag == "" {
+			tag = "tmp"
+		}
+		stage := path.Join(path.Dir(rel), fmt.Sprintf(".sinapis-%s.partial", tag))
+		writeErr := v.WriteFile(ctx, stage, src, f.Bytes, mode)
 		_ = src.Close()
 		if writeErr != nil {
+			_ = v.Remove(ctx, stage)
 			return writtenBytes, fmt.Errorf("offline APFS write %s: %w", f.Target, writeErr)
 		}
-		// Verify SHA-256 readback when digest is provided.
 		if f.SHA256 != "" {
 			hasher := sha256.New()
-			n, err := v.ReadFile(ctx, rel, hasher, f.Bytes)
+			n, err := v.ReadFile(ctx, stage, hasher, f.Bytes)
 			if err != nil {
+				_ = v.Remove(ctx, stage)
 				return writtenBytes, fmt.Errorf("offline APFS verify %s: %w", f.Target, err)
 			}
 			if n != f.Bytes || !strings.EqualFold(hex.EncodeToString(hasher.Sum(nil)), f.SHA256) {
+				_ = v.Remove(ctx, stage)
 				return writtenBytes, fmt.Errorf("offline APFS digest mismatch for %s", f.Target)
 			}
+		}
+		if err := v.Rename(ctx, stage, rel); err != nil {
+			_ = v.Remove(ctx, stage)
+			return writtenBytes, fmt.Errorf("offline APFS rename %s: %w", f.Target, err)
 		}
 		writtenBytes += f.Bytes
 		if progress != nil {
@@ -266,14 +374,24 @@ func InstallPayloadOffline(
 		}
 	}
 
-	for _, alias := range payload.Aliases {
-		mount, rel, ok := splitMountPrefix(alias.Path)
-		if !ok {
-			return writtenBytes, fmt.Errorf("unsupported offline alias path: %s", alias.Path)
-		}
-		v, err := getVol(mount)
-		if err != nil {
-			return writtenBytes, err
+	for _, alias := range work.aliases {
+		_, rel, _ := splitMountPrefix(alias.Path)
+		if info, err := v.Stat(ctx, rel); err == nil {
+			if info.Mode&0o170000 != 0o120000 {
+				return writtenBytes, fmt.Errorf("offline APFS alias target %s is not a symlink", alias.Path)
+			}
+			gotTarget, err := v.Readlink(ctx, rel)
+			if err != nil {
+				return writtenBytes, fmt.Errorf("offline APFS readlink %s: %w", alias.Path, err)
+			}
+			if gotTarget == alias.Target {
+				continue
+			}
+			if alias.PreviousTarget == "" || gotTarget != alias.PreviousTarget {
+				return writtenBytes, fmt.Errorf("offline APFS alias %s has unexpected target %q", alias.Path, gotTarget)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return writtenBytes, fmt.Errorf("offline APFS stat alias %s: %w", alias.Path, err)
 		}
 		if err := ensureOfflineDir(ctx, v, path.Dir(rel)); err != nil {
 			return writtenBytes, err
@@ -282,15 +400,40 @@ func InstallPayloadOffline(
 			return writtenBytes, fmt.Errorf("offline APFS symlink %s: %w", alias.Path, err)
 		}
 	}
-
-	for mount, v := range opened {
-		if err := v.Sync(ctx); err != nil {
-			return writtenBytes, fmt.Errorf("offline APFS sync %s: %w", mount, err)
-		}
-		if err := v.Close(); err != nil {
-			return writtenBytes, fmt.Errorf("offline APFS close %s: %w", mount, err)
-		}
-		delete(opened, mount)
-	}
 	return writtenBytes, nil
+}
+
+func checkOfflineExistingFile(ctx context.Context, v OfflineAPFSVolume, rel string, f iosbuild.GuestFile) (alreadyInstalled bool, err error) {
+	info, statErr := v.Stat(ctx, rel)
+	if errors.Is(statErr, os.ErrNotExist) {
+		if f.PreviousSHA256 != "" {
+			return false, fmt.Errorf("offline APFS expected existing file %s", f.Target)
+		}
+		return false, nil
+	}
+	if statErr != nil {
+		return false, fmt.Errorf("offline APFS stat %s: %w", f.Target, statErr)
+	}
+	if info.Mode&0o170000 != 0o100000 {
+		return false, fmt.Errorf("offline APFS existing path %s is not a regular file", f.Target)
+	}
+	limit := int64(info.Size)
+	if limit < 0 || limit > 8<<30 {
+		return false, fmt.Errorf("offline APFS existing file %s exceeds 8 GiB limit", f.Target)
+	}
+	hasher := sha256.New()
+	if _, err := v.ReadFile(ctx, rel, hasher, limit); err != nil {
+		return false, fmt.Errorf("offline APFS read existing %s: %w", f.Target, err)
+	}
+	got := hex.EncodeToString(hasher.Sum(nil))
+	if f.SHA256 != "" && strings.EqualFold(got, f.SHA256) {
+		return true, nil
+	}
+	if f.PreviousSHA256 == "" {
+		return false, fmt.Errorf("offline APFS refusing to overwrite unexpected existing file %s", f.Target)
+	}
+	if !strings.EqualFold(got, f.PreviousSHA256) {
+		return false, fmt.Errorf("offline APFS previous digest mismatch for %s", f.Target)
+	}
+	return false, nil
 }

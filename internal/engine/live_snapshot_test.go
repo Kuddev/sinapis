@@ -62,10 +62,16 @@ func TestLiveSnapshotSaveLoadDeleteAndBlockerFallback(t *testing.T) {
 	ep := startMockSnapshotQMP(t, func(cmdLine string) (string, string) {
 		seen = append(seen, cmdLine)
 		if strings.Contains(cmdLine, "blocked") {
-			return "Error: State blocked by non-migratable device 'apple-gfx'", ""
+			return "Error: State blocked by non-migratable device 'apple-sep'", ""
+		}
+		if strings.Contains(cmdLine, "rawdisk") {
+			return "No block device can accept snapshots", ""
 		}
 		if strings.Contains(cmdLine, "missing") {
-			return "Error: Could not find snapshot 'missing'", ""
+			return "Snapshot 'missing' does not exist", ""
+		}
+		if strings.Contains(cmdLine, "warnonly") {
+			return "Warning: clock drift adjusted", ""
 		}
 		return "", ""
 	})
@@ -80,11 +86,17 @@ func TestLiveSnapshotSaveLoadDeleteAndBlockerFallback(t *testing.T) {
 	if err := DeleteLiveSnapshot(ctx, ep, "warm-boot-1"); err != nil {
 		t.Fatalf("DeleteLiveSnapshot: %v", err)
 	}
+	if err := SaveLiveSnapshot(ctx, ep, "warnonly"); err != nil {
+		t.Fatalf("SaveLiveSnapshot warn-only should succeed: %v", err)
+	}
 	if err := SaveLiveSnapshot(ctx, ep, "blocked"); !errors.Is(err, ErrLiveSnapshotUnsupported) {
-		t.Fatalf("expected ErrLiveSnapshotUnsupported, got %v", err)
+		t.Fatalf("expected ErrLiveSnapshotUnsupported for non-migratable device, got %v", err)
+	}
+	if err := SaveLiveSnapshot(ctx, ep, "rawdisk"); !errors.Is(err, ErrLiveSnapshotUnsupported) {
+		t.Fatalf("expected ErrLiveSnapshotUnsupported for raw disk, got %v", err)
 	}
 	if err := LoadLiveSnapshot(ctx, ep, "missing"); err == nil || errors.Is(err, ErrLiveSnapshotUnsupported) {
-		t.Fatalf("expected regular error for missing snapshot, got %v", err)
+		t.Fatalf("expected regular error for missing snapshot without Error prefix, got %v", err)
 	}
 	if err := SaveLiveSnapshot(ctx, ep, "bad name; rm -rf"); err == nil {
 		t.Fatal("accepted unsafe snapshot name")

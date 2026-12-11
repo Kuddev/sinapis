@@ -31,10 +31,23 @@ type APFSImage struct {
 }
 
 func OpenAPFSImage(ctx context.Context, helper, image string, writable bool) (*APFSImage, error) {
-	return OpenAPFSImageWithVolume(ctx, helper, image, writable, 0, 0)
+	return openAPFSImage(ctx, helper, image, writable, 0, 0, 0, 0)
 }
 
 func OpenAPFSImageWithVolume(ctx context.Context, helper, image string, writable bool, part, vol uint32) (*APFSImage, error) {
+	return openAPFSImage(ctx, helper, image, writable, part, vol, 0, 0)
+}
+
+// OpenAPFSImageSlice mounts a byte-sliced APFS partition (offset/size from
+// ParseGPT, supporting both 512-byte and 4096-byte logical sectors) at volume vol.
+func OpenAPFSImageSlice(ctx context.Context, helper, image string, writable bool, offset, size uint64, vol uint32) (*APFSImage, error) {
+	if size == 0 || offset%512 != 0 || size%512 != 0 {
+		return nil, errors.New("APFS partition slice offset and size must be 512-byte aligned and non-zero")
+	}
+	return openAPFSImage(ctx, helper, image, writable, 0, vol, offset, size)
+}
+
+func openAPFSImage(ctx context.Context, helper, image string, writable bool, part, vol uint32, offset, size uint64) (*APFSImage, error) {
 	for _, file := range []string{helper, image} {
 		if !filepath.IsAbs(file) || strings.ContainsAny(file, "\x00\r\n") {
 			return nil, errors.New("APFS helper and image paths must be absolute")
@@ -50,7 +63,9 @@ func OpenAPFSImageWithVolume(ctx context.Context, helper, image string, writable
 		mode = "write"
 	}
 	args := []string{"session", image, mode}
-	if part > 0 || vol > 0 {
+	if size > 0 {
+		args = append(args, fmt.Sprintf("offset=%d", offset), fmt.Sprintf("size=%d", size), fmt.Sprintf("vol=%d", vol))
+	} else if part > 0 || vol > 0 {
 		args = append(args, fmt.Sprintf("part=%d", part), fmt.Sprintf("vol=%d", vol))
 	}
 	cmd := exec.CommandContext(child, helper, args...)
@@ -136,7 +151,7 @@ func (s *APFSImage) request(ctx context.Context, op uint32, name string, mode ui
 			return 0, errors.New("invalid APFS error response")
 		}
 		// Lookup failures leave the worker aligned for the next operation.
-		terminal = op != 1 && op != 2
+		terminal = op != 1 && op != 2 && op != 8
 		if status == -2 {
 			return 0, os.ErrNotExist
 		}
@@ -202,6 +217,23 @@ func (s *APFSImage) Remove(ctx context.Context, name string) error {
 
 func (s *APFSImage) Sync(ctx context.Context) error {
 	_, err := s.request(ctx, 7, "/", 0, nil, 0, nil, 0)
+	return err
+}
+
+func (s *APFSImage) Readlink(ctx context.Context, name string) (string, error) {
+	var b bytes.Buffer
+	_, err := s.request(ctx, 8, name, 0, nil, 0, &b, 4096)
+	if err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func (s *APFSImage) Rename(ctx context.Context, oldName, newName string) error {
+	if !strings.HasPrefix(newName, "/") || path.Clean(newName) != newName || len(newName) > 4096 || strings.ContainsAny(newName, "\x00\r\n\\") {
+		return errors.New("invalid APFS rename target")
+	}
+	_, err := s.request(ctx, 9, oldName, 0, strings.NewReader(newName), uint64(len(newName)), nil, 0)
 	return err
 }
 
