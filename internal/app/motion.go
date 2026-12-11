@@ -30,15 +30,15 @@ func newStepVisual() *stepVisual {
 	return v
 }
 
-func (v *stepVisual) update(step uiapi.Step, now time.Duration, reduced bool, speedLabel string) {
+func (v *stepVisual) update(step uiapi.Step, now time.Duration, reduced bool, speedLabel, etaLabel string) {
 	if v.current == "" || v.step.Bytes != step.Bytes || v.step.Total != step.Total || v.step.Rate != step.Rate || v.step.ETA != step.ETA {
 		v.changed = now
 		v.current = sizeLabel(step.Bytes) + " / " + sizeLabel(step.Total)
 		if step.Rate > 0 {
 			v.current += "   ·   " + speedLabel + " " + sizeLabel(int64(step.Rate)) + "/s"
 		}
-		if step.ETA > 0 {
-			v.current += "   ·   " + step.ETA.Round(time.Second).String()
+		if etaLabel != "" {
+			v.current += "   ·   " + etaLabel
 		}
 	}
 	if v.step.State != step.State {

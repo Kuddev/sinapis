@@ -258,7 +258,11 @@ func (m *Model) checkRow(c ui.C, check uiapi.Check) {
 				ui.Wrap(c, check.Detail).FillWidth().FontSize(design.FontCaption).Color(m.palette.Secondary)
 			})
 			if !checkPassed(check) && (check.Fix != "" || check.Repair != nil) {
-				if ui.Button(c, m.tr("如何修复")).Ghost().Small().Clicked() {
+				chevron := lucide.ChevronRight
+				if m.doctorUI.expanded[check.ID] {
+					chevron = lucide.ChevronDown
+				}
+				if ui.Button(c, m.tr("如何修复")).Icon(chevron).Ghost().Small().Clicked() {
 					c.After(func() { m.doctorUI.expanded[check.ID] = !m.doctorUI.expanded[check.ID] })
 				}
 			}
@@ -283,12 +287,26 @@ func (m *Model) doctorRepair(c ui.C, check uiapi.Check) {
 		}
 		for index, command := range check.Repair.Commands {
 			command := command
+			copyKey := fmt.Sprintf("%s:%d", check.ID, index)
+			copied := m.doctorCopiedKey == copyKey && m.doctorCopiedAt > 0 && m.now-m.doctorCopiedAt < design.SavedHold
+			if copied {
+				c.Canvas().RequestFrameIn(design.SavedHold - (m.now - m.doctorCopiedAt))
+			}
+			copyIcon := lucide.Copy
+			copyTip := m.tr("复制命令")
+			if copied {
+				copyIcon = lucide.Check
+				copyTip = m.tr("已复制")
+			}
 			ui.Row(c.KeyInt(index)).FillWidth().Pad(design.S12).Gap(design.S8).Radius(design.RMD).Background(m.palette.Surface2).Children(func() {
 				ui.Wrap(c, command).Grow(1).Mono().FontSize(design.FontMono).Color(m.palette.Text)
-				if ui.Button(c, m.tr("复制命令")).Icon(lucide.Copy).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr("复制命令")).Clicked() {
+				if ui.Button(c, copyTip).Icon(copyIcon).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(copyTip).Clicked() {
 					c.After(func() {
 						if err := native.SetClipboardText(command); err != nil {
 							m.doctorUI.err = err.Error()
+						} else {
+							m.doctorCopiedKey = copyKey
+							m.doctorCopiedAt = m.now
 						}
 					})
 				}

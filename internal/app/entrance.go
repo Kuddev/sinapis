@@ -6,8 +6,36 @@ import (
 	"github.com/Kuddev/mujica-ui/ui"
 	"github.com/Kuddev/sinapis/internal/design"
 	"math"
+	"sync"
 	"time"
 )
+
+var (
+	sinapisIconOnce sync.Once
+	sinapisIconBmp  gfx.Bitmap
+)
+
+func sinapisBrandBitmap() gfx.Bitmap {
+	sinapisIconOnce.Do(func() {
+		const size = 128
+		img := design.RenderAppIcon(size, false, false)
+		bgra := make([]byte, len(img.Pix))
+		for i := 0; i < len(img.Pix); i += 4 {
+			// NRGBA -> premultiplied BGRA
+			a := uint32(img.Pix[i+3])
+			bgra[i+0] = byte(uint32(img.Pix[i+2]) * a / 255)
+			bgra[i+1] = byte(uint32(img.Pix[i+1]) * a / 255)
+			bgra[i+2] = byte(uint32(img.Pix[i+0]) * a / 255)
+			bgra[i+3] = byte(a)
+		}
+		sinapisIconBmp = gfx.Bitmap{Pix: bgra, Width: size, Height: size, Stride: size * 4, ID: 0x53494e4150495301, Version: 1}
+	})
+	return sinapisIconBmp
+}
+
+func drawSinapisMark(d *ui.DrawContext) {
+	d.Canvas.DrawBitmap(sinapisBrandBitmap(), d.Rect)
+}
 
 type entrance struct {
 	started         bool
@@ -48,6 +76,9 @@ func (e *entrance) begin(d *ui.DrawContext) {
 	e.group = d.Canvas.BeginVisualGroup(gfx.VisualTransform{Fade: true, Opacity: p, Translate: gfx.Point{X: slide.X * (design.One - p), Y: slide.Y * (design.One - p)}}, gfx.Point{})
 }
 func (m *Model) sidebarSelection(d *ui.DrawContext) {
+	if m.page != "library" && m.page != "tasks" {
+		return
+	}
 	motion := design.Snappy.Motion()
 	if m.settings.ReduceMotion {
 		motion = gfx.Motion{}

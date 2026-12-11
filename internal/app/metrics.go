@@ -7,6 +7,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"math"
+	"strings"
 )
 
 var metricNames = []struct{ key, label string }{{"cpu", "处理器"}, {"memory", "内存"}, {"disk", "磁盘读写"}, {"network", "网络"}}
@@ -78,9 +79,10 @@ type miniGraph struct {
 
 func (m *Model) cardMetric(c ui.C, device *uiapi.Device, key, name string) {
 	id := badgeKey{device.ID, key}
+	displayName := m.tr(name)
 	v := m.miniGraphs[id]
 	if v == nil {
-		v = &miniGraph{label: name}
+		v = &miniGraph{label: displayName}
 		v.draw = func(d *ui.DrawContext) {
 			if len(v.samples) > 1 {
 				drawMetric(d, v.samples)
@@ -90,9 +92,10 @@ func (m *Model) cardMetric(c ui.C, device *uiapi.Device, key, name string) {
 	}
 	for _, metric := range device.Metrics {
 		if metric.Name == key && metric.Known {
-			if metric.Value != v.value || metric.Unit != v.unit || v.label == name {
+			formatted := strings.TrimSpace(fmt.Sprintf("%s %.1f %s", displayName, metric.Value, metric.Unit))
+			if metric.Value != v.value || metric.Unit != v.unit || v.label != formatted {
 				v.value, v.unit = metric.Value, metric.Unit
-				v.label = fmt.Sprintf("%s %.1f %s", name, metric.Value, metric.Unit)
+				v.label = formatted
 			}
 			v.samples = metric.Samples
 		}

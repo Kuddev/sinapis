@@ -25,10 +25,21 @@ func (m *Model) tasks(c ui.C) {
 	}
 	ui.Row(c).Fill().Gap(design.S20).Children(func() {
 		if len(m.state.Tasks) > 1 {
+			activeID := ""
+			if cur := m.currentTask(); cur != nil {
+				activeID = cur.ID
+			}
 			ui.List(c, &m.taskList, len(m.state.Tasks), func(row ui.ListRow) {
 				task := m.state.Tasks[row.Index]
-				row.Element.Height(design.RowHeight).Pad(design.S12).Children(func() {
-					if ui.Button(row.C, task.Name).Ghost().FillWidth().Clicked() {
+				row.Element.Height(design.RowHeight).Pad(design.S6).Children(func() {
+					b := ui.ButtonBase(row.C, task.Name).Fill().PadX(design.S12).Radius(design.RNav).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(m.palette.Hover)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent))
+					if task.ID == activeID {
+						b.Background(m.palette.Selected)
+					}
+					b.Children(func() {
+						ui.Text(row.C, task.Name).FontSize(design.FontSmall).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
+					})
+					if b.Clicked() {
 						c.After(func() { m.selectedTask = task.ID })
 					}
 				})
@@ -41,8 +52,8 @@ func (m *Model) tasks(c ui.C) {
 			}
 			m.taskHeader(c, task)
 			ui.Column(c).FillWidth().PadSides(design.S8, design.S20, design.S8, design.S20).Radius(design.RXL).Background(m.palette.Surface).Border(design.Hairline, m.palette.Hairline).Children(func() {
-				for _, step := range task.Steps {
-					m.step(c, step)
+				for idx, step := range task.Steps {
+					m.step(c, step, idx < len(task.Steps)-1)
 				}
 			})
 			if task.ActionRequired != nil {
@@ -82,7 +93,8 @@ func (m *Model) taskHeader(c ui.C, task *uiapi.Task) {
 					ui.Text(c, visual.eta).FontSize(design.FontSmall).Bold()
 				}
 				if task.CanPause && ui.Button(c, m.tr("暂停")).Outline().Small().Clicked() {
-					m.call(c, "task.pause", task.ID)
+					id := task.ID
+					c.After(func() { m.pauseTaskByID(id) })
 				}
 				if task.CanResume && ui.Button(c, m.tr("继续")).Outline().Small().Clicked() {
 					m.call(c, "task.resume", task.ID)
@@ -92,13 +104,8 @@ func (m *Model) taskHeader(c ui.C, task *uiapi.Task) {
 				}
 			})
 			if task.CanCancel && ui.Button(c, m.tr("取消")).Ghost().Small().Clicked() {
-				c.After(func() {
-					if m.busy && m.cancelTask != nil {
-						m.cancelTask()
-					} else {
-						m.run(uiapi.Request{Action: "task.cancel", ID: task.ID})
-					}
-				})
+				id := task.ID
+				c.After(func() { m.cancelTaskByID(id) })
 			}
 			if ui.Button(c, m.tr("日志")).Icon(lucide.Terminal).IconOnly().Ghost().Clicked() {
 				c.After(func() { m.logsOpen = true })
@@ -117,16 +124,25 @@ func (m *Model) currentTask() *uiapi.Task {
 	}
 	return nil
 }
-func (m *Model) step(c ui.C, step uiapi.Step) {
+func (m *Model) step(c ui.C, step uiapi.Step, hasNext bool) {
 	visual := m.stepVisuals[step.ID]
 	if visual == nil {
 		visual = newStepVisual()
 		m.stepVisuals[step.ID] = visual
 	}
-	visual.update(step, c.Canvas().Now(), m.settings.ReduceMotion, m.tr("总速度"))
+	visual.update(step, c.Canvas().Now(), m.settings.ReduceMotion, m.tr("总速度"), m.formatStepETA(step.ETA))
 	ui.Row(c.Key(step.ID)).FillWidth().Gap(design.S12).MinHeight(design.TimelineRowHeight).PadY(design.S8).Children(func() {
 		visual.id = ui.ID(c.Part("step-motion"))
-		ui.Slot(c).Size(design.TimelineMarker, design.TimelineMarker).Draw(visual.paintIcon)
+		ui.Column(c).Width(design.TimelineMarker).Items(ui.Center).Gap(design.S4).Children(func() {
+			ui.Slot(c).Size(design.TimelineMarker, design.TimelineMarker).Draw(visual.paintIcon)
+			if hasNext {
+				lineColor := m.palette.Divider
+				if step.State == "complete" || step.State == "completed" {
+					lineColor = m.palette.Running
+				}
+				ui.Column(c).Width(design.Stroke).Grow(1).MinHeight(design.S12).Background(lineColor)
+			}
+		})
 		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
 			ui.Row(c).FillWidth().Children(func() {
 				ui.Text(c, m.tr(step.Name)).FontSize(design.FontLabel).Weight(gfx.WeightMedium).Grow(1)
@@ -162,9 +178,35 @@ func stepLabel(state string) string {
 	}
 	return "等待"
 }
+func (m *Model) formatStepETA(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	if d < time.Minute {
+		return fmt.Sprintf(m.tr("约 %d 秒"), max(1, int(d.Round(time.Second)/time.Second)))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf(m.tr("约 %d 分钟"), int(d.Round(time.Minute)/time.Minute))
+	}
+	hours := int(d / time.Hour)
+	mins := int((d % time.Hour) / time.Minute)
+	return fmt.Sprintf(m.tr("约 %d 小时 %d 分钟"), hours, mins)
+}
+
 func (m *Model) logDrawer(c ui.C) {
 	ui.Drawer(c, &m.logsOpen, m.tr("日志"), ui.DrawerSpec{Size: design.SheetWidth, TopInset: design.TitlebarHeight}, func() {
-		ui.TextField(c, &m.logQuery, m.tr("搜索日志"), m.tr("搜索")).FillWidth()
+		ui.Row(c).FillWidth().Gap(design.S8).Items(ui.Center).Children(func() {
+			ui.TextField(c, &m.logQuery, m.tr("搜索日志"), m.tr("搜索")).Grow(1)
+			errBtn := ui.Button(c, m.tr("仅错误")).Small()
+			if m.logErrorsOnly {
+				errBtn.Tonal()
+			} else {
+				errBtn.Ghost()
+			}
+			if errBtn.Clicked() {
+				c.After(func() { m.logErrorsOnly = !m.logErrorsOnly })
+			}
+		})
 		task := m.currentTask()
 		if task == nil || len(task.Logs) == 0 {
 			ui.Wrap(c, known(m.detail)).FillWidth().FontSize(design.FontMono).Mono()
@@ -175,34 +217,88 @@ func (m *Model) logDrawer(c ui.C) {
 			m.lastLogCount = -1
 			m.logTaskID = task.ID
 		}
-		if m.logFollow && m.lastLogCount != len(task.Logs) {
+		query := strings.ToLower(strings.TrimSpace(m.logQuery))
+		filtered := make([]uiapi.Log, 0, len(task.Logs))
+		for _, line := range task.Logs {
+			lower := strings.ToLower(line.Text)
+			if m.logErrorsOnly && !strings.Contains(lower, "error") && !strings.Contains(lower, "fail") && !strings.Contains(lower, "warn") {
+				continue
+			}
+			if query != "" && !strings.Contains(lower, query) {
+				continue
+			}
+			filtered = append(filtered, line)
+		}
+		if len(filtered) == 0 {
+			ui.Wrap(c, m.tr("没有匹配的日志记录")).FillWidth().FontSize(design.FontSmall).Color(m.palette.Tertiary)
+			return
+		}
+		if m.logFollow && m.lastLogCount != len(filtered) {
 			m.logList.ScrollToEnd()
 		}
-		m.lastLogCount = len(task.Logs)
-		ui.List(c, &m.logList, len(task.Logs), func(row ui.ListRow) {
-			line := task.Logs[row.Index]
-			if m.logQuery != "" && !strings.Contains(strings.ToLower(line.Text), strings.ToLower(m.logQuery)) {
-				return
-			}
+		m.lastLogCount = len(filtered)
+		ui.List(c, &m.logList, len(filtered), func(row ui.ListRow) {
+			line := filtered[row.Index]
 			row.Element.PadY(design.S4).Children(func() {
 				color := m.palette.Secondary
 				lower := strings.ToLower(line.Text)
-				if strings.Contains(lower, "error") {
+				if strings.Contains(lower, "error") || strings.Contains(lower, "fail") {
 					color = m.palette.ErrorText
 				} else if strings.Contains(lower, "warn") {
 					color = m.palette.PausedText
 				}
-				ui.Wrap(row.C, line.At.Format("15:04:05")+"  "+line.Text).FillWidth().FontSize(design.FontMono).LineHeight(design.LineMono).Mono().Color(color)
+				prefix := ""
+				if !line.At.IsZero() {
+					prefix = line.At.Local().Format("15:04:05") + "  "
+				}
+				ui.Wrap(row.C, prefix+line.Text).FillWidth().FontSize(design.FontMono).LineHeight(design.LineMono).Mono().Color(color)
 			})
 		}).Fill().Label(m.tr("日志"))
 		_, last := m.logList.Visible()
-		if last < len(task.Logs)-1 {
+		if last < len(filtered)-1 {
 			m.logFollow = false
 		}
 	}, func() {
-		if !m.logFollow && ui.Button(c, m.tr("回到最新")).Tonal().Small().Clicked() {
-			c.After(func() { m.logFollow = true; m.logList.ScrollToEnd() })
+		copyLabel := m.tr("复制全部")
+		if m.logCopiedAt > 0 && m.now-m.logCopiedAt < design.SavedHold {
+			copyLabel = m.tr("已复制")
+			c.Canvas().RequestFrameIn(design.SavedHold - (m.now - m.logCopiedAt))
 		}
+		if ui.Button(c, copyLabel).Icon(lucide.Copy).Ghost().Small().Clicked() {
+			c.After(func() {
+				if task := m.currentTask(); task != nil && len(task.Logs) > 0 {
+					var b strings.Builder
+					for _, l := range task.Logs {
+						if !l.At.IsZero() {
+							b.WriteString(l.At.Local().Format("15:04:05"))
+							b.WriteString("  ")
+						}
+						b.WriteString(l.Text)
+						b.WriteByte('\n')
+					}
+					if err := native.SetClipboardText(b.String()); err != nil {
+						m.toasts.Show(m.tr("复制失败"), err.Error(), ui.ToastError)
+					} else {
+						m.logCopiedAt = m.now
+					}
+				}
+			})
+		}
+		followBtn := ui.Button(c, m.tr("跟随最新")).Small()
+		if m.logFollow {
+			followBtn.Tonal()
+		} else {
+			followBtn.Ghost()
+		}
+		if followBtn.Clicked() {
+			c.After(func() {
+				m.logFollow = !m.logFollow
+				if m.logFollow {
+					m.logList.ScrollToEnd()
+				}
+			})
+		}
+		ui.Spacer(c)
 		if ui.Button(c, m.tr("导出…")).Ghost().Clicked() {
 			c.After(m.exportDiagnostics)
 		}

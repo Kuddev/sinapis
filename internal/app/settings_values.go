@@ -51,9 +51,9 @@ func (m *Model) proxyModeLabel(value string) string {
 }
 func (m *Model) closeBehaviorLabel(value string) string {
 	if value == "tray" {
-		return m.tr("最小化到托盘")
+		return m.tr("保持设备在后台运行")
 	}
-	return m.tr("保持设备在后台运行")
+	return m.tr("关闭所有设备并退出")
 }
 func (m *Model) sourceLabel(value string) string {
 	if value == "apple" {

@@ -119,6 +119,7 @@ func (m *Model) library(c ui.C) {
 	if m.collapsed || c.Bounds().Width < design.CompactWidth {
 		available = c.Bounds().Width - design.SidebarCompact - design.S24*design.Two
 	}
+	available = min(available, design.ContentMax-design.S32*design.Two)
 	columns := 1
 	if m.grid {
 		columns = max(1, int((available+design.CardGap)/(design.CardBasis+design.CardGap)))
@@ -250,11 +251,16 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) ui.Box 
 }
 func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
 	row := ui.Row(c.Key(device.ID)).FillWidth().Height(design.RowHeight).PadX(design.S12).Gap(design.S12).Radius(design.RLG).Items(ui.Center).Hover(ui.Look{}.Background(m.palette.Hover))
+	if m.dropActive && m.dropDevice == device.ID {
+		row.Ring(design.FocusWidth, m.palette.Accent)
+	}
 	row.Children(func() {
-		row.Hit(ui.ID(c.Part("row")), device.Name)
+		id := ui.ID(c.Part("row"))
+		row.Hit(id, device.Name)
+		m.dropTargets[id] = device.ID
 		m.stage(c, device.ID+"-row", device, design.RowStageHeight, design.S48, design.S64).Width(design.RowStageWidth)
-		ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
-			ui.Text(c, device.Name).FontSize(design.FontH3).Bold()
+		ui.Column(c).Grow(1).Shrink(1).Gap(design.S4).Children(func() {
+			ui.Text(c, device.Name).FontSize(design.FontH3).Bold().Ellipsis()
 			m.osBadge(c, device.System, device.Version)
 		})
 		ui.Column(c).Width(design.RowStatusWidth).Children(func() { m.statusPill(c, device.State) })
@@ -264,7 +270,17 @@ func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
 		})
 		ui.Row(c).Size(design.ButtonS, design.ButtonS).Reveal(row.State().HoverWithin || row.State().FocusWithin).Children(func() { m.powerButton(c, device) })
 	})
-	if row.Clicked() {
+	if row.DoubleClicked() {
+		c.After(func() {
+			if isPreparingState(device.State) {
+				m.navigate("tasks")
+			} else if isActiveDeviceState(device.State) && m.canDisplay(device) {
+				m.openDevice(device.ID)
+			} else if device.Capabilities["start"].Available {
+				m.run(uiapi.Request{Action: "start", ID: device.ID})
+			}
+		})
+	} else if row.Clicked() {
 		c.After(func() {
 			m.selected = device.ID
 			if isPreparingState(device.State) {
@@ -274,6 +290,7 @@ func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
 			}
 		})
 	}
+	ui.ContextMenu(c, row, func(menu *ui.MenuItems) { m.deviceMenu(c, menu, device) })
 }
 func (m *Model) powerButton(c ui.C, device *uiapi.Device) {
 	action, label, icon := "start", "启动", lucide.Play

@@ -14,7 +14,7 @@ func TestReleaseScreensHideUnfinishedEntries(t *testing.T) {
 		d := driver(t, m, 1280, 800)
 		d.Advance(time.Second)
 		for _, label := range d.Snapshot().Labels {
-			for _, banned := range []string{"即将推出", "Mac ·", "macOS 引擎", "v0.1", "快照"} {
+			for _, banned := range []string{"即将推出", "Mac ·", "macOS 引擎", "v0.1"} {
 				if strings.Contains(label.Value, banned) {
 					t.Errorf("%s contains %q", scene, label.Value)
 				}

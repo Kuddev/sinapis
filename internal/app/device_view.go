@@ -2,7 +2,6 @@ package app
 
 import (
 	"math"
-	"strings"
 	"time"
 
 	native "github.com/Kuddev/mujica-ui/app"
@@ -56,30 +55,63 @@ func fitDevice(area gfx.Rect, width, height int, scale float32, toolbar bool) de
 	}
 	maxH := max(design.Zero, area.Height-design.S24*design.Two)
 	maxW := max(design.Zero, area.Width-design.S24*design.Two-toolWidth)
-	w := maxH * ratio / (design.One - design.Two*design.PhoneBorderRatio*(design.One-ratio))
-	w = min(w, maxW)
-	b := max(design.S2, w*design.PhoneBorderRatio)
-	sw := max(design.Zero, w-b*design.Two)
+	// Derive bezel thickness from the short side so landscape devices keep the
+	// same physical bezel width and corner radius as portrait devices.
+	borderFromScreen := func(sw, sh float32) float32 {
+		short := min(sw, sh)
+		return max(design.S2, short*design.PhoneBorderRatio/(design.One-design.Two*design.PhoneBorderRatio))
+	}
+	// Estimate max screen dimensions inside (maxW, maxH) accounting for bezel.
+	sw := maxW
 	sh := sw / ratio
-	if width > 0 && height > 0 {
-		s := sw * scale / float32(width)
-		if s >= design.DevicePixelSnapMin && s <= design.DevicePixelSnapMax || s > design.One {
-			sw, sh = float32(width)/scale, float32(height)/scale
+	if sh > maxH {
+		sh = maxH
+		sw = sh * ratio
+	}
+	for range 3 {
+		b := borderFromScreen(sw, sh)
+		availW := max(design.Zero, maxW-b*design.Two)
+		availH := max(design.Zero, maxH-b*design.Two)
+		sw = availW
+		sh = sw / ratio
+		if sh > availH {
+			sh = availH
+			sw = sh * ratio
 		}
 	}
-	b = max(design.S2, sw*design.PhoneBorderRatio/(design.One-design.Two*design.PhoneBorderRatio))
+	if width > 0 && height > 0 {
+		nativeW, nativeH := float32(width)/scale, float32(height)/scale
+		s := sw * scale / float32(width)
+		nativeB := borderFromScreen(nativeW, nativeH)
+		fitsNative := nativeW+nativeB*design.Two <= maxW && nativeH+nativeB*design.Two <= maxH
+		if s > design.One || (fitsNative && s >= design.DevicePixelSnapMin && s <= design.DevicePixelSnapMax) {
+			sw, sh = nativeW, nativeH
+		}
+	}
+	b := borderFromScreen(sw, sh)
 	w, h := sw+b*design.Two, sh+b*design.Two
 	x, y := area.X+(area.Width-w-toolWidth)*design.Half, area.Y+(area.Height-h)*design.Half
 	sx := float32(math.Round(float64((x+b)*scale))) / scale
 	sy := float32(math.Round(float64((y+b)*scale))) / scale
-	return deviceGeometry{body: gfx.Rect{X: sx - b, Y: sy - b, Width: w, Height: h}, screen: gfx.Rect{X: sx, Y: sy, Width: sw, Height: sh}, tools: gfx.Rect{X: sx - b + w + design.S16, Width: design.DeviceToolbarWidth}, radius: w * design.PhoneRadiusRatio, border: b}
+	shortBody := min(w, h)
+	return deviceGeometry{body: gfx.Rect{X: sx - b, Y: sy - b, Width: w, Height: h}, screen: gfx.Rect{X: sx, Y: sy, Width: sw, Height: sh}, tools: gfx.Rect{X: sx - b + w + design.S16, Width: design.DeviceToolbarWidth}, radius: shortBody * design.PhoneRadiusRatio, border: b}
 }
 
 func (v *deviceView) init(m *Model) {
 	v.model = m
 	v.pixelScale = 1
 	v.input.send = func(events []*agentv1.InputEvent) { m.enqueueDeviceInput(uiapi.DisplayInput{Events: events}) }
-	v.textInput = native.TextInput{KeyReleases: true, DisableIME: true, HideNativeOverlays: true}
+	v.textInput = native.TextInput{
+		KeyReleases:        true,
+		DisableIME:         false,
+		HideNativeOverlays: true,
+		OnEvent: func(e native.TextEvent) (native.TextState, error) {
+			if (e.Kind == native.TextInsert || e.Kind == native.TextPaste) && e.Text != "" {
+				m.sendDeviceText(e.Text)
+			}
+			return native.TextState{}, nil
+		},
+	}
 	v.handlers = ui.Handlers{Role: gfx.RoleTerminal, Pointer: v.pointer, Key: v.key, Scroll: v.scroll, Text: func(native.TextInputContext) *native.TextInput {
 		if !v.focused || !v.canInput(uiapi.InputKeyboard) {
 			return nil
@@ -219,11 +251,26 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 	for _, s := range design.Shadow(3, true) {
 		c.Shadow(g.body, g.radius, s.Style, s.Color)
 	}
+	drawPhoneHardwareButtons(c, g, p)
 	c.RoundedBorder(g.body, g.radius, design.Hairline, p.BodyBorder, p.Body)
 	c.RoundedOutline(insetRect(g.body, design.Hairline), g.radius-design.Hairline, design.Hairline, p.BodyHighlight)
 	c.Fill(g.screen, design.Black)
-	if v.frame != nil {
+	wallpaper := design.DefaultWallpaper(true)
+	if v.frame == nil {
+		drawCoverBitmap(c, wallpaper, g.screen)
+		drawStandbyPhoneChrome(c, g.screen, v.model.settings.Language == "en")
+	} else {
 		f := v.frame.Frame
+		if v.revealAt >= 0 {
+			duration := design.DeviceReveal
+			if v.model.settings.ReduceMotion {
+				duration = design.Fast
+			}
+			progress := min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
+			if progress < design.One {
+				drawCoverBitmap(c, wallpaper, g.screen)
+			}
+		}
 		c.DrawBitmap(gfx.Bitmap{Pix: f.BGRA, Width: f.Width, Height: f.Height, Stride: f.Stride, ID: uint64(v.screenID.Scope())<<32 | uint64(v.screenID.Name()), Version: v.version}, g.screen)
 		if v.revealAt >= 0 {
 			duration := design.DeviceReveal
@@ -232,7 +279,7 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 			}
 			progress := min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
 			if progress < design.One {
-				c.Fill(g.screen, design.Black.WithAlpha(design.One-progress))
+				c.Fill(g.screen, design.Black.WithAlpha((design.One-progress)*design.DeviceRevealVeilAlpha))
 				c.RequestFrameIn(design.FrameInterval)
 			}
 		}
@@ -270,6 +317,110 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 	}
 }
 
+func drawCoverBitmap(c *gfx.Canvas, bm gfx.Bitmap, dst gfx.Rect) {
+	if len(bm.Pix) == 0 || bm.Width <= 0 || bm.Height <= 0 || dst.Width <= 0 || dst.Height <= 0 {
+		return
+	}
+	c.Clip(dst)
+	src := gfx.Rect{Width: float32(bm.Width), Height: float32(bm.Height)}
+	scale := max(dst.Width/src.Width, dst.Height/src.Height)
+	src.Width, src.Height = dst.Width/scale, dst.Height/scale
+	src.X = (float32(bm.Width) - src.Width) * design.Half
+	src.Y = (float32(bm.Height) - src.Height) * design.Half
+	c.DrawBitmapRegion(bm, src, dst)
+	c.Unclip()
+}
+
+func drawPhoneHardwareButtons(c *gfx.Canvas, g deviceGeometry, p design.Palette) {
+	b := g.body
+	railColor := p.BodyHighlight.Over(p.BodyBorder)
+	thickness := max(design.PhoneRailMinThickness, g.border*design.PhoneRailBorderRatio)
+	radius := thickness * design.Half
+	outset := thickness * design.PhoneRailOutsetRatio
+	inset := thickness * design.PhoneRailInsetRatio
+	if b.Height >= b.Width {
+		// Portrait: left Action + Volume Up + Volume Down; right Side Power button.
+		c.Rounded(gfx.Rect{X: b.X - outset, Y: b.Y + b.Height*design.PhoneButtonActionY, Width: thickness, Height: b.Height * design.PhoneRailActionHeight}, radius, railColor)
+		c.Rounded(gfx.Rect{X: b.X - outset, Y: b.Y + b.Height*design.PhoneRailVol1Y, Width: thickness, Height: b.Height * design.PhoneRailVolHeight}, radius, railColor)
+		c.Rounded(gfx.Rect{X: b.X - outset, Y: b.Y + b.Height*design.PhoneRailVol2Y, Width: thickness, Height: b.Height * design.PhoneRailVolHeight}, radius, railColor)
+		c.Rounded(gfx.Rect{X: b.X + b.Width - inset, Y: b.Y + b.Height*design.PhoneRailPowerY, Width: thickness, Height: b.Height * design.PhoneRailPowerHeight}, radius, railColor)
+		return
+	}
+	// Landscape: physical buttons rotate to top/bottom titanium edges.
+	c.Rounded(gfx.Rect{X: b.X + b.Width*design.PhoneRailVol1Y, Y: b.Y - outset, Width: b.Width * design.PhoneRailVolHeight, Height: thickness}, radius, railColor)
+	c.Rounded(gfx.Rect{X: b.X + b.Width*design.PhoneRailVol2Y, Y: b.Y - outset, Width: b.Width * design.PhoneRailVolHeight, Height: thickness}, radius, railColor)
+	c.Rounded(gfx.Rect{X: b.X + b.Width*design.PhoneRailPowerY, Y: b.Y + b.Height - inset, Width: b.Width * design.PhoneRailPowerHeight, Height: thickness}, radius, railColor)
+}
+
+// drawStandbyPhoneChrome paints authentic iPhone standby details (Dynamic Island,
+// live lockscreen clock/date, and Home Indicator) over the default wallpaper while
+// no live iOS framebuffer is active. Never drawn over live guest pixels.
+func drawStandbyPhoneChrome(c *gfx.Canvas, screen gfx.Rect, english bool) {
+	if screen.Width < design.PhoneStandbyMinWidth || screen.Height < design.PhoneStandbyMinHeight {
+		return
+	}
+	portrait := screen.Height >= screen.Width
+	if portrait {
+		islandW := clampFloat32(screen.Width*design.PhoneIslandWidthRatio, design.PhoneIslandMinWidth, design.PhoneIslandMaxWidth)
+		islandH := clampFloat32(screen.Width*design.PhoneIslandHeightRatio, design.PhoneIslandMinHeight, design.PhoneIslandMaxHeight)
+		islandTop := max(design.PhoneIslandTopMin, screen.Height*design.PhoneIslandTopRatio)
+		island := gfx.Rect{
+			X:      screen.X + (screen.Width-islandW)*design.Half,
+			Y:      screen.Y + islandTop,
+			Width:  islandW,
+			Height: islandH,
+		}
+		c.Rounded(island, islandH*design.Half, design.Black)
+		lens := islandH * design.PhoneIslandLensRatio
+		lensRect := gfx.Rect{
+			X:      island.X + island.Width - islandH*design.PhoneIslandLensOffset,
+			Y:      island.Y + (islandH-lens)*design.Half,
+			Width:  lens,
+			Height: lens,
+		}
+		c.Rounded(lensRect, lens*design.Half, design.CameraLens)
+
+		now := time.Now()
+		dateText := formatStandbyDate(now, english)
+		clockText := now.Format("15:04")
+		dateSize := clampFloat32(screen.Width*design.PhoneStandbyDateRatio, design.PhoneStandbyDateMin, design.PhoneStandbyDateMax)
+		clockSize := clampFloat32(screen.Width*design.PhoneStandbyClockRatio, design.PhoneStandbyClockMin, design.PhoneStandbyClockMax)
+		dateY := island.Y + islandH + screen.Height*design.PhoneStandbyDateGap
+		dateRect := gfx.Rect{X: screen.X, Y: dateY, Width: screen.Width, Height: dateSize * design.PhoneStandbyDateLine}
+		clockRect := gfx.Rect{X: screen.X, Y: dateY + dateSize*design.PhoneStandbyClockOffset, Width: screen.Width, Height: clockSize * design.PhoneStandbyClockLine}
+		c.LabelCenter(dateText, dateRect, gfx.TextStyle{Size: dateSize, Weight: gfx.WeightMedium, Color: design.White.WithAlpha(design.PhoneStandbyDateAlpha)})
+		c.LabelCenter(clockText, clockRect, gfx.TextStyle{Size: clockSize, Weight: gfx.WeightSemibold, Color: design.White.WithAlpha(design.PhoneStandbyClockAlpha)})
+	}
+	barW := clampFloat32(screen.Width*design.PhoneHomeBarWidthRatio, design.PhoneHomeBarMinWidth, design.PhoneHomeBarMaxWidth)
+	barH := design.PhoneHomeBarHeight
+	barBottom := max(design.PhoneHomeBarBottomMin, screen.Height*design.PhoneHomeBarBottomRatio)
+	barRect := gfx.Rect{
+		X:      screen.X + (screen.Width-barW)*design.Half,
+		Y:      screen.Y + screen.Height - barBottom - barH,
+		Width:  barW,
+		Height: barH,
+	}
+	c.Rounded(barRect, barH*design.Half, design.White.WithAlpha(design.PhoneHomeBarAlpha))
+}
+
+func formatStandbyDate(t time.Time, english bool) string {
+	if english {
+		return t.Format("Monday, Jan 2")
+	}
+	weekdays := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+	return t.Format("1月2日 ") + weekdays[t.Weekday()]
+}
+
+func clampFloat32(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
 // The bitmap API clips rectangles. Opaque inverse corner paths keep BGRA pixels
 // inside the phone screen without copying or resampling them on the CPU.
 func maskScreenCorners(c *gfx.Canvas, r gfx.Rect, radius float32, color gfx.Color) {
@@ -292,8 +443,28 @@ func maskScreenCorners(c *gfx.Canvas, r gfx.Rect, radius float32, color gfx.Colo
 	}
 }
 
+func (v *deviceView) overlayBlocksInput() bool {
+	d := v.model.currentDevice()
+	if d == nil {
+		return true
+	}
+	if v.unresponsive() || v.err != "" {
+		return true
+	}
+	switch d.State {
+	case "paused", "stopped", "crashed", "failed":
+		return true
+	}
+	return false
+}
+
 func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
 	v.model.sampleEventTime()
+	if v.overlayBlocksInput() {
+		v.pointerInside = false
+		v.input.cancelTouch()
+		return gfx.EventResult{Handled: e.Kind == gfx.PointerDown}
+	}
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary && e.Modifiers&gfx.ModifierAlt != 0 && !v.canInput(uiapi.InputMultitouch) {
 		return gfx.EventResult{Handled: true}
 	}
@@ -339,7 +510,7 @@ func (v *deviceView) key(e gfx.KeyEvent) gfx.EventResult {
 
 func (v *deviceView) scroll(e gfx.ScrollEvent) gfx.EventResult {
 	v.model.sampleEventTime()
-	if !v.canInput(uiapi.InputTouch) {
+	if v.overlayBlocksInput() || !v.canInput(uiapi.InputTouch) {
 		return gfx.EventResult{}
 	}
 	f := v.frame.Frame
@@ -378,51 +549,53 @@ func (m *Model) deviceOverlay(c ui.C, d *uiapi.Device) {
 		return
 	}
 	r := v.geometry.screen
-	ui.Column(c).Absolute().Left(r.X - v.area.X + design.S12).Top(r.Y - v.area.Y).Width(max(design.Zero, r.Width-design.S24)).Height(r.Height).Center().Gap(design.S8).Children(func() {
-		if (d.State == "starting" || d.State == "running") && v.frame == nil && v.err == "" {
-			ui.Spinner(c).Size(design.Icon20, design.Icon20).Color(design.White.WithAlpha(design.DeviceMutedAlpha))
-		}
-		ui.Wrap(c, m.tr(label)).FillWidth().FontSize(design.FontBody).Bold().Color(design.White).TextCenter()
-		if v.err != "" {
-			ui.Wrap(c, v.err).FillWidth().MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
-		}
-		if (d.State == "crashed" || d.State == "failed") && d.Detail != "" {
-			ui.Wrap(c, d.Detail).FillWidth().MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
-		}
-		if v.err != "" && ui.Button(c, m.tr("重新连接")).Solid().Small().Clicked() {
-			c.After(func() { v.err = ""; m.syncDisplay() })
-		}
-		if (d.State == "stopped" || d.State == "crashed" || d.State == "failed") && d.Capabilities["start"].Available {
-			if ui.Button(c, m.tr("启动")).Solid().Disabled(m.busy).Clicked() {
-				m.call(c, "start", d.ID)
+	ui.Column(c).Absolute().Left(r.X - v.area.X + design.S16).Top(r.Y - v.area.Y).Width(max(design.Zero, r.Width-design.S32)).Height(r.Height).Center().Children(func() {
+		ui.Column(c).PadX(design.S20).PadY(design.S12).Radius(design.RXL).Background(design.Black.WithAlpha(design.DarkOverlayAlpha)).Border(design.Hairline, design.White.WithAlpha(design.SelectionAlpha)).Center().Gap(design.S8).Children(func() {
+			if (d.State == "starting" || d.State == "running") && v.frame == nil && v.err == "" {
+				ui.Spinner(c).Size(design.Icon20, design.Icon20).Color(design.White.WithAlpha(design.DeviceMutedAlpha))
 			}
-			if m.failed && m.lastRequest.Action == "start" && m.lastRequest.ID == d.ID && isMemoryAdmissionError(m.detail) {
-				if ui.Button(c, m.tr("仍然启动")).Outline().Color(design.White).Disabled(m.busy).Clicked() {
-					id := d.ID
-					c.After(func() { m.run(uiapi.Request{Action: "start", ID: id, Force: true}) })
+			ui.Wrap(c, m.tr(label)).FontSize(design.FontBody).Bold().Color(design.White).TextCenter()
+			if v.err != "" {
+				ui.Wrap(c, v.err).MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
+			}
+			if (d.State == "crashed" || d.State == "failed") && d.Detail != "" {
+				ui.Wrap(c, d.Detail).MaxLines(3).FontSize(design.FontCaption).Color(design.White).TextCenter()
+			}
+			if v.err != "" && ui.Button(c, m.tr("重新连接")).Solid().Small().Clicked() {
+				c.After(func() { v.err = ""; m.syncDisplay() })
+			}
+			if (d.State == "stopped" || d.State == "crashed" || d.State == "failed") && d.Capabilities["start"].Available {
+				if ui.Button(c, m.tr("启动")).Solid().Disabled(m.busy).Clicked() {
+					m.call(c, "start", d.ID)
+				}
+				if m.failed && m.lastRequest.Action == "start" && m.lastRequest.ID == d.ID && isMemoryAdmissionError(m.detail) {
+					if ui.Button(c, m.tr("仍然启动")).Outline().Color(design.White).Disabled(m.busy).Clicked() {
+						id := d.ID
+						c.After(func() { m.run(uiapi.Request{Action: "start", ID: id, Force: true}) })
+					}
 				}
 			}
-		}
-		if d.State == "paused" && d.Capabilities["resume"].Available && ui.Button(c, m.tr("继续")).Solid().Clicked() {
-			m.call(c, "resume", d.ID)
-		}
-		if v.unresponsive() {
-			if ui.Button(c, m.tr("继续等待")).Ghost().Color(design.White).Clicked() {
-				c.After(func() { v.healthKnown = false })
+			if d.State == "paused" && d.Capabilities["resume"].Available && ui.Button(c, m.tr("继续")).Solid().Clicked() {
+				m.call(c, "resume", d.ID)
 			}
-			if d.Capabilities["restart"].Available && ui.Button(c, m.tr("重启设备")).Outline().Color(design.White).Clicked() {
-				m.call(c, "restart", d.ID)
+			if v.unresponsive() {
+				if ui.Button(c, m.tr("继续等待")).Ghost().Color(design.White).Clicked() {
+					c.After(func() { v.healthKnown = false })
+				}
+				if d.Capabilities["restart"].Available && ui.Button(c, m.tr("重启设备")).Outline().Color(design.White).Clicked() {
+					m.call(c, "restart", d.ID)
+				}
 			}
-		}
-		if v.err != "" || d.State == "stopped" || d.State == "crashed" || d.State == "failed" {
-			if ui.Button(c, m.tr("查看日志")).Ghost().Color(design.White).Clicked() {
-				m.call(c, "logs", d.ID)
-				c.After(func() { m.logsOpen = true })
+			if v.err != "" || d.State == "stopped" || d.State == "crashed" || d.State == "failed" {
+				if ui.Button(c, m.tr("查看日志")).Ghost().Color(design.White).Clicked() {
+					m.call(c, "logs", d.ID)
+					c.After(func() { m.logsOpen = true })
+				}
+				if v.err != "" && ui.Button(c, m.tr("导出诊断包")).Ghost().Color(design.White).Clicked() {
+					c.After(m.exportDiagnostics)
+				}
 			}
-			if v.err != "" && ui.Button(c, m.tr("导出诊断包")).Ghost().Color(design.White).Clicked() {
-				c.After(m.exportDiagnostics)
-			}
-		}
+		})
 	})
 }
 
@@ -431,8 +604,8 @@ var deviceButtons = []struct {
 	icon                 gfx.Icon
 	group                int
 }{
-	{"home", "主屏幕", "主屏幕  Ctrl+Shift+H", lucide.Circle, 0}, {"multitask", "多任务", "多任务", lucide.Copy, 0},
-	{"lock", "锁定或唤醒", "锁定或唤醒  Ctrl+L", lucide.Lock, 1}, {"volume_up", "音量 +", "音量 +  Ctrl+↑", lucide.ArrowUp, 1}, {"volume_down", "音量 −", "音量 −  Ctrl+↓", lucide.ArrowDown, 1},
+	{"home", "主屏幕", "主屏幕  Ctrl+Shift+H", lucide.House, 0}, {"multitask", "多任务", "多任务  双击 Ctrl+Shift+H", design.MultitaskIcon, 0},
+	{"lock", "锁定或唤醒", "锁定或唤醒  Ctrl+L", lucide.Lock, 1}, {"volume_up", "音量 +", "音量 +  Ctrl+↑", design.VolumeUpIcon, 1}, {"volume_down", "音量 −", "音量 −  Ctrl+↓", design.VolumeDownIcon, 1},
 	{"rotate_right", "旋转", "旋转  Ctrl+→", lucide.RotateCw, 2},
 }
 
@@ -489,6 +662,18 @@ func (m *Model) deviceButton(name string) {
 	m.enqueueDeviceInput(uiapi.DisplayInput{Button: name})
 }
 
+func matchCtrlLetter(text string, letter byte) bool {
+	if len(text) != 1 {
+		return false
+	}
+	c := text[0]
+	if c == letter || c == letter-'a'+'A' {
+		return true
+	}
+	// Windows/X11 often deliver ASCII control codes (Ctrl+A=0x01 .. Ctrl+Z=0x1a).
+	return letter >= 'a' && letter <= 'z' && c == letter-'a'+1
+}
+
 func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 	m.sampleEventTime()
 	if m.page != "device" || m.form.Open || m.logsOpen || m.doctorOpen || m.commandOpen || m.installation.details {
@@ -501,8 +686,26 @@ func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if e.Modifiers == gfx.ModifierControl && matchCtrlLetter(e.Text, 'b') {
+		if !e.Release && !e.Repeat {
+			m.collapsed = !m.collapsed
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if e.Modifiers == gfx.ModifierControl|gfx.ModifierShift && matchCtrlLetter(e.Text, 'f') {
+		if !e.Release && !e.Repeat {
+			m.collapsed = !m.collapsed
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if e.Modifiers == gfx.ModifierControl && matchCtrlLetter(e.Text, 's') {
+		if !e.Release && !e.Repeat {
+			m.captureDeviceScreenshot()
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	button := ""
-	if e.Modifiers == gfx.ModifierControl|gfx.ModifierShift && strings.EqualFold(e.Text, "h") {
+	if e.Modifiers == gfx.ModifierControl|gfx.ModifierShift && matchCtrlLetter(e.Text, 'h') {
 		button = "home"
 		if v.homeAt > 0 && m.now-v.homeAt <= design.DeviceHomeDouble {
 			button = "multitask"
@@ -518,7 +721,7 @@ func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 		case gfx.KeyRight:
 			button = "rotate_right"
 		}
-		if strings.EqualFold(e.Text, "l") {
+		if matchCtrlLetter(e.Text, 'l') {
 			button = "lock"
 		}
 	}
@@ -535,6 +738,24 @@ func (m *Model) deviceShortcut(e gfx.KeyEvent) gfx.EventResult {
 	return gfx.EventResult{}
 }
 
+func (m *Model) captureDeviceScreenshot() {
+	d := m.currentDevice()
+	if d == nil || d.State != "running" {
+		return
+	}
+	path, err := native.SaveFile(native.SaveFileOptions{Title: m.tr("保存截图"), SuggestedName: d.Name + ".png", DefaultExtension: "png", Filters: []native.FileFilter{{Name: "PNG", Pattern: "*.png"}}})
+	if err != nil {
+		if err != native.ErrCanceled {
+			m.toasts.Show(m.tr("无法保存截图"), err.Error(), ui.ToastError)
+		}
+		return
+	}
+	if path == "" {
+		return
+	}
+	m.run(uiapi.Request{Action: "device.screenshot", ID: d.ID, Endpoint: d.Endpoint, Path: path})
+}
+
 func (m *Model) deviceToolbar(c ui.C) {
 	d := m.currentDevice()
 	if d == nil {
@@ -542,6 +763,11 @@ func (m *Model) deviceToolbar(c ui.C) {
 	}
 	v := &m.deviceView
 	ui.Row(c.Part("toolbar")).FillWidth().Height(design.TitlebarHeight).PadX(design.S20).Gap(design.S8).Items(ui.Center).MovesWindow().Children(func() {
+		if m.collapsed && c.Bounds().Width >= design.DeviceCollapseWidth {
+			if ui.Button(c, m.tr("展开侧栏")).Icon(lucide.PanelLeftOpen).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Tooltip(m.tr("展开侧栏  Ctrl+B")).Clicked() {
+				c.After(func() { m.collapsed = false })
+			}
+		}
 		if ui.Button(c, m.tr("返回")).Icon(lucide.ChevronLeft).IconOnly().Ghost().Size(design.ButtonS, design.ButtonS).Clicked() {
 			c.After(m.leaveDevice)
 		}
@@ -555,6 +781,9 @@ func (m *Model) deviceToolbar(c ui.C) {
 			})
 		}
 		ui.Spacer(c)
+		if d.State == "running" && ui.Button(c, m.tr("截图")).Icon(design.CameraIcon).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Tooltip(m.tr("截图  Ctrl+S")).Clicked() {
+			c.After(m.captureDeviceScreenshot)
+		}
 		if d.Capabilities["app.install"].Available && ui.Button(c, m.tr("安装应用")).Icon(lucide.Upload).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Tooltip(m.tr("安装应用")).Clicked() {
 			c.After(func() { m.chooseDeviceIPA(d) })
 		}
