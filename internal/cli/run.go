@@ -20,6 +20,7 @@ const Help = `Sinapis / 芥子 v0.1 开发预览
 用法：
   sinapis doctor
   sinapis daemon [--data-dir DIR]
+  sinapis mcp [--data-dir DIR] [--no-start]
   sinapis vm create --directory BUNDLE --runtime RUNTIME --name NAME [--cid 3]
   sinapis vm provision --inputs INPUTS.json --directory NEW_BUNDLE --version VERSION
   sinapis vm list|start|stop|log [--data-dir DIR] [VM_ID]
@@ -74,6 +75,9 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	if args[0] == "daemon" {
 		return runDaemon(ctx, args[1:], errOut)
+	}
+	if args[0] == "mcp" {
+		return runMCP(ctx, args[1:], out, errOut)
 	}
 	if args[0] == "vm" {
 		return runVM(ctx, args[1:], out, errOut)
