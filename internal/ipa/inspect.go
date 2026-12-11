@@ -17,13 +17,15 @@ import (
 const maxPlistBytes = 4 << 20
 
 type Info struct {
-	File      string `json:"file"`
-	BundleID  string `json:"bundle_id"`
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Build     string `json:"build"`
-	MinimumOS string `json:"minimum_ios"`
-	Bytes     int64  `json:"bytes"`
+	File       string `json:"file"`
+	BundleID   string `json:"bundle_id"`
+	Name       string `json:"name"`
+	Version    string `json:"version"`
+	Build      string `json:"build"`
+	MinimumOS  string `json:"minimum_ios"`
+	Arch       string `json:"arch,omitempty"`
+	CodeSigned bool   `json:"code_signed"`
+	Bytes      int64  `json:"bytes"`
 }
 
 func Inspect(path string) (Info, error) {
@@ -121,9 +123,12 @@ func Read(reader io.ReaderAt, size int64) (Info, error) {
 	result.Version = metadata.Version
 	result.Build = metadata.Build
 	result.MinimumOS = metadata.MinimumOS
-	if err := inspectExecutable(z, strings.TrimSuffix(candidate.Name, "Info.plist"), metadata.Executable); err != nil {
+	meta, err := inspectExecutable(z, strings.TrimSuffix(candidate.Name, "Info.plist"), metadata.Executable)
+	if err != nil {
 		return result, err
 	}
+	result.Arch = meta.arch
+	result.CodeSigned = meta.codeSigned
 	return result, nil
 }
 

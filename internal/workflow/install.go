@@ -62,6 +62,9 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 	if err != nil {
 		return result, err
 	}
+	if !result.App.CodeSigned {
+		return result, ipa.ErrUnsigned
+	}
 	if err := checkMinimumIOS(ctx, client, result.App.MinimumOS); err != nil {
 		return result, err
 	}

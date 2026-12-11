@@ -149,6 +149,9 @@ func (b *LocalBackend) IOSInstall(ctx context.Context, endpoint, ipaPath string,
 	if err != nil {
 		return nil, err
 	}
+	if !info.CodeSigned {
+		return nil, ipa.ErrUnsigned
+	}
 	f, err := os.Open(ipaPath)
 	if err != nil {
 		return nil, err

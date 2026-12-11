@@ -30,6 +30,16 @@ func TestEncryptedIPARejectedBeforeAnyGuestCall(t *testing.T) {
 	}
 }
 
+func TestUnsignedIPARejectedBeforeAnyGuestCall(t *testing.T) {
+	data := testfixture.Archive(t,
+		testfixture.Entry{Name: "Payload/Example.app/Info.plist", Data: testfixture.Plist(t, testfixture.Metadata(), plist.BinaryFormat)},
+		testfixture.Entry{Name: "Payload/Example.app/Example", Data: testfixture.UnsignedMachO()})
+	result, err := Install(context.Background(), nil, testfixture.File(t, data), true, nil)
+	if !errors.Is(err, ipa.ErrUnsigned) || result.Installed || result.Launched || result.App.CodeSigned {
+		t.Fatalf("unsigned archive: %+v, %v", result, err)
+	}
+}
+
 func TestInstallProtocolAndFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, fail                   string

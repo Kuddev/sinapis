@@ -54,16 +54,66 @@ func IPA(t testing.TB, format int) []byte {
 	return Archive(t, Entry{"Payload/Example.app/Info.plist", Plist(t, Metadata(), format)}, Entry{"Payload/Example.app/Example", MachO(false)})
 }
 
-// MachO is a synthetic header and encryption load command, with no guest code.
+// MachO is a synthetic arm64 iOS Mach-O with encryption info and ad-hoc code
+// signature load commands, with no guest code.
 func MachO(encrypted bool) []byte {
-	data := make([]byte, 32+24+128*1024)
-	for i, value := range []uint32{0xfeedfacf, 0x100000c, 0, 2, 1, 24, 0, 0, 0x2c, 24, 56, 128 * 1024, 0, 0} {
+	return buildMachO(0x100000c, 2, encrypted, true)
+}
+
+// UnsignedMachO omits LC_CODE_SIGNATURE to model an unsigned archive.
+func UnsignedMachO() []byte {
+	return buildMachO(0x100000c, 2, false, false)
+}
+
+// SimulatorMachO marks LC_BUILD_VERSION with PLATFORM_IOSSIMULATOR (7).
+func SimulatorMachO() []byte {
+	return buildMachO(0x100000c, 7, false, true)
+}
+
+// X86MachO uses CPU_TYPE_X86_64 to test non-arm64 rejection.
+func X86MachO() []byte {
+	return buildMachO(0x01000007, 2, false, true)
+}
+
+func buildMachO(cpuType, platform uint32, encrypted, signed bool) []byte {
+	ncmds := uint32(2)
+	sizeofcmds := uint32(24 + 24)
+	if signed {
+		ncmds = 3
+		sizeofcmds += 16
+	}
+	headerEnd := uint32(32) + sizeofcmds
+	payloadLen := uint32(128 * 1024)
+	sigLen := uint32(0)
+	if signed {
+		sigLen = 64
+	}
+	data := make([]byte, headerEnd+payloadLen+sigLen)
+	for i, value := range []uint32{0xfeedfacf, cpuType, 0, 2, ncmds, sizeofcmds, 0, 0} {
 		binary.LittleEndian.PutUint32(data[i*4:], value)
 	}
+	off := 32
+	// LC_ENCRYPTION_INFO_64 (24 bytes)
+	cryptID := uint32(0)
 	if encrypted {
-		binary.LittleEndian.PutUint32(data[48:], 1)
+		cryptID = 1
 	}
-	copy(data[56:], bytes.Repeat([]byte("synthetic-test-only"), 1024))
+	for i, value := range []uint32{0x2c, 24, headerEnd, payloadLen, cryptID, 0} {
+		binary.LittleEndian.PutUint32(data[off+i*4:], value)
+	}
+	off += 24
+	// LC_BUILD_VERSION (24 bytes)
+	for i, value := range []uint32{0x32, 24, platform, 17 << 16, 17 << 16, 0} {
+		binary.LittleEndian.PutUint32(data[off+i*4:], value)
+	}
+	off += 24
+	if signed {
+		// LC_CODE_SIGNATURE (16 bytes)
+		for i, value := range []uint32{0x1d, 16, headerEnd + payloadLen, sigLen} {
+			binary.LittleEndian.PutUint32(data[off+i*4:], value)
+		}
+	}
+	copy(data[headerEnd:], bytes.Repeat([]byte("synthetic-test-only"), 1024))
 	return data
 }
 

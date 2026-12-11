@@ -10,49 +10,76 @@ import (
 	"strings"
 )
 
-var ErrEncrypted = errors.New("这是 App Store 加密的应用，芥子不支持（也不提供解密）")
+var (
+	ErrEncrypted       = errors.New("这是 App Store 加密的应用，芥子不支持（也不提供解密）")
+	ErrUnsigned        = errors.New("该 IPA 主程序未包含代码签名（LC_CODE_SIGNATURE），iOS 客体内核无法运行；请先执行 ad-hoc 签名（codesign --force --sign - --timestamp=none）或重签后再安装")
+	ErrSimulatorBinary = errors.New("这是 iOS Simulator 可执行文件，不能安装到完整 iOS 客体")
+	ErrUnsupportedArch = errors.New("IPA 主程序缺少 arm64 架构，无法在 iOS 客体上运行")
+)
 
-const maxExecutableBytes = 1 << 30
-const maxLoadCommandBytes = 16 << 20
+const (
+	maxExecutableBytes = 1 << 30
+	maxLoadCommandBytes = 16 << 20
+	cpuTypeARM64       = 0x0100000c
+	lcCodeSignature    = 0x1d
+	lcBuildVersion     = 0x32
+	platformIOSSim     = 7
+)
 
-func inspectExecutable(z *zip.Reader, prefix, name string) error {
+type executableMeta struct {
+	arch       string
+	codeSigned bool
+}
+
+func inspectExecutable(z *zip.Reader, prefix, name string) (executableMeta, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
-		return errors.New("IPA 缺少有效的 CFBundleExecutable")
+		return executableMeta{}, errors.New("IPA 缺少有效的 CFBundleExecutable")
 	}
 	var executable *zip.File
 	for _, entry := range z.File {
 		if entry.Name == prefix+name {
 			if executable != nil {
-				return errors.New("IPA 包含重复的主程序")
+				return executableMeta{}, errors.New("IPA 包含重复的主程序")
 			}
 			executable = entry
 		}
 	}
 	if executable == nil || !executable.Mode().IsRegular() || executable.UncompressedSize64 > maxExecutableBytes {
-		return errors.New("IPA 主程序缺失、不是普通文件或超出 1 GiB 检查上限")
+		return executableMeta{}, errors.New("IPA 主程序缺失、不是普通文件或超出 1 GiB 检查上限")
 	}
 	r, err := executable.Open()
 	if err != nil {
-		return err
+		return executableMeta{}, err
 	}
 	defer r.Close()
-	if err := inspectMachO(r, executable.UncompressedSize64); err != nil {
-		if errors.Is(err, ErrEncrypted) {
-			return err
+	meta, err := inspectMachO(r, executable.UncompressedSize64)
+	if err != nil {
+		if errors.Is(err, ErrEncrypted) || errors.Is(err, ErrSimulatorBinary) || errors.Is(err, ErrUnsupportedArch) {
+			return executableMeta{}, err
 		}
-		return fmt.Errorf("IPA 主程序无效：%w", err)
+		return executableMeta{}, fmt.Errorf("IPA 主程序无效：%w", err)
 	}
-	return nil
+	return meta, nil
 }
 
-func inspectMachO(r io.Reader, size uint64) error {
+func inspectMachO(r io.Reader, size uint64) (executableMeta, error) {
 	var magic [4]byte
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
-		return err
+		return executableMeta{}, err
 	}
 	kind := binary.BigEndian.Uint32(magic[:])
 	if kind != 0xcafebabe && kind != 0xcafebabf && kind != 0xbebafeca && kind != 0xbfbafeca {
-		return inspectThin(io.MultiReader(strings.NewReader(string(magic[:])), r), size)
+		slice, err := inspectThin(io.MultiReader(strings.NewReader(string(magic[:])), r), size)
+		if err != nil {
+			return executableMeta{}, err
+		}
+		if slice.simulator {
+			return executableMeta{}, ErrSimulatorBinary
+		}
+		if !slice.arm64 {
+			return executableMeta{}, ErrUnsupportedArch
+		}
+		return executableMeta{arch: "arm64", codeSigned: slice.codeSigned}, nil
 	}
 	var order binary.ByteOrder = binary.BigEndian
 	if kind == 0xbebafeca || kind == 0xbfbafeca {
@@ -60,11 +87,11 @@ func inspectMachO(r io.Reader, size uint64) error {
 	}
 	var count [4]byte
 	if _, err := io.ReadFull(r, count[:]); err != nil {
-		return err
+		return executableMeta{}, err
 	}
 	n := order.Uint32(count[:])
 	if n == 0 || n > 16 {
-		return errors.New("Mach-O 架构数量无效")
+		return executableMeta{}, errors.New("Mach-O 架构数量无效")
 	}
 	entrySize := uint64(20)
 	if kind == 0xcafebabf || kind == 0xbfbafeca {
@@ -72,11 +99,11 @@ func inspectMachO(r io.Reader, size uint64) error {
 	}
 	position := uint64(8) + uint64(n)*entrySize
 	if position > size {
-		return io.ErrUnexpectedEOF
+		return executableMeta{}, io.ErrUnexpectedEOF
 	}
 	table := make([]byte, uint64(n)*entrySize)
 	if _, err := io.ReadFull(r, table); err != nil {
-		return err
+		return executableMeta{}, err
 	}
 	type slice struct{ offset, size uint64 }
 	slices := make([]slice, n)
@@ -90,30 +117,64 @@ func inspectMachO(r io.Reader, size uint64) error {
 	}
 	sort.Slice(slices, func(i, j int) bool { return slices[i].offset < slices[j].offset })
 	previousEnd := position
+	hasARM64 := false
+	hasDeviceARM64 := false
+	arm64Signed := false
+	sawSimulator := false
 	for _, s := range slices {
 		if s.offset < previousEnd || s.offset > size || s.size < 28 || s.size > size-s.offset {
-			return errors.New("Mach-O 架构区间重叠或越界")
+			return executableMeta{}, errors.New("Mach-O 架构区间重叠或越界")
 		}
 		if _, err := io.CopyN(io.Discard, r, int64(s.offset-position)); err != nil {
-			return err
+			return executableMeta{}, err
 		}
 		section := &io.LimitedReader{R: r, N: int64(s.size)}
-		if err := inspectThin(section, s.size); err != nil {
-			return err
+		thin, err := inspectThin(section, s.size)
+		if err != nil {
+			return executableMeta{}, err
+		}
+		if thin.simulator {
+			sawSimulator = true
+		}
+		if thin.arm64 {
+			hasARM64 = true
+			if !thin.simulator {
+				if !hasDeviceARM64 {
+					arm64Signed = thin.codeSigned
+				} else {
+					arm64Signed = arm64Signed && thin.codeSigned
+				}
+				hasDeviceARM64 = true
+			}
 		}
 		position = s.offset + s.size - uint64(section.N)
 		previousEnd = s.offset + s.size
 	}
-	return nil
+	if hasDeviceARM64 {
+		return executableMeta{arch: "arm64", codeSigned: arm64Signed}, nil
+	}
+	if sawSimulator {
+		return executableMeta{}, ErrSimulatorBinary
+	}
+	if !hasARM64 {
+		return executableMeta{}, ErrUnsupportedArch
+	}
+	return executableMeta{}, ErrSimulatorBinary
 }
 
-func inspectThin(r io.Reader, size uint64) error {
+type thinMeta struct {
+	arm64      bool
+	simulator  bool
+	codeSigned bool
+}
+
+func inspectThin(r io.Reader, size uint64) (thinMeta, error) {
 	var header [32]byte
 	if size < 28 {
-		return io.ErrUnexpectedEOF
+		return thinMeta{}, io.ErrUnexpectedEOF
 	}
 	if _, err := io.ReadFull(r, header[:28]); err != nil {
-		return err
+		return thinMeta{}, err
 	}
 	magic := binary.BigEndian.Uint32(header[:4])
 	var order binary.ByteOrder = binary.BigEndian
@@ -127,47 +188,67 @@ func inspectThin(r io.Reader, size uint64) error {
 		wide = true
 	case 0xfeedface:
 	default:
-		return errors.New("不是 Mach-O 可执行文件")
+		return thinMeta{}, errors.New("不是 Mach-O 可执行文件")
 	}
 	headerSize := uint64(28)
 	if wide {
 		headerSize = 32
 		if _, err := io.ReadFull(r, header[28:]); err != nil {
-			return err
+			return thinMeta{}, err
 		}
 	}
+	cpuType := order.Uint32(header[4:8])
 	commands, length := order.Uint32(header[16:]), order.Uint32(header[20:])
 	if order.Uint32(header[12:]) != 2 || commands > 65536 || length > maxLoadCommandBytes || size < headerSize || uint64(length) > size-headerSize {
-		return errors.New("Mach-O 头或加载命令长度无效")
+		return thinMeta{}, errors.New("Mach-O 头或加载命令长度无效")
 	}
 	data := make([]byte, length)
 	if _, err := io.ReadFull(r, data); err != nil {
-		return err
+		return thinMeta{}, err
 	}
+	meta := thinMeta{arm64: wide && cpuType == cpuTypeARM64}
 	for range commands {
 		if len(data) < 8 {
-			return errors.New("Mach-O 加载命令被截断")
+			return thinMeta{}, errors.New("Mach-O 加载命令被截断")
 		}
 		command, length := order.Uint32(data), order.Uint32(data[4:])
 		if length < 8 || length%4 != 0 || uint64(length) > uint64(len(data)) {
-			return errors.New("Mach-O 加载命令越界")
+			return thinMeta{}, errors.New("Mach-O 加载命令越界")
 		}
-		if command == 0x21 || command == 0x2c {
+		switch command {
+		case 0x21, 0x2c:
 			minimum := uint32(20)
 			if command == 0x2c {
 				minimum = 24
 			}
 			if length < minimum {
-				return errors.New("Mach-O 加密信息被截断")
+				return thinMeta{}, errors.New("Mach-O 加密信息被截断")
 			}
 			if order.Uint32(data[16:]) != 0 {
-				return ErrEncrypted
+				return thinMeta{}, ErrEncrypted
+			}
+		case lcCodeSignature:
+			if length < 16 {
+				return thinMeta{}, errors.New("Mach-O 代码签名命令被截断")
+			}
+			sigOff := uint64(order.Uint32(data[8:12]))
+			sigSize := uint64(order.Uint32(data[12:16]))
+			if sigSize == 0 || sigOff > size || sigSize > size-sigOff {
+				return thinMeta{}, errors.New("Mach-O 代码签名区间越界")
+			}
+			meta.codeSigned = true
+		case lcBuildVersion:
+			if length < 24 {
+				return thinMeta{}, errors.New("Mach-O 构建版本信息被截断")
+			}
+			if order.Uint32(data[8:12]) == platformIOSSim {
+				meta.simulator = true
 			}
 		}
 		data = data[length:]
 	}
 	if len(data) != 0 {
-		return errors.New("Mach-O 加载命令数量不符")
+		return thinMeta{}, errors.New("Mach-O 加载命令数量不符")
 	}
-	return nil
+	return meta, nil
 }
