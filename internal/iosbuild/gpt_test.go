@@ -112,3 +112,15 @@ func TestParseGPTRejectsOverflowPartLBA(t *testing.T) {
 		t.Fatal("accepted overflowing partLBA")
 	}
 }
+
+func TestGPTPartitionByteRangeRejectsWraparound(t *testing.T) {
+	p := GPTPartition{SectorSize: 512, FirstLBA: 0, LastLBA: ^uint64(0)}
+	if _, _, ok := p.ByteRange(); ok {
+		t.Fatal("accepted uint64 sector count wraparound")
+	}
+	p2 := GPTPartition{SectorSize: 512, FirstLBA: ^uint64(0) / 512, LastLBA: ^uint64(0)/512 + 1}
+	if _, _, ok := p2.ByteRange(); ok {
+		t.Fatal("accepted uint64 offset+size wraparound")
+	}
+}
+

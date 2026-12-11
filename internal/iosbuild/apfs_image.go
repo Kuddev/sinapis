@@ -25,6 +25,7 @@ type APFSImage struct {
 	out      io.ReadCloser
 	cancel   context.CancelFunc
 	log      *imageLog
+	writable bool
 	closed   bool
 	failure  error
 	closeErr error
@@ -70,7 +71,7 @@ func openAPFSImage(ctx context.Context, helper, image string, writable bool, par
 	}
 	cmd := exec.CommandContext(child, helper, args...)
 	cmd.WaitDelay = 2 * time.Second
-	s := &APFSImage{cmd: cmd, cancel: cancel, log: &imageLog{}}
+	s := &APFSImage{cmd: cmd, cancel: cancel, log: &imageLog{}, writable: writable}
 	cmd.Stderr = s.log
 	var err error
 	if s.in, err = cmd.StdinPipe(); err != nil {
@@ -150,8 +151,8 @@ func (s *APFSImage) request(ctx context.Context, op uint32, name string, mode ui
 		if n != 0 || status > 0 {
 			return 0, errors.New("invalid APFS error response")
 		}
-		// Lookup failures leave the worker aligned for the next operation.
-		terminal = op != 1 && op != 2 && op != 8
+		// Lookup and writable rename failures leave the worker stream aligned for cleanup/next ops.
+		terminal = op != 1 && op != 2 && op != 8 && !(op == 9 && s.writable)
 		if status == -2 {
 			return 0, os.ErrNotExist
 		}

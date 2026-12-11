@@ -39,10 +39,15 @@ func (p GPTPartition) ByteRange() (offset uint64, size uint64, ok bool) {
 		return 0, 0, false
 	}
 	sectors := p.LastLBA - p.FirstLBA + 1
-	if p.FirstLBA > ^uint64(0)/p.SectorSize || sectors > ^uint64(0)/p.SectorSize {
+	if sectors == 0 || p.FirstLBA > ^uint64(0)/p.SectorSize || sectors > ^uint64(0)/p.SectorSize {
 		return 0, 0, false
 	}
-	return p.FirstLBA * p.SectorSize, sectors * p.SectorSize, true
+	offset = p.FirstLBA * p.SectorSize
+	size = sectors * p.SectorSize
+	if offset > ^uint64(0)-size {
+		return 0, 0, false
+	}
+	return offset, size, true
 }
 
 type GPTTable struct {

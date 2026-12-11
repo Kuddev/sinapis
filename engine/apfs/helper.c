@@ -149,11 +149,11 @@ static int session(int writable) {
             uint64_t remain = size;
             while (remain) {
                 size_t amount = remain < IO_BUFFER_BYTES ? (size_t)remain : IO_BUFFER_BYTES;
-                if (read_exact(buffer, amount)) { lkl_sys_close(fd); free(buffer); return -1; }
+                if (read_exact(buffer, amount)) { lkl_sys_close(fd); lkl_sys_unlink(name); free(buffer); return -1; }
                 size_t written = 0;
                 while (written < amount) {
                     ret = lkl_sys_write(fd, buffer + written, amount - written);
-                    if (ret <= 0) { lkl_sys_close(fd); free(buffer); return -1; }
+                    if (ret <= 0) { lkl_sys_close(fd); lkl_sys_unlink(name); free(buffer); return -1; }
                     written += ret;
                 }
                 remain -= amount;
@@ -163,6 +163,7 @@ static int session(int writable) {
             if (!ret) ret = lkl_sys_fsync(fd);
             int closed = lkl_sys_close(fd);
             if (!ret) ret = closed;
+            if (ret < 0) lkl_sys_unlink(name);
         } else if (op == 4) {
             if (size) { status = -1; break; }
             ret = lkl_sys_mkdir(name, mode);
@@ -190,6 +191,8 @@ static int session(int writable) {
             target[size] = 0;
             if (strlen(target) != size || !valid_path(target)) { status = -1; break; }
             ret = lkl_sys_renameat(LKL_AT_FDCWD, name, LKL_AT_FDCWD, target);
+            if (respond(ret, 0)) { status = -1; break; }
+            continue;
         } else { status = respond(-LKL_ENOSYS, 0); break; }
         if (respond(ret, 0)) { status = -1; break; }
         if (ret < 0) { status = -1; break; }
@@ -284,7 +287,7 @@ int main(int argc, char **argv) {
     struct lkl_disk disk = {0};
     disk.fd = open(argv[2], (writable ? O_RDWR : O_RDONLY) | O_NOFOLLOW);
     if (disk.fd < 0) { perror("open image"); return 1; }
-    if (writable && flock(disk.fd, LOCK_EX | LOCK_NB) != 0) {
+    if (flock(disk.fd, (writable ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
         perror("lock image");
         close(disk.fd);
         return 1;
