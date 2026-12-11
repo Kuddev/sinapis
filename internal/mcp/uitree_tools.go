@@ -542,11 +542,21 @@ func (s *Server) callUITool(ctx context.Context, name string, rawArgs json.RawMe
 	}
 }
 
+func describeTarget(target *uitree.Node) string {
+	if target.Ref != "" {
+		return target.Ref
+	}
+	if target.ID != "" {
+		return "#" + target.ID
+	}
+	return target.Role
+}
+
 func checkActionableTarget(target *uitree.Node) *toolResult {
 	if target.Bounds.Empty() || !target.Visible {
 		res := jsonResult(map[string]any{
 			"code":  "not_visible",
-			"error": fmt.Sprintf("element %s (%s) is hidden or has empty bounds", target.Ref, target.Role),
+			"error": fmt.Sprintf("element %s (%s) is hidden or has empty bounds", describeTarget(target), target.Role),
 			"node":  target,
 		})
 		res.IsError = true
@@ -555,7 +565,7 @@ func checkActionableTarget(target *uitree.Node) *toolResult {
 	if !target.Enabled {
 		res := jsonResult(map[string]any{
 			"code":  "disabled",
-			"error": fmt.Sprintf("element %s (%s) is disabled", target.Ref, target.Role),
+			"error": fmt.Sprintf("element %s (%s) is disabled", describeTarget(target), target.Role),
 			"node":  target,
 		})
 		res.IsError = true

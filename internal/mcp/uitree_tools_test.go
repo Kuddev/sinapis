@@ -296,4 +296,15 @@ func TestMCPReviewRegressions(t *testing.T) {
 	if len(nodes) != 1 || snapRes["emitted_nodes"] != float64(1) {
 		t.Fatalf("include_nodes mismatch: len=%d emitted=%v", len(nodes), snapRes["emitted_nodes"])
 	}
+
+	// 6. Cold-start click with selector="@e1" must NOT bypass stale_ref by forging temporary refs.
+	freshB := &domFakeBackend{trees: []json.RawMessage{json.RawMessage(domTreeInitial)}}
+	freshSrv := NewServer(freshB)
+	coldRes, isErr := callToolJSON(t, freshSrv, "ios_ui_click", map[string]any{"selector": "@e1"})
+	if !isErr || coldRes["code"] != "not_found" {
+		t.Fatalf("expected cold-start selector=@e1 to fail not_found, got isErr=%v res=%+v", isErr, coldRes)
+	}
+	if len(freshB.taps) != 0 {
+		t.Fatalf("cold-start selector=@e1 must not tap, got %+v", freshB.taps)
+	}
 }

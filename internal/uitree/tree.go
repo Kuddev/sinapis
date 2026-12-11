@@ -799,9 +799,9 @@ func (s *Session) HasActiveRef(ref string) bool {
 }
 
 // Project assigns currently known stable refs onto snap WITHOUT advancing the
-// cursor, mutating activeByKey, or overwriting lastSnapshot. Used by read-only
-// probes (wait_for polling, assert, live ref re-verification) so transient
-// frames never clobber diff baselines or evict live refs.
+// cursor, mutating activeByKey, or overwriting lastSnapshot. Uncommitted nodes
+// intentionally keep an empty Ref (never forging temporary @eN values that
+// could collide or fail stale_ref).
 func (s *Session) Project(snap *Snapshot) {
 	if snap == nil {
 		return
@@ -814,19 +814,17 @@ func (s *Session) Project(snap *Snapshot) {
 	}
 	usedRefs := make(map[string]bool, len(snap.Nodes))
 	snap.byRef = make(map[string]*Node, len(snap.Nodes))
-	tempSeq := s.nextRefID
 	for _, n := range snap.Nodes {
 		if existingRef, ok := s.activeByKey[n.stableKey]; ok && !usedRefs[existingRef] {
 			n.Ref = existingRef
+			usedRefs[existingRef] = true
+			snap.byRef[existingRef] = n
 		} else {
-			tempSeq++
-			n.Ref = fmt.Sprintf("@e%d", tempSeq)
+			n.Ref = ""
 		}
-		usedRefs[n.Ref] = true
-		snap.byRef[n.Ref] = n
 	}
 	for _, n := range snap.Nodes {
-		if n.parentPtr != nil {
+		if n.parentPtr != nil && n.parentPtr.Ref != "" {
 			n.Parent = n.parentPtr.Ref
 		} else {
 			n.Parent = ""
