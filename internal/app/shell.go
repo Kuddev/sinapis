@@ -198,24 +198,34 @@ func (m *Model) sidebar(c ui.C) {
 					icon        gfx.Icon
 				}{{"设置", "settings", lucide.Settings}, {"帮助与关于", "help", lucide.CircleQuestionMark}} {
 					item := item
-					b := ui.ButtonBase(c, m.tr(item.label)).FillWidth().Height(design.NavHeight).PadX(design.S12).Gap(design.NavGap).Radius(design.RNav).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(m.palette.Hover)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Tooltip(m.tr(item.label)).Children(func() {
+					justify := ui.Start
+					padX := design.S12
+					if compact {
+						justify = ui.Center
+						padX = design.Zero
+					}
+					activeBottom := m.page == item.page
+					b := ui.ButtonBase(c, m.tr(item.label)).FillWidth().Height(design.NavHeight).PadX(padX).Gap(design.NavGap).Radius(design.RNav).Items(ui.Center).Justify(justify).Hover(ui.Look{}.Background(m.palette.Hover)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Tooltip(m.tr(item.label)).Children(func() {
 						ic := m.palette.Tertiary
 						tc := m.palette.Secondary
-						if m.page == item.page {
+						if activeBottom {
 							ic = m.palette.Accent
 							tc = m.palette.Text
-							ui.Slot(c).Width(design.NavIndicatorWidth).Height(design.NavIndicatorHeight).Radius(design.NavIndicatorRadius).Background(m.palette.Accent)
 						}
 						ui.Icon(c, item.icon).Size(design.NavIcon, design.NavIcon).Color(ic)
 						if !compact {
 							txt := ui.Text(c, m.tr(item.label)).FontSize(design.FontSmall).Color(tc)
-							if m.page == item.page {
+							if activeBottom {
 								txt.Bold()
 							}
 						}
 					})
-					if m.page == item.page {
-						b.Background(m.palette.Selected).Border(design.Hairline, m.palette.Hairline)
+					if activeBottom {
+						accent := m.palette.Accent
+						b.Background(m.palette.Selected).Border(design.Hairline, m.palette.Hairline).DrawOver(func(d *ui.DrawContext) {
+							iy := d.Rect.Y + (d.Rect.Height-design.NavIndicatorHeight)*design.Half
+							d.Canvas.Rounded(gfx.Rect{X: d.Rect.X, Y: iy, Width: design.NavIndicatorWidth, Height: design.NavIndicatorHeight}, design.NavIndicatorRadius, accent)
+						})
 					}
 					if b.Clicked() {
 						c.After(func() { m.navigate(item.page) })

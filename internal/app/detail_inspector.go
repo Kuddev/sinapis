@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -55,8 +56,43 @@ func (m *Model) syncHardwareDraft(device *uiapi.Device) {
 	if m.snapshotName == "" {
 		m.snapshotName = "clean-baseline"
 	}
-	if m.snapActive == "" && len(device.Snapshots) > 0 {
+	// Reset all per-device snapshot selection & animation state when switching devices.
+	m.snapActive = ""
+	m.snapPrevActive = ""
+	m.snapEjectName = ""
+	m.snapSwitchAt = 0
+	m.snapFlashAt = 0
+	m.snapEjectAt = 0
+	if len(device.Snapshots) > 0 {
 		m.snapActive = device.Snapshots[0].Name
+	}
+}
+
+func (m *Model) reconcileSnapshotState(device *uiapi.Device) {
+	if device == nil {
+		return
+	}
+	createPending := m.busy && m.lastRequest.Action == "snapshot.create" && m.lastRequest.ID == device.ID
+	hasActive := false
+	hasEject := false
+	for _, s := range device.Snapshots {
+		if s.Name == m.snapActive {
+			hasActive = true
+		}
+		if s.Name == m.snapEjectName {
+			hasEject = true
+		}
+	}
+	if !hasActive && !(createPending && m.snapActive == m.lastRequest.Name) {
+		if len(device.Snapshots) > 0 {
+			m.snapActive = device.Snapshots[0].Name
+		} else {
+			m.snapActive = ""
+		}
+	}
+	if m.snapEjectName != "" && !hasEject {
+		m.snapEjectName = ""
+		m.snapEjectAt = 0
 	}
 }
 
@@ -69,7 +105,7 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 			m.callout(c, "设备运行中：修改分辨率、刷新率或计算资源请先关机后应用")
 		}
 
-		// 1. Display Resolution & Refresh Rate Presets (inspired by Reims-Go display_presets)
+		// 1. Display Resolution & Refresh Rate Presets (N×N pixel dimensions first)
 		m.panel(c, func() {
 			ui.Row(c).FillWidth().Gap(design.S8).Items(ui.Center).Children(func() {
 				ui.Icon(c, lucide.Monitor).Size(design.Icon16, design.Icon16).Color(m.palette.Accent)
@@ -82,7 +118,7 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 				for _, preset := range iosDisplayPresets {
 					preset := preset
 					selected := m.hwScale == preset.scale
-					card := ui.ButtonBase(c, preset.label).Grow(1).Pad(design.S12).Gap(design.S4).Radius(design.RMD).Items(ui.Start).Hover(ui.Look{}.Background(m.palette.Hover))
+					card := ui.ButtonBase(c, preset.label).Grow(1).Pad(design.S12).Gap(design.S4).Radius(design.RMD).Items(ui.Start).Disabled(running).Hover(ui.Look{}.Background(m.palette.Hover))
 					if selected {
 						card.Background(m.palette.Selected).Border(design.Hairline, m.palette.Accent)
 					} else {
@@ -137,6 +173,7 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 					c.After(func() { m.run(req) })
 				}
 			})
+			ui.Text(c, m.tr("当前显示描述：")+known(device.Display)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 		})
 
 		// 2. Compute Resources (CPU / Memory presets)
@@ -181,7 +218,7 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 				})
 			})
 			ui.Row(c).FillWidth().MarginTop(design.S6).Children(func() {
-				ui.Text(c, m.tr("当前显示描述：")+known(device.Display)).FontSize(design.FontCaption).Color(m.palette.Tertiary).Grow(1)
+				ui.Spacer(c)
 				if ui.Button(c, m.tr("保存硬件配置")).Solid().Small().Disabled(running || m.busy).Clicked() {
 					req := uiapi.Request{
 						Action:       "vm.configure",
@@ -237,6 +274,7 @@ func (m *Model) snapProgress(c ui.C, startedAt, duration time.Duration) float32 
 // forward lock-in on restore, and horizontal slide-out ejection on delete.
 func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 	m.syncHardwareDraft(device)
+	m.reconcileSnapshotState(device)
 	running := isActiveDeviceState(device.State)
 
 	ui.Column(c).FillWidth().Gap(design.S16).Children(func() {
@@ -257,6 +295,7 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 				if ui.Button(c, m.tr("创建快照")).Solid().Small().Disabled(running || m.busy || name == "").Clicked() {
 					req := uiapi.Request{Action: "snapshot.create", ID: device.ID, Name: name, Directory: device.Directory}
 					c.After(func() {
+						m.snapPrevActive = m.snapActive
 						m.snapActive = name
 						m.snapFlashAt = m.now
 						m.run(req)
@@ -282,22 +321,23 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 					isFirst := idx == 0
 					isLast := idx == len(device.Snapshots)-1
 					active := snap.Name == m.snapActive
-					ejecting := snap.Name == m.snapEjectName && eject < design.One
+					deleteInFlight := m.busy && m.lastRequest.Action == "snapshot.delete" && m.lastRequest.Name == snap.Name
+					ejecting := snap.Name == m.snapEjectName && (eject < design.One || deleteInFlight)
 
 					var shiftX float32
 					opacity := design.One
-					if active {
-						shiftX = (design.One - glide) * design.SnapReleaseShift
-					} else if ejecting {
+					if ejecting {
 						shiftX = eject * design.S32
 						opacity = design.One - eject
+					} else if active {
+						shiftX = (design.One - glide) * design.SnapReleaseShift
 					}
 
 					row := ui.Row(c.Key(snap.Name)).FillWidth().Height(design.SnapCartridgeHeight).Gap(design.S12).Items(ui.Center)
 					row.Children(func() {
 						// Left precision quick-release titanium rail + magnetic detent socket.
 						ui.Slot(c).Width(design.SnapRailWidth).Height(design.SnapCartridgeHeight).Draw(func(d *ui.DrawContext) {
-							m.drawSnapshotRailSegment(d, isFirst, isLast, active, glide, flash)
+							m.drawSnapshotRailSegment(d, isFirst, isLast, active && !ejecting, glide, flash)
 						})
 
 						// Cartridge body with magnetic lock-in / quick-release slide transform.
@@ -305,7 +345,7 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 							Transform(m.visualTransform(gfx.VisualTransform{Translate: gfx.Point{X: shiftX}})).
 							Opacity(opacity).
 							Hover(ui.Look{}.Background(m.palette.Hover))
-						if active {
+						if active && !ejecting {
 							card.Background(m.palette.Selected).Border(design.Hairline, m.palette.Accent).Draw(shadowOne)
 						} else {
 							card.Background(m.palette.Surface2).Border(design.Hairline, m.palette.Hairline)
@@ -314,7 +354,7 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 							ui.Column(c).Grow(1).Gap(design.S4).Children(func() {
 								ui.Row(c).Gap(design.S8).Items(ui.Center).Children(func() {
 									ui.Text(c, snap.Name).FontSize(design.FontSmall).Bold()
-									if active {
+									if active && !ejecting {
 										ui.Row(c).PadX(design.S8).Radius(design.RFull).Background(m.palette.Tonal).Children(func() {
 											ui.Text(c, m.tr("已锁入基线")).FontSize(design.FontMicro).Color(m.palette.TonalText)
 										})
@@ -329,6 +369,7 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 							if ui.Button(c, m.tr("快拆恢复")).Outline().Small().Disabled(running || m.busy).Clicked() {
 								req := uiapi.Request{Action: "snapshot.restore", ID: device.ID, Name: snap.Name, Directory: device.Directory}
 								c.After(func() {
+									m.snapPrevActive = m.snapActive
 									m.snapActive = snap.Name
 									m.snapSwitchAt = m.now
 									m.run(req)
@@ -401,6 +442,59 @@ func (m *Model) drawSnapshotRailSegment(d *ui.DrawContext, isFirst, isLast, acti
 	)
 }
 
+// formatMCPCommand produces a copy-safe CLI invocation for both Windows and
+// POSIX shells without corrupting Windows drive or UNC backslashes.
+func formatMCPCommand(dataDir string, isWindows bool) string {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		return "sinapis mcp"
+	}
+	return "sinapis mcp --data-dir " + quoteShellArg(dir, isWindows)
+}
+
+func quoteShellArg(arg string, isWindows bool) string {
+	if isWindows {
+		needsQuote := arg == "" || strings.ContainsAny(arg, " \t\"&|<>^%")
+		if !needsQuote {
+			return arg
+		}
+		// CommandLineToArgvW quoting: only double backslashes immediately
+		// preceding a quote or the closing quote; ordinary path backslashes stay intact.
+		var b strings.Builder
+		b.WriteByte('"')
+		bs := 0
+		for i := 0; i < len(arg); i++ {
+			c := arg[i]
+			if c == '\\' {
+				bs++
+				continue
+			}
+			if c == '"' {
+				for k := 0; k < bs*2+1; k++ {
+					b.WriteByte('\\')
+				}
+				b.WriteByte('"')
+				bs = 0
+				continue
+			}
+			for k := 0; k < bs; k++ {
+				b.WriteByte('\\')
+			}
+			bs = 0
+			b.WriteByte(c)
+		}
+		for k := 0; k < bs*2; k++ {
+			b.WriteByte('\\')
+		}
+		b.WriteByte('"')
+		return b.String()
+	}
+	if arg != "" && !strings.ContainsAny(arg, " \t\n'\"\\$`!&|;<>()?*[]{}#~") {
+		return arg
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
 func (m *Model) aiBridgePanel(c ui.C, device *uiapi.Device) {
 	running := isActiveDeviceState(device.State)
 	endpoint := device.Endpoint
@@ -410,10 +504,7 @@ func (m *Model) aiBridgePanel(c ui.C, device *uiapi.Device) {
 	if endpoint == "" {
 		endpoint = "vsock://3:1339"
 	}
-	mcpCmd := "sinapis mcp"
-	if m.settings.DataDir != "" {
-		mcpCmd = fmt.Sprintf("sinapis mcp --data-dir %q", m.settings.DataDir)
-	}
+	mcpCmd := formatMCPCommand(m.settings.DataDir, runtime.GOOS == "windows")
 
 	ui.Column(c).FillWidth().Gap(design.S16).Children(func() {
 		m.panel(c, func() {

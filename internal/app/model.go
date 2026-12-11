@@ -132,7 +132,7 @@ type Model struct {
 	doctorCopiedAt                                         time.Duration
 	hwDeviceID                                             string
 	hwScale, hwHz, hwCPUs, hwMemGiB                        int
-	snapshotName, snapActive, snapEjectName                string
+	snapshotName, snapActive, snapPrevActive, snapEjectName string
 	snapSwitchAt, snapFlashAt, snapEjectAt                 time.Duration
 	mcpCopiedAt                                            time.Duration
 	ipaPaths                                               map[string]string
@@ -532,6 +532,15 @@ func (m *Model) accept(msg message) {
 	if e.Err != nil {
 		if m.lastRequest.Action == "start" {
 			m.deviceView.autoOpen = ""
+		}
+		if m.lastRequest.Action == "snapshot.create" || m.lastRequest.Action == "snapshot.restore" {
+			m.snapActive = m.snapPrevActive
+			m.snapPrevActive = ""
+			m.snapSwitchAt = 0
+			m.snapFlashAt = 0
+		} else if m.lastRequest.Action == "snapshot.delete" {
+			m.snapEjectName = ""
+			m.snapEjectAt = 0
 		}
 		m.status, m.detail = "需要处理", e.Err.Error()
 		if errors.Is(e.Err, context.Canceled) {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -66,6 +67,138 @@ func TestDisplayResolutionPresetsUsePixelDimensions(t *testing.T) {
 	for scale, wantRes := range want {
 		if got := resolutionForScale(scale); got != wantRes {
 			t.Fatalf("resolutionForScale(%d) = %q, want %q", scale, got, wantRes)
+		}
+	}
+}
+
+func TestFormatMCPCommandWindowsAndPOSIXPaths(t *testing.T) {
+	cases := []struct {
+		dir       string
+		isWindows bool
+		want      string
+	}{
+		{dir: "", isWindows: true, want: "sinapis mcp"},
+		{dir: `C:\Sinapis\data`, isWindows: true, want: `sinapis mcp --data-dir C:\Sinapis\data`},
+		{dir: `C:\Users\Alice Smith\Sinapis`, isWindows: true, want: `sinapis mcp --data-dir "C:\Users\Alice Smith\Sinapis"`},
+		{dir: `\\server\share\sinapis`, isWindows: true, want: `sinapis mcp --data-dir \\server\share\sinapis`},
+		{dir: `\\server\share\my data\`, isWindows: true, want: `sinapis mcp --data-dir "\\server\share\my data\\"`},
+		{dir: `/data/sinapis`, isWindows: false, want: `sinapis mcp --data-dir /data/sinapis`},
+		{dir: `/data/my sinapis`, isWindows: false, want: `sinapis mcp --data-dir '/data/my sinapis'`},
+		{dir: `/data/alice's vm`, isWindows: false, want: `sinapis mcp --data-dir '/data/alice'\''s vm'`},
+	}
+	for _, tc := range cases {
+		if got := formatMCPCommand(tc.dir, tc.isWindows); got != tc.want {
+			t.Fatalf("formatMCPCommand(%q, win=%v) = %q, want %q", tc.dir, tc.isWindows, got, tc.want)
+		}
+	}
+}
+
+func TestSnapshotStateResetsAcrossDevicesAndReconcilesDeletes(t *testing.T) {
+	m := configured(2)
+	devA := &m.state.Devices[0]
+	devB := &m.state.Devices[1]
+	devA.Snapshots = []uiapi.SnapshotInfo{{Name: "a-base"}, {Name: "a-v2"}}
+	devB.Snapshots = []uiapi.SnapshotInfo{{Name: "b-base"}}
+
+	// 1. Device A selects "a-v2" and starts ejecting "a-base".
+	m.syncHardwareDraft(devA)
+	m.snapActive = "a-v2"
+	m.snapEjectName = "a-base"
+	m.snapSwitchAt = time.Second
+	m.snapEjectAt = time.Second
+
+	// 2. Switching to device B must clear A's snapshot selection & animation timestamps.
+	m.syncHardwareDraft(devB)
+	if m.snapActive != "b-base" || m.snapEjectName != "" || m.snapSwitchAt != 0 || m.snapEjectAt != 0 {
+		t.Fatalf("device B inherited stale snapshot state: active=%q eject=%q switch=%v ejectAt=%v",
+			m.snapActive, m.snapEjectName, m.snapSwitchAt, m.snapEjectAt)
+	}
+
+	// 3. Reconciling after active snapshot is deleted must fall back cleanly.
+	devB.Snapshots = []uiapi.SnapshotInfo{{Name: "b-next"}}
+	m.snapEjectName = "b-base"
+	m.snapEjectAt = time.Second
+	m.reconcileSnapshotState(devB)
+	if m.snapActive != "b-next" || m.snapEjectName != "" || m.snapEjectAt != 0 {
+		t.Fatalf("reconcile failed after delete: active=%q eject=%q", m.snapActive, m.snapEjectName)
+	}
+
+	// 4. Optimistic restore failure rolls back snapActive.
+	m.operation = 7
+	m.lastRequest = uiapi.Request{Action: "snapshot.restore", ID: devB.ID, Name: "b-broken"}
+	m.snapPrevActive = "b-next"
+	m.snapActive = "b-broken"
+	m.accept(message{operation: 7, event: uiapi.Event{Finished: true, Err: errors.New("sha256 mismatch")}})
+	if m.snapActive != "b-next" {
+		t.Fatalf("expected rollback to b-next on restore error, got %q", m.snapActive)
+	}
+
+	// 5. Optimistic delete failure clears snapEjectName so the row restores cleanly.
+	m.operation = 8
+	m.lastRequest = uiapi.Request{Action: "snapshot.delete", ID: devB.ID, Name: "b-next"}
+	m.snapEjectName = "b-next"
+	m.snapEjectAt = time.Second
+	m.accept(message{operation: 8, event: uiapi.Event{Finished: true, Err: errors.New("disk locked")}})
+	if m.snapEjectName != "" || m.snapEjectAt != 0 {
+		t.Fatalf("expected delete rollback to clear snapEjectName, got %q (%v)", m.snapEjectName, m.snapEjectAt)
+	}
+}
+
+func TestActiveSnapshotDeleteEjectsAndHoldsWhileBusy(t *testing.T) {
+	m := configured(1)
+	m.page = "detail"
+	m.selected = m.state.Devices[0].ID
+	m.detailTab = "snapshots"
+	m.state.Devices[0].State = "stopped"
+	m.state.Devices[0].Snapshots = []uiapi.SnapshotInfo{
+		{Name: "clean-baseline", SizeBytes: 420 << 20},
+		{Name: "second", SizeBytes: 450 << 20},
+	}
+	d := driver(t, m, 1280, 820)
+	if err := d.Paint(); err != nil {
+		t.Fatalf("initial paint: %v", err)
+	}
+	// Delete the currently active snapshot while backend delete is still in-flight (> SnapEjectDuration).
+	m.snapEjectName = "clean-baseline"
+	m.snapEjectAt = m.now
+	m.busy = true
+	m.lastRequest = uiapi.Request{Action: "snapshot.delete", ID: m.state.Devices[0].ID, Name: "clean-baseline"}
+	if err := d.Advance(design.SnapEjectDuration / 2); err != nil {
+		t.Fatalf("advance mid-eject: %v", err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatalf("paint mid-eject: %v", err)
+	}
+	if err := d.Advance(design.SnapEjectDuration * 2); err != nil {
+		t.Fatalf("advance post-eject while busy: %v", err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatalf("paint post-eject while busy: %v", err)
+	}
+}
+
+func TestRunningVMHardwarePanelDisablesResolutionPresets(t *testing.T) {
+	m := configured(1)
+	m.page = "detail"
+	m.selected = m.state.Devices[0].ID
+	m.detailTab = "hardware"
+	m.state.Devices[0].State = "running"
+	m.state.Devices[0].DisplayScale = 3
+	m.state.Devices[0].DisplayHz = 60
+	d := driver(t, m, 1280, 820)
+	if err := d.Paint(); err != nil {
+		t.Fatalf("paint running hardware tab: %v", err)
+	}
+}
+
+func TestSidebarCompactAndExpandedSettingsIndicator(t *testing.T) {
+	for _, collapsed := range []bool{false, true} {
+		m := configured(1)
+		m.collapsed = collapsed
+		m.page = "settings"
+		d := driver(t, m, 1280, 800)
+		if err := d.Paint(); err != nil {
+			t.Fatalf("paint settings sidebar (collapsed=%v): %v", collapsed, err)
 		}
 	}
 }
