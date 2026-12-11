@@ -18,6 +18,13 @@ type Resources struct {
 	DiskGiB   int `json:"disk_gib"`
 }
 
+type SnapshotInfo struct {
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+	SizeBytes int64     `json:"size_bytes"`
+	SHA256    string    `json:"sha256,omitempty"`
+}
+
 // 稀疏磁盘容量由用户指定；默认值和宿主准备空间不能作为客体容量下限。
 const MinDiskGiB = 1
 const MaxDiskGiB = 2048
@@ -35,6 +42,8 @@ type Device struct {
 	Progress                                              float32
 	LastUsed                                              time.Time
 	Display, Network                                      string
+	DisplayScale, DisplayHz                               int
+	Snapshots                                             []SnapshotInfo
 	DiskUsedBytes                                         int64
 	Apps                                                  []App
 	Thumbnail                                             *Frame
@@ -206,6 +215,7 @@ type Request struct {
 	Action                                                               string
 	ID, System, Name, Version, Model, Directory, Runtime, Endpoint, Path string
 	Resources                                                            Resources
+	DisplayScale, DisplayHz                                              int
 	Launch                                                               bool
 	Settings                                                             *Settings
 }

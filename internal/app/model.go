@@ -130,6 +130,11 @@ type Model struct {
 	logCopiedAt                                            time.Duration
 	doctorCopiedKey                                        string
 	doctorCopiedAt                                         time.Duration
+	hwDeviceID                                             string
+	hwScale, hwHz, hwCPUs, hwMemGiB                        int
+	snapshotName, snapActive, snapEjectName                string
+	snapSwitchAt, snapFlashAt, snapEjectAt                 time.Duration
+	mcpCopiedAt                                            time.Duration
 	ipaPaths                                               map[string]string
 	ctx                                                    context.Context
 	close                                                  context.CancelFunc

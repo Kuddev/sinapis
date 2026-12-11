@@ -98,7 +98,7 @@ func (m *Model) dockRow(c ui.C, device *uiapi.Device, compact bool) {
 	row := ui.ButtonBase(c, device.Name).FillWidth().Height(height).PadX(design.S8).Gap(design.S12).Radius(design.RMD).Items(ui.Center).Justify(justify).Hover(ui.Look{}.Background(m.palette.Hover)).Pressed(ui.Look{}.Background(m.palette.Pressed)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent))
 	selected := (m.page == "detail" || m.page == "device") && m.selected == device.ID
 	if selected {
-		row.Background(m.palette.Selected)
+		row.Background(m.palette.Selected).Border(design.Hairline, m.palette.Hairline)
 	}
 	row.Children(func() {
 		ui.Column(c).Size(iconSize, iconSize).Radius(design.RSM).Background(design.OSAccent[device.System].WithAlpha(design.SelectionAlpha)).Center().Children(func() {

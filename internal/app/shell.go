@@ -144,7 +144,7 @@ func (m *Model) sidebar(c ui.C) {
 				b := ui.ButtonBase(c.Key(item.id), m.tr(item.label)).Height(design.NavHeight).FillWidth().PadX(design.S12).Gap(design.NavGap).Radius(design.RNav).Items(ui.Center).
 					Hover(ui.Look{}.Background(m.palette.Hover)).Pressed(ui.Look{}.Background(m.palette.Pressed).Transform(m.visualTransform(gfx.VisualTransform{Scale: design.NavPressedScale}))).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).TransitionWith(design.Transition(design.Hover, m.settings.ReduceMotion))
 				if m.page == item.id {
-					b.Background(m.palette.Selected)
+					b.Background(m.palette.Selected).Border(design.Hairline, m.palette.Hairline)
 				}
 				b.Children(func() {
 					color := m.palette.Tertiary
@@ -199,13 +199,23 @@ func (m *Model) sidebar(c ui.C) {
 				}{{"设置", "settings", lucide.Settings}, {"帮助与关于", "help", lucide.CircleQuestionMark}} {
 					item := item
 					b := ui.ButtonBase(c, m.tr(item.label)).FillWidth().Height(design.NavHeight).PadX(design.S12).Gap(design.NavGap).Radius(design.RNav).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(m.palette.Hover)).Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).Tooltip(m.tr(item.label)).Children(func() {
-						ui.Icon(c, item.icon).Size(design.NavIcon, design.NavIcon).Color(m.palette.Secondary)
+						ic := m.palette.Tertiary
+						tc := m.palette.Secondary
+						if m.page == item.page {
+							ic = m.palette.Accent
+							tc = m.palette.Text
+							ui.Slot(c).Width(design.NavIndicatorWidth).Height(design.NavIndicatorHeight).Radius(design.NavIndicatorRadius).Background(m.palette.Accent)
+						}
+						ui.Icon(c, item.icon).Size(design.NavIcon, design.NavIcon).Color(ic)
 						if !compact {
-							ui.Text(c, m.tr(item.label)).FontSize(design.FontSmall).Color(m.palette.Secondary)
+							txt := ui.Text(c, m.tr(item.label)).FontSize(design.FontSmall).Color(tc)
+							if m.page == item.page {
+								txt.Bold()
+							}
 						}
 					})
 					if m.page == item.page {
-						b.Background(m.palette.Selected)
+						b.Background(m.palette.Selected).Border(design.Hairline, m.palette.Hairline)
 					}
 					if b.Clicked() {
 						c.After(func() { m.navigate(item.page) })

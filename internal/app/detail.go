@@ -12,7 +12,16 @@ import (
 	"strings"
 )
 
-var detailTabs = []struct{ id, label string }{{"overview", "概览"}, {"apps", "应用"}, {"hardware", "硬件"}, {"storage", "存储"}, {"network", "网络"}, {"advanced", "高级"}}
+var detailTabs = []struct{ id, label string }{
+	{"overview", "概览"},
+	{"apps", "应用"},
+	{"hardware", "硬件"},
+	{"snapshots", "快照"},
+	{"storage", "存储"},
+	{"network", "网络"},
+	{"ai", "AI 通信"},
+	{"advanced", "高级"},
+}
 
 func (m *Model) currentDevice() *uiapi.Device {
 	for i := range m.state.Devices {
@@ -128,11 +137,9 @@ func (m *Model) deviceDetail(c ui.C) {
 		case "apps":
 			m.ipaPanel(c, *device)
 		case "hardware":
-			m.panel(c, func() {
-				m.property(c, "处理器", m.resourceValue(device.Resources.CPUs, m.tr("核")))
-				m.property(c, "内存", m.resourceValue(device.Resources.MemoryGiB, "GB"))
-				m.property(c, "显示", known(device.Display))
-			})
+			m.hardwarePanel(c, device)
+		case "snapshots":
+			m.snapshotsPanel(c, device)
 		case "storage":
 			m.panel(c, func() {
 				m.property(c, "磁盘", m.resourceValue(device.Resources.DiskGiB, "GB"))
@@ -140,6 +147,8 @@ func (m *Model) deviceDetail(c ui.C) {
 			})
 		case "network":
 			m.panel(c, func() { m.property(c, "网络", known(device.Network)); m.property(c, "IP 地址", known(device.IP)) })
+		case "ai":
+			m.aiBridgePanel(c, device)
 		case "advanced":
 			m.panel(c, func() {
 				m.property(c, "引擎", m.tr(engineLabel(device)))

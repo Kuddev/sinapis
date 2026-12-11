@@ -144,7 +144,7 @@ func TestRenderSinapisPreviews(t *testing.T) {
 	ld.state.Devices[2].State = "stopped"
 	renderModel("03-library-dark.png", ld, 1280, 800)
 
-	// 4. Library light theme.
+	// 4. Library light theme (new pure-white canvas + cool-mist sidebar).
 	ll := configured(3)
 	ll.settings.Appearance = "light"
 	ll.applyTheme()
@@ -155,4 +155,49 @@ func TestRenderSinapisPreviews(t *testing.T) {
 	ll.state.Devices[2].Version = "iOS 26.3"
 	ll.state.Devices[2].State = "stopped"
 	renderModel("04-library-light.png", ll, 1280, 800)
+
+	// 5. Device detail hardware inspector (light pure-white theme + N×N pixel resolution presets).
+	dh := configured(2)
+	dh.settings.Appearance = "light"
+	dh.applyTheme()
+	dh.page = "detail"
+	dh.selected = dh.state.Devices[0].ID
+	dh.detailTab = "hardware"
+	dh.state.Devices[0].Name = "iPhone 17 Pro"
+	dh.state.Devices[0].Version = "iOS 26.3"
+	dh.state.Devices[0].State = "stopped"
+	dh.state.Devices[0].Display = "1179 × 2556 · 60 Hz"
+	dh.state.Devices[0].DisplayScale = 3
+	dh.state.Devices[0].DisplayHz = 60
+	renderModel("05-detail-hardware-light.png", dh, 1280, 820)
+
+	// 6. Device detail quick-release snapshot rail (dark theme).
+	ds := configured(2)
+	ds.settings.Appearance = "dark"
+	ds.applyTheme()
+	ds.page = "detail"
+	ds.selected = ds.state.Devices[0].ID
+	ds.detailTab = "snapshots"
+	ds.state.Devices[0].Name = "iPhone 17 Pro"
+	ds.state.Devices[0].Version = "iOS 26.3"
+	ds.state.Devices[0].State = "stopped"
+	ds.state.Devices[0].Snapshots = []uiapi.SnapshotInfo{
+		{Name: "clean-baseline", CreatedAt: time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC), SizeBytes: 420 << 20, SHA256: "a1b2c3d4e5f60718293a4b5c"},
+		{Name: "after-login-ready", CreatedAt: time.Date(2026, 12, 11, 16, 15, 0, 0, time.UTC), SizeBytes: 486 << 20, SHA256: "99887766554433221100aabb"},
+		{Name: "ipa-smoke-v2", CreatedAt: time.Date(2026, 12, 11, 19, 40, 0, 0, time.UTC), SizeBytes: 512 << 20, SHA256: "deadbeef1234567890abcdef"},
+	}
+	renderModel("06-detail-snapshots-dark.png", ds, 1280, 820)
+
+	// 7. Device detail AI DOM Element Tree & MCP bridge panel (dark theme).
+	da := configured(2)
+	da.settings.Appearance = "dark"
+	da.applyTheme()
+	da.page = "detail"
+	da.selected = da.state.Devices[0].ID
+	da.detailTab = "ai"
+	da.state.Devices[0].Name = "iPhone 17 Pro"
+	da.state.Devices[0].Version = "iOS 26.3"
+	da.state.Devices[0].State = "running"
+	da.state.Devices[0].Endpoint = "vsock://3:1339"
+	renderModel("07-detail-ai-dark.png", da, 1280, 820)
 }
