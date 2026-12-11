@@ -20,6 +20,9 @@
 
 #define MAX_PATH_BYTES 4096
 #define MAX_DATA_BYTES (8ULL << 30)
+#define IO_BUFFER_BYTES (256U * 1024U)
+#define MAX_PARTITION_INDEX 128U
+#define MAX_VOLUME_INDEX 128U
 
 static uint32_t get32(const unsigned char *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -47,61 +50,63 @@ static int valid_path(const char *name) {
 
 static int session(int writable) {
     unsigned char header[20];
-    char buffer[65536];
+    char *buffer = malloc(IO_BUFFER_BYTES);
+    if (!buffer) return -1;
     char name[MAX_PATH_BYTES + 1], target[MAX_PATH_BYTES + 1];
+    int status = 0;
     for (;;) {
         size_t n = fread(header, 1, sizeof(header), stdin);
-        if (!n && feof(stdin)) return 0;
-        if (n != sizeof(header)) return -1;
+        if (!n && feof(stdin)) { status = 0; break; }
+        if (n != sizeof(header)) { status = -1; break; }
         uint32_t op = get32(header), path_bytes = get32(header + 4), mode = get32(header + 8);
         uint64_t size = get64(header + 12);
-        if (!path_bytes || path_bytes > MAX_PATH_BYTES || size > MAX_DATA_BYTES || (mode & ~07777)) return -1;
-        if (read_exact(name, path_bytes)) return -1;
+        if (!path_bytes || path_bytes > MAX_PATH_BYTES || size > MAX_DATA_BYTES || (mode & ~07777)) { status = -1; break; }
+        if (read_exact(name, path_bytes)) { status = -1; break; }
         name[path_bytes] = 0;
-        if (strlen(name) != path_bytes || !valid_path(name)) return -1;
-        if (!writable && op >= 3 && op <= 6) return respond(-LKL_EROFS, 0);
+        if (strlen(name) != path_bytes || !valid_path(name)) { status = -1; break; }
+        if (!writable && op >= 3 && op <= 6) { status = respond(-LKL_EROFS, 0); break; }
         int ret = 0;
         if (op == 1 || op == 2) {
-            if (size) return -1;
+            if (size) { status = -1; break; }
             struct lkl_stat st;
             ret = lkl_sys_newfstatat(LKL_AT_FDCWD, name, &st, LKL_AT_SYMLINK_NOFOLLOW);
-            if (ret < 0) { if (respond(ret, 0)) return -1; continue; }
+            if (ret < 0) { if (respond(ret, 0)) { status = -1; break; } continue; }
             if (op == 1) {
                 unsigned char statbuf[24] = {0};
                 put32(statbuf, st.st_mode); put32(statbuf + 4, st.st_uid);
                 put32(statbuf + 8, st.st_gid); put64(statbuf + 16, st.st_size);
-                if (respond(0, sizeof(statbuf)) || fwrite(statbuf, 1, sizeof(statbuf), stdout) != sizeof(statbuf) || fflush(stdout)) return -1;
+                if (respond(0, sizeof(statbuf)) || fwrite(statbuf, 1, sizeof(statbuf), stdout) != sizeof(statbuf) || fflush(stdout)) { status = -1; break; }
                 continue;
             }
-            if ((st.st_mode & LKL_S_IFMT) != LKL_S_IFREG || st.st_size < 0 || (uint64_t)st.st_size > MAX_DATA_BYTES) { if (respond(-LKL_EINVAL, 0)) return -1; continue; }
+            if ((st.st_mode & LKL_S_IFMT) != LKL_S_IFREG || st.st_size < 0 || (uint64_t)st.st_size > MAX_DATA_BYTES) { if (respond(-LKL_EINVAL, 0)) { status = -1; break; } continue; }
             int fd = lkl_sys_open(name, LKL_O_RDONLY | LKL_O_NOFOLLOW, 0);
-            if (fd < 0) { if (respond(fd, 0)) return -1; continue; }
-            if (respond(0, st.st_size)) { lkl_sys_close(fd); return -1; }
+            if (fd < 0) { if (respond(fd, 0)) { status = -1; break; } continue; }
+            if (respond(0, st.st_size)) { lkl_sys_close(fd); status = -1; break; }
             uint64_t remain = st.st_size;
             while (remain) {
-                size_t amount = remain < sizeof(buffer) ? (size_t)remain : sizeof(buffer);
+                size_t amount = remain < IO_BUFFER_BYTES ? (size_t)remain : IO_BUFFER_BYTES;
                 ret = lkl_sys_read(fd, buffer, amount);
-                if (ret <= 0 || fwrite(buffer, 1, ret, stdout) != (size_t)ret) { lkl_sys_close(fd); return -1; }
+                if (ret <= 0 || fwrite(buffer, 1, ret, stdout) != (size_t)ret) { lkl_sys_close(fd); free(buffer); return -1; }
                 remain -= ret;
             }
             lkl_sys_close(fd);
-            if (fflush(stdout)) return -1;
+            if (fflush(stdout)) { status = -1; break; }
             continue;
         }
         if (op == 3) {
             /* Unlink instead of truncating: stock ramdisks contain hard links. */
             ret = lkl_sys_unlink(name);
-            if (ret < 0 && ret != -LKL_ENOENT) return respond(ret, 0);
+            if (ret < 0 && ret != -LKL_ENOENT) { status = respond(ret, 0); break; }
             int fd = lkl_sys_open(name, LKL_O_WRONLY | LKL_O_CREAT | LKL_O_EXCL | LKL_O_NOFOLLOW, mode);
-            if (fd < 0) return respond(fd, 0);
+            if (fd < 0) { status = respond(fd, 0); break; }
             uint64_t remain = size;
             while (remain) {
-                size_t amount = remain < sizeof(buffer) ? (size_t)remain : sizeof(buffer);
-                if (read_exact(buffer, amount)) { lkl_sys_close(fd); return -1; }
+                size_t amount = remain < IO_BUFFER_BYTES ? (size_t)remain : IO_BUFFER_BYTES;
+                if (read_exact(buffer, amount)) { lkl_sys_close(fd); free(buffer); return -1; }
                 size_t written = 0;
                 while (written < amount) {
                     ret = lkl_sys_write(fd, buffer + written, amount - written);
-                    if (ret <= 0) { lkl_sys_close(fd); return -1; }
+                    if (ret <= 0) { lkl_sys_close(fd); free(buffer); return -1; }
                     written += ret;
                 }
                 remain -= amount;
@@ -112,7 +117,7 @@ static int session(int writable) {
             int closed = lkl_sys_close(fd);
             if (!ret) ret = closed;
         } else if (op == 4) {
-            if (size) return -1;
+            if (size) { status = -1; break; }
             ret = lkl_sys_mkdir(name, mode);
             if (ret == -LKL_EEXIST) {
                 struct lkl_stat st;
@@ -120,31 +125,65 @@ static int session(int writable) {
                 if (!ret && (st.st_mode & LKL_S_IFMT) != LKL_S_IFDIR) ret = -LKL_ENOTDIR;
             }
         } else if (op == 5) {
-            if (!size || size > MAX_PATH_BYTES || read_exact(target, size)) return -1;
+            if (!size || size > MAX_PATH_BYTES || read_exact(target, size)) { status = -1; break; }
             target[size] = 0;
-            if (strlen(target) != size) return -1;
+            if (strlen(target) != size) { status = -1; break; }
             ret = lkl_sys_unlink(name);
             if (!ret || ret == -LKL_ENOENT) ret = lkl_sys_symlink(target, name);
         } else if (op == 6) {
-            if (size) return -1;
+            if (size) { status = -1; break; }
             ret = lkl_sys_unlink(name);
             if (ret == -LKL_EISDIR || ret == -LKL_EPERM) ret = lkl_sys_rmdir(name);
             if (ret == -LKL_ENOENT) ret = 0;
         } else if (op == 7) {
-            if (size) return -1;
+            if (size) { status = -1; break; }
             ret = lkl_sys_sync();
-        } else { return respond(-LKL_ENOSYS, 0); }
-        if (respond(ret, 0)) return -1;
-        if (ret < 0) return -1;
+        } else { status = respond(-LKL_ENOSYS, 0); break; }
+        if (respond(ret, 0)) { status = -1; break; }
+        if (ret < 0) { status = -1; break; }
     }
+    free(buffer);
+    return status;
+}
+
+static int parse_u32_decimal(const char *s, unsigned int max_val, unsigned int *out) {
+    if (!s || !*s) return -1;
+    unsigned long v = 0;
+    for (const char *p = s; *p; ++p) {
+        if (*p < '0' || *p > '9') return -1;
+        v = v * 10 + (unsigned long)(*p - '0');
+        if (v > max_val) return -1;
+    }
+    *out = (unsigned int)v;
+    return 0;
 }
 
 static void log_kernel(const char *message, int size) { fwrite(message, 1, size, stderr); }
 
 #ifdef _WIN32
+static int parse_woption(const wchar_t *arg, unsigned int *part, unsigned int *vol) {
+    char buf[64];
+    size_t i = 0;
+    for (; arg[i] && i + 1 < sizeof(buf); ++i) {
+        if (arg[i] > 127) return -1;
+        buf[i] = (char)arg[i];
+    }
+    if (arg[i]) return -1;
+    buf[i] = 0;
+    if (!strncmp(buf, "part=", 5)) return parse_u32_decimal(buf + 5, MAX_PARTITION_INDEX, part);
+    if (!strncmp(buf, "vol=", 4)) return parse_u32_decimal(buf + 4, MAX_VOLUME_INDEX, vol);
+    return -1;
+}
+
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 4 || wcscmp(argv[1], L"session") || (wcscmp(argv[3], L"read") && wcscmp(argv[3], L"write"))) {
-        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write\n"); return 2;
+    if (argc < 4 || argc > 6 || wcscmp(argv[1], L"session") || (wcscmp(argv[3], L"read") && wcscmp(argv[3], L"write"))) {
+        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write [part=N] [vol=M]\n"); return 2;
+    }
+    unsigned int part = 0, vol = 0;
+    for (int i = 4; i < argc; ++i) {
+        if (parse_woption(argv[i], &part, &vol) != 0) {
+            fprintf(stderr, "invalid option\n"); return 2;
+        }
     }
     const int writable = !wcscmp(argv[3], L"write");
     struct lkl_disk disk = {0};
@@ -152,9 +191,21 @@ int wmain(int argc, wchar_t **argv) {
     disk.handle = CreateFileW(argv[2], GENERIC_READ | (writable ? GENERIC_WRITE : 0), 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (disk.handle == INVALID_HANDLE_VALUE) { fprintf(stderr, "cannot open image: %lu\n", GetLastError()); return 1; }
 #else
+static int parse_option(const char *arg, unsigned int *part, unsigned int *vol) {
+    if (!strncmp(arg, "part=", 5)) return parse_u32_decimal(arg + 5, MAX_PARTITION_INDEX, part);
+    if (!strncmp(arg, "vol=", 4)) return parse_u32_decimal(arg + 4, MAX_VOLUME_INDEX, vol);
+    return -1;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 4 || strcmp(argv[1], "session") || (strcmp(argv[3], "read") && strcmp(argv[3], "write"))) {
-        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write\n"); return 2;
+    if (argc < 4 || argc > 6 || strcmp(argv[1], "session") || (strcmp(argv[3], "read") && strcmp(argv[3], "write"))) {
+        fprintf(stderr, "usage: sinapis-apfs session IMAGE read|write [part=N] [vol=M]\n"); return 2;
+    }
+    unsigned int part = 0, vol = 0;
+    for (int i = 4; i < argc; ++i) {
+        if (parse_option(argv[i], &part, &vol) != 0) {
+            fprintf(stderr, "invalid option: %s\n", argv[i]); return 2;
+        }
     }
     const int writable = !strcmp(argv[3], "write");
     struct lkl_disk disk = {0};
@@ -168,7 +219,9 @@ int main(int argc, char **argv) {
     int ret = lkl_start_kernel("mem=128M loglevel=3");
     if (ret) { fprintf(stderr, "cannot start filesystem worker: %s\n", lkl_strerror(ret)); return 1; }
     char mountpoint[64];
-    ret = lkl_mount_dev(id, 0, "apfs", writable ? 0 : LKL_MS_RDONLY, writable ? "readwrite,vol=0" : "vol=0", mountpoint, sizeof(mountpoint));
+    char opts[64];
+    snprintf(opts, sizeof(opts), writable ? "readwrite,vol=%u" : "vol=%u", vol);
+    ret = lkl_mount_dev(id, part, "apfs", writable ? 0 : LKL_MS_RDONLY, opts, mountpoint, sizeof(mountpoint));
     int mounted = !ret;
     int original_root = lkl_sys_open("/", LKL_O_RDONLY | LKL_O_DIRECTORY, 0);
     if (!ret && original_root < 0) ret = original_root;
@@ -183,7 +236,7 @@ int main(int argc, char **argv) {
         if (!ret) ret = back;
     }
     if (mounted) {
-        int unmounted = lkl_umount_dev(id, 0, 0, 5000);
+        int unmounted = lkl_umount_dev(id, part, 0, 5000);
         if (!ret) ret = unmounted;
     }
     lkl_sys_halt();

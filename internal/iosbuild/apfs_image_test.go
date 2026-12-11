@@ -176,3 +176,35 @@ func TestAPFSImageKeepsInvalidStatAndShortWriteFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestAPFSImageWithVolumePassesPartAndVolAndSyncs(t *testing.T) {
+	t.Setenv("SINAPIS_APFS_TEST_MODE", "files")
+	helper, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(t.TempDir(), "Disk.img")
+	if err = os.WriteFile(image, []byte("synthetic gpt image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenAPFSImageWithVolume(context.Background(), helper, image, true, 2, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Abort()
+	wantArgs := []string{helper, "session", image, "write", "part=2", "vol=5"}
+	if len(s.cmd.Args) != len(wantArgs) {
+		t.Fatalf("args=%v want %v", s.cmd.Args, wantArgs)
+	}
+	for i := range wantArgs {
+		if s.cmd.Args[i] != wantArgs[i] {
+			t.Fatalf("arg[%d]=%q want %q", i, s.cmd.Args[i], wantArgs[i])
+		}
+	}
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

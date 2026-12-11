@@ -31,6 +31,10 @@ type APFSImage struct {
 }
 
 func OpenAPFSImage(ctx context.Context, helper, image string, writable bool) (*APFSImage, error) {
+	return OpenAPFSImageWithVolume(ctx, helper, image, writable, 0, 0)
+}
+
+func OpenAPFSImageWithVolume(ctx context.Context, helper, image string, writable bool, part, vol uint32) (*APFSImage, error) {
 	for _, file := range []string{helper, image} {
 		if !filepath.IsAbs(file) || strings.ContainsAny(file, "\x00\r\n") {
 			return nil, errors.New("APFS helper and image paths must be absolute")
@@ -45,7 +49,11 @@ func OpenAPFSImage(ctx context.Context, helper, image string, writable bool) (*A
 	if writable {
 		mode = "write"
 	}
-	cmd := exec.CommandContext(child, helper, "session", image, mode)
+	args := []string{"session", image, mode}
+	if part > 0 || vol > 0 {
+		args = append(args, fmt.Sprintf("part=%d", part), fmt.Sprintf("vol=%d", vol))
+	}
+	cmd := exec.CommandContext(child, helper, args...)
 	cmd.WaitDelay = 2 * time.Second
 	s := &APFSImage{cmd: cmd, cancel: cancel, log: &imageLog{}}
 	cmd.Stderr = s.log
@@ -189,6 +197,11 @@ func (s *APFSImage) Symlink(ctx context.Context, name, target string) error {
 
 func (s *APFSImage) Remove(ctx context.Context, name string) error {
 	_, err := s.request(ctx, 6, name, 0, nil, 0, nil, 0)
+	return err
+}
+
+func (s *APFSImage) Sync(ctx context.Context) error {
+	_, err := s.request(ctx, 7, "/", 0, nil, 0, nil, 0)
 	return err
 }
 
