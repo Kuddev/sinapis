@@ -19,7 +19,7 @@ import (
 
 func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("用法：sinapis vm create|start|stop|list|log|display-scale")
+		return errors.New("用法：sinapis vm create|start|stop|list|log|display-scale|snapshot")
 	}
 	command := args[0]
 	if command == "provision" {
@@ -27,6 +27,9 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	if command == "display-scale" {
 		return runVMDisplayScale(ctx, args[1:], out, errOut)
+	}
+	if command == "snapshot" {
+		return runVMSnapshot(ctx, args[1:], out, errOut)
 	}
 	flags := flag.NewFlagSet("vm "+command, flag.ContinueOnError)
 	flags.SetOutput(errOut)
