@@ -336,6 +336,20 @@ static int check_stores(unsigned aps)
         valid &= *p == 4 * physical + 1;
     }
 #ifdef TEST_INDEXED
+    /* Fill solely through a store. Revoke it without an intervening
+     * read through this VA, then retry with read-only permissions. */
+    enum { cold = 448, dest = 456, count = 4096 };
+    uintptr_t cold_va = base + cold * page + 2048;
+    volatile uint64_t *cold_word = (volatile uint64_t *)cold_va;
+    remap(cold, dest, 0);
+    *cold_word = 0x1155;
+    valid &= data[dest][256] == 0x1155;
+    for (unsigned i = 1; i <= count; i++) {
+        *cold_word = i;
+        valid &= data[dest][256] == i;
+    }
+    remap(cold, dest, 1 << 7);
+    valid &= denied(cold_va, 0x3344) && data[dest][256] == count;
     /* Revisit the whole permutation without loading through the window
      * first. Each store must reach its own physical leaf. */
     for (unsigned j = 0; j < 128; j++) {
@@ -445,6 +459,7 @@ void test_main(void)
     report("after_scatter=", 1);
 #ifdef TEST_INDEXED
     report("indexed_stores=", 128);
+    report("cold_stores=", 4096);
 #endif
     report("pair_stores=", 4096);
     valid &= stores;

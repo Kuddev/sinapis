@@ -13,7 +13,7 @@
 - `SINAPIS_TCG_SHADOW=off`：不生成影子快路径。
 - `observe` 统计候选；`read` 在助手函数内读别名；`verify` 另测撤销后的精确故障回退。
 - `fastread` 在 x64 JIT 生成窗口检查；`fastverify` 额外统计检查与命中次数。
-- `fastrw` 允许已授权的读映射派生写权限；`fastrwverify` 分别统计读写检查与命中。
+- `fastrw` 允许通过读写标签检查的页复用写权限，`fastrwverify` 分别统计读写检查与命中。
 
 实验要求 vresearch101、16 KiB 客体页。将 `SINAPIS_TCG_SHADOW_BASE` 设为
 16 KiB 对齐的地址可固定 8 MiB 窗口；设为 `auto` 则由每个 AP 独立选择窗口。
@@ -41,16 +41,17 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 仅单核 `verify` 安装故障处理器；正常模式不接管进程异常。
 
 自动模式在 SoftMMU 助手内按 8 MiB 对齐区间采样低 48 位普通 RAM 读。
+`indexed` 的读写模式也采样无额外处理标志的普通写。
 来自其他区间的样本抵消一票，首次净得 16 票时选定窗口，切换至少需净得 128 票。
 `indexed` 布局还要求票数达到本次选区以来已授权的不同页数的一半，最高 256 票。
 切换前清除本核所有 MMU 模式的读写授权，允许复用同一物理视图，新地址须重新授权。
 暂停报告中的 `selections` 含首次选定，`base` 是最后的十进制基址。
-`candidates/samples` 衡量自动选区对合格助手读的覆盖率；JIT 命中率另看
+`candidates/samples` 衡量自动选区对合格访存样本的覆盖率。JIT 命中率另看
 `fastverify` 的 `hits/checks`。
 
-读写模式仅在一次合格的读填充时建立映射。读写标签均精确匹配无标志页地址，
+独立视图和 `adaptive` 模式在一次合格的读填充时建立映射。读写标签均精确匹配无标志页地址，
 且主机偏移与 SoftMMU 结果一致时才建立可写视图。映射后在 TLB 锁内再核对写标签，
-发布独立的 512 位写权限表。只写负载、未授权的写和需要脏页处理的写沿用 SoftMMU。
+发布独立的 512 位写权限表。未授权的写和需要脏页处理的写沿用 SoftMMU。
 跨核 `tlb_reset_dirty` 在同一把锁下先清空目标核写权限，再修改原 TLB；
 只读授权仍可复用。用 `fastrwverify` 的 `st_hits/st_checks` 查看写命中率。
 
@@ -69,6 +70,10 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 读操作比较完整虚拟地址标签，写操作核对窗口范围、对齐和独立写权限。两者都用虚拟
 页号低 9 位取差值。标签和写权限失效后，旧差值即不可用。暂停时 `direct` 记录授权次数，
 `mapped` 和 `replaced` 应为零。
+
+补丁 0046 允许 `indexed` 在首次写入时填充。首次写仍通过 SoftMMU 执行一次。
+读写标签、RAM 地址和权限全部匹配时，后续读写才可命中。首次写涉及脏页跟踪、
+代码保护或监视点时，保留原处理流程并跳过填充。
 
 补丁 0036 提供 `SINAPIS_TCG_SHADOW_LAYOUT=group64`。该布局面向要求 64 KiB
 对齐的 Windows section，须使用 fast 系列模式和 64 KiB 对齐的窗口基址或 `auto`。
@@ -112,7 +117,8 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 支持两种视图粒度的主机可以加上 `--alias-control` 在同一轮中对比 16 KiB 逐页视图。
 `--indexed` 使用同时定义 `TEST_RW` 和 `TEST_INDEXED` 的客体，按另一种顺序写回
 128 个分散页，并检查高位不同的同槽地址。固定模式把窗口基址前移一页，以区分写权限
-位图和地址差值表的索引。`--auto` 另测按核自动切换。
+位图和地址差值表的索引。输出 `cold_stores=4096` 的客体还通过首次写填充一页，
+检查后续 4096 次写命中和降权后拒写。`--auto` 另测按核自动切换。
 
 ### 自动探测视图粒度
 

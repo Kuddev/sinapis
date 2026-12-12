@@ -165,6 +165,10 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
                     expected += 4096 + 1 + (0 if grouped_views else 512)
                 if indexed:
                     expected += 128
+                    if "cold_stores" in values:
+                        if values["cold_stores"] != "4096":
+                            raise RuntimeError(("unexpected store-first count", values))
+                        expected += 4096
                 if not expected == row["st_hits"] < row["st_checks"]:
                     raise RuntimeError(("incorrect inline stores", expected, mode, log))
             elif row["st_hits"]:

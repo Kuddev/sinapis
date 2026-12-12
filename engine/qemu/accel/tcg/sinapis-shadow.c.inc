@@ -361,7 +361,8 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, unsigned slot,
     }
 }
 
-static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
+static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
+                                 MMUAccessType type)
 {
     SinapisShadowConfig *cfg = &sinapis_shadow;
     unsigned ap = cpu->cpu_index;
@@ -416,9 +417,9 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
                     entry->addend + page->addr == (uintptr_t)page->haddr;
     bool writable = eligible && cfg->rw && tlb_addr_write(entry) == tag;
     if (cfg->indexed) {
-        /* Each leaf borrows exactly the address checked by SoftMMU. No
-         * neighbour, placeholder or section view is needed on Windows. */
-        if (eligible) {
+        /* Borrow this leaf without a section view. The first access still
+         * uses its original SoftMMU pointer, even on a store miss. */
+        if (eligible && (type == MMU_DATA_LOAD || writable)) {
             sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, entry->addend,
                                  writable, false);
             if (cfg->automatic) {
@@ -430,6 +431,7 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         }
         return;
     }
+    tcg_debug_assert(type == MMU_DATA_LOAD);
     if (cfg->adaptive && !p->scattered) {
         /* Section granularity constrains views only. A direct grant
          * always describes just the leaf checked by this lookup. */
