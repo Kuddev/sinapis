@@ -1,0 +1,191 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 8e35950..fa37fc7 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -432,13 +432,14 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+ 
+ /*
+  * vphone-linux: tlb_flush() for a change of address space alone, to ASID
+- * @asid (tb-jmp-cache.h): the TLBs are flushed, as they hold no ASID, but
+- * the jump cache keeps what it filled under @asid.
++ * @asid (tb-jmp-cache.h). TLBs have no ASID tag; keep only those the
++ * target knows contain exclusively global translations. Always switch
++ * the jump-cache generation, even when no TLB needed flushing.
+  */
+-void tlb_flush_asid_switch(CPUState *cpu, uint32_t asid)
++void tlb_flush_asid_switch(CPUState *cpu, uint32_t asid, MMUIdxMap keep)
+ {
+     assert_cpu_is_self(cpu);
+-    tlb_flush_mmuidx_work(cpu, ALL_MMUIDX_BITS, asid);
++    tlb_flush_mmuidx_work(cpu, ALL_MMUIDX_BITS & ~keep, asid);
+ }
+ 
+ void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap)
+diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
+index 67f16dd..3b3adee 100644
+--- a/include/exec/cputlb.h
++++ b/include/exec/cputlb.h
+@@ -131,11 +131,12 @@ void tlb_flush(CPUState *cpu);
+  * tlb_flush_asid_switch:
+  * @cpu: CPU whose TLB should be flushed (the current one)
+  * @asid: the address space it switches to
++ * @keep: MMU indexes known to hold only ASID-independent translations
+  *
+- * tlb_flush() for a change of address space alone (vphone-linux): the
+- * jump cache keeps the entries it filled under @asid in this epoch.
++ * Flush all other indexes and select the jump cache entries filled
++ * under @asid in this epoch.
+  */
+-void tlb_flush_asid_switch(CPUState *cpu, uint32_t asid);
++void tlb_flush_asid_switch(CPUState *cpu, uint32_t asid, MMUIdxMap keep);
+ 
+ /**
+  * tlb_flush_all_cpus_synced:
+@@ -247,7 +248,8 @@ static inline void tlb_flush_page_all_cpus_synced(CPUState *src, vaddr addr)
+ static inline void tlb_flush(CPUState *cpu)
+ {
+ }
+-static inline void tlb_flush_asid_switch(CPUState *cpu, uint32_t asid)
++static inline void tlb_flush_asid_switch(CPUState *cpu, uint32_t asid,
++                                         MMUIdxMap keep)
+ {
+ }
+ static inline void tlb_flush_all_cpus_synced(CPUState *src_cpu)
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index 99e0d61..870f53f 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -817,6 +817,9 @@ typedef struct CPUArchState {
+     /* Optional fault info across tlb lookup. */
+     ARMMMUFaultInfo *tlb_fi;
+ 
++    /* Local TLB indexes that may contain ASID-dependent translations. */
++    MMUIdxMap tlb_ng_dirty;
++
+     /* Fields up to this point are cleared by a CPU reset */
+     struct {} end_reset_fields;
+ 
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 0e118aa..0f73318 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -2903,15 +2903,21 @@ void vphone_mark_op(CPUARMState *env, uint64_t op, uint64_t arg)
+ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                             uint64_t value)
+ {
+-    if (ri->state == ARM_CP_STATE_AA64 && ri->opc1 == 0 && ri->crn == 2 &&
+-        ri->crm == 0 && ri->opc2 == 0 &&
+-        extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
++    bool el1 = ri->state == ARM_CP_STATE_AA64 && ri->opc1 == 0 &&
++               ri->crn == 2 && ri->crm == 0 && ri->opc2 <= 1;
++    uint64_t changed = cpreg_field_is_64bit(ri) ? raw_read(env, ri) ^ value : 0;
++    bool asid_changed = extract64(changed, 48, 16) != 0;
++
++    if (el1 && ri->opc2 == 1 && changed) {
++        /* A new TTBR1 base need not change the ASID. */
++        env->tlb_ng_dirty = UINT32_MAX;
++    }
++    if (el1 && ri->opc2 == 0 && asid_changed) {
+         vphone_asid_trace(env, value);
+         vphone_mark_switch(extract64(value, 48, 16));
+     }
+     /* If the ASID changes (with a 64-bit write), we must flush the TLB.  */
+-    if (cpreg_field_is_64bit(ri) &&
+-        extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
++    if (asid_changed) {
+         ARMCPU *cpu = env_archcpu(env);
+ 
+         raw_write(env, ri, value);
+@@ -2921,11 +2927,23 @@ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+          * alone changes no mapping, so the jump cache keeps what it filled
+          * under that ASID (tlb_flush_asid_switch(), tb-jmp-cache.h).
+          */
+-        if (ri->state == ARM_CP_STATE_AA64 && ri->opc1 == 0 && ri->crn == 2 &&
+-            ri->crm == 0 && ri->opc2 <= 1) {
+-            uint64_t ttbr = (env->cp15.tcr_el[1] & TTBCR_A1)
+-                            ? env->cp15.ttbr1_el[1] : env->cp15.ttbr0_el[1];
+-            tlb_flush_asid_switch(CPU(cpu), extract64(ttbr, 48, 16));
++        if (el1) {
++            bool a1 = env->cp15.tcr_el[1] & TTBCR_A1;
++            uint64_t ttbr = a1 ? env->cp15.ttbr1_el[1] : env->cp15.ttbr0_el[1];
++            MMUIdxMap keep = 0;
++
++            /* Only vresearch101, a single-stage TTBR0 ASID switch. */
++            if (ri->opc2 == 0 && !a1 && env->sprr_cfg.unified_perms &&
++                !arm_feature(env, ARM_FEATURE_EL2) &&
++                !arm_feature(env, ARM_FEATURE_EL3) &&
++                (env->cp15.sctlr_el[1] & SCTLR_M)) {
++                keep = (ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN |
++                        ARMMMUIdxBit_GE10_1 | ARMMMUIdxBit_GE10_1_PAN) &
++                       ~env->tlb_ng_dirty;
++            }
++            tlb_flush_asid_switch(CPU(cpu), extract64(ttbr, 48, 16), keep);
++            /* All marked indexes were flushed, including victim entries. */
++            env->tlb_ng_dirty = 0;
+         } else {
+             tlb_flush(CPU(cpu));
+         }
+diff --git a/target/arm/internals.h b/target/arm/internals.h
+index 3c57cc0..d9551eb 100644
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -1616,6 +1616,7 @@ typedef struct ARMCacheAttrs {
+ typedef struct GetPhysAddrResult {
+     CPUTLBEntryFull f;
+     ARMCacheAttrs cacheattrs;
++    bool ttbr1_global;
+ } GetPhysAddrResult;
+ 
+ /**
+diff --git a/target/arm/ptw.c b/target/arm/ptw.c
+index c4329fc..33c27aa 100644
+--- a/target/arm/ptw.c
++++ b/target/arm/ptw.c
+@@ -1897,9 +1897,8 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
+      * Note that QEMU ignores shareability and cacheability attributes,
+      * so we don't need to do anything with the SH, ORGN, IRGN fields
+      * in the TTBCR.  Similarly, TTBCR:A1 selects whether we get the
+-     * ASID from TTBR0 or TTBR1, but QEMU's TLB doesn't currently
+-     * implement any ASID-like capability so we can ignore it (instead
+-     * we will always flush the TLB any time the ASID is changed).
++     * ASID from TTBR0 or TTBR1. The TLB has no ASID tag; an ASID
++     * switch flushes any index that may hold non-global translations.
+      */
+     ttbr = regime_ttbr(env, mmu_idx, param.select);
+ 
+@@ -2395,6 +2394,16 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
+                           level, access_type, result->f.prot, env->pc, mmu_idx);
+         }
+     }
++    /*
++     * Use the final leaf after AF/DBM retries and the actual TTBR selection
++     * (including TBI). Stage 2 clears the stage 1 result before its walk.
++     */
++    result->ttbr1_global = aarch64 && param.select &&
++        !extract64(descriptor, 11, 1) && /* nG */
++        (mmu_idx == ARMMMUIdx_Stage1_E1 ||
++         mmu_idx == ARMMMUIdx_Stage1_E1_PAN ||
++         mmu_idx == ARMMMUIdx_Stage1_GE1 ||
++         mmu_idx == ARMMMUIdx_Stage1_GE1_PAN);
+     result->f.phys_addr = descaddr;
+     result->f.lg_page_size = ctz64(page_size);
+     return false;
+diff --git a/target/arm/tcg/tlb_helper.c b/target/arm/tcg/tlb_helper.c
+index 6818fe9..2672692 100644
+--- a/target/arm/tcg/tlb_helper.c
++++ b/target/arm/tcg/tlb_helper.c
+@@ -351,6 +351,14 @@ bool arm_cpu_tlb_fill_align(CPUState *cs, CPUTLBEntryFull *out, vaddr address,
+     } else if (!get_phys_addr(&cpu->env, address, access_type, memop,
+                               core_to_arm_mmu_idx(&cpu->env, mmu_idx),
+                               &res, fi)) {
++        /*
++         * Record actual fills, not intermediate PTW, AT or debug results.
++         * The bit covers the main and victim tables and is sticky across
++         * page/range invalidations. Only the owning vCPU updates this map.
++         */
++        if (cpu->env.sprr_cfg.unified_perms && !res.ttbr1_global) {
++            cpu->env.tlb_ng_dirty |= 1u << mmu_idx;
++        }
+         res.f.extra.arm.pte_attrs = res.cacheattrs.attrs;
+         res.f.extra.arm.shareability = res.cacheattrs.shareability;
+         if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&

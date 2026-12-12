@@ -1,0 +1,113 @@
+diff --git a/target/arm/tcg/pauth_helper.c b/target/arm/tcg/pauth_helper.c
+index 38e0da8..698638f 100644
+--- a/target/arm/tcg/pauth_helper.c
++++ b/target/arm/tcg/pauth_helper.c
+@@ -126,37 +126,15 @@ static uint64_t pac_inv_sub(uint64_t i)
+     return o;
+ }
+ 
+-static int rot_cell(int cell, int n)
+-{
+-    /* 4-bit rotate left by n.  */
+-    cell |= cell << 4;
+-    return extract32(cell, 4 - n, 4);
+-}
+-
+ static uint64_t pac_mult(uint64_t i)
+ {
+-    uint64_t o = 0;
+-    int b;
+-
+-    for (b = 0; b < 4 * 4; b += 4) {
+-        int i0, i4, i8, ic, t0, t1, t2, t3;
+-
+-        i0 = extract64(i, b, 4);
+-        i4 = extract64(i, b + 4 * 4, 4);
+-        i8 = extract64(i, b + 8 * 4, 4);
+-        ic = extract64(i, b + 12 * 4, 4);
++    /* Rotate all sixteen 4-bit cells in parallel, then mix 16-bit rows. */
++    uint64_t r1 = ((i & 0x7777777777777777ull) << 1) |
++                  ((i >> 3) & 0x1111111111111111ull);
++    uint64_t r2 = ((i & 0x3333333333333333ull) << 2) |
++                  ((i >> 2) & 0x3333333333333333ull);
+ 
+-        t0 = rot_cell(i8, 1) ^ rot_cell(i4, 2) ^ rot_cell(i0, 1);
+-        t1 = rot_cell(ic, 1) ^ rot_cell(i4, 1) ^ rot_cell(i0, 2);
+-        t2 = rot_cell(ic, 2) ^ rot_cell(i8, 1) ^ rot_cell(i0, 1);
+-        t3 = rot_cell(ic, 1) ^ rot_cell(i8, 2) ^ rot_cell(i4, 1);
+-
+-        o |= (uint64_t)t3 << b;
+-        o |= (uint64_t)t2 << (b + 4 * 4);
+-        o |= (uint64_t)t1 << (b + 8 * 4);
+-        o |= (uint64_t)t0 << (b + 12 * 4);
+-    }
+-    return o;
++    return rol64(r1, 16) ^ rol64(r1, 48) ^ rol64(r2, 32);
+ }
+ 
+ static uint64_t tweak_cell_rot(uint64_t cell)
+@@ -191,38 +169,6 @@ static uint64_t tweak_shuffle(uint64_t i)
+     return o;
+ }
+ 
+-static uint64_t tweak_cell_inv_rot(uint64_t cell)
+-{
+-    return ((cell << 1) & 0xf) | ((cell & 1) ^ (cell >> 3));
+-}
+-
+-static uint64_t tweak_inv_shuffle(uint64_t i)
+-{
+-    uint64_t o = 0;
+-
+-    o |= tweak_cell_inv_rot(extract64(i, 48, 4));
+-    o |= extract64(i, 52, 4) << 4;
+-    o |= extract64(i, 20, 4) << 8;
+-    o |= extract64(i, 24, 4) << 12;
+-
+-    o |= extract64(i,  0, 4) << 16;
+-    o |= extract64(i,  4, 4) << 20;
+-    o |= tweak_cell_inv_rot(extract64(i,  8, 4)) << 24;
+-    o |= extract64(i, 12, 4) << 28;
+-
+-    o |= tweak_cell_inv_rot(extract64(i, 28, 4)) << 32;
+-    o |= tweak_cell_inv_rot(extract64(i, 60, 4)) << 36;
+-    o |= tweak_cell_inv_rot(extract64(i, 56, 4)) << 40;
+-    o |= tweak_cell_inv_rot(extract64(i, 16, 4)) << 44;
+-
+-    o |= extract64(i, 32, 4) << 48;
+-    o |= extract64(i, 36, 4) << 52;
+-    o |= extract64(i, 40, 4) << 56;
+-    o |= tweak_cell_inv_rot(extract64(i, 44, 4)) << 60;
+-
+-    return o;
+-}
+-
+ static uint64_t pauth_computepac_architected(uint64_t data, uint64_t modifier,
+                                              ARMPACKey key, bool isqarma3)
+ {
+@@ -241,6 +187,7 @@ static uint64_t pauth_computepac_architected(uint64_t data, uint64_t modifier,
+      */
+     uint64_t key0 = key.hi, key1 = key.lo;
+     uint64_t workingval, runningmod, roundkey, modk0;
++    uint64_t tweaks[ARRAY_SIZE(RC)];
+     int i;
+ 
+     modk0 = (key0 << 63) | ((key0 >> 1) ^ (key0 >> 63));
+@@ -260,6 +207,8 @@ static uint64_t pauth_computepac_architected(uint64_t data, uint64_t modifier,
+         } else {
+             workingval = pac_sub(workingval);
+         }
++        /* The inverse rounds consume these same tweaks in reverse order. */
++        tweaks[i] = runningmod;
+         runningmod = tweak_shuffle(runningmod);
+     }
+     roundkey = modk0 ^ runningmod;
+@@ -294,7 +243,7 @@ static uint64_t pauth_computepac_architected(uint64_t data, uint64_t modifier,
+             workingval = pac_mult(workingval);
+             workingval = pac_cell_inv_shuffle(workingval);
+         }
+-        runningmod = tweak_inv_shuffle(runningmod);
++        runningmod = tweaks[iterations - i];
+         roundkey = key1 ^ runningmod;
+         workingval ^= RC[iterations - i];
+         workingval ^= roundkey;

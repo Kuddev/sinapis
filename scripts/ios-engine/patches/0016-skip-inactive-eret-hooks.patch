@@ -1,0 +1,121 @@
+diff --git a/hw/intc/arm_gicv3_cpuif.c b/hw/intc/arm_gicv3_cpuif.c
+index 72507d5..028247f 100644
+--- a/hw/intc/arm_gicv3_cpuif.c
++++ b/hw/intc/arm_gicv3_cpuif.c
+@@ -3154,12 +3154,11 @@ void gicv3_init_cpuif(GICv3State *s)
+             }
+         }
+         if (tcg_enabled()) {
+-            /*
+-             * We can only trap EL changes with TCG. However the GIC interrupt
+-             * state only changes on EL changes involving EL2 or EL3, so for
+-             * the non-TCG case this is OK, as EL2 and EL3 can't exist.
+-             */
+-            arm_register_el_change_hook(cpu, gicv3_cpuif_el_change_hook, cs);
++            /* EL0 <-> EL1 alone cannot change interrupt routing. */
++            if (arm_feature(&cpu->env, ARM_FEATURE_EL2) ||
++                arm_feature(&cpu->env, ARM_FEATURE_EL3)) {
++                arm_register_el_change_hook(cpu, gicv3_cpuif_el_change_hook, cs);
++            }
+         } else {
+             assert(!arm_feature(&cpu->env, ARM_FEATURE_EL2));
+             assert(!arm_feature(&cpu->env, ARM_FEATURE_EL3));
+diff --git a/target/arm/cpregs-pmu.c b/target/arm/cpregs-pmu.c
+index 2c4e510..e46aa6e 100644
+--- a/target/arm/cpregs-pmu.c
++++ b/target/arm/cpregs-pmu.c
+@@ -597,12 +597,16 @@ void pmu_op_finish(CPUARMState *env)
+ 
+ void pmu_pre_el_change(ARMCPU *cpu, void *ignored)
+ {
+-    pmu_op_start(&cpu->env);
++    if (pmu_el_change_needed(cpu)) {
++        pmu_op_start(&cpu->env);
++    }
+ }
+ 
+ void pmu_post_el_change(ARMCPU *cpu, void *ignored)
+ {
+-    pmu_op_finish(&cpu->env);
++    if (pmu_el_change_needed(cpu)) {
++        pmu_op_finish(&cpu->env);
++    }
+ }
+ 
+ void arm_pmu_timer_cb(void *opaque)
+diff --git a/target/arm/internals.h b/target/arm/internals.h
+index 3c57cc0..c5b4d95 100644
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -1827,6 +1827,37 @@ static inline uint32_t pmu_num_counters(CPUARMState *env)
+     return (cpu->isar.reset_pmcr_el0 & PMCRN_MASK) >> PMCRN_SHIFT;
+ }
+ 
++/*
++ * EL2 can count events via MDCR_EL2.HPME even with PMCR.E clear.
++ * Otherwise a disabled PMU has no EL-dependent state to update:
++ * pmcr_write() samples fresh counter deltas before enabling counting.
++ */
++static inline bool pmu_el_change_needed(ARMCPU *cpu)
++{
++    return (cpu->env.cp15.c9_pmcr & PMCRE) ||
++           arm_feature(&cpu->env, ARM_FEATURE_EL2);
++}
++
++/*
++ * The hook lists are fixed during vCPU execution. Only skip the BQL
++ * for an empty list or a disabled PMU without any other callbacks.
++ */
++static inline bool arm_pre_el_change_hooks_needed(ARMCPU *cpu)
++{
++    ARMELChangeHook *first = QLIST_FIRST(&cpu->pre_el_change_hooks);
++
++    return first && (first->hook != pmu_pre_el_change ||
++                     QLIST_NEXT(first, node) || pmu_el_change_needed(cpu));
++}
++
++static inline bool arm_el_change_hooks_needed(ARMCPU *cpu)
++{
++    ARMELChangeHook *first = QLIST_FIRST(&cpu->el_change_hooks);
++
++    return first && (first->hook != pmu_post_el_change ||
++                     QLIST_NEXT(first, node) || pmu_el_change_needed(cpu));
++}
++
+ /* Bits allowed to be set/cleared for PMCNTEN* and PMINTEN* */
+ static inline uint64_t pmu_counter_mask(CPUARMState *env)
+ {
+diff --git a/target/arm/tcg/helper-a64.c b/target/arm/tcg/helper-a64.c
+index 6ff4917..225a0c5 100644
+--- a/target/arm/tcg/helper-a64.c
++++ b/target/arm/tcg/helper-a64.c
+@@ -701,9 +701,11 @@ void HELPER(exception_return)(CPUARMState *env, uint64_t new_pc)
+         goto illegal_return;
+     }
+ 
+-    bql_lock();
+-    arm_call_pre_el_change_hook(cpu);
+-    bql_unlock();
++    if (arm_pre_el_change_hooks_needed(cpu)) {
++        bql_lock();
++        arm_call_pre_el_change_hook(cpu);
++        bql_unlock();
++    }
+ 
+     if (!return_to_aa64) {
+         env->aarch64 = false;
+@@ -779,9 +781,11 @@ void HELPER(exception_return)(CPUARMState *env, uint64_t new_pc)
+      */
+     aarch64_sve_change_el(env, cur_el, new_el, return_to_aa64);
+ 
+-    bql_lock();
+-    arm_call_el_change_hook(cpu);
+-    bql_unlock();
++    if (arm_el_change_hooks_needed(cpu)) {
++        bql_lock();
++        arm_call_el_change_hook(cpu);
++        bql_unlock();
++    }
+ 
+     return;
+ 

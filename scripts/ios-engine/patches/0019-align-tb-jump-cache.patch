@@ -1,0 +1,372 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 7960146..003b3e6 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -30,6 +30,7 @@
+ #include "exec/translation-block.h"
+ #include "tcg/tcg.h"
+ #include "qemu/atomic.h"
++#include "qemu/memalign.h"
+ #include "qemu/rcu.h"
+ #include "exec/log.h"
+ #include "qemu/main-loop.h"
+@@ -440,14 +441,14 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+  * cs_base, flags and cflags as arguments (such a branch changes none of
+  * them): the jump cache entry for the current pc is checked against them
+  * and the cache's generation, without recomputing the CPU state; anything
+- * else takes helper_lookup_tb_ptr. A call of three constants, a third of
+- * the inline check's code (translate-a64.c vphone_gen_lookup_and_goto).
++ * else takes helper_lookup_tb_ptr. For position-independent TBs, pc must
++ * be the runtime branch destination, not the translator's guest address.
+  */
+-const void *HELPER(vphone_lookup_fast)(CPUArchState *env, uint64_t cs_base,
+-                                       uint32_t flags, uint32_t cflags)
++const void *HELPER(vphone_lookup_fast)(CPUArchState *env, uint64_t pc,
++                                       uint64_t cs_base, uint32_t flags,
++                                       uint32_t cflags)
+ {
+     CPUState *cpu = env_cpu(env);
+-    vaddr pc = cpu->cc->get_pc(cpu);
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+     uint32_t h = tb_jmp_cache_hash_func(pc);
+ 
+@@ -475,15 +476,15 @@ void vphone_tlb_fill_code(CPUState *cpu, vaddr addr);
+  * a jump cache hit never fills it, so after a TLB flush the link would
+  * otherwise miss at every execution.
+  */
+-const void *HELPER(vphone_xpage_slow)(CPUArchState *env, uint64_t cs_base,
+-                                      uint32_t flags, uint32_t cflags)
++const void *HELPER(vphone_xpage_slow)(CPUArchState *env, uint64_t pc,
++                                      uint64_t cs_base, uint32_t flags,
++                                      uint32_t cflags)
+ {
+-    const void *tc_ptr = HELPER(vphone_lookup_fast)(env, cs_base, flags, cflags);
++    const void *tc_ptr = HELPER(vphone_lookup_fast)(env, pc, cs_base,
++                                                    flags, cflags);
+ 
+     if (likely(tc_ptr != tcg_code_gen_epilogue)) {
+-        CPUState *cpu = env_cpu(env);
+-
+-        vphone_tlb_fill_code(cpu, cpu->cc->get_pc(cpu));
++        vphone_tlb_fill_code(env_cpu(env), pc);
+     }
+     return tc_ptr;
+ }
+@@ -550,6 +551,11 @@ static uint32_t vphone_ibc_replace(void)
+     return vphone_ibc_replace_n;
+ }
+ 
++static bool vphone_ibc_skip_replace(void)
++{
++    return ++vphone_ibc_other & (vphone_ibc_replace() - 1);
++}
++
+ void HELPER(vphone_ibc_hit)(void)
+ {
+     vphone_ibc_count(IBC_HIT);
+@@ -565,7 +571,7 @@ void HELPER(vphone_ibc_hit)(void)
+  * by itself at every use (the target's code translates to the TB's own host
+  * address, keys equal, not invalid), so a stale or racing slot only misses.
+  */
+-const void *HELPER(vphone_ibc_miss)(CPUArchState *env, void *slotp,
++const void *HELPER(vphone_ibc_miss)(CPUArchState *env, uint64_t pc, void *slotp,
+                                     uint64_t cs_base, uint32_t flags,
+                                     uint32_t cflags)
+ {
+@@ -573,38 +579,42 @@ const void *HELPER(vphone_ibc_miss)(CPUArchState *env, void *slotp,
+     TranslationBlock **slot = slotp;
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+     TranslationBlock *cur = qatomic_read(slot);
+-    vaddr pc = cpu->cc->get_pc(cpu);
+     const void *tc_ptr;
+     uint32_t h;
+     TranslationBlock *t;
++    bool stats, other;
+ 
+-    tc_ptr = HELPER(vphone_lookup_fast)(env, cs_base, flags, cflags);
++    tc_ptr = HELPER(vphone_lookup_fast)(env, pc, cs_base, flags, cflags);
+     if (unlikely(tc_ptr == tcg_code_gen_epilogue)) {
+         return tc_ptr;
+     }
+     h = tb_jmp_cache_hash_func(pc);
+     t = qatomic_read(&jc->array[h].tb);
+-    if (!t || jc->array[h].pc != pc || t->tc.ptr != tc_ptr ||
+-        t->cs_base != cs_base || t->flags != flags || t->cflags != cflags ||
+-        !t->vphone_host) {
++    if (!t || jc->array[h].pc != pc) {
+         return tc_ptr;
+     }
+     /*
+-     * Another valid target than the cached one: a polymorphic site (such as
+-     * objc_msgSend's final BRAA) would rewrite its slot, a line every vCPU
+-     * running that code reads, at nearly every execution. Replace it only on
+-     * every VPHONE_IBC_REPLACE-th such miss of this vCPU (default 8; 1 =
+-     * always), which still lets a dominant target take the slot.
++     * The lookup already validated tc_ptr. For polymorphic calls, sample
++     * before touching either TB. Always refill an empty site or the same
++     * target's code TLB; a stale prediction can wait for a sample.
+      */
+-    if (cur && cur != t && !(qatomic_read(&cur->cflags) & CF_INVALID) &&
+-        (++vphone_ibc_other & (vphone_ibc_replace() - 1))) {
+-        if (vphone_ibc_stats()) {
+-            vphone_ibc_count(IBC_HOST);
+-        }
++    stats = vphone_ibc_stats();
++    other = cur && cur != t;
++    if (!stats && other && vphone_ibc_skip_replace()) {
++        return tc_ptr;
++    }
++    if (t->tc.ptr != tc_ptr || t->cs_base != cs_base || t->flags != flags ||
++        t->cflags != cflags || !t->vphone_host) {
++        return tc_ptr;
++    }
++    /* Diagnostic counts distinguish invalid sites from other targets. */
++    if (stats && other && !(qatomic_read(&cur->cflags) & CF_INVALID) &&
++        vphone_ibc_skip_replace()) {
++        vphone_ibc_count(IBC_HOST);
+         return tc_ptr;
+     }
+     vphone_tlb_fill_code(cpu, pc);
+-    if (vphone_ibc_stats()) {
++    if (stats) {
+         vphone_ibc_count(!cur ? IBC_EMPTY : cur == t ? IBC_TLB :
+                          (cur->cflags != cflags || cur->flags != flags ||
+                           cur->cs_base != cs_base) ? IBC_KEYS : IBC_HOST);
+@@ -681,13 +691,13 @@ void HELPER(vphone_ras_hit)(void)
+  * TB runs, as long as it is valid and its keys match (both checked at each
+  * use).
+  */
+-const void *HELPER(vphone_ras_miss)(CPUArchState *env, uint64_t cs_base,
+-                                    uint32_t flags, uint32_t cflags)
++const void *HELPER(vphone_ras_miss)(CPUArchState *env, uint64_t pc,
++                                    uint64_t cs_base, uint32_t flags,
++                                    uint32_t cflags)
+ {
+     CPUState *cpu = env_cpu(env);
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+     VphoneRasEntry *e = &jc->ras[(jc->ras_top + 1) & (VPHONE_RAS_SIZE - 1)];
+-    vaddr pc = cpu->cc->get_pc(cpu);
+     bool same = e->pc == pc && e->stamp == jc->ras_stamp;
+     const void *tc_ptr;
+ 
+@@ -700,7 +710,7 @@ const void *HELPER(vphone_ras_miss)(CPUArchState *env, uint64_t cs_base,
+         vphone_ras_count(why);
+     }
+ 
+-    tc_ptr = HELPER(vphone_lookup_fast)(env, cs_base, flags, cflags);
++    tc_ptr = HELPER(vphone_lookup_fast)(env, pc, cs_base, flags, cflags);
+ 
+     /* the lookup may itself start a new generation (and so a new stamp) */
+     if (same && e->slot && tc_ptr != tcg_code_gen_epilogue &&
+@@ -1371,7 +1381,9 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+         tcg_target_initialized = true;
+     }
+ 
+-    cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
++    cpu->tb_jmp_cache = qemu_memalign(_Alignof(CPUJumpCache),
++                                      sizeof(CPUJumpCache));
++    memset(cpu->tb_jmp_cache, 0, sizeof(CPUJumpCache));
+     /* generation 0 is never current (tb-jmp-cache.h) */
+     cpu->tb_jmp_cache->gen = cpu->tb_jmp_cache->last_gen = 1;
+     tlb_init(cpu);
+@@ -1380,11 +1392,16 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+     return true;
+ }
+ 
++static void free_jmp_cache(CPUJumpCache *jc)
++{
++    qemu_vfree(jc);
++}
++
+ /* undo the initializations in reverse order */
+ void tcg_exec_unrealizefn(CPUState *cpu)
+ {
+     tcg_iommu_free_notifier_list(cpu);
+ 
+     tlb_destroy(cpu);
+-    g_free_rcu(cpu->tb_jmp_cache, rcu);
++    call_rcu(cpu->tb_jmp_cache, free_jmp_cache, rcu);
+ }
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index 8e72693..8b5bc05 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -121,7 +121,8 @@ typedef struct CPUJumpCache {
+         uint32_t gen;
+     } asid_gen[TB_JMP_ASID_SLOTS];
+     uint32_t bgen[TB_JMP_BUCKETS];
+-    struct {
++    /* Align each entry, not just the array, for a single cache-line hit. */
++    struct QEMU_ALIGNED(64) {
+         TranslationBlock *tb;
+         vaddr pc;
+         uint64_t cs_base;
+@@ -133,6 +134,9 @@ typedef struct CPUJumpCache {
+     } array[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+ 
++QEMU_BUILD_BUG_ON(sizeof(((CPUJumpCache *)0)->array[0]) != 64);
++QEMU_BUILD_BUG_ON(offsetof(CPUJumpCache, array) % 64);
++
+ /* A mapping of @jc's CPU may have changed: no return-stack entry is good. */
+ static inline void tb_jmp_cache_ras_stale(CPUJumpCache *jc)
+ {
+diff --git a/accel/tcg/tcg-runtime.h b/accel/tcg/tcg-runtime.h
+index b366fd7..42f3c2e 100644
+--- a/accel/tcg/tcg-runtime.h
++++ b/accel/tcg/tcg-runtime.h
+@@ -25,10 +25,14 @@ DEF_HELPER_FLAGS_1(ctpop_i32, TCG_CALL_NO_RWG_SE, i32, i32)
+ DEF_HELPER_FLAGS_1(ctpop_i64, TCG_CALL_NO_RWG_SE, i64, i64)
+ 
+ DEF_HELPER_FLAGS_1(lookup_tb_ptr, TCG_CALL_NO_WG_SE, cptr, env)
+-DEF_HELPER_FLAGS_4(vphone_lookup_fast, TCG_CALL_NO_WG_SE, cptr, env, i64, i32, i32)
+-DEF_HELPER_FLAGS_4(vphone_ras_miss, TCG_CALL_NO_WG, cptr, env, i64, i32, i32)
+-DEF_HELPER_FLAGS_4(vphone_xpage_slow, TCG_CALL_NO_WG, cptr, env, i64, i32, i32)
+-DEF_HELPER_FLAGS_5(vphone_ibc_miss, TCG_CALL_NO_WG, cptr, env, ptr, i64, i32, i32)
++DEF_HELPER_FLAGS_5(vphone_lookup_fast, TCG_CALL_NO_WG_SE, cptr,
++                   env, i64, i64, i32, i32)
++DEF_HELPER_FLAGS_5(vphone_ras_miss, TCG_CALL_NO_WG, cptr,
++                   env, i64, i64, i32, i32)
++DEF_HELPER_FLAGS_5(vphone_xpage_slow, TCG_CALL_NO_WG, cptr,
++                   env, i64, i64, i32, i32)
++DEF_HELPER_FLAGS_6(vphone_ibc_miss, TCG_CALL_NO_WG, cptr,
++                   env, i64, ptr, i64, i32, i32)
+ DEF_HELPER_FLAGS_0(vphone_ras_hit, TCG_CALL_NO_RWG, void)
+ DEF_HELPER_FLAGS_0(vphone_ibc_hit, TCG_CALL_NO_RWG, void)
+ 
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+index ee220db..a5981c3 100644
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -75,10 +75,14 @@ void tcg_gen_goto_tb(unsigned idx);
+  */
+ void tcg_gen_lookup_and_goto_ptr(void);
+ void tcg_gen_goto_ptr(TCGv_ptr ptr);
+-void tcg_gen_vphone_lookup_fast(uint64_t cs_base, uint32_t flags, uint32_t cflags);
+-void tcg_gen_vphone_ras_miss(uint64_t cs_base, uint32_t flags, uint32_t cflags);
+-void tcg_gen_vphone_xpage_slow(uint64_t cs_base, uint32_t flags, uint32_t cflags);
+-void tcg_gen_vphone_ibc_miss(void *slot, uint64_t cs_base, uint32_t flags, uint32_t cflags);
++void tcg_gen_vphone_lookup_fast(TCGv_i64 pc, uint64_t cs_base,
++                                uint32_t flags, uint32_t cflags);
++void tcg_gen_vphone_ras_miss(TCGv_i64 pc, uint64_t cs_base,
++                             uint32_t flags, uint32_t cflags);
++void tcg_gen_vphone_xpage_slow(TCGv_i64 pc, uint64_t cs_base,
++                               uint32_t flags, uint32_t cflags);
++void tcg_gen_vphone_ibc_miss(TCGv_i64 pc, void *slot, uint64_t cs_base,
++                             uint32_t flags, uint32_t cflags);
+ void tcg_gen_vphone_ras_hit(void);
+ void tcg_gen_vphone_ibc_hit(void);
+ 
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 028e6c2..a3e25a9 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -595,7 +595,8 @@ static void gen_goto_tb_checked(DisasContext *s, int n)
+      */
+     if (vphone_xpage_refill() && !(tb_cflags(s->base.tb) & CF_NO_GOTO_PTR) &&
+         !(s->base.tb->cs_base & R_TBFLAG_A64_BTYPE_MASK)) {
+-        tcg_gen_vphone_xpage_slow(s->base.tb->cs_base, s->base.tb->flags,
++        tcg_gen_vphone_xpage_slow(cpu_pc, s->base.tb->cs_base,
++                                  s->base.tb->flags,
+                                   tb_cflags(s->base.tb) & ~CF_INVALID);
+     } else {
+         tcg_gen_lookup_and_goto_ptr();
+@@ -766,7 +767,7 @@ static void vphone_gen_ras_ret(DisasContext *s)
+     tcg_gen_goto_ptr(code);
+ 
+     gen_set_label(miss);
+-    tcg_gen_vphone_ras_miss(tb->cs_base, tb->flags, cflags);
++    tcg_gen_vphone_ras_miss(cpu_pc, tb->cs_base, tb->flags, cflags);
+ }
+ 
+ /*
+@@ -872,7 +873,8 @@ static void vphone_gen_ibc(DisasContext *s)
+     tcg_gen_goto_ptr(code);
+ 
+     gen_set_label(miss);
+-    tcg_gen_vphone_ibc_miss(&tb->vphone_ibr_tb, tb->cs_base, tb->flags, cflags);
++    tcg_gen_vphone_ibc_miss(cpu_pc, &tb->vphone_ibr_tb, tb->cs_base,
++                            tb->flags, cflags);
+ }
+ 
+ static void vphone_gen_lookup_and_goto(DisasContext *s)
+@@ -901,7 +903,7 @@ static void vphone_gen_lookup_and_goto(DisasContext *s)
+         return;
+     }
+     if (vphone_inline_lookup() >= 1) {
+-        tcg_gen_vphone_lookup_fast(tb->cs_base, tb->flags,
++        tcg_gen_vphone_lookup_fast(cpu_pc, tb->cs_base, tb->flags,
+                                    tb_cflags(tb) & ~CF_INVALID);
+         return;
+     }
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+index 7d845d2..a45f003 100644
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -3240,46 +3240,54 @@ void tcg_gen_goto_ptr(TCGv_ptr ptr)
+ }
+ 
+ /* vphone-linux: helper_vphone_lookup_fast with the TB's state, then goto_ptr. */
+-void tcg_gen_vphone_lookup_fast(uint64_t cs_base, uint32_t flags, uint32_t cflags)
++void tcg_gen_vphone_lookup_fast(TCGv_i64 pc, uint64_t cs_base,
++                                uint32_t flags, uint32_t cflags)
+ {
+     TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
+ 
+-    gen_helper_vphone_lookup_fast(ptr, tcg_env, tcg_constant_i64(cs_base),
+-                                  tcg_constant_i32(flags), tcg_constant_i32(cflags));
++    gen_helper_vphone_lookup_fast(ptr, tcg_env, pc, tcg_constant_i64(cs_base),
++                                  tcg_constant_i32(flags),
++                                  tcg_constant_i32(cflags));
+     tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+     tcg_temp_free_ptr(ptr);
+ }
+ 
+ /* vphone-linux: a checked cross-page link's slow way (VPHONE_XPAGE_REFILL), then goto_ptr. */
+-void tcg_gen_vphone_xpage_slow(uint64_t cs_base, uint32_t flags, uint32_t cflags)
++void tcg_gen_vphone_xpage_slow(TCGv_i64 pc, uint64_t cs_base,
++                               uint32_t flags, uint32_t cflags)
+ {
+     TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
+ 
+-    gen_helper_vphone_xpage_slow(ptr, tcg_env, tcg_constant_i64(cs_base),
+-                                 tcg_constant_i32(flags), tcg_constant_i32(cflags));
++    gen_helper_vphone_xpage_slow(ptr, tcg_env, pc, tcg_constant_i64(cs_base),
++                                 tcg_constant_i32(flags),
++                                 tcg_constant_i32(cflags));
+     tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+     tcg_temp_free_ptr(ptr);
+ }
+ 
+ /* vphone-linux: an indirect branch's missed site cache check (VPHONE_IBC), then goto_ptr. */
+-void tcg_gen_vphone_ibc_miss(void *slot, uint64_t cs_base, uint32_t flags, uint32_t cflags)
++void tcg_gen_vphone_ibc_miss(TCGv_i64 pc, void *slot, uint64_t cs_base,
++                             uint32_t flags, uint32_t cflags)
+ {
+     TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
+ 
+-    gen_helper_vphone_ibc_miss(ptr, tcg_env, tcg_constant_ptr(slot),
+-                               tcg_constant_i64(cs_base), tcg_constant_i32(flags),
++    gen_helper_vphone_ibc_miss(ptr, tcg_env, pc, tcg_constant_ptr(slot),
++                               tcg_constant_i64(cs_base),
++                               tcg_constant_i32(flags),
+                                tcg_constant_i32(cflags));
+     tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+     tcg_temp_free_ptr(ptr);
+ }
+ 
+ /* vphone-linux: a return's missed return-stack check (VPHONE_RAS), then goto_ptr. */
+-void tcg_gen_vphone_ras_miss(uint64_t cs_base, uint32_t flags, uint32_t cflags)
++void tcg_gen_vphone_ras_miss(TCGv_i64 pc, uint64_t cs_base,
++                             uint32_t flags, uint32_t cflags)
+ {
+     TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
+ 
+-    gen_helper_vphone_ras_miss(ptr, tcg_env, tcg_constant_i64(cs_base),
+-                               tcg_constant_i32(flags), tcg_constant_i32(cflags));
++    gen_helper_vphone_ras_miss(ptr, tcg_env, pc, tcg_constant_i64(cs_base),
++                               tcg_constant_i32(flags),
++                               tcg_constant_i32(cflags));
+     tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+     tcg_temp_free_ptr(ptr);
+ }
