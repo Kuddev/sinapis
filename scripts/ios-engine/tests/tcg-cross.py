@@ -8,6 +8,7 @@ The host feature subset is for compile probes only, not for linking QEMU.
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 
@@ -17,6 +18,9 @@ def probe(args, win):
     build = args.build.resolve()
     out = args.output / ("windows" if win else "linux")
     out.mkdir(parents=True, exist_ok=True)
+    # The two portable zlib API headers suffice for helper-a64's crc32.
+    for header in ("zlib.h", "zconf.h"):
+        shutil.copyfile(args.zlib / header, out / header)
     tools = sdk / "usr/bin"
     env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"])
     defines = ["HOST_X86_64", "CONFIG_INT128", "CONFIG_INT128_TYPE", "CONFIG_ATOMIC64"]
@@ -35,7 +39,7 @@ def probe(args, win):
     (out / "config-host.h").write_text(
         "#pragma once\n" + "".join(f"#define {d} 1\n" for d in defines),
         encoding="utf-8")
-    cmd += ["-O2", "-march=x86-64", "-std=gnu11", "-Wall",
+    cmd += ["-I", out, "-O2", "-march=x86-64", "-std=gnu11", "-Wall",
             "-Werror=implicit-function-declaration", "-fno-strict-aliasing",
             "-D_FILE_OFFSET_BITS=64", "-DCOMPILING_PER_TARGET",
             '-DCONFIG_TARGET="aarch64-softmmu-config-target.h"',
@@ -57,6 +61,7 @@ def probe(args, win):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zlib", type=Path, default=Path("/usr/include"))
     for name in ("source", "build", "linux", "mingw", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("units", nargs="+")
