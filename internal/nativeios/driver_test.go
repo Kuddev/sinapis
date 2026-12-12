@@ -347,9 +347,16 @@ func TestWizardSelectionDownloadsBeforeMissingFirmwareTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var requests atomic.Int32
+	var probes, downloads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		requests.Add(1)
+		switch req.Method {
+		case http.MethodHead:
+			probes.Add(1)
+		case http.MethodGet:
+			downloads.Add(1)
+		default:
+			t.Errorf("unexpected firmware method %s", req.Method)
+		}
 		w.Header().Set("ETag", `"fixture-ipsw"`)
 		if strings.Contains(req.URL.Path, "private-cloud-compute") {
 			w.Write(cloud)
@@ -395,9 +402,13 @@ func TestWizardSelectionDownloadsBeforeMissingFirmwareTools(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.Request.Directory, "Disk.img")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("created disk before its components existed")
 	}
+	initialProbes := probes.Load()
+	if downloads.Load() != 2 || initialProbes != 2 {
+		t.Fatalf("initial firmware requests: HEAD=%d GET=%d", initialProbes, downloads.Load())
+	}
 	_, err = s.Run(context.Background(), r.Task.ID, d, nil)
-	if !errors.Is(err, provision.ErrWaiting) || requests.Load() != 2 {
-		t.Fatal("retry repeated completed downloads", requests.Load(), err)
+	if !errors.Is(err, provision.ErrWaiting) || downloads.Load() != 2 || probes.Load() != initialProbes {
+		t.Fatalf("retry: HEAD=%d GET=%d err=%v", probes.Load(), downloads.Load(), err)
 	}
 }
 
