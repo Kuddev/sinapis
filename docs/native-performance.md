@@ -43,6 +43,22 @@ SCTLR、错误指针及新 PAC 指令语义；不能把这些校验简单删掉�
 python3 scripts/ios-engine/tests/tcg-compare.py tlb-grow "$QEMU" "$QEMU" --apple --no-pmu --cpus 2 --pairs 3
 ```
 
+## AArch64 间接调用
+
+补丁 `0037` 将 16 KiB 代码页内的高位指令索引折入原有 256 个槽，保留原页桶和
+TLBI 范围。单个调用点的预测未命中时，`vresearch101` 从当前 vCPU 的跳转缓存
+再取一个候选翻译块。只有取指 TLB 命中、代码宿主地址和翻译状态全部匹配，且翻译块
+未失效时才跳转。设置 `VPHONE_IBC_JCACHE=0` 可单独关闭第二次预测。
+
+使用同一对引擎交替运行分散入口、固定入口和双核换页测试。最后一项让两个 AP 共用
+一个 BLR 调用点，同一虚拟地址对应不同的物理代码，逐次检查换页及自修改后的返回值。
+
+```sh
+python3 scripts/ios-engine/tests/tcg-compare.py branch "$BEFORE" "$AFTER" --apple --no-pmu --spread --branch-pages 4 --branch-passes 64
+python3 scripts/ios-engine/tests/tcg-compare.py branch "$BEFORE" "$AFTER" --apple --no-pmu --mono --branch-pages 4
+python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2
+```
+
 ## 可重复的宿主 GPU 核验
 
 ```powershell

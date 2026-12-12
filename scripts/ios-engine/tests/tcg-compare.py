@@ -18,6 +18,15 @@ def build(args, elf):
     flags = ["-DTCG_NO_PMU"] if args.no_pmu else []
     if args.case == "pages":
         flags += [f"-DTCG_MIB={args.mib}"]
+    if args.case == "branch":
+        if args.spread:
+            flags += ["-DTCG_BRANCH_SPREAD"]
+        if args.mono:
+            flags += ["-DTCG_BRANCH_MONO"]
+        if args.branch_passes:
+            flags += [f"-DTCG_BRANCH_PASSES={args.branch_passes}"]
+        if args.branch_pages:
+            flags += [f"-DTCG_BRANCH_PAGES={args.branch_pages}"]
     if args.apple:
         flags += ["-DTCG_APPLE"]
         script = linker.read_text(encoding="utf-8")
@@ -60,8 +69,8 @@ def measure(qemu, args, elf, before=False):
     if growth:
         env.update(VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
-    # 100,000 full invalidations can exceed 30 seconds under nested emulation.
-    timeout = 180 if args.case == "flush" else 30
+    # Full invalidations and large indirect calls can exceed 30s under nested emulation.
+    timeout = 180 if args.case in ("flush", "branch", "branch-remap") else 30
     out = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=timeout,
                          env=env, stderr=subprocess.PIPE if growth else None)
     if out.returncode:
@@ -112,8 +121,18 @@ def main():
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
+        "branch-remap",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--spread", action="store_true",
+                        help="spread branch destinations over each 16 KiB code page")
+    layout.add_argument("--mono", action="store_true",
+                        help="repeat one indirect target at the same call site")
+    parser.add_argument("--branch-passes", type=int, choices=(16, 64, 128, 512),
+                        help="sweeps of all branch targets (default 512)")
+    parser.add_argument("--branch-pages", type=int, choices=(1, 4, 16, 64),
+                        help="code pages with 128 targets each (default 64)")
     parser.add_argument("before")
     parser.add_argument("after")
     parser.add_argument("--cpu")
@@ -125,12 +144,17 @@ def main():
     parser.add_argument("--before-tb", type=int)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
+    if args.spread and (args.case != "branch" or not args.apple):
+        parser.error("--spread requires branch --apple")
+    if (args.branch_passes or args.branch_pages or args.mono) and args.case != "branch":
+        parser.error("--branch-passes, --branch-pages and --mono require branch")
     if args.case in ("tlb-grow", "tlb-sparse") and not args.apple:
         parser.error(f"{args.case} needs --apple")
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
         parser.error("contention needs --cpus 2 or more")
-    if args.case == "broadcast" and (not args.apple or min(args.before_cpus or args.cpus, args.cpus) < 2):
-        parser.error("broadcast needs --apple --cpus 2 or more")
+    if args.case in ("broadcast", "branch-remap") and (
+            not args.apple or min(args.before_cpus or args.cpus, args.cpus) < 2):
+        parser.error(f"{args.case} needs --apple --cpus 2 or more")
     if not args.cpu:
         args.cpu = "apple-gxf" if args.apple else "max"
         if args.case == "pac":
