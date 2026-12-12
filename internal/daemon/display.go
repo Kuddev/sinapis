@@ -143,6 +143,7 @@ func (s *displaySession) forward() {
 			out := uiapi.DisplayUpdate{Err: update.Err}
 			if f := update.Frame; f != nil {
 				out.Frame = &uiapi.DisplayFrame{
+					Dirty: f.Dirty,
 					Frame: &uiapi.Frame{Revision: update.Revision, Width: f.Width, Height: f.Height, Stride: f.Stride, BGRA: f.Pixels},
 					Descriptor: &uiapi.FrameDescriptor{Path: update.Path, Generation: update.Generation, Sequence: f.Sequence, Revision: update.Revision,
 						Width: uint32(f.Width), Height: uint32(f.Height), Stride: uint32(f.Stride), TimestampNS: f.TimestampNS, ABIVersion: uiapi.FrameABIVersion, Format: uiapi.FrameBGRA8},

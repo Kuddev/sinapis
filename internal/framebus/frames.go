@@ -110,6 +110,9 @@ func (b *Buffer) SetSubscribers(count uint32) error {
 	atomic.StoreUint32(b.u32(28), count)
 	return nil
 }
+
+// Acquire returns the newest frame with damage relative to after. A producer
+// reports only changes since its previous publication, never cumulative damage.
 func (b *Buffer) Acquire(after uint64) (*Frame, error) {
 	b.life.RLock()
 	defer b.life.RUnlock()
@@ -138,13 +141,13 @@ func (b *Buffer) Acquire(after uint64) (*Frame, error) {
 			atomic.AddUint32(state, ^uint32(0))
 			continue
 		}
-		return b.leaseSlot(slot, seq)
+		return b.leaseSlot(slot, seq, after != 0 && seq-after == 1)
 	}
 	return nil, ErrNoFrame
 }
 
 // leaseSlot takes ownership of one pin while life is read-locked.
-func (b *Buffer) leaseSlot(slot int, seq uint64) (*Frame, error) {
+func (b *Buffer) leaseSlot(slot int, seq uint64, consecutive bool) (*Frame, error) {
 	offset := 128 + 320*slot
 	count := binary.LittleEndian.Uint32(b.data[offset+24:])
 	if count > 16 {
@@ -152,19 +155,25 @@ func (b *Buffer) leaseSlot(slot int, seq uint64) (*Frame, error) {
 		return nil, errors.New("too many dirty rectangles")
 	}
 	frame := &Frame{Sequence: seq, TimestampNS: binary.LittleEndian.Uint64(b.data[offset+16:]), Width: b.width, Height: b.height, Stride: b.stride, buffer: b, slot: slot}
-	if count == 1 {
+	// Validate even discarded rectangles without allocating a list for a gap.
+	if !consecutive || count == 1 {
 		frame.Dirty = frame.firstDirty[:]
 	} else if count > 1 {
 		frame.Dirty = make([]Rect, count)
 	}
-	for i := range frame.Dirty {
+	for i := range int(count) {
 		p := b.data[offset+32+i*16:]
 		r := Rect{binary.LittleEndian.Uint32(p), binary.LittleEndian.Uint32(p[4:]), binary.LittleEndian.Uint32(p[8:]), binary.LittleEndian.Uint32(p[12:])}
 		if r.X > uint32(b.width) || r.Y > uint32(b.height) || r.Width > uint32(b.width)-r.X || r.Height > uint32(b.height)-r.Y {
 			atomic.AddUint32(b.u32(offset), ^uint32(0))
 			return nil, errors.New("dirty rectangle exceeds frame")
 		}
-		frame.Dirty[i] = r
+		if consecutive {
+			frame.Dirty[i] = r
+		}
+	}
+	if !consecutive {
+		frame.firstDirty[0] = Rect{Width: uint32(b.width), Height: uint32(b.height)}
 	}
 	begin := HeaderBytes + slot*b.slotBytes
 	frame.Pixels = b.data[begin : begin+b.slotBytes : begin+b.slotBytes]

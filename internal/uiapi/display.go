@@ -6,6 +6,7 @@ import (
 	"time"
 
 	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
+	"github.com/Kuddev/sinapis/internal/framebus"
 )
 
 // Input capability names describe operations verified by the backend. Mapping
@@ -54,6 +55,9 @@ type DisplayRequest struct {
 // A nil Release denotes an owned immutable snapshot.
 type DisplayFrame struct {
 	Frame *Frame
+	// Dirty is leased with Frame and relative to the preceding sequence in
+	// this mapping. A missing base or empty list requires a full repaint.
+	Dirty []framebus.Rect
 	// Descriptor names the shared frame held by Release. Local backends may
 	// also supply Frame; gRPC transmits Descriptor only and maps it client-side.
 	Descriptor *FrameDescriptor

@@ -171,6 +171,14 @@ func sharedFixtureSize(t *testing.T, width, height int) (string, *framebus.Buffe
 		for i := framebus.HeaderBytes + slot*stride*height; i < framebus.HeaderBytes+(slot+1)*stride*height; i++ {
 			data[i] = byte(17 * (slot + 1))
 		}
+		if slot == 1 {
+			// Sequence 2 changes only the first row of sequence 1.
+			base := framebus.HeaderBytes + stride*height
+			copy(data[base+stride:base+stride*height], data[framebus.HeaderBytes+stride:base])
+			binary.LittleEndian.PutUint32(data[offset+24:], 1)
+			binary.LittleEndian.PutUint32(data[offset+40:], uint32(width))
+			binary.LittleEndian.PutUint32(data[offset+44:], 1)
+		}
 	}
 	binary.LittleEndian.PutUint64(data[16:], 3)
 	binary.LittleEndian.PutUint32(data[24:], 2)
@@ -284,6 +292,26 @@ func TestDisplaySharedSequenceAndLeaseSurviveClose(t *testing.T) {
 	}
 	if err := owner.Close(); err != nil {
 		t.Fatal("server lease leaked", err)
+	}
+}
+
+func TestDisplayDamageComesFromTheLeasedSlot(t *testing.T) {
+	path, owner := sharedFixture(t)
+	client, _, backend := startDisplayAPI(t, false)
+	session, engine := openRemote(t, client, backend)
+	for seq := uint64(1); seq <= 2; seq++ {
+		tracked := leaseFixture(t, path, owner, seq, 1, seq)
+		engine.updates <- uiapi.DisplayUpdate{Frame: tracked.frame}
+		frame := receive(t, session.Updates()).Frame
+		want := framebus.Rect{Width: 7, Height: 5}
+		if seq == 2 {
+			want.Height = 1
+		}
+		if len(frame.Dirty) != 1 || frame.Dirty[0] != want || frame.Frame.BGRA[0] != byte(seq*17) || frame.Frame.BGRA[frame.Frame.Stride] != 17 {
+			t.Errorf("sequence %d: damage and pixels disagree: %v", seq, frame.Dirty)
+		}
+		frame.Release()
+		receive(t, tracked.released)
 	}
 }
 

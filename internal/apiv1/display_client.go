@@ -399,7 +399,7 @@ func (s *remoteDisplay) mapFrame(id uint64, descriptor *uiapi.FrameDescriptor) (
 	s.lastFrame = &d
 	s.retireBefore(d.Generation)
 	var released atomic.Bool
-	return &uiapi.DisplayFrame{Descriptor: &d, Frame: &uiapi.Frame{Revision: d.Revision, Width: frame.Width, Height: frame.Height, Stride: frame.Stride, BGRA: frame.Pixels}, Release: func() {
+	return &uiapi.DisplayFrame{Descriptor: &d, Dirty: frame.Dirty, Frame: &uiapi.Frame{Revision: d.Revision, Width: frame.Width, Height: frame.Height, Stride: frame.Stride, BGRA: frame.Pixels}, Release: func() {
 		if released.Swap(true) {
 			return
 		}

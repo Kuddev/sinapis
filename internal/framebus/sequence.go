@@ -9,7 +9,8 @@ import (
 // AcquireSequence pins the exact sequence promised by a remote owner's lease.
 // Unlike Acquire it may select an older published slot. The remote owner must
 // retain its lease until this reader releases; a newer latest slot is never
-// substituted. Pixels remain shared memory and are not copied.
+// substituted. Pixels remain shared memory and are not copied. Dirty is relative
+// to sequence-1 in this mapping; consumers that skipped it must repaint in full.
 func (b *Buffer) AcquireSequence(sequence uint64) (*Frame, error) {
 	b.life.RLock()
 	defer b.life.RUnlock()
@@ -31,7 +32,7 @@ func (b *Buffer) AcquireSequence(sequence uint64) (*Frame, error) {
 				atomic.AddUint32(state, ^uint32(0))
 				continue
 			}
-			return b.leaseSlot(slot, sequence)
+			return b.leaseSlot(slot, sequence, sequence > 1)
 		}
 	}
 	return nil, ErrNoFrame

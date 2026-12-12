@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"testing"
 )
 
@@ -51,6 +53,53 @@ func TestEmptyMappingAndHeaderValidation(t *testing.T) {
 		if _, _, err := Layout(dims[0], dims[1]); err == nil {
 			t.Fatal("invalid dimensions", dims)
 		}
+	}
+}
+
+func TestDamageRequiresPreviousPublication(t *testing.T) {
+	_, b := mapping(t)
+	binary.LittleEndian.PutUint64(b.data[16:], 4)
+	binary.LittleEndian.PutUint64(b.data[136:], 4)
+	binary.LittleEndian.PutUint32(b.data[152:], 2)
+	delta := []Rect{{1, 2, 3, 1}, {5, 3, 2, 2}}
+	for i, r := range delta {
+		p := b.data[160+16*i:]
+		binary.LittleEndian.PutUint32(p, r.X)
+		binary.LittleEndian.PutUint32(p[4:], r.Y)
+		binary.LittleEndian.PutUint32(p[8:], r.Width)
+		binary.LittleEndian.PutUint32(p[12:], r.Height)
+	}
+	full := []Rect{{Width: 7, Height: 5}}
+	for _, tc := range []struct {
+		after uint64
+		want  []Rect
+	}{{0, full}, {2, full}, {3, delta}} {
+		f, err := b.Acquire(tc.after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(f.Dirty, tc.want) || &f.Pixels[0] != &b.data[HeaderBytes] || f.Stride != 64 {
+			t.Errorf("after %d: damage %v, stride %d, want mapped frame %v", tc.after, f.Dirty, f.Stride, tc.want)
+		}
+		f.Release()
+	}
+	f, err := b.AcquireSequence(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.Dirty, delta) {
+		t.Errorf("exact lease lost producer damage: %v", f.Dirty)
+	}
+	f.Release()
+	if _, err := b.Acquire(4); !errors.Is(err, ErrNoFrame) {
+		t.Fatalf("reacquired static frame: %v", err)
+	}
+	binary.LittleEndian.PutUint32(b.data[176:], ^uint32(0))
+	if _, err := b.Acquire(1); err == nil {
+		t.Fatal("invalid second rectangle accepted on a gap")
+	}
+	if b.leases.Load() != 0 || atomic.LoadUint32(b.u32(128)) != 0 {
+		t.Fatal("leaked frame pin")
 	}
 }
 
