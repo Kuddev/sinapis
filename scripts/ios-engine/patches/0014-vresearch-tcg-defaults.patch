@@ -1,0 +1,155 @@
+diff --git a/hw/vmapple/vresearch101.c b/hw/vmapple/vresearch101.c
+index f9da669..8d70ebe 100644
+--- a/hw/vmapple/vresearch101.c
++++ b/hw/vmapple/vresearch101.c
+@@ -1151,14 +1151,16 @@ static void vresearch_machine_class_init(ObjectClass *oc, const void *data)
+      * are applied, hence an environment variable. A guest mapping smaller
+      * than the target page still works: cputlb re-walks it on every access.
+      */
+-    mc->minimum_page_bits = 12;
++    mc->minimum_page_bits = 14;
+     {
+         const char *pb = getenv("VPHONE_TARGET_PAGE_BITS");
+ 
+         if (pb && *pb) {
+             int bits = atoi(pb);
+ 
+-            if (bits >= 12 && bits <= 16) {
++            if (!strcmp(pb, "0")) {
++                mc->minimum_page_bits = 12;
++            } else if (bits >= 12 && bits <= 16) {
+                 mc->minimum_page_bits = bits;
+             } else {
+                 error_report("VPHONE_TARGET_PAGE_BITS=%s ignored (12..16)", pb);
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 8e35950..ab6b48c 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -23,6 +23,7 @@
+ #include "accel/tcg/cpu-ops.h"
+ #include "accel/tcg/iommu.h"
+ #include "accel/tcg/probe.h"
++#include "accel/tcg/vphone.h"
+ #include "exec/page-protection.h"
+ #include "system/memory.h"
+ #include "accel/tcg/cpu-ldst-common.h"
+@@ -458,7 +459,7 @@ void tlb_flush(CPUState *cpu)
+ /*
+  * vphone-linux: how a broadcast TLB flush (the ARM TLBI ...IS family) synchronizes, by
+  * QEMU_TLB_UNSYNCED:
+- *   unset or 0  QEMU's: the source CPU's part runs in an exclusive section, which stops every
++ *   0           QEMU's: the source CPU's part runs in an exclusive section, which stops every
+  *               vCPU, so no CPU runs past the flush with a stale entry;
+  *   1           every part is ordinary queued work: no stop, but another vCPU may use a stale
+  *               entry for the moment its part waits in its queue;
+@@ -473,11 +474,13 @@ void tlb_flush(CPUState *cpu)
+  */
+ static int tlb_flush_mode(void)
+ {
+-    static int mode = -1;
++    static __thread int mode = -1;
+ 
+     if (mode < 0) {
+         const char *v = getenv("QEMU_TLB_UNSYNCED");
+-        mode = v && (v[0] == '1' || v[0] == '2') ? v[0] - '0' : 0;
++        /* Never opt into the unbarriered mode without an explicit request. */
++        mode = !v || !*v ? (vphone_tcg_defaults() ? 2 : 0) :
++               !strcmp(v, "2") ? 2 : !strcmp(v, "1") ? 1 : 0;
+     }
+     return mode;
+ }
+@@ -575,7 +578,7 @@ static int64_t tbw_last;
+ 
+ static int64_t tlb_barrier_limit_ns(void)
+ {
+-    static int64_t ns = -1;
++    static __thread int64_t ns = -1;
+ 
+     if (ns < 0) {
+         const char *e = getenv("VPHONE_TLB_BARRIER_US");
+@@ -929,10 +932,10 @@ static void tlb_flush_range_locked(CPUState *cpu, int midx,
+      * (VPHONE_TARGET_PAGE_BITS=14); at 4 KiB, 16 KiB guest pages count as
+      * large pages and escalate to full flushes anyway.
+      */
+-    static int range_pages = -1;
++    static __thread int range_pages = -1;
+     if (unlikely(range_pages < 0)) {
+         const char *e = getenv("VPHONE_TLB_RANGE_PAGES");
+-        range_pages = e && *e && *e != '0';
++        range_pages = e && *e ? *e != '0' : vphone_tcg_defaults();
+     }
+     if (mask < f->mask ||
+         (range_pages ? (len >> TARGET_PAGE_BITS) >
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 028e6c2..330ad2e 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -18,6 +18,7 @@
+  */
+ #include "qemu/osdep.h"
+ #include "exec/target_page.h"
++#include "accel/tcg/vphone.h"
+ #include "tcg/tcg-op-common.h"
+ #include "translate.h"
+ #include "translate-a64.h"
+@@ -518,11 +519,11 @@ static void vphone_gen_prefetch_ret(DisasContext *s, TCGv_i64 lr)
+ 
+ static bool vphone_xpage_links(void)
+ {
+-    static int on = -1;
++    static __thread int on = -1;
+ 
+     if (unlikely(on < 0)) {
+         const char *e = getenv("VPHONE_XPAGE_LINKS");
+-        on = e && *e && *e != '0';
++        on = e && *e ? *e != '0' : vphone_tcg_defaults();
+     }
+     return on;
+ }
+@@ -3116,18 +3117,15 @@ static void gen_sysreg_undef(DisasContext *s, bool isread,
+  * ended the TB with an exit to the main loop. Outside icount neither is needed: the readfn reads
+  * env and the virtual clock (a seqlock reader). VPHONE_FAST_CNT=1 reads them
+  * through helper_vphone_cnt_read without the BQL and keeps the TB going;
+- * 0 (the default) = QEMU's way. The access check is unchanged. Off by
+- * default: VPHONE_SYSREG_STATS showed iOS 27 reads CNTVCT_EL0 only ~14
+- * thousand times a second (EL1; user code does not use MRS for its clock),
+- * too few to matter.
++ * 0 restores the generic path. The access check is unchanged.
+  */
+ static bool vphone_fast_cnt(DisasContext *s, const ARMCPRegInfo *ri, bool isread)
+ {
+-    static int on = -1;
++    static __thread int on = -1;
+ 
+     if (unlikely(on < 0)) {
+         const char *e = getenv("VPHONE_FAST_CNT");
+-        on = e && *e ? atoi(e) != 0 : 0;
++        on = e && *e ? atoi(e) != 0 : vphone_tcg_defaults();
+     }
+     return on && isread && ri->readfn && !(ri->type & ARM_CP_CONST) &&
+            !(tb_cflags(s->base.tb) & CF_USE_ICOUNT) && vphone_is_counter_read(ri);
+diff --git a/include/accel/tcg/vphone.h b/include/accel/tcg/vphone.h
+new file mode 100644
+--- /dev/null
++++ b/include/accel/tcg/vphone.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef ACCEL_TCG_VPHONE_H
++#define ACCEL_TCG_VPHONE_H
++
++#ifdef CONFIG_SOFTMMU
++#include "hw/boards.h"
++#endif
++
++/* Consult the selected machine, not merely the compiled-in device set. */
++static inline bool vphone_tcg_defaults(void)
++{
++#ifndef CONFIG_SOFTMMU
++    return false;
++#else
++    return current_machine &&
++           !strcmp(MACHINE_GET_CLASS(current_machine)->name, "vresearch101");
++#endif
++}
++
++#endif
