@@ -29,12 +29,18 @@ func nativeFixture(t *testing.T) vm.Spec {
 }
 
 func TestNativeCommandTranslationSettings(t *testing.T) {
+	t.Setenv("VPHONE_RAS", "")
+	t.Setenv("VPHONE_INLINE_LOOKUP", "")
+	prefetch := [2]string{"2", "0"}
+	if runtime.GOARCH == "amd64" {
+		prefetch = [2]string{"0", "2"}
+	}
 	settings := map[string][2]string{
 		"VPHONE_TARGET_PAGE_BITS": {"14", "12"},
 		"VPHONE_TLB_RANGE_PAGES":  {"1", "0"},
 		"VPHONE_XPAGE_LINKS":      {"1", "0"},
 		"VPHONE_FAST_CNT":         {"1", "0"},
-		"VPHONE_RET_PREFETCH":     {"2", "0"},
+		"VPHONE_RET_PREFETCH":     prefetch,
 		"QEMU_TLB_UNSYNCED":       {"2", "0"},
 	}
 	for _, override := range []bool{false, true} {
