@@ -11,6 +11,8 @@
 #include "qemu/sinapis-shared-memory.h"
 #endif
 
+enum { SINAPIS_SHADOW_WARM = 16, SINAPIS_SHADOW_SAMPLE_COUNT = 512 };
+
 typedef struct SinapisProbe {
     SinapisShadow window;
     uint64_t offsets[SINAPIS_SHADOW_SLOTS];
@@ -21,7 +23,9 @@ typedef struct SinapisProbe {
     unsigned activations, deactivations;
     bool active, pending;
     uint64_t candidates, mapped, replaced, reads, failed;
-    uint64_t direct, bypass, sparse, stores;
+    uint64_t direct, bypass, sparse, stores, deferred;
+    /* Addresses only. No pointer or permission survives a refill. */
+    uint64_t warm_pages[2 * SINAPIS_SHADOW_WARM], warm_count, seeded;
     uintptr_t bias, next_bias;
     uint64_t seen[8];
     unsigned consecutive, misses, covered;
@@ -172,12 +176,13 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
                     " selections=%" PRIu64 " base=%" PRIu64
                     " st_checks=%" PRIu64 " st_hits=%" PRIu64
                     " direct=%" PRIu64 " bypass=%" PRIu64 " sparse=%" PRIu64
-                    " stores=%" PRIu64 " active=%u enables=%u disables=%u",
+                    " stores=%" PRIu64 " active=%u enables=%u disables=%u"
+                    " deferred=%" PRIu64 " seeded=%" PRIu64,
                     ap, checks, hits, p->candidates, p->mapped, p->replaced,
                     p->reads, p->window.faults, p->failed, p->samples,
                     p->selections, p->base, st_checks, st_hits,
                     p->direct, p->bypass, p->sparse, p->stores, p->active,
-                    p->activations, p->deactivations);
+                    p->activations, p->deactivations, p->deferred, p->seeded);
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -391,8 +396,6 @@ static bool sinapis_shadow_group_ready(CPUState *cpu, MMULookupLocals *l,
     return true;
 }
 
-enum { SINAPIS_SHADOW_WARM = 16, SINAPIS_SHADOW_SAMPLE_COUNT = 512 };
-
 /* Keep the decision out of the generated memory access. Only eligible
  * SoftMMU refills vote. Give each active variant a full window of samples
  * before retiring it, so a short cold scan cannot cause repeated switches. */
@@ -457,6 +460,65 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, uintptr_t tag,
     }
 }
 
+/* Only untagged Normal memory may seed a window or a grant. */
+static inline bool sinapis_shadow_ram_page(const CPUTLBEntryFull *full,
+                                           const SinapisShadowConfig *cfg)
+{
+    return full->lg_page_size >= 14 && !full->tlb_fill_flags &&
+           (full->extra.arm.pte_attrs & 0xf0) &&
+           full->extra.arm.pte_attrs != 0xf0 &&
+           full->section->mr == cfg->ram && !full->section->readonly;
+}
+
+static inline bool sinapis_shadow_valid_offset(uint64_t offset, uint64_t length,
+                                               uint64_t start)
+{
+    return length >= SINAPIS_SHADOW_PAGE &&
+           offset <= length - SINAPIS_SHADOW_PAGE &&
+           !(offset % SINAPIS_SHADOW_PAGE) && offset <= UINT64_MAX - start;
+}
+
+/* A hot page touched during selection may never miss the SoftMMU again.
+ * Recheck recent VAs in this MMU's current direct table on activation.
+ * Never walk the guest tables or use a saved addend. */
+static void sinapis_shadow_seed_index(CPUState *cpu, SinapisProbe *p,
+                                      int mmu_idx, uint64_t current)
+{
+    SinapisShadowConfig *cfg = &sinapis_shadow;
+    CPUTLBDescFast *f = cpu_tlb_fast(cpu, mmu_idx);
+    CPUTLBDesc *d = &cpu->neg.tlb.d[mmu_idx];
+    RAMBlock *rb = cfg->ram->ram_block;
+    uintptr_t host = (uintptr_t)qemu_ram_get_host_addr(rb);
+    uint64_t length = qemu_ram_get_used_length(rb);
+    unsigned n = MIN(p->warm_count, ARRAY_SIZE(p->warm_pages));
+
+    p->warm_count = 0;
+    for (unsigned i = 0; i < n; i++) {
+        uint64_t tag = p->warm_pages[i];
+        uint64_t delta = tag - p->base;
+        if (delta >= SINAPIS_SHADOW_SIZE || tag == current) {
+            continue;
+        }
+        unsigned slot = delta / SINAPIS_SHADOW_PAGE;
+        /* Automatic windows are aligned to the full 512-page span. */
+        if (f->shadow_read_tag[slot] == tag) {
+            continue;
+        }
+        uintptr_t index = tlb_index(cpu, mmu_idx, tag);
+        CPUTLBEntry *entry = &f->table[index];
+        if (entry->addr_read != tag ||
+            !sinapis_shadow_ram_page(&d->fulltlb[index], cfg) ||
+            !sinapis_shadow_valid_offset(tag + entry->addend - host,
+                                         length, cfg->file_start)) {
+            continue;
+        }
+        bool writable = cfg->rw && tlb_addr_write(entry) == tag;
+        sinapis_shadow_grant(cpu, mmu_idx, tag, entry->addend, writable, false);
+        sinapis_shadow_note_slot(p, slot);
+        p->seeded++;
+    }
+}
+
 static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
                                  MMUAccessType type)
 {
@@ -471,12 +533,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         (cfg->automatic ? page->addr >= (1ULL << 48) :
          page->addr - cfg->base > SINAPIS_SHADOW_SIZE - width) ||
         (within & (width - 1)) || (l->memop & MO_BSWAP) ||
-        page->full->lg_page_size < 14 || page->full->tlb_fill_flags ||
-        /* Only untagged Normal memory can seed a window or a grant.
-         * Grouped views additionally require four identical attributes. */
-        !(page->full->extra.arm.pte_attrs & 0xf0) ||
-        page->full->extra.arm.pte_attrs == 0xf0 ||
-        page->full->section->mr != cfg->ram || page->full->section->readonly ||
+        !sinapis_shadow_ram_page(page->full, cfg) ||
         cpu->singlestep_enabled || !QTAILQ_EMPTY(&cpu->watchpoints) ||
         /* Code protection uses TLB_NOTDIRTY and tlb_reset_dirty. */
         (memory_region_get_dirty_log_mask(cfg->ram) & DIRTY_CLIENTS_NOCODE)) {
@@ -490,11 +547,14 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
     uint64_t length = qemu_ram_get_used_length(rb);
     uint64_t offset = (uintptr_t)page->haddr -
                       (uintptr_t)qemu_ram_get_host_addr(rb) - within;
-    if (length < SINAPIS_SHADOW_PAGE || offset > length - SINAPIS_SHADOW_PAGE ||
-        offset % SINAPIS_SHADOW_PAGE || offset > UINT64_MAX - cfg->file_start) {
+    if (!sinapis_shadow_valid_offset(offset, length, cfg->file_start)) {
         return;
     }
     if (cfg->automatic) {
+        if (cfg->indexed && !p->active && !p->pending) {
+            unsigned i = p->warm_count++ % ARRAY_SIZE(p->warm_pages);
+            p->warm_pages[i] = page->addr - within;
+        }
         sinapis_shadow_sample(cpu, p, page->addr);
         bool inside = p->selections &&
                       page->addr - p->base <= SINAPIS_SHADOW_SIZE - width;
@@ -506,6 +566,15 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         }
     }
     p->candidates++;
+    /* A candidate in a cold window cannot use an inline grant yet. Avoid
+     * taking the dirty lock or replacing a section view until enough
+     * refills agree. The threshold-crossing access still seeds the TB. */
+    if (cfg->automatic && cfg->fast && !p->active &&
+        p->locality < SINAPIS_SHADOW_WARM) {
+        p->deferred++;
+        p->bypass++;
+        return;
+    }
     if (cfg->observe) {
         return;
     }
@@ -529,6 +598,9 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
                                  writable, false);
             if (cfg->automatic) {
                 sinapis_shadow_note_slot(p, slot);
+                if (p->warm_count && p->pending) {
+                    sinapis_shadow_seed_index(cpu, p, l->mmu_idx, tag);
+                }
             }
             p->direct++;
         } else {

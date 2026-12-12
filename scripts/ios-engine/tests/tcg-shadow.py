@@ -107,6 +107,11 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
     if "cold_stores" in values and cold_stores != 4096:
         raise RuntimeError(("unexpected store-first count", values))
     for row in rows:
+        if "deferred" in row:
+            minimum = 15 * row["enables"]
+            if (not minimum <= row["deferred"] <= row["bypass"] or
+                    (row["deferred"] and not (automatic and mode.startswith("fast")))):
+                raise RuntimeError(("unexpected cold grants", mode, log))
         mapped_stores = row.get("stores", 0)
         if mapped_stores and (indexed or not mode.startswith("fastrw")):
             raise RuntimeError(("unexpected section store fill", mode, log))
@@ -162,7 +167,14 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             raise RuntimeError(("missing indexed scatter workload", mode, values))
         if "cold_aliases" in values and values["cold_aliases"] != "2048":
             raise RuntimeError(("unexpected locality workload", values))
+        if "cold_remaps" in values and values["cold_remaps"] != "2":
+            raise RuntimeError(("unexpected cold remaps", values))
         for row in rows:
+            if "seeded" in row:
+                if automatic and not row["enables"] <= row["seeded"] <= 31 * row["enables"]:
+                    raise RuntimeError(("unexpected warmup grants", mode, log))
+                if not automatic and row["seeded"]:
+                    raise RuntimeError(("fixed window used warmup grants", mode, log))
             if automatic and "cold_aliases" in values:
                 transitions = (row.get("enables"), row.get("disables"), row.get("active"))
                 expected = (1, 0, 1) if row["ap"] else (2, 1, 1)
@@ -210,7 +222,7 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             if mode == "observe":
                 if row["mapped"] or row["reads"] or row["replaced"]:
                     raise RuntimeError(("unexpected observe mapping", mode, log))
-            elif (row["reads"] != row["candidates"] or
+            elif (row["reads"] + row.get("deferred", 0) != row["candidates"] or
                   row["mapped"] < minimum or
                   row["replaced"] != max(0, row["mapped"] - 512) or
                   (not primary and row["replaced"])):

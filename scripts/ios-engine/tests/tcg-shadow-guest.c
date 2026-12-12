@@ -93,6 +93,7 @@ static uint64_t scan(void)
 /* Four distant aliases borrow the same physical leaves. Interleaving
  * them prevents a new 8 MiB region from winning the selection vote. */
 enum { cold_base = 0x50000000, regions = 4, span = 1 << 25 };
+static int check_rewarm(void);
 
 static int check_locality(uint64_t expected)
 {
@@ -105,7 +106,7 @@ static int check_locality(uint64_t expected)
         }
     }
     __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
-    return valid && scan() == expected && scan() == expected;
+    return valid && check_rewarm() && scan() == expected && scan() == expected;
 }
 #endif
 
@@ -257,6 +258,34 @@ static void remap(unsigned slot, unsigned physical, unsigned flags)
     leaves[0][slot] = (uintptr_t)data[physical] | normal | flags | 3;
     __asm__ volatile("dsb ishst; isb" ::: "memory");
 }
+
+#ifdef TEST_INDEXED
+/* The sampled VA may have a new leaf or no current TLB entry by the time
+ * the host enables the window. Neither old write permission may survive. */
+static int check_rewarm(void)
+{
+    enum { slot = 40, first = slot + shift, other = 79 };
+    uintptr_t va = base + slot * page;
+    __asm__ volatile("msr daifset, #15; msr vbar_el1, %0; isb"
+                     :: "r"(vectors) : "memory");
+    int valid = load_word(va) == 4 * first + 1;
+    valid &= load_word(va + page) == 4 * (first + 1) + 1;
+    remap(slot, other, 1 << 7);
+    remap(slot + 1, other + 1, 1 << 7);
+    /* Only the first VA has a current read translation before activation. */
+    valid &= load_word(va) == 4 * other + 1;
+    for (unsigned i = 0; i < 32; i++) {
+        valid &= load_word(base + i * page) == 4 * (i + shift) + 1;
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        uintptr_t addr = va + i * page;
+        valid &= denied(addr, 0xabcdef) && load_word(addr) == 4 * (other + i) + 1;
+        valid &= data[first + i][0] == 4 * (first + i) + 1;
+        remap(slot + i, first + i, 0);
+    }
+    return valid;
+}
+#endif
 
 static int check_group(void)
 {
@@ -487,6 +516,7 @@ void test_main(void)
 #ifdef TEST_INDEXED
     valid &= check_locality(expected);
     report("cold_aliases=", pages * regions);
+    report("cold_remaps=", 2);
 #endif
     int stores = check_stores(aps);
 #ifdef TEST_GROUP64
