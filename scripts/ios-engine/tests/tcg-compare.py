@@ -2,6 +2,7 @@
 """Compare two system emulators with the same freestanding A64 ELF."""
 
 import argparse
+import os
 from pathlib import Path
 from statistics import median
 import struct
@@ -54,9 +55,25 @@ def measure(qemu, args, elf, before=False):
             command += ["-drive", f"if=pflash,index={index},format=raw,file={disk}"]
     else:
         command += ["-machine", "virt,gic-version=3", "-kernel", elf]
-    out = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=30)
+    growth = args.case == "tlb-grow"
+    env = dict(os.environ) if growth else None
+    if growth:
+        env.update(VPHONE_TLB_LIVE_GROW="0" if before else "1",
+                   VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
+    # 100,000 full invalidations can exceed 30 seconds under nested emulation.
+    timeout = 180 if args.case == "flush" else 30
+    out = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=timeout,
+                         env=env, stderr=subprocess.PIPE if growth else None)
     if out.returncode:
-        raise RuntimeError(f"{qemu}: exit {out.returncode}: {out.stdout}")
+        raise RuntimeError(f"{qemu}: exit {out.returncode}: {out.stdout} {out.stderr or ''}")
+    if growth:
+        transitions = [line for line in out.stderr.splitlines() if "TLB live grow" in line]
+        expected = [] if before else ["1024->2048", "2048->4096", "4096->8192"]
+        if len(transitions) != len(expected) or any(
+                f"entries={step} " not in line for step, line in zip(expected, transitions)):
+            raise RuntimeError(("unexpected TLB growth", expected, out.stderr))
+        if transitions:
+            print(*transitions, sep="\n")
     data = dict(line.split("=", 1) for line in out.stdout.splitlines())
     return {k: int(data[k]) for k in ("ops", "checksum", "hz", "ticks", "cycles")}
 
@@ -94,7 +111,7 @@ def main():
     parser.add_argument("case", choices=[
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
-        "lse-minmax", "contention", "fastmem", "broadcast",
+        "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("before")
@@ -108,6 +125,8 @@ def main():
     parser.add_argument("--before-tb", type=int)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
+    if args.case == "tlb-grow" and not args.apple:
+        parser.error("tlb-grow needs --apple")
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
         parser.error("contention needs --cpus 2 or more")
     if args.case == "broadcast" and (not args.apple or min(args.before_cpus or args.cpus, args.cpus) < 2):

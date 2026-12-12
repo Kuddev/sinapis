@@ -28,6 +28,21 @@ PAC 的 NOOP 是固定研究引擎既有语义，不是本轮新优化，也不�
 只添加 `pauth-impdef=on` 不会覆盖 NOOP。未来若要恢复认证，需要一起验证 AppleMode、
 SCTLR、错误指针及新 PAC 指令语义；不能把这些校验简单删掉后称为等价加速。
 
+## 16 KiB 客体的 SoftMMU 在线扩容
+
+补丁 `0034` 为 `vresearch101` 的 16 KiB 页保留 1024 槽起始表。两次整表失效之间，
+冲突淘汰数达到表容量的两倍时，所属 vCPU 在退出翻译块后检查直接表占用率。
+超过 70% 时表容量翻倍，最多在线增长至 8192 槽。原有映射和访问权限一同迁移，
+整表失效时沿用上游缩容规则。设置 `VPHONE_TLB_LIVE_GROW=0` 可关闭在线增长，
+`VPHONE_TLB_GROW_STATS=1` 会记录每次扩容。
+
+下列命令在同一引擎上依次关闭、开启在线增长，对 80 MiB 工作集执行读写、
+分页重映射和整表失效，核对三次扩容及结果校验和。
+
+```sh
+python3 scripts/ios-engine/tests/tcg-compare.py tlb-grow "$QEMU" "$QEMU" --apple --no-pmu --cpus 2 --pairs 3
+```
+
 ## 可重复的宿主 GPU 核验
 
 ```powershell
