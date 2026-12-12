@@ -23,6 +23,8 @@ def build(args, elf):
             flags.append("-DTCG_PAGED")
     if args.stores_only:
         flags.append("-DTCG_STORES_ONLY")
+    if args.carry_tail:
+        flags.append("-DTCG_CARRY_TAIL")
     if args.direct_remap:
         flags += ["-DTCG_DIRECT_REMAP"]
     if args.return_remap:
@@ -177,6 +179,8 @@ def main():
                         help="request auto indexed Fastmem off/on with shared RAM")
     parser.add_argument("--stores-only", action="store_true",
                         help="time 4,194,304 stores and verify the backing RAM after timing")
+    parser.add_argument("--carry-tail", action="store_true",
+                        help="time 2,097,152 ADC/SBC consumers of adjacent ADDS/SUBS")
     remap = parser.add_mutually_exclusive_group()
     remap.add_argument("--direct-remap", action="store_true",
                        help="route branch-remap through shared cross-page direct branches")
@@ -210,6 +214,8 @@ def main():
         parser.error("--paged requires pages --apple")
     if args.stores_only and args.case != "fastmem":
         parser.error("--stores-only requires fastmem")
+    if args.carry_tail and args.case != "carry":
+        parser.error("--carry-tail requires carry")
     if args.shadow and (args.case not in ("fastmem", "pages") or not args.apple):
         parser.error("--shadow requires --apple with fastmem or pages")
     if (args.direct_remap or args.return_remap) and args.case != "branch-remap":

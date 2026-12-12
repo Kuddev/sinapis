@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Check AArch64 ADCS/SBCS against addition in two half-width limbs.
+ * Check AArch64 carry operations and the lifetime of all four NZCV bits.
  */
 #include <stdint.h>
 
@@ -31,6 +31,26 @@ static void check_result(uint64_t a, uint64_t b, unsigned cin, unsigned bits,
 
 static void check(uint64_t a, uint64_t b)
 {
+    /* Multiple consumers must see the original carry, even if an earlier
+     * result wrapped. Check zero extension and all preserved NZCV bits. */
+    for (uint64_t n = 0; n < 16; n++) {
+        uint64_t add, sub, add32, sub32, flags, cin = (n >> 1) & 1;
+        __asm__ volatile("msr nzcv, %7; adc %0, %5, %6; sbc %1, %5, %6; "
+                         "adc %w2, %w5, %w6; sbc %w3, %w5, %w6; mrs %4, nzcv"
+                         : "=&r"(add), "=&r"(sub), "=&r"(add32), "=&r"(sub32),
+                           "=r"(flags) : "r"(a), "r"(b), "r"(n << 28) : "cc");
+        uint64_t sum = a + b + cin, diff = a - b - (1 - cin);
+        errors |= (add ^ sum) | (sub ^ diff) | (flags ^ (n << 28));
+        errors |= (add32 ^ (uint32_t)sum) | (sub32 ^ (uint32_t)diff);
+    }
+    /* Consume the last carry without saving it, including polarity changes
+     * and a zero input which must not clobber the host carry. */
+    uint64_t neg, pos;
+    __asm__ volatile("adds xzr, %2, %3; sbc %0, xzr, %2; "
+                     "subs wzr, %w2, %w3; adc %w1, %w3, wzr"
+                     : "=&r"(neg), "=r"(pos) : "r"(a), "r"(b) : "cc");
+    errors |= neg ^ (0 - a - (a + b >= a));
+    errors |= pos ^ (uint32_t)(b + ((uint32_t)a >= (uint32_t)b));
     for (unsigned cin = 0; cin <= 1; cin++) {
         CHECK("adcs %0, %2, %3", 64, 0, b);
         CHECK("sbcs %0, %2, %3", 64, 1, b);
@@ -79,7 +99,11 @@ uint64_t prepare(void)
         check(a, b);
         a = b;
     }
+#ifdef TCG_CARRY_TAIL
+    return 4 * rounds;
+#else
     return 7 * rounds;
+#endif
 }
 
 uint64_t workload(void)
@@ -87,16 +111,28 @@ uint64_t workload(void)
     uint64_t a = UINT64_C(0xfeacedcdcafebabe), b = UINT64_C(0xdeadebeefabba001);
     uint64_t c = UINT64_C(0x867177bbeca91007), d = UINT64_C(0xabcacbbeabbade22);
     for (unsigned i = 0; i < rounds; i++) {
+#ifdef TCG_CARRY_TAIL
+        __asm__ volatile("adds %0, %0, %1; adc %1, %1, %2; "
+                         "subs %2, %2, %3; sbc %3, %3, %0; "
+                         "adds %w0, %w0, %w3; sbc %w1, %w1, %w2; "
+                         "subs %2, %2, %0; adc %3, %3, %1"
+                         : "+&r"(a), "+&r"(b), "+&r"(c), "+&r"(d) :: "cc");
+#else
         __asm__ volatile("adds %0, %0, %1; adcs %1, %1, %2; "
                          "sbcs %2, %2, %3; sbcs %3, %3, %0; "
                          "adcs %w0, %w0, %w3; sbcs %w1, %w1, %w2; "
                          "adcs %2, %2, %0; adcs %3, %3, %1"
                          : "+&r"(a), "+&r"(b), "+&r"(c), "+&r"(d) :: "cc");
+#endif
     }
     return a ^ b ^ c ^ d;
 }
 
 int valid(uint64_t result)
 {
+#ifdef TCG_CARRY_TAIL
+    return !errors && result == UINT64_C(0xd7382d26ee94b74e);
+#else
     return !errors && result == UINT64_C(0xd6a6f1bcebe17ede);
+#endif
 }

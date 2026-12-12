@@ -105,9 +105,16 @@ python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" 
 进位、32 位清高位、零寄存器和访存隔开的运算。计时循环混合执行 3,670,016 次
 带进位加减，预期校验和为 `0xd6a6f1bcebe17ede`。
 
+补丁 `0056` 将不改写 NZCV 的 ADC、SBC 纳入同一条路径。只有最后一个进位消费者
+可以直接使用宿主 CF。后续仍须读取客体标志时，保留原值。无需写回的进位和溢出
+不占用输出寄存器。`carry` 在计时前逐一检查 16 种 NZCV 输入和多个连续消费者。
+加上 `--carry-tail` 后，计时部分执行 2,097,152 次紧随 ADDS、SUBS 的 ADC、SBC，
+覆盖两种位宽和加减方向切换，预期校验和为 `0xd7382d26ee94b74e`。
+
 ```sh
 python3 scripts/ios-engine/tests/tcg-compare.py nzcv "$QEMU" "$QEMU" --apple --no-pmu --pairs 7
 python3 scripts/ios-engine/tests/tcg-compare.py carry "$QEMU" "$QEMU" --apple --no-pmu --pairs 7
+python3 scripts/ios-engine/tests/tcg-compare.py carry "$QEMU" "$QEMU" --apple --no-pmu --carry-tail --pairs 7
 ```
 
 ## 可重复的宿主 GPU 核验
