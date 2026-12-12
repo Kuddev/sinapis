@@ -62,12 +62,18 @@ def measure(qemu, mode, directory):
     if values.get("valid") != "1" or values.get("checksum") != "2148532224":
         raise RuntimeError((mode, values, log))
     stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", log)}
-    if mode in ("read", "verify"):
+    if mode in ("read", "verify", "fastread", "fastverify"):
         if (stats.get("mapped") != 1024 or stats.get("replaced") != 512 or
                 stats.get("faults") != (512 if mode == "verify" else 0) or
                 stats.get("failed") != 0 or stats.get("reads", 0) < 512 or
                 stats["reads"] + stats["faults"] != stats["candidates"]):
             raise RuntimeError((mode, stats, log))
+        # The first scans and full TLBI require misses. A single last-page
+        # entry would pass a nonzero-hit check but miss nearly every hot read.
+        if mode == "fastverify" and not (1_000_000 < stats.get("hits", 0) < stats.get("checks", 0)):
+            raise RuntimeError(("missing inline hits or misses", mode, stats, log))
+        if mode == "fastverify" and stats["candidates"] < 3 * 512:
+            raise RuntimeError(("missing refill after TLBI", mode, stats, log))
     elif mode == "observe":
         if stats.get("candidates", 0) < 1024 or stats.get("mapped") != 0:
             raise RuntimeError((mode, stats, log))
@@ -98,7 +104,7 @@ def main():
         for index in range(2):
             with (d / f"flash{index}").open("wb") as disk:
                 disk.truncate(16 << 20)
-        modes = ["before", "off", "observe", "read", "verify"]
+        modes = ["before", "off", "observe", "read", "verify", "fastread", "fastverify"]
         results = {mode: [] for mode in modes}
         for i in range(args.pairs):
             for mode in (modes if i % 2 == 0 else reversed(modes)):

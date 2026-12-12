@@ -64,6 +64,8 @@ void test_main(void)
             data[i][j * 512] = 4 * i + j + 1;
         }
     }
+    /* Just past the alias window: the low nine page bits match slot 0. */
+    leaf[pages] = (uintptr_t)data[37] | normal | 3;
     __asm__ volatile(
         "dsb sy; msr mair_el1, %0; msr tcr_el1, %1\n"
         "msr ttbr0_el1, %2; msr ttbr1_el1, %2; isb\n"
@@ -73,6 +75,10 @@ void test_main(void)
     const uint64_t expected = (pages * 4ull) * (pages * 4 + 1) / 2;
     uint64_t start = ticks(), initial = scan(), cold = ticks() - start;
     int valid = initial == expected;
+    valid &= *(volatile uint64_t *)(uintptr_t)(base + pages * page) == 149;
+    /* A global invalidation must retire every derived read translation. */
+    __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
+    valid &= scan() == expected;
     start = ticks();
     for (unsigned i = 0; i < pages; i++) {
         uintptr_t va = base + i * page;
@@ -89,6 +95,7 @@ void test_main(void)
     __asm__ volatile("ldr %0, [%1]" : "=r"(cross) :
                      "r"((uintptr_t)base + page - 4) : "memory");
     valid &= cross == (9ull << 32);
+    valid &= *(volatile uint64_t *)(uintptr_t)(base + pages * page) == 149;
     uint64_t sum = 0;
     start = ticks();
     for (unsigned r = 0; r < rounds; r++) {

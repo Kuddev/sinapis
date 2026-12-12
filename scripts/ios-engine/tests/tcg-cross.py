@@ -25,6 +25,8 @@ def probe(args, win):
     env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"])
     defines = ["HOST_X86_64", "CONFIG_TCG", "CONFIG_INT128", "CONFIG_INT128_TYPE",
                "CONFIG_ATOMIC64"]
+    if args.shadow:
+        defines.append("SINAPIS_TCG_SHADOW")
     if win:
         defines.append("CONFIG_WIN32")
         cmd = [tools / "x86_64-w64-mingw32-gcc-posix",
@@ -64,6 +66,7 @@ def probe(args, win):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shadow", action="store_true")
     parser.add_argument("--zlib", type=Path, default=Path("/usr/include"))
     for name in ("source", "build", "linux", "mingw", "output"):
         parser.add_argument("--" + name, required=True, type=Path)

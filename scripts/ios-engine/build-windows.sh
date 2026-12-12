@@ -40,9 +40,13 @@ EOF
 export PKG_CONFIG_PATH="$renderer/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export PATH="$renderer/bin:$PATH"
 cd "$work/build"
+shadow_flags=""
+if [[ ${SINAPIS_BUILD_FASTMEM:-0} == 1 ]]; then
+    shadow_flags="-DSINAPIS_TCG_SHADOW"
+fi
 "$src/configure" --target-list=aarch64-softmmu --cc=clang --cxx=clang++ \
     -Doptimization=3 --disable-debug-tcg --disable-debug-info --enable-lto -Db_lto_threads="${SINAPIS_BUILD_JOBS:-4}" \
-    --extra-cflags="-I$native_deps/include -march=${SINAPIS_X86_ARCH:-x86-64-v3}" --extra-ldflags="-L$native_deps/lib" \
+    --extra-cflags="-I$native_deps/include -march=${SINAPIS_X86_ARCH:-x86-64-v3} $shadow_flags" --extra-ldflags="-L$native_deps/lib" \
     --without-default-features --enable-tcg --enable-slirp --enable-zstd --enable-pixman --enable-png \
     --enable-tools --enable-lzfse --enable-nettle --enable-pvg --disable-werror
 ninja -j "${SINAPIS_BUILD_JOBS:-4}" qemu-system-aarch64.exe qemu-img.exe

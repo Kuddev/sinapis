@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Included by cputlb.c after MMULookupLocals. AP0 only, VM lifetime RAM.
- * The alias cache NEVER grants a translation. On every probe, including a
- * hit, the current SoftMMU lookup must identify this exact RAMBlock offset.
- * Nothing in the JIT, victim TLB, snapshot or guest contains a view pointer.
+ * SoftMMU authorizes each alias. The optional JIT path borrows each read
+ * translation until its owning TLB entry changes or the view is revoked.
+ * Translated code never embeds a host address.
  */
 #include "qemu/cutils.h"
 #include "qemu/sinapis-shadow.h"
@@ -18,10 +18,19 @@ typedef struct SinapisProbe {
     uint64_t base, file_start;
     uint64_t offsets[SINAPIS_SHADOW_SLOTS];
     uint64_t candidates, mapped, replaced, reads, failed;
-    bool active, observe, verify;
+    bool active, observe, verify, fast;
 } SinapisProbe;
 
 static SinapisProbe sinapis_probe;
+
+QEMU_BUILD_BUG_ON(SINAPIS_SHADOW_SLOTS != 512 || SINAPIS_SHADOW_PAGE != 16384);
+
+static void sinapis_drop_aliases(CPUState *cpu)
+{
+    for (int i = 0; i < NB_MMU_MODES; i++) {
+        sinapis_shadow_invalidate(cpu_tlb_fast(cpu, i));
+    }
+}
 
 /* VM change callbacks run before resume and after pausing all vCPUs. */
 static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state)
@@ -41,6 +50,20 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
         return;
     }
     p->active = false;
+    if (p->fast) {
+        CPUState *cpu;
+        uint64_t checks = 0, hits = 0;
+        CPU_FOREACH(cpu) {
+            sinapis_drop_aliases(cpu);
+            for (int i = 0; i < NB_MMU_MODES; i++) {
+                CPUTLBDescFast *f = cpu_tlb_fast(cpu, i);
+                checks += f->shadow_checks;
+                hits += f->shadow_hits;
+                f->shadow_checks = f->shadow_hits = 0;
+            }
+        }
+        info_report("shadow: checks=%" PRIu64 " hits=%" PRIu64, checks, hits);
+    }
     info_report("shadow: candidates=%" PRIu64 " mapped=%" PRIu64
                 " replaced=%" PRIu64 " reads=%" PRIu64 " faults=%" PRIu64
                 " failed=%" PRIu64, p->candidates, p->mapped, p->replaced,
@@ -57,8 +80,13 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram)
     const char *addr = g_getenv("SINAPIS_TCG_SHADOW_BASE");
     RAMBlock *rb = ram->ram_block;
 
-    if (!mode || (strcmp(mode, "observe") && strcmp(mode, "read") &&
-                  strcmp(mode, "verify"))) {
+    if (!mode) {
+        return;
+    }
+    p->fast = !strcmp(mode, "fastread") || !strcmp(mode, "fastverify");
+    p->observe = !strcmp(mode, "observe");
+    p->verify = !strcmp(mode, "verify");
+    if (!p->fast && !p->observe && !p->verify && strcmp(mode, "read")) {
         return;
     }
     if (!addr || qemu_strtou64(addr, NULL, 0, &p->base) ||
@@ -69,8 +97,6 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram)
         warn_report("shadow: require a 16 KiB aligned base and fixed AP RAM");
         return;
     }
-    p->observe = !strcmp(mode, "observe");
-    p->verify = !strcmp(mode, "verify");
     if (!p->observe) {
 #ifdef CONFIG_WIN32
         p->file = (intptr_t)sinapis_memory_section(ram);
@@ -126,6 +152,12 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
     }
     if (p->offsets[slot] != offset) {
         bool replace = p->offsets[slot] != UINT64_MAX;
+        if (replace && p->fast) {
+            /* AP0 is the sole mapping writer. All modes share the VA slot. */
+            for (int i = 0; i < NB_MMU_MODES; i++) {
+                sinapis_shadow_forget(cpu_tlb_fast(cpu, i), page->addr);
+            }
+        }
         if (replace && p->verify) {
             /* Only the fault-injection run touches a revoked placeholder. */
             uint64_t ignored;
@@ -138,6 +170,9 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
             }
         }
         if (!sinapis_shadow_map(&p->window, slot, p->file, p->file_start + offset)) {
+            if (p->fast) {
+                sinapis_drop_aliases(cpu);
+            }
             p->failed++;
             return false;
         }
@@ -151,8 +186,24 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
         }
     }
     if (!sinapis_shadow_read(&p->window, slot, within, out)) {
+        if (p->fast) {
+            sinapis_drop_aliases(cpu);
+        }
         p->failed++;
         return false;
+    }
+    if (p->fast) {
+        CPUTLBEntry *entry = tlb_entry(cpu, l->mmu_idx, page->addr);
+        uintptr_t tag = page->addr - within;
+        /* Never promote a helper-only lookup (MMIO, flags, subpage, etc.).
+         * The current direct-mapped entry must authorize this exact read. */
+        if (entry->addr_read == tag &&
+            entry->addend + page->addr == (uintptr_t)page->haddr) {
+            CPUTLBDescFast *f = cpu_tlb_fast(cpu, l->mmu_idx);
+            f->shadow_base = p->base;
+            f->shadow_addend = (uintptr_t)p->window.base - p->base;
+            f->shadow_valid[slot / 64] |= UINT64_C(1) << (slot & 63);
+        }
     }
     p->reads++;
     return true;

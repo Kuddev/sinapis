@@ -1,10 +1,36 @@
 # Windows x64 Fastmem 与影子 MMU
 
-状态：设计与基线探针。运行时仍由 QEMU SoftMMU 翻译。目标是缩短已验证的普通 RAM
-标量访存路径；把“减少 30% 至 40% 访存开销”作为待测假设。计时必须同时包含映射、
-异常和失效成本。架构边界见 [原生引擎](../architecture.md)。
+默认构建使用 QEMU SoftMMU。补丁 0025 和 0027 提供可选的单核只读实验路径。
+性能对比须同时计入映射、异常和失效成本。架构边界见 [原生引擎](../architecture.md)。
 
-## 首版约束
+## 可选构建
+
+在 Windows CLANG64 或 Linux x86-64 的引擎构建环境中设置
+`SINAPIS_BUILD_FASTMEM=1`，用独立构建目录运行对应的 `build-windows.sh`
+或 `build-linux.sh`。同一可执行文件可比较以下运行模式：
+
+- `SINAPIS_TCG_SHADOW=off`：不生成影子快路径。
+- `observe` 统计候选；`read` 在助手函数内读别名；`verify` 另测撤销后的精确故障回退。
+- `fastread` 在 x64 JIT 生成窗口检查；`fastverify` 额外统计检查与命中次数。
+
+实验要求 vresearch101、一个 AP、16 KiB 客体页和 16 KiB 对齐的
+`SINAPIS_TCG_SHADOW_BASE`，仅覆盖从该地址开始的 8 MiB。Windows 使用普通
+Sinapis 共享 section，Linux 对照使用禁止缩小的共享 memfd。每个 MMU 模式的
+512 位位图仅由当前 SoftMMU 读标签和 RAM 偏移共同验证后填充。JIT 仅对自然对齐、
+小端的普通 64 位读复用映射；其他访问沿用原路径。换页、TLB 淘汰、失效、
+ASID 切换和暂停撤销相应授权。TB 中不嵌入窗口指针。
+
+可在 x64 主机用以下命令比较两份引擎。测试用的是自编 EL1 负载，不需要系统盘。
+Windows 没有 A64 编译器时使用 `--elf` 传入同一负载。
+
+```sh
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --pairs 5
+```
+
+测试覆盖窗口外同槽地址、整表失效、512 页重映射、跨页读取、热循环校验与命中统计。
+Windows 原生映射和性能、下述多核和更大窗口设计仍待验证。
+
+## 后续设计约束
 
 仅在独立的 Windows x64 引擎进程、vresearch101、TCG、16 KiB 目标页、4 KiB 宿主页、
 单阶段 AArch64 EL0 的普通数据读上试点。先只处理一个用户地址区间，写入在脏页和
