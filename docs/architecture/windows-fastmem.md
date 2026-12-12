@@ -13,8 +13,9 @@
 - `observe` 统计候选；`read` 在助手函数内读别名；`verify` 另测撤销后的精确故障回退。
 - `fastread` 在 x64 JIT 生成窗口检查；`fastverify` 额外统计检查与命中次数。
 
-实验要求 vresearch101、16 KiB 客体页和 16 KiB 对齐的
-`SINAPIS_TCG_SHADOW_BASE`，仅覆盖从该地址开始的 8 MiB。Windows 使用普通
+实验要求 vresearch101、16 KiB 客体页。将 `SINAPIS_TCG_SHADOW_BASE` 设为
+16 KiB 对齐的地址可固定 8 MiB 窗口；设为 `auto` 则由每个 AP 独立选择窗口。
+单核故障注入模式 `verify` 仅接受固定地址。Windows 使用普通
 Sinapis 共享 section，Linux 对照使用禁止缩小的共享 memfd。每个 MMU 模式的
 512 位位图仅由当前 SoftMMU 读标签和 RAM 偏移共同验证后填充。JIT 仅对自然对齐、
 小端的普通 8、16、32、64 位读复用映射；其他访问沿用原路径。换页、TLB 淘汰、失效、
@@ -27,16 +28,25 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 多核要求同步 TLBI，设置 `QEMU_TLB_UNSYNCED=1` 时不建立映射。
 仅单核 `verify` 安装故障处理器；正常模式不接管进程异常。
 
+自动模式在 SoftMMU 助手内按 8 MiB 对齐区间采样低 48 位普通 RAM 读。
+来自其他区间的样本抵消一票，首次净得 16 票时选定窗口，切换需净得 128 票。
+切换前清除本核所有 MMU 模式的读授权，允许复用同一物理视图，新地址须重新授权。
+暂停报告中的 `selections` 含首次选定，`base` 是最后的十进制基址。
+`candidates/samples` 衡量自动选区对合格助手读的覆盖率；JIT 命中率另看
+`fastverify` 的 `hits/checks`。
+
 可在 x64 主机用以下命令比较两份引擎。测试用的是自编 EL1 负载，不需要系统盘。
 Windows 没有 A64 编译器时使用 `--elf` 传入同一负载。
 
 ```sh
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --pairs 5
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --pairs 1
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --auto --pairs 1
 ```
 
 测试覆盖窄读首次填充、符号扩展、窗口外同槽地址、整表失效、512 页重映射、
-跨页读取、热循环校验与命中统计。
+跨页读取、热循环校验与命中统计。`--auto` 校验主核在两个不同物理映射的区间
+往返切换，副核保留原窗口。
 `--smp` 支持 1 到 8 个 AP；多核时副核用各自页表逐字核验同一 VA 的不同内容，
 主核同时执行重映射和广播 TLBI。Windows 原生映射和性能、更大窗口仍待验证。
 

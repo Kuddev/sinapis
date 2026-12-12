@@ -14,6 +14,8 @@
 typedef struct SinapisProbe {
     SinapisShadow window;
     uint64_t offsets[SINAPIS_SHADOW_SLOTS];
+    uint64_t base, challenger, samples, selections;
+    unsigned votes;
     uint64_t candidates, mapped, replaced, reads, failed;
     bool ready;
 } SinapisProbe;
@@ -23,7 +25,7 @@ typedef struct SinapisShadowConfig {
     intptr_t file;
     uint64_t base, file_start;
     unsigned ap_count;
-    bool observe, verify, fast;
+    bool observe, verify, fast, automatic;
     SinapisProbe *probes;
 } SinapisShadowConfig;
 
@@ -62,6 +64,9 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
 #endif
         memory_region_ref(cfg->ram);
         cfg->probes = g_new0(SinapisProbe, cfg->ap_count);
+        for (unsigned i = 0; i < cfg->ap_count; i++) {
+            cfg->probes[i].base = cfg->base;
+        }
         return;
     }
 
@@ -84,8 +89,11 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
         info_report("shadow: ap=%u checks=%" PRIu64 " hits=%" PRIu64
                     " candidates=%" PRIu64 " mapped=%" PRIu64
                     " replaced=%" PRIu64 " reads=%" PRIu64 " faults=%" PRIu64
-                    " failed=%" PRIu64, ap, checks, hits, p->candidates,
-                    p->mapped, p->replaced, p->reads, p->window.faults, p->failed);
+                    " failed=%" PRIu64 " samples=%" PRIu64
+                    " selections=%" PRIu64 " base=%" PRIu64,
+                    ap, checks, hits, p->candidates, p->mapped, p->replaced,
+                    p->reads, p->window.faults, p->failed, p->samples,
+                    p->selections, p->base);
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -124,12 +132,15 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
         warn_report("shadow: require synchronized TLBs and single AP for verify");
         return;
     }
-    if (!addr || qemu_strtou64(addr, NULL, 0, &cfg->base) ||
+    cfg->automatic = addr && !strcmp(addr, "auto");
+    if (!addr || (cfg->automatic ? cfg->verify :
+                  qemu_strtou64(addr, NULL, 0, &cfg->base)) ||
         cfg->base % SINAPIS_SHADOW_PAGE || cfg->base >= (1ULL << 48) ||
         TARGET_PAGE_BITS != 14 || !rb || !memory_region_is_ram(ram) ||
         memory_region_is_ram_device(ram) || memory_region_has_guest_memfd(ram) ||
         qemu_ram_get_used_length(rb) != qemu_ram_get_max_length(rb)) {
-        warn_report("shadow: require a 16 KiB aligned base and fixed AP RAM");
+        warn_report("shadow: require a 16 KiB aligned base (or auto outside "
+                    "verify) and fixed AP RAM");
         return;
     }
     if (!cfg->observe) {
@@ -154,18 +165,44 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     qemu_add_vm_change_state_handler(sinapis_shadow_vm_changed, cfg);
 }
 
+/* Sample eligible SoftMMU refills, not JIT hits. Cancel competing votes
+ * in pairs; require stronger evidence to move an established window. */
+static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
+{
+    uint64_t region = addr & ~(uint64_t)(SINAPIS_SHADOW_SIZE - 1);
+    p->samples++;
+    if ((p->selections && p->base == region) ||
+        (p->votes && p->challenger != region)) {
+        if (p->votes) {
+            p->votes--;
+        }
+        return;
+    }
+    p->challenger = region;
+    if (++p->votes < (p->selections ? 128 : 16)) {
+        return;
+    }
+    /* Physical views can survive a move. No virtual permission can. */
+    if (p->selections && sinapis_shadow.fast) {
+        sinapis_drop_aliases(cpu);
+    }
+    p->base = region;
+    p->selections++;
+    p->votes = 0;
+}
+
 static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
 {
     SinapisShadowConfig *cfg = &sinapis_shadow;
     unsigned ap = cpu->cpu_index;
     MMULookupPageData *page = &l->page[0];
-    uint64_t delta = page->addr - cfg->base;
-    unsigned slot = delta / SINAPIS_SHADOW_PAGE;
-    unsigned within = delta % SINAPIS_SHADOW_PAGE;
+    unsigned within = page->addr % SINAPIS_SHADOW_PAGE;
     unsigned width = page->size;
 
     if (!cfg->probes || ap >= cfg->ap_count || current_cpu != cpu ||
-        !qemu_cpu_is_self(cpu) || delta > SINAPIS_SHADOW_SIZE - width ||
+        !qemu_cpu_is_self(cpu) ||
+        (cfg->automatic ? page->addr >= (1ULL << 48) :
+         page->addr - cfg->base > SINAPIS_SHADOW_SIZE - width) ||
         (within & (width - 1)) || (l->memop & MO_BSWAP) ||
         page->full->lg_page_size < 14 || page->full->tlb_fill_flags ||
         page->full->section->mr != cfg->ram || page->full->section->readonly ||
@@ -175,8 +212,7 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         return;
     }
     SinapisProbe *p = &cfg->probes[ap];
-    p->candidates++;
-    if (cfg->observe || p->failed) {
+    if (p->failed) {
         return;
     }
     RAMBlock *rb = cfg->ram->ram_block;
@@ -187,6 +223,18 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         offset % SINAPIS_SHADOW_PAGE || offset > UINT64_MAX - cfg->file_start) {
         return;
     }
+    if (cfg->automatic) {
+        sinapis_shadow_sample(cpu, p, page->addr);
+        if (!p->selections || page->addr - p->base > SINAPIS_SHADOW_SIZE - width) {
+            return;
+        }
+    }
+    p->candidates++;
+    if (cfg->observe) {
+        return;
+    }
+    uint64_t delta = page->addr - p->base;
+    unsigned slot = delta / SINAPIS_SHADOW_PAGE;
     if (!p->ready) {
         /* Cold APs do not allocate placeholders. Only the single-AP fault
          * injection mode may install a process-wide exception handler. */
@@ -245,8 +293,8 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         if (entry->addr_read == tag &&
             entry->addend + page->addr == (uintptr_t)page->haddr) {
             CPUTLBDescFast *f = cpu_tlb_fast(cpu, l->mmu_idx);
-            f->shadow_base = cfg->base;
-            f->shadow_addend = (uintptr_t)p->window.base - cfg->base;
+            f->shadow_base = p->base;
+            f->shadow_addend = (uintptr_t)p->window.base - p->base;
             f->shadow_valid[slot / 64] |= UINT64_C(1) << (slot & 63);
         }
     }

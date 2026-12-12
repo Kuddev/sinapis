@@ -25,8 +25,9 @@ def build(cc, directory):
                     "-o", directory / "guest.elf"], check=True)
 
 
-def measure(qemu, mode, directory, aps):
-    env = dict(os.environ, SINAPIS_TCG_SHADOW=mode, SINAPIS_TCG_SHADOW_BASE="0x60000000",
+def measure(qemu, mode, directory, aps, automatic):
+    env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
+               SINAPIS_TCG_SHADOW_BASE="auto" if automatic else "0x60000000",
                SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
     backend = "memory-backend-sinapis" if os.name == "nt" else "memory-backend-memfd"
     cmd = [qemu, "-cpu", "apple-gxf", "-accel", "tcg,thread=multi",
@@ -67,6 +68,29 @@ def measure(qemu, mode, directory, aps):
             for line in log.splitlines() if "shadow: ap=" in line]
     if mode not in ("before", "off") and sorted(r["ap"] for r in rows) != list(range(aps)):
         raise RuntimeError(("missing or unexpected AP", mode, log))
+    times = {key: int(values[key]) * 1000 / int(values["hz"])
+             for key in ("cold", "remap", "hot")}
+    if automatic and mode not in ("before", "off"):
+        for row in rows:
+            primary = row["ap"] == 0
+            # AP0 fills A, B, A, then remaps A. Allow a half-window of
+            # sampling per move. Other APs see only the initial warmup.
+            minimum = 3 * 512 if primary else 512 - 32
+            if (row["base"] != 0x60000000 or row["selections"] != (3 if primary else 1)
+                    or not minimum <= row["candidates"] < row["samples"]
+                    or row["failed"] or row["faults"]):
+                raise RuntimeError(("unexpected automatic selection", mode, log))
+            if mode == "observe":
+                if row["mapped"] or row["reads"] or row["replaced"]:
+                    raise RuntimeError(("unexpected observe mapping", mode, log))
+            elif (row["reads"] != row["candidates"] or
+                  row["mapped"] < minimum or
+                  row["replaced"] != max(0, row["mapped"] - 512) or
+                  (not primary and row["replaced"])):
+                raise RuntimeError(("missing replacement", mode, log))
+            if mode == "fastverify" and not 1_000_000 < row["hits"] < row["checks"]:
+                raise RuntimeError(("missing automatic inline hits", mode, log))
+        return times, rows
     stats = next((r for r in rows if not r["ap"]), {})
     for row in rows:
         if row["ap"] and (row["mapped"] != (0 if mode == "observe" else 512) or
@@ -93,8 +117,7 @@ def measure(qemu, mode, directory, aps):
             raise RuntimeError((mode, stats, log))
     elif "candidates" in stats:
         raise RuntimeError(("unexpected shadow activity", mode, stats))
-    return {key: int(values[key]) * 1000 / int(values["hz"])
-            for key in ("cold", "remap", "hot")}, rows
+    return times, rows
 
 
 def main():
@@ -106,6 +129,7 @@ def main():
     source.add_argument("--elf", type=Path)
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--smp", type=int, choices=range(1, 9), default=1)
+    parser.add_argument("--auto", action="store_true", help="exercise per-AP window selection")
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error("--pairs must be positive")
@@ -120,13 +144,13 @@ def main():
             with (d / f"flash{index}").open("wb") as disk:
                 disk.truncate(16 << 20)
         modes = ["before", "off", "observe", "read", "verify", "fastread", "fastverify"]
-        if args.smp > 1:
+        if args.smp > 1 or args.auto:
             modes.remove("verify")
         results = {mode: [] for mode in modes}
         for i in range(args.pairs):
             for mode in (modes if i % 2 == 0 else reversed(modes)):
                 qemu = args.before if mode == "before" else args.after
-                times, stats = measure(qemu.resolve(), mode, d, args.smp)
+                times, stats = measure(qemu.resolve(), mode, d, args.smp, args.auto)
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():

@@ -7,6 +7,7 @@
 enum { page = 16384, pages = 512, base = 0x60000000, ram = 0x70000000,
        uart = 0x20010000, normal = (1 << 10) | (3 << 8), rounds = 1024 };
 enum { max_aps = 8 };
+enum { alternate = base + 2 * pages * page };
 static volatile uint64_t roots[max_aps][2048] __attribute__((aligned(page)));
 static volatile uint64_t leaves[max_aps][2048] __attribute__((aligned(page)));
 static volatile uint64_t data[pages][page / 8] __attribute__((aligned(page)));
@@ -56,6 +57,20 @@ static uint64_t scan(void)
     return sum;
 }
 
+/* Keep the far end of the old window live while the first half of the new
+ * one fills. The same slot in the two windows must produce different words. */
+static int check_window(uintptr_t start, unsigned rotation)
+{
+    int valid = 1;
+    for (unsigned i = 0; i < pages; i++) {
+        unsigned slot = i == pages / 2 ? pages - 1 :
+                        i == pages - 1 ? pages / 2 : i;
+        uint64_t word = *(volatile uint64_t *)(start + slot * page);
+        valid &= word == 4 * ((slot + rotation) % pages) + 1;
+    }
+    return valid;
+}
+
 enum { narrow_rounds = 4096 };
 
 static int check_narrow(void)
@@ -88,6 +103,7 @@ static void enable_mmu(unsigned ap)
     root[base >> 25] = (uintptr_t)leaf | 3;
     for (unsigned i = 0; i < pages; i++) {
         leaf[i] = (uintptr_t)data[(i + 17 * ap) % pages] | normal | 3;
+        leaf[2 * pages + i] = (uintptr_t)data[(i + 53) % pages] | normal | 3;
     }
     /* Just past the alias window: the low nine page bits match slot 0. */
     leaf[pages] = (uintptr_t)data[37] | normal | 3;
@@ -154,6 +170,8 @@ void test_main(void)
     uint64_t start = ticks(), initial = scan(), cold = ticks() - start;
     valid &= initial == expected;
     valid &= *(volatile uint64_t *)(uintptr_t)(base + pages * page) == 149;
+    valid &= check_window(alternate, 53);
+    valid &= check_window(base, 0);
     /* A global invalidation must retire every derived read translation. */
     __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
     valid &= scan() == expected;
