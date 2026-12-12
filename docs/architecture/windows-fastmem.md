@@ -1,0 +1,163 @@
+# Windows x64 Fastmem 与影子 MMU
+
+状态：设计与基线探针。运行时仍由 QEMU SoftMMU 翻译。目标是缩短已验证的普通 RAM
+标量访存路径；把“减少 30% 至 40% 访存开销”作为待测假设。计时必须同时包含映射、
+异常和失效成本。架构边界见 [原生引擎](../architecture.md)。
+
+## 首版约束
+
+仅在独立的 Windows x64 引擎进程、vresearch101、TCG、16 KiB 目标页、4 KiB 宿主页、
+单阶段 AArch64 EL0 的普通数据读上试点。先只处理一个用户地址区间，写入在脏页和
+失效协议通过后单独开放。默认关闭，建议引擎参数 `x-shadow-mmu=off|observe|read|rw`；
+observe 只计数，不改变访存语义。Go 不持有 RAM、section 或 JIT 指针。
+
+- 保留 `target/arm/ptw.c` 和 `accel/tcg/cputlb.c` 作为唯一翻译、权限及异常来源。
+  影子映射是派生缓存，不自行遍历页表，不从 VA 推断 PA，不通过 VEH 合成客体异常。
+- 只接收 `memory-backend-sinapis` 直接 RAM，第一版排除 ROM、设备/子页映射、
+  IOMMU、内存热插拔、加密/私有页、写合并、带标志 TLB 项、MTE/TBI、取指、
+  原子、DC ZVA、非自然对齐与跨页访问。调试器、watchpoint、插件、单步、icount、
+  回放、迁移与脏页跟踪活动时停用。保留原有内存序与异常检查。
+- 仅处理小端 1/2/4/8 字节、可由单条 x86 MOV/MOVZX/MOVSX 实现的访问。全部其他情况
+  在发射期或执行期转原 `prepare_host_addr`。代码缓存继续遵守 x64 的 2 GiB 限制；
+  窗口属于数据地址空间，不消耗 TB 配额。
+
+## 地址窗口与预算
+
+每个 AP vCPU 独占一个 1 GiB、64 KiB 对齐的稀疏窗口，两端各留 64 KiB 不可访问。
+8 个 AP 预留约 8 GiB 用户虚拟地址，SEP 不分配。只为已映射页建立视图，不创建
+第二份物理 RAM。每核用 16,384 个 64 KiB 一级槽，每槽按需引用四个 16 KiB 叶，
+按 32 B/槽预算 512 KiB/核。另限制实际视图数为 2,048/核（16 KiB 模式最多覆盖 32 MiB 热页），
+单独计量反向索引、工作集、页表和 VAD。先用 observe 统计热区，达到上限时停止安装，
+批量回收冷槽。窗口换区只在 vCPU 安全点进行，频繁振荡则退回 SoftMMU。
+
+窗口键包含完整的 VA 高位、有效地址宽度、mmu_idx、EL/安全状态、PAN、GXF、SPRR
+权限代数、TTBR0/1、有效 ASID、TCR/SCTLR/MAIR、地址空间与 RAMBlock 版本。EL0 试点
+也要区分以其他 mmu_idx 访问同一 VA 的指令。切换上下文先关闭旧窗口，不能把
+0022 的“保留纯全局 TTBR1 TLB”直接推广到影子别名。共享 TB 从当前 CPU 状态读取
+活动窗口，禁止把某一核的基址或 ASID 烧入 TB。
+
+```text
+delta = unsigned64(original_va - guest_window_start)
+if !active_for_this_mmu_idx || delta > window_size - width: goto soft
+if delta & (width - 1): goto soft
+host = host_window_start + (delta & (window_size - 1))
+fault_site: result = MOV [host]           # 或单条 MOV [host], value
+resume:     ...
+soft:       existing_tlb_probe_and_helper(original_va, oi, guest_pc)
+```
+
+保留原始 VA；使用无符号范围检查防低地址下溢，掩码只限制推测访存，绝不能代替
+高位判断。窗口未激活时基址指向保留的不可访问区。先测检查成本，再考虑 TB 内提升
+不变量；任何可能改变权限或页表的 helper 都终止该复用范围。
+
+## Windows 映射
+
+1. 从 `engine/qemu/backends/hostmem-sinapis-windows.c` 的
+   `sinapis_memory_section(mr)` 借用句柄。持有 MemoryRegion/owner 引用并在进程内
+   DuplicateHandle，按需只取读或读写权限。映射偏移必须是该 section 内的 RAMBlock
+   偏移，检查整数溢出和整个覆盖范围，不能直接使用 GPA 或 GPU 视图地址。
+   初版排除 `SEC_LARGE_PAGES`，即使现有渲染器的单页别名探针通过也不能推断可反复撤销。
+2. 用 GetSystemInfo 区分 4 KiB 页大小和通常为 64 KiB 的分配粒度。动态解析
+   VirtualAlloc2、MapViewOfFile3、UnmapViewOfFile2。用
+   `MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS` 预留；
+   `VirtualFree(start, size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)` 按边界拆分。
+   普通 VirtualAlloc 预留不能直接替换成共享 section，禁止先释放再抢占同一地址。
+3. 在独立测试 section 上探测偏移 0、16、32、48 KiB、非 64 KiB 对齐的窗口槽，
+   验证每个 4 KiB 子页首尾及替换后可见性。扩展上线探针还需覆盖目标槽的所有余数、
+   PAGE_READONLY、保护故障及撤销后访问。仅在当前系统和 section 类型的契约与实测均
+   允许时使用 16 KiB 路径。宿主四页等于客体一页，不等于任意偏移都可映射。
+4. 受 64 KiB 粒度限制时，仅在同一上下文已经分别验证四个连续 16 KiB 叶、
+   VA/section 起点均 64 KiB 对齐、同一 section 连续偏移且权限/属性相同时合并。
+   不提前访问另外三页，不替客体置 AF/DBM。缺一页就走 SoftMMU；任一子页失效撤销整组。
+5. 安装时 MapViewOfFile3 指定精确的占位地址和长度、`MEM_REPLACE_PLACEHOLDER`、
+   PAGE_READONLY 或 PAGE_READWRITE，禁止执行权限、写时复制或额外可见邻页。
+   撤销用 `UnmapViewOfFile2(..., MEM_PRESERVE_PLACEHOLDER)`，批量回收时合并相邻
+   占位；最后 VirtualFree(..., 0, MEM_RELEASE)。映射失败留下空槽并限速重试。
+   撤销失败时保持窗口禁用并隔离残留视图，直到清理完成，绝不在其上发布新代数。
+
+参考：[VirtualAlloc2](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc2)、
+[VirtualFree](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree)、
+[MapViewOfFile3](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile3)、
+[UnmapViewOfFile2](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-unmapviewoffile2)。
+
+## 填表与失效
+
+`EMPTY → CANDIDATE → RO → RW`，任一状态都可进入 `REVOKING → EMPTY`。
+候选项保存槽号、guest VA、RAMBlock 和偏移、权限、索引、上下文代数与翻译序号。
+维护由物理页到所有窗口别名的反向表，不能只按 VA 管理。
+
+- **填表。** 在 `tlb_set_page_full` 完成后提取候选信息，不在 TLB 锁内调用 Windows
+  API。只有与本次访问相符的完整读标签等于裸页 VA 时才允许 RO；RW 还要求读写
+  标签均为裸页、已完成首次写脏和所有代码保护处理。正常 helper 成功返回后，在
+  vCPU 安全点复核实际主表项、RAMBlock 引用和代数；不匹配则丢弃。只安装反复命中
+  的候选页。视图可访问前必须登记反向索引，发布前再检查撤销请求。
+- **本核。** 在 `tlb_flush_mmuidx_work` 的 dirty 短路之前、单页/范围失效、
+  ASID 切换、寄存器权限变化、重置和 TLB 重填改变同一 VA 时检查影子记录。
+  窗口有独立有效集，不能依赖直接映射 TLB 项仍在或 dirty 位恰好置位。先禁用，
+  递增代数并停止安装，撤销受影响视图，清反向索引，才允许恢复匹配的新上下文。
+  若无法证明某次局部失效覆盖所有别名，撤整个窗口。
+- **跨核。** 使用 QEMU 的同步跨核工作队列和退出 TB 机制，在持有者线程上执行撤销。
+  必须让所有受影响 AP 离开旧 TB、完成撤销并确认后，发起核才完成同步 TLBI/DSB
+  或释放 RAM。队列通知和确认使用 release/acquire；不得持有 TLB 锁、BQL 或
+  反向表写锁等待目标核。首版关闭影子参与核的 UNSYNCED 捷径，不能靠超时假装成功。
+  安装与失效用同一序号串行化，迟到的旧代候选不可复活。
+- **物理页。** 写保护、`tlb_reset_dirty`、代码页加入 TB、SMC、内存监听器修改
+  MemoryRegion 或 DMA/IOMMU 改映射时，在新保护/拓扑生效前同步撤销所有相关别名。
+  仅数据变化由共享 section 保持一致；设备 DMA、GPU 及 CPU 仍走各自的 QEMU 脏页、
+  代码失效与同步协议。若写保护路径无法先让写者静止，则只允许 RO，不能靠定期扫描补救。
+- **退场。** 保存快照、迁移、停机、热拔、调试器接入前先禁用入口并同步所有核，
+  撤销和清空映射。窗口、句柄和故障表不序列化。恢复时重新探测和冷填。卸载时等所有
+  JIT 执行者和异常处理者退出，再移除 VEH、释放元数据、窗口、句柄和 region 引用。
+
+## 精确异常回退
+
+在 `tcg/i386/tcg-target.c.inc` 现有标量访存发射点旁生成可回退的单条访存和
+`TCGLabelQemuLdst` 慢路径。为每条可故障 MOV 建立只读记录：
+`{rx_rip, slow_rip, resume_rip, tb_epoch, width, access, oi, guest_pc, live_regs}`。
+以 RX 地址而非可写 JIT 别名为键，按代码页建立不可变索引，发布先于 TB 可达。
+原 VA、store 源、env 和慢路径所需寄存器必须在故障点仍存活，不能在此前写回客体
+寄存器、改变 NZCV 或完成部分写。慢路径保留原有 helper GETPC 到指令的还原关系。
+
+1. [AddVectoredExceptionHandler](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-addvectoredexceptionhandler)
+   只处理本引擎 vCPU 线程、非嵌套、EXCEPTION_ACCESS_VIOLATION、读/写方向与记录
+   一致、RIP 精确命中、当前 TB 代数匹配且故障地址等于该操作数预期窗口地址的异常。
+   对取指、非窗口地址、未知 RIP、既有权限下不应发生的异常返回
+   EXCEPTION_CONTINUE_SEARCH。使用预先初始化的线程局部指针，不锁、不分配、不打印、
+   不调用 QEMU helper，不在处理器内创建视图。
+2. 只把 CONTEXT.Rip 改为已登记的同一 TB 慢路径入口，返回
+   EXCEPTION_CONTINUE_EXECUTION。异常指令尚未完成，按原 VA 走正常 SoftMMU，成功后
+   沿 resume_rip 继续；客体异常由原 helper 恢复现场并退出，不重试可能已经执行的写。
+   不改指令字节，不在 VEH 中 longjmp。TB 无效、代码区回收或重编译时先禁止新进入，
+   等执行者及 VEH 读者经过静止点后回收记录，防止地址复用。
+3. 对长期不可映射的地址和频繁进入慢路的 PC 建立负缓存；在安全点让对应 TB 退回
+   原发射路径，避免每次访问都触发宿主异常。建议首个熔断条件：连续两个 100 ms 窗口
+   内每万次候选超过 10 次 VEH，关闭该核窗口至下一次地址空间切换。运行时开关关闭
+   时仍须允许在途故障退回慢路。
+
+## 验证与上线
+
+```sh
+cd scripts/ios-engine/tests
+cc -std=gnu11 -O2 -Wall -Wextra -Werror tcg-window.c -o /tmp/tcg-window
+/tmp/tcg-window
+x86_64-w64-mingw32-gcc -std=gnu11 -O2 -Wall -Wextra -Werror tcg-window.c -o /tmp/tcg-window.exe
+python3 tcg-compare.py fastmem /path/to/before /path/to/after --apple --pairs 5
+```
+
+- **P0：平台能力。** 在 Windows 10/11 x64 真机运行 tcg-window.exe。退出 0 表示测试
+  section 的四次替换及 16 个子页读写一致，77 表示缺接口或粒度不支持，1 表示操作或
+  一致性失败。Linux memfd 只作语义对照。逐项注入拆分、映射、撤销和分配失败，检查
+  句柄、视图、保留区与引用回收。未通过 16 KiB 探针时保持关闭，另验 64 KiB 合并。
+- **P1：observe 与 RO。** 同一构建开关 A/B，固定板卡参数、核数、TB 大小、RAM、
+  编译选项和客体 ELF。tcg-fastmem 使用 512 个 16 KiB 叶，先换掉首叶并 TLBI，
+  再跨四个 4 KiB 子页运行 4,194,304 次读写，核验新旧别名与校验和 3219128320。
+  增加纯读、跨页第二页出错、同 VA 不同 ASID、PAN/SPRR 降权、MMIO 与正常 Windows
+  异常透传测试。对照关闭版的寄存器、内存、ESR/FAR/ELR 与异常次数。
+- **P2：RW。** 加测读后写、只读异常、AF/DBM、SMC、别名写、DMA、快照恢复、
+  watchpoint、跨核 BBM + TLBI、TB 地址复用、8 AP 压力和高频切换。记录所有客体
+  差异；出现一次越权、陈旧映射、漏脏、重复写或宿主异常误接管即阻断启用。
+- **P3：性能。** 每核采样覆盖率、RO/RW 命中率、每万次 VEH、映射/撤销时间、
+  同步等待、VAD 数、提交量、TB 字节和重编次数。交替运行至少 5 对，报告中位数和
+  长尾；短基准外另采集多轮真实 iOS 启动、应用启动和交互帧时间。建议门槛：目标访存
+  负载中位数改善至少 10%，真实工作负载 p95 不退化超过 2%，稳定运行无持续资源增长。
+  只有观测到的端到端数据可用于默认开启决策。
