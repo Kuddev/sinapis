@@ -19,6 +19,8 @@ def build(args, elf):
     flags = ["-DTCG_NO_PMU"] if args.no_pmu else []
     if args.case == "pages":
         flags += [f"-DTCG_MIB={args.mib}"]
+        if args.paged:
+            flags.append("-DTCG_PAGED")
     if args.direct_remap:
         flags += ["-DTCG_DIRECT_REMAP"]
     if args.return_remap:
@@ -62,7 +64,12 @@ def measure(qemu, args, elf, before=False):
         # Reset starts in firmware at 0x100000. Load the ELF in AP RAM.
         bios = elf.with_suffix(".rom")
         bios.write_bytes(struct.pack("<IIQ", 0x58000050, 0xd61f0200, 0x70080000))
-        command += ["-machine", "vresearch101,gfx-device=none", "-nodefaults",
+        machine = "vresearch101,gfx-device=none"
+        if args.shadow:
+            backend = "memory-backend-sinapis" if os.name == "nt" else "memory-backend-memfd"
+            command += ["-object", backend + ",id=ram,size=128M,share=on"]
+            machine += ",memory-backend=ram"
+        command += ["-machine", machine, "-nodefaults",
                     "-bios", bios, "-device", f"loader,file={elf}"]
         for index in range(2):
             disk = elf.with_suffix(f".flash{index}")
@@ -73,7 +80,11 @@ def measure(qemu, args, elf, before=False):
         command += ["-machine", "virt,gic-version=3", "-kernel", elf]
     growth = args.case == "tlb-grow"
     env = None
-    if growth:
+    if args.shadow:
+        env = dict(os.environ, SINAPIS_TCG_SHADOW="off" if before else "fastrw",
+                   SINAPIS_TCG_SHADOW_LAYOUT="indexed", SINAPIS_TCG_SHADOW_BASE="auto",
+                   SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
+    elif growth:
         env = dict(os.environ, VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
     elif args.case == "nzcv":
@@ -156,6 +167,10 @@ def main():
         "branch-remap", "ras", "nzcv",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
+    parser.add_argument("--paged", action="store_true",
+                        help="use EL1 translation and 16 KiB leaves for pages --apple")
+    parser.add_argument("--shadow", action="store_true",
+                        help="request auto indexed Fastmem off/on with shared RAM")
     remap = parser.add_mutually_exclusive_group()
     remap.add_argument("--direct-remap", action="store_true",
                        help="route branch-remap through shared cross-page direct branches")
@@ -185,6 +200,10 @@ def main():
     parser.add_argument("--before-tb", type=int)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
+    if args.paged and (args.case != "pages" or not args.apple):
+        parser.error("--paged requires pages --apple")
+    if args.shadow and (args.case not in ("fastmem", "pages") or not args.apple):
+        parser.error("--shadow requires --apple with fastmem or pages")
     if (args.direct_remap or args.return_remap) and args.case != "branch-remap":
         parser.error("remapping options require branch-remap")
     if args.spread and (args.case != "branch" or not args.apple):
