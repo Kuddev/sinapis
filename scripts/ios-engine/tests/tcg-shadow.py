@@ -169,6 +169,8 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             raise RuntimeError(("unexpected locality workload", values))
         if "cold_remaps" in values and values["cold_remaps"] != "2":
             raise RuntimeError(("unexpected cold remaps", values))
+        if "tag_downgrades" in values and values["tag_downgrades"] != "16":
+            raise RuntimeError(("unexpected write tag downgrades", values))
         for row in rows:
             if "seeded" in row:
                 if automatic and not row["enables"] <= row["seeded"] <= 31 * row["enables"]:

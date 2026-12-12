@@ -452,6 +452,10 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, uintptr_t tag,
         }
         if (writable) {
             qatomic_or(&f->shadow_write[index / 64], bits);
+            for (unsigned i = 0; i < count; i++) {
+                qatomic_set(&f->shadow_write_tag[index + i],
+                            tag + i * SINAPIS_SHADOW_PAGE);
+            }
         }
         qemu_spin_unlock(&cpu->neg.tlb.c.lock);
     }

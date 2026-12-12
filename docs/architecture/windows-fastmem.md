@@ -30,7 +30,7 @@ ASID 切换和暂停撤销相应授权。TB 中不嵌入窗口指针。
 访问宽度要求的对齐位一次性与标签比较。未授权项为全 1，地址零及高位不同的同槽地址
 均须重新匹配。每个 MMU 模式的读表占 4 KiB，32 种模式合计 128 KiB/AP，
 仅实验构建分配。整表失效时按每 8 项一组记录和清除已填充的标签。
-独立的 512 位写权限表继续由跨核脏页重置路径原子撤销。
+独立的写标签由跨核脏页重置路径原子撤销。
 
 使用独立视图时，每个 AP 首次命中候选页才创建窗口，同一 VA 可在各核映射到不同的 RAM 页。
 SEP 不参与。Windows 仅在两种读写模式下给副本句柄增加 `SECTION_MAP_WRITE`。
@@ -71,7 +71,7 @@ JIT 命中率。固定窗口始终使用带检查的版本。
 
 独立视图和 `adaptive` 模式在一次合格的读或写填充时建立映射。读写标签均精确匹配无标志页地址，
 且主机偏移与 SoftMMU 结果一致时才建立可写视图。映射后在 TLB 锁内再核对写标签，
-发布独立的 512 位写权限表。未授权的写和需要脏页处理的写沿用 SoftMMU。
+发布独立的写标签。未授权的写和需要脏页处理的写沿用 SoftMMU。
 跨核 `tlb_reset_dirty` 在同一把锁下先清空目标核写权限，再修改原 TLB；
 只读授权仍可复用。用 `fastrwverify` 的 `st_hits/st_checks` 查看写命中率。
 
@@ -87,7 +87,7 @@ JIT 命中率。固定窗口始终使用带检查的版本。
 每个 16 KiB 页单独复用 SoftMMU 核准的 RAM 地址差值。Windows 上即使 section 仅支持
 64 KiB 视图，分散的物理页也可独立授权。该布局使用既有 RAM 映射，无需复制句柄或拆分
 占位区。实验构建每个 MMU 模式增加 4 KiB 差值表，32 种模式合计增加 128 KiB/AP。
-读操作比较完整虚拟地址标签，写操作核对窗口范围、对齐和独立写权限。两者都用虚拟
+读写操作分别比较完整虚拟地址标签和对齐位。两者都用虚拟
 页号低 9 位取差值。标签和写权限失效后，旧差值即不可用。暂停时 `direct` 记录授权次数，
 `mapped` 和 `replaced` 应为零。
 
@@ -98,10 +98,10 @@ JIT 命中率。固定窗口始终使用带检查的版本。
 读写标签、RAM 地址和权限全部匹配时，后续读写才可命中。首次写涉及脏页跟踪、
 代码保护或监视点时，保留原处理流程并跳过填充。
 
-补丁 0051 让写权限位图、读标签和 RAM 地址差值表共用虚拟页号的低 9 位。
-写入先检查完整地址相对窗口的范围和对齐，再用同一个索引取权限位和地址差值。
-普通 `fastrw` 模式下，x64 加载差值时保留 BT 的进位标志，随后一次条件跳转
-决定是否复用授权。写权限撤销与填充使用相同索引。
+补丁 0051 让写位图、读标签和 RAM 地址差值表共用虚拟页号的低 9 位。
+0054 增加 512 个独立的写标签，每个 MMU 模式增加 4 KiB，32 种模式共增加
+128 KiB/AP。x64 写入用一次比较核对虚拟页、对齐和授权，随后加载地址差值。
+位图只用于追踪须撤销的标签。失效时先清标签再清对应位，避免并发撤销漏掉有效项。
 
 补丁 0036 提供 `SINAPIS_TCG_SHADOW_LAYOUT=group64`。该布局面向要求 64 KiB
 对齐的 Windows section，须使用 fast 系列模式和 64 KiB 对齐的窗口基址或 `auto`。
@@ -152,16 +152,19 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 随后重新扫描原窗口。`--auto` 下主核应启用两次、停用一次，副核只启用一次。
 输出 `cold_remaps=2` 的负载在回填之前替换两个页并降为只读，仅重新读取第一个页。
 窗口重新启用后，两页均须拒绝写入、返回新的内容并保留原物理页的数据。
+输出 `tag_downgrades=16` 的客体检查每个 64 位追踪字两端的页被降权后均拒绝写入。
 Windows 上可在 `--indexed` 后加 `--large-pages`。该选项要求每次 Fastmem 运行
 都报告 `indexed_large_kib`，若回退到普通页则测试失败。
 
 在同一 Fastmem 引擎内交替关闭和开启自动 `indexed` 布局时，可用以下对照。
-第一条命令测量 8 MiB 热区的读写。后两条测量 16 和 64 MiB 随机读取，
+前两条命令分别测量 8 MiB 热区的混合读写和 4,194,304 次写入。纯写负载在
+计时后核对每个物理页的四个区段及被替换页。后两条测量 16 和 64 MiB 随机读取，
 `--paged` 启用 EL1 的 16 KiB 页表，去掉该参数可测量关闭客体 MMU 的访问。
 计时模式关闭命中计数，使用上面的 `tcg-shadow.py` 单独核对切换和命中。
 
 ```sh
 python3 scripts/ios-engine/tests/tcg-compare.py fastmem "$FAST" "$FAST" --apple --no-pmu --shadow --pairs 7
+python3 scripts/ios-engine/tests/tcg-compare.py fastmem "$FAST" "$FAST" --apple --no-pmu --shadow --stores-only --pairs 7
 python3 scripts/ios-engine/tests/tcg-compare.py pages "$FAST" "$FAST" --apple --no-pmu --shadow --paged --mib 16 --pairs 7
 python3 scripts/ios-engine/tests/tcg-compare.py pages "$FAST" "$FAST" --apple --no-pmu --shadow --paged --mib 64 --pairs 7
 ```

@@ -59,6 +59,14 @@ uint64_t prepare(void)
 
 uint64_t workload(void)
 {
+#ifdef TCG_STORES_ONLY
+    for (uint64_t r = 0; r < 2 * rounds; r++) {
+        for (unsigned i = 0; i < pages * sectors; i++) {
+            *word(alias, i) = (r << 32) | i;
+        }
+    }
+    return *word(alias, pages * sectors - 1);
+#else
     uint64_t sum = 0;
     for (unsigned r = 0; r < rounds; r++) {
         for (unsigned i = 0; i < pages * sectors; i++) {
@@ -69,6 +77,7 @@ uint64_t workload(void)
         }
     }
     return sum;
+#endif
 }
 
 int valid(uint64_t result)
@@ -79,10 +88,20 @@ int valid(uint64_t result)
             return 0;
         }
     }
+#ifdef TCG_STORES_ONLY
+    uint64_t last = (uint64_t)(2 * rounds - 1) << 32;
+    for (unsigned i = 0; i < count; i++) {
+        if (*word((uintptr_t)data, i) != (last | i)) {
+            return 0;
+        }
+    }
+    return ready && result == (last | (count - 1));
+#else
     for (unsigned i = 0; i < count; i++) {
         if (*word((uintptr_t)data, i) != i + rounds) {
             return 0;
         }
     }
     return ready && result == count * rounds * (count + rounds - 2) / 2;
+#endif
 }

@@ -285,6 +285,29 @@ static int check_rewarm(void)
     }
     return valid;
 }
+
+/* Prime both ends of all eight write-tracking words. Downgrade each
+ * leaf before its next store, including the last index of the window. */
+static int check_write_tags(void)
+{
+    enum { count = 16, offset = 6144 };
+    int valid = 1;
+    for (unsigned i = 0; i < count; i++) {
+        unsigned slot = (i / 2) * 64 + (i & 1) * 63;
+        uintptr_t va = base + slot * page + offset;
+        remap(slot, slot, 0);
+        valid &= load_word(va) == 0;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        unsigned slot = (i / 2) * 64 + (i & 1) * 63;
+        unsigned target = (slot + 97) % pages;
+        uintptr_t va = base + slot * page + offset;
+        remap(slot, target, 1 << 7);
+        valid &= denied(va, 0xbbcc) && load_word(va) == 0;
+        valid &= data[slot][offset / 8] == 0 && data[target][offset / 8] == 0;
+    }
+    return valid;
+}
 #endif
 
 static int check_group(void)
@@ -450,6 +473,11 @@ void test_main(void)
 #ifdef TEST_RW
     /* A fresh MMU descriptor must not interpret zero as a grant. */
     int aliases_ok = load_word(0) == 4 * 77 + 1;
+#ifdef TEST_INDEXED
+    __asm__ volatile("str %0, [%1]" :: "r"(0xddaaull), "r"(0ull) : "memory");
+    aliases_ok &= data[77][0] == 0xddaa;
+    data[77][0] = 4 * 77 + 1;
+#endif
 #endif
     unsigned aps;
     for (aps = 1; aps < max_aps; aps++) {
@@ -525,6 +553,8 @@ void test_main(void)
     report("stores=", stores);
     report("after_scatter=", 1);
 #ifdef TEST_INDEXED
+    valid &= check_write_tags();
+    report("tag_downgrades=", 16);
     report("indexed_stores=", 128);
 #endif
     report("cold_stores=", 4096);
