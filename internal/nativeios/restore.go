@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/daemon"
+	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -150,7 +151,10 @@ func (d Driver) completedRestore(ctx context.Context, r provision.Record, work s
 		return bundle, err
 	}
 	want := restoreReceipt{TaskID: r.Task.ID, Directory: bundle.Directory, ECID: bundle.ECID, FirmwareSHA256: hash}
-	return bundle, matchRestoreReceipt(saved, want)
+	if err := matchRestoreReceipt(saved, want); err != nil {
+		return bundle, err
+	}
+	return bundle, engine.CheckRawInstallStorage(bundle.Directory, int64(bundle.DiskGiB)<<30)
 }
 
 // The caller holds .sinapis-owner.lock and has verified task ownership. An

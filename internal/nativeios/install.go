@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/daemon"
+	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"github.com/Kuddev/sinapis/internal/provision"
@@ -215,6 +216,10 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 		diskPath := filepath.Join(bundle.Directory, "Disk.img")
 		owner, lockErr := filelock.Acquire(filepath.Join(bundle.Directory, ".sinapis-owner.lock"))
 		if lockErr == nil {
+			if err := engine.CheckRawInstallStorage(bundle.Directory, int64(bundle.DiskGiB)<<30); err != nil {
+				owner.Close()
+				return err
+			}
 			vols, discErr := DiscoverOfflineVolumes(ctx, diskPath, payload, opener, 8)
 			if discErr == nil {
 				progress("检测到兼容的离线 APFS 卷，开始直写客体文件", 0, 0)
@@ -244,6 +249,9 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	}
 	spec := vm.Spec{Name: r.Request.Name, Engine: uiapi.NativeIOSEngine, System: "ios", Version: inputs.Version, Model: inputs.Model, Directory: bundle.Directory, Runtime: inputs.Runtime, CID: bundle.CID, CPUs: bundle.CPUs, MemoryGiB: bundle.MemoryGiB, DiskGiB: bundle.DiskGiB, DisplayHz: bundle.DisplayHz}
 	options := daemon.RecoveryOptions{Spec: spec, LogPath: filepath.Join(work, "ramdisk-engine.log"), Prepare: func(ctx context.Context) error {
+		if err := engine.CheckRawInstallStorage(bundle.Directory, int64(bundle.DiskGiB)<<30); err != nil {
+			return err
+		}
 		return setBootNVRAM(ctx, bundle.Directory, false, 0)
 	}, Finish: func(ctx context.Context) error {
 		progress("已卸载客体卷，正在准备正常启动的根快照与 NVRAM", 0, 0)
@@ -453,6 +461,9 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 func finishGuestInstall(ctx context.Context, bundle iosbuild.Bundle, work string, receipt *installReceipt) error {
 	if !receipt.GuestFilesVerified {
 		return errors.New("guest boot preparation requires verified files")
+	}
+	if err := engine.CheckRawInstallStorage(bundle.Directory, int64(bundle.DiskGiB)<<30); err != nil {
+		return err
 	}
 	receipt.RamdiskStopped = true
 	name := filepath.Join(work, "install.json")

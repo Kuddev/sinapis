@@ -282,20 +282,13 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	nvram := filepath.Join(spec.Directory, "nvram.bin")
 	args = append(args, "-drive", "file="+nvram+",if=pflash,format=raw,offset=16384,file.locking=off", "-drive", "file="+nvram+",if=none,id=aux-pci,format=raw,offset=16384,file.locking=off")
 	disk := filepath.Join(spec.Directory, base.Name)
-	rootDisk, format := disk, "raw"
-	readOnly := ""
-	leaf := filepath.Join(spec.Directory, "Disk.qcow2")
-	if info, err := os.Lstat(leaf); err == nil && info.Mode().IsRegular() {
-		rootDisk = leaf
-		format = "qcow2"
-		readOnly = ",readonly=on"
-	} else if !errors.Is(err, os.ErrNotExist) || base.Format != "raw" {
-		return nil, errors.New("磁盘独立写层缺失或不可用")
-	} else if _, err := os.Lstat(filepath.Join(spec.Directory, vm.CloneBase)); !errors.Is(err, os.ErrNotExist) {
-		return nil, errors.New("克隆设备缺少独立写层，拒绝写入共享基线")
-	}
-	if err := checkWritableDisk(rootDisk); err != nil {
+	rootDisk, format, err := writableRoot(spec.Directory, base)
+	if err != nil {
 		return nil, err
+	}
+	readOnly := ""
+	if format == "qcow2" {
+		readOnly = ",readonly=on"
 	}
 	args = append(args, "-drive", "file="+disk+",if=pflash,format="+base.Format+",file.locking=off"+readOnly, "-drive", nativeRootDrive(rootDisk, format, runtime.GOOS))
 	if sep := filepath.Join(spec.Directory, "SEPStorage"); regular(sep) == nil {
