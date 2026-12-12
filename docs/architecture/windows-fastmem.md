@@ -56,8 +56,10 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 在 fast 系列模式下可另设 `SINAPIS_TCG_SHADOW_LAYOUT=adaptive`。若各页经 SoftMMU
 核准的地址差值相同，JIT 复用 RAM 原有映射。每页独立检查权限，变更差值前撤销本核
 当前窗口的授权。较短的异址尾段继续走 SoftMMU。遇到持续分散的物理页后，该核改用
-独立视图，直至下一次选区。暂停时 `direct` 统计复用原映射的填充数，`bypass` 统计
-留给 SoftMMU 的候选数，`sparse` 统计转入独立视图的次数。默认布局仍为逐页视图。
+独立视图，直至下一次选区。启动和恢复时探测独立视图粒度。即使主机只支持 64 KiB
+视图，复用 RAM 时仍逐个授权 16 KiB 页。切换到独立视图前清空本核的所有授权，
+再按探测结果逐页或分组建立视图。暂停时 `direct` 统计复用原映射的填充数，
+`bypass` 统计留给 SoftMMU 的候选数，`sparse` 统计转入独立视图的次数。
 
 补丁 0036 提供 `SINAPIS_TCG_SHADOW_LAYOUT=group64`。该布局面向要求 64 KiB
 对齐的 Windows section，须使用 fast 系列模式和 64 KiB 对齐的窗口基址或 `auto`。
@@ -75,7 +77,7 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --pairs 1
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --auto --pairs 1
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --pairs 1
-python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --adaptive --pairs 5
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --adaptive --probe-layout --pairs 5
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --group64 --pairs 5
 ```
 
@@ -90,8 +92,10 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 校验 4096 次 STP 的两个半部、只读页拒写，
 以及同一物理页改为设备或带标签内存后 STP 回退至 SoftMMU。
 旧版未输出 `pair_stores` 的 ELF 仍按四种标量宽度检查。
-`--adaptive` 同时运行同一引擎的逐页视图对照。与 `--rw` 配合时使用当前版测试 ELF，
-负载末尾按置换顺序访问 128 个物理页，核验从连续区切换到离散映射。
+`--adaptive --probe-layout` 根据探测结果核对两种粒度，省略强制 16 KiB 的对照组。
+去掉 `--probe-layout` 可在支持逐页视图的主机上加跑对照。
+`--rw` 新版 ELF 输出 `after_scatter=1`，按置换顺序访问 128 个物理页后反向填充一组连续页。
+其中一页降权时，相邻可写页的 512 次写在逐页布局下命中，在分组布局下全部回退。
 `--group64` 自动启用读写测试，预编译 ELF 需同时定义 `TEST_RW` 和 `TEST_GROUP64`。
 该负载反向填充四页，降级其中一页后核对相邻页的 512 次写全部回退，恢复后再次核对写命中。
 支持两种视图粒度的主机可以加上 `--alias-control` 在同一轮中对比 16 KiB 逐页视图。

@@ -161,7 +161,7 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
 #endif
     cfg->adaptive = cfg->fast && !g_strcmp0(layout, "adaptive");
     cfg->group64 = cfg->fast && !g_strcmp0(layout, "group64");
-    cfg->probe_layout = cfg->fast && !g_strcmp0(layout, "auto");
+    cfg->probe_layout = cfg->adaptive || (cfg->fast && !g_strcmp0(layout, "auto"));
     cfg->observe = !strcmp(mode, "observe");
     cfg->verify = !strcmp(mode, "verify");
     if (!cfg->fast && !cfg->observe && !cfg->verify && strcmp(mode, "read")) {
@@ -235,7 +235,7 @@ static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
     p->votes = 0;
 }
 
-/* Only the TLB bitmaps grant access. The seen set survives TLBI so a
+/* Only the TLB grants access. The seen set survives TLBI so a
  * remap can be distinguished from a short run at the end of a window. */
 static bool sinapis_shadow_linear(CPUState *cpu, SinapisProbe *p, unsigned slot,
                                   uintptr_t bias)
@@ -305,15 +305,16 @@ static bool sinapis_shadow_group_ready(CPUState *cpu, MMULookupLocals *l,
 }
 
 static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, unsigned slot,
-                                  uintptr_t tag, uintptr_t addend, bool writable)
+                                  uintptr_t tag, uintptr_t addend, bool writable,
+                                  bool grouped)
 {
     CPUTLBDescFast *f = cpu_tlb_fast(cpu, mmu_idx);
     SinapisProbe *p = &sinapis_shadow.probes[cpu->cpu_index];
-    unsigned count = sinapis_shadow.group64 ? SINAPIS_SHADOW_GROUP : 1;
+    unsigned count = grouped ? SINAPIS_SHADOW_GROUP : 1;
     uint64_t bits = ((UINT64_C(1) << count) - 1) << (slot & 63);
     f->shadow_base = p->base;
     f->shadow_addend = addend;
-    f->shadow_group64 = sinapis_shadow.group64;
+    f->shadow_group64 = grouped;
     /* A four-page grant starts at an aligned index and fits one line. */
     unsigned index = (tag >> 14) & (SINAPIS_SHADOW_SLOTS - 1);
     f->shadow_lines |= UINT64_C(1) << (index >> 3);
@@ -392,6 +393,20 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
     bool eligible = cfg->fast && entry->addr_read == tag &&
                     entry->addend + page->addr == (uintptr_t)page->haddr;
     bool writable = eligible && cfg->rw && tlb_addr_write(entry) == tag;
+    if (cfg->adaptive && !p->scattered) {
+        /* Section granularity constrains views only. A direct grant
+         * always describes just the leaf checked by this lookup. */
+        if (eligible && sinapis_shadow_linear(cpu, p, slot, entry->addend)) {
+            sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, p->bias,
+                                 writable, false);
+            p->direct++;
+            return;
+        }
+        if (!p->scattered) {
+            p->bypass++;
+            return;
+        }
+    }
     if (cfg->group64) {
         unsigned span = SINAPIS_SHADOW_PAGE * SINAPIS_SHADOW_GROUP;
         unsigned back = (slot % SINAPIS_SHADOW_GROUP) * SINAPIS_SHADOW_PAGE;
@@ -406,17 +421,6 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         offset -= back;
         tag -= back;
         slot -= back / SINAPIS_SHADOW_PAGE;
-    }
-    if (cfg->adaptive && !p->scattered) {
-        if (eligible && sinapis_shadow_linear(cpu, p, slot, entry->addend)) {
-            sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, p->bias, writable);
-            p->direct++;
-            return;
-        }
-        if (!p->scattered) {
-            p->bypass++;
-            return;
-        }
     }
     if (!p->ready) {
         /* Cold APs do not allocate placeholders. Only the single-AP fault
@@ -473,7 +477,8 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
     }
     if (eligible) {
         sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag,
-                             (uintptr_t)p->window.base - p->base, writable);
+                             (uintptr_t)p->window.base - p->base, writable,
+                             cfg->group64);
     }
     /* Keep QEMU's width, ordering and extension logic on helper reads. */
     page->haddr = p->window.base + delta;

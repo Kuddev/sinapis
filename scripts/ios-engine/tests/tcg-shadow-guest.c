@@ -8,14 +8,14 @@ enum { page = 16384, pages = 512, base = 0x60000000, ram = 0x70000000,
        uart = 0x20010000, normal = (1 << 10) | (3 << 8), rounds = 1024 };
 enum { max_aps = 8 };
 #ifdef TEST_GROUP64
-enum { stride = 16, shift = 4, data_align = 4 * page };
+enum { stride = 16, shift = 4 };
 #else
-enum { stride = 17, shift = 1, data_align = page };
+enum { stride = 17, shift = 1 };
 #endif
 enum { alternate = base + 2 * pages * page };
 static volatile uint64_t roots[max_aps][2048] __attribute__((aligned(page)));
 static volatile uint64_t leaves[max_aps][2048] __attribute__((aligned(page)));
-static volatile uint64_t data[pages][page / 8] __attribute__((aligned(data_align)));
+static volatile uint64_t data[pages][page / 8] __attribute__((aligned(4 * page)));
 static struct worker {
     unsigned ap, ready, done;
     char stack[8192] __attribute__((aligned(16)));
@@ -231,7 +231,6 @@ static void remap(unsigned slot, unsigned physical, unsigned flags)
     __asm__ volatile("dsb ishst; isb" ::: "memory");
 }
 
-#ifdef TEST_GROUP64
 static int check_group(void)
 {
     enum { slot = 320, target = 384, off = 2048 };
@@ -248,8 +247,8 @@ static int check_group(void)
         *word = i;
         valid &= *alias == i;
     }
-    /* A sibling's downgrade must revoke the whole group, including the
-     * still writable leaf. These stores must all use the SoftMMU path. */
+    /* A sibling downgrade retires all four grants for grouped views.
+     * With independent views this leaf must keep its own grant. */
     remap(slot + 2, target + 2, 1 << 7);
     valid &= *(volatile uint64_t *)(va + page) == 0;
     valid &= denied(va + page, 0x1234) && !data[target + 2][off / 8];
@@ -262,7 +261,6 @@ static int check_group(void)
     *word = 0x12345678;
     return valid && *alias == 0x12345678;
 }
-#endif
 
 static int check_stores(unsigned aps)
 {
@@ -326,9 +324,6 @@ static int check_stores(unsigned aps)
     *word = UINT64_C(0xd65f03c052800040); /* mov w0, #2; ret */
     __asm__ volatile("dsb ish; isb" ::: "memory");
     valid &= execute(aps, 2) == 2;
-#ifdef TEST_GROUP64
-    valid &= check_group();
-#endif
 
     /* Force a transition from a linear run to private, scattered views.
      * Re-read each VA to exercise both the fill and the inline load. */
@@ -340,7 +335,8 @@ static int check_stores(unsigned aps)
         valid &= *p == 4 * physical + 1;
         valid &= *p == 4 * physical + 1;
     }
-    return valid;
+    /* Exercise an aligned run after adaptive has left direct RAM. */
+    return valid && check_group();
 }
 #endif
 
@@ -427,6 +423,7 @@ void test_main(void)
     report("group64=", 1);
 #endif
     report("stores=", stores);
+    report("after_scatter=", 1);
     report("pair_stores=", 4096);
     valid &= stores;
 #endif

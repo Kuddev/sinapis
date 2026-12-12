@@ -31,7 +31,7 @@ def build(cc, directory, rw=False, group64=False):
 def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             probe_layout=False):
     layout = "group64" if group64 else "adaptive" if adaptive else "alias"
-    if probe_layout:
+    if probe_layout and not adaptive:
         layout = "auto"
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
                SINAPIS_TCG_SHADOW_BASE="auto" if automatic else "0x60000000",
@@ -68,11 +68,14 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
     replies = [json.loads(line) for line in stream.splitlines()]
     if proc.returncode or sum("return" in msg for msg in replies) != 3:
         raise RuntimeError((proc.returncode, replies, log))
-    if probe_layout and mode.startswith("fast"):
+    grouped_views = group64
+    if (probe_layout or adaptive) and mode.startswith("fast"):
         selected = re.findall(r"shadow: view_kib=(\d+)", log)
-        if selected != (["64"] if group64 else ["16"]):
+        sizes = ("16", "64") if adaptive else (("64",) if group64 else ("16",))
+        if len(selected) != 1 or selected[0] not in sizes:
             raise RuntimeError(("unexpected automatic view size", selected,
                                 "use --group64 for 64 KiB hosts", log))
+        grouped_views = selected[0] == "64"
     values = dict(line.split("=", 1) for line in serial.read_text().splitlines())
     if (values.get("valid") != "1" or values.get("checksum") != "2148532224" or
             int(values.get("aps", 1)) != aps):
@@ -87,6 +90,7 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
     pair_stores = 4096 if "pair_stores" in values else 0
     if pair_stores and values["pair_stores"] != str(pair_stores):
         raise RuntimeError(("unexpected STP loop count", values))
+    after_scatter = values.get("after_scatter") == "1"
     if group64:
         if values.get("group64") != "1" or values.get("stores") != "1":
             raise RuntimeError(("missing grouped test load", mode, values))
@@ -114,7 +118,10 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
                     or row["direct"] + row["bypass"] + row["reads"] != row["candidates"]):
                 raise RuntimeError(("missing linear translations", mode, log))
             if rw and primary:
-                if row["sparse"] != 1 or not 100 <= row["mapped"] <= 128:
+                if grouped_views and not after_scatter:
+                    raise RuntimeError("rebuild the --rw ELF to test a group after scatter")
+                low, high = (1, 1) if grouped_views else (100, 134)
+                if row["sparse"] != 1 or not low <= row["mapped"] <= high:
                     raise RuntimeError(("no transition to private mappings", mode, log))
             elif row["mapped"] or row["sparse"]:
                 raise RuntimeError(("unexpected private mappings", mode, log))
@@ -133,8 +140,11 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             if mode == "fastrwverify" and not row["ap"]:
                 # Aligned widths, then two writes after BBM. Neither
                 # the split store nor the write to translated code may hit.
-                if not 4 * 4096 + pair_stores + 2 == row["st_hits"] < row["st_checks"]:
-                    raise RuntimeError(("missing inline stores or misses", mode, log))
+                expected = 4 * 4096 + pair_stores + 2
+                if after_scatter or "group64" in values:
+                    expected += 4096 + 1 + (0 if grouped_views else 512)
+                if not expected == row["st_hits"] < row["st_checks"]:
+                    raise RuntimeError(("incorrect inline stores", expected, mode, log))
             elif row["st_hits"]:
                 raise RuntimeError(("unexpected inline stores", mode, log))
         return times, rows
@@ -205,13 +215,13 @@ def main():
     parser.add_argument("--alias-control", action="store_true",
                         help="also compare 16 KiB views on a host supporting both sizes")
     parser.add_argument("--probe-layout", action="store_true",
-                        help="auto-detect views, expect 16 KiB or 64 KiB with --group64")
+                        help="probe views, allow either size with --adaptive and skip 16 KiB controls")
     parser.add_argument("--rw", action="store_true", help="test writes, permissions and code invalidation")
     args = parser.parse_args()
     if args.alias_control and not args.group64:
         parser.error("--alias-control requires --group64")
-    if args.probe_layout and (args.adaptive or args.alias_control):
-        parser.error("--probe-layout requires an unforced view layout")
+    if args.probe_layout and args.alias_control:
+        parser.error("--probe-layout cannot force an alias control")
     args.rw = args.rw or args.group64
     if args.pairs < 1:
         parser.error("--pairs must be positive")
@@ -230,7 +240,9 @@ def main():
             modes.remove("verify")
         if args.rw:
             modes = ["before", "off", "fastverify", "fastrw", "fastrwverify"]
-        if args.adaptive or args.alias_control:
+        elif args.probe_layout:
+            modes = ["before", "off", "fastread", "fastverify"]
+        if (args.adaptive and not args.probe_layout) or args.alias_control:
             case = "fastrw" if args.rw else "fastread"
             modes.insert(modes.index(case), case + "-alias")
         results = {mode: [] for mode in modes}
