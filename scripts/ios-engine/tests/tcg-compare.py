@@ -4,6 +4,7 @@
 import argparse
 from pathlib import Path
 from statistics import median
+import struct
 import subprocess
 import tempfile
 
@@ -11,23 +12,43 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def build(case, elf):
+def build(args, elf):
+    linker = HERE / "guest.ld"
+    flags = ["-DTCG_NO_PMU"] if args.no_pmu else []
+    if args.apple:
+        flags += ["-DTCG_APPLE"]
+        script = linker.read_text(encoding="utf-8")
+        linker = elf.with_suffix(".ld")
+        linker.write_text(script.replace("0x40080000", "0x70080000"), encoding="utf-8")
     subprocess.run([
         "clang", "--target=aarch64-none-elf", "-march=armv8.3-a", "-O2",
         "-ffreestanding", "-mgeneral-regs-only", "-nostdlib", "-fuse-ld=lld",
-        "-Wall", "-Werror", "-Wl,-T," + str(HERE / "guest.ld"),
-        HERE / "guest.S", HERE / "tcg-measure.c", HERE / f"tcg-{case}.c",
+        "-Wall", "-Werror", *flags, "-Wl,-T," + str(linker),
+        HERE / "guest.S", HERE / "tcg-measure.c", HERE / f"tcg-{args.case}.c",
         "-o", elf,
     ], check=True)
 
 
-def measure(qemu, cpu, elf):
+def measure(qemu, args, elf):
     command = [
-        qemu, "-machine", "virt", "-cpu", cpu, "-accel", "tcg,thread=multi",
-        "-smp", "1,maxcpus=2", "-m", "128M", "-nic", "none", "-display", "none",
+        qemu, "-cpu", args.cpu, "-accel", "tcg,thread=multi",
+        "-smp", f"{args.cpus},maxcpus={args.cpus+1}", "-m", "128M", "-nic", "none", "-display", "none",
         "-monitor", "none", "-serial", "stdio", "-semihosting-config",
-        "enable=on,target=native", "-kernel", elf,
+        "enable=on,target=native",
     ]
+    if args.apple:
+        # Reset starts in firmware at 0x100000. Load the ELF in AP RAM.
+        bios = elf.with_suffix(".rom")
+        bios.write_bytes(struct.pack("<IIQ", 0x58000050, 0xd61f0200, 0x70080000))
+        command += ["-machine", "vresearch101,gfx-device=none", "-nodefaults",
+                    "-bios", bios, "-device", f"loader,file={elf}"]
+        for index in range(2):
+            disk = elf.with_suffix(f".flash{index}")
+            with disk.open("wb") as stream:
+                stream.truncate(16 << 20)
+            command += ["-drive", f"if=pflash,index={index},format=raw,file={disk}"]
+    else:
+        command += ["-machine", "virt,gic-version=3", "-kernel", elf]
     out = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=30)
     if out.returncode:
         raise RuntimeError(f"{qemu}: exit {out.returncode}: {out.stdout}")
@@ -40,7 +61,7 @@ def compare(args, elf):
     reference = None
     for pair in range(args.pairs):
         for i in (pair % 2, 1 - pair % 2):
-            data = measure((args.before, args.after)[i], args.cpu, elf)
+            data = measure((args.before, args.after)[i], args, elf)
             identity = (data["ops"], data["checksum"], data["hz"])
             if reference is None:
                 reference = identity
@@ -52,25 +73,32 @@ def compare(args, elf):
     for label, group in zip(("before", "after"), samples):
         ms = [d["ticks"] * 1000 / d["hz"] for d in group]
         cycles = median(d["cycles"] / d["ops"] for d in group)
-        print(label, [round(x, 3) for x in ms],
-              f"median={median(ms):.3f} ms, PMU cycles/op={cycles:.3f}")
+        print(label, [round(x, 3) for x in ms], f"median={median(ms):.3f} ms",
+              "" if args.no_pmu else f"PMU cycles/op={cycles:.3f}")
         times.append(median(ms))
     print(f"time reduction: {100 * (1 - times[1] / times[0]):.2f}%")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["pac"])
+    parser.add_argument("case", choices=["pac", "switches"])
     parser.add_argument("before")
     parser.add_argument("after")
-    parser.add_argument("--cpu", default="max,pauth-noop=off,pauth-qarma5=on")
+    parser.add_argument("--cpu")
+    parser.add_argument("--apple", action="store_true")
+    parser.add_argument("--no-pmu", action="store_true")
+    parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
+    if not args.cpu:
+        args.cpu = "apple-gxf" if args.apple else "max"
+        if args.case == "pac":
+            args.cpu += ",pauth-noop=off,pauth-qarma5=on"
     if args.pairs < 1:
         parser.error("--pairs must be positive")
     with tempfile.TemporaryDirectory() as directory:
         elf = Path(directory) / "guest.elf"
-        build(args.case, elf)
+        build(args, elf)
         compare(args, elf)
 
 

@@ -41,6 +41,7 @@ def probe(args, win):
             '-DCONFIG_TARGET="aarch64-softmmu-config-target.h"',
             '-DCONFIG_DEVICES="aarch64-softmmu-config-devices.h"']
     for directory in (out, build, src, build / "target/arm", src / "target/arm",
+                      build / "libqemu-aarch64-softmmu.a.p",
                       build / "qapi", build / "trace", src / "include",
                       src / "host/include/x86_64", src / "host/include/generic",
                       src / "tcg/i386"):
