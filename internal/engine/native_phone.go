@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -28,23 +29,36 @@ type NativeOptions struct {
 	TBSizeMB                          int
 }
 
-// RecommendedTBSizeMB selects a safe QEMU TCG translation block cache size for
-// the host's physical memory so 12 GiB hosts avoid OOM while 16 GiB+ hosts keep
-// full 2048 MiB JIT cache capacity.
+// RecommendedTBSizeMB sizes the shared TCG code cache, not guest RAM.
 func RecommendedTBSizeMB(hostMemoryGiB int) int {
+	return recommendedTBSizeMB(hostMemoryGiB, runtime.GOOS, runtime.GOARCH)
+}
+
+func recommendedTBSizeMB(hostMemoryGiB int, goos, arch string) int {
 	switch {
+	case goos == "windows" && hostMemoryGiB >= 32:
+		return 1536
+	case goos == "windows" && hostMemoryGiB >= 24:
+		return 1280
+	case goos == "windows" && (hostMemoryGiB <= 0 || hostMemoryGiB >= 16):
+		return 1024
 	case hostMemoryGiB <= 0:
 		return DefaultTCG_TBSize
 	case hostMemoryGiB < 12:
 		return 512
 	case hostMemoryGiB < 16:
 		return 1024
+	// The x86-64 TCG backend patches direct jumps with a signed rel32.
+	case goos == "linux" && arch == "arm64" && hostMemoryGiB >= 32:
+		return 3072
+	case goos == "linux" && arch == "arm64" && hostMemoryGiB >= 24:
+		return 2560
 	default:
 		return DefaultTCG_TBSize
 	}
 }
 
-func resolveTBSizeMB(option int, getenv func(string) string) int {
+func resolveTBSizeMB(option int, getenv func(string) string, directory string) int {
 	tb := option
 	if tb <= 0 && getenv != nil {
 		if raw := strings.TrimSpace(getenv("SINAPIS_TCG_TB_SIZE")); raw != "" {
@@ -54,15 +68,19 @@ func resolveTBSizeMB(option int, getenv func(string) string) int {
 		}
 	}
 	if tb <= 0 {
-		return DefaultTCG_TBSize
+		for _, check := range host.InspectDirectory(directory).Checks {
+			if check.Resource == "memory" {
+				// Account for RAM reserved by the platform before boot.
+				return RecommendedTBSizeMB(int((check.Bytes + (1 << 29)) >> 30))
+			}
+		}
+		return RecommendedTBSizeMB(0)
 	}
-	if tb < 256 {
-		return 256
+	limit := 4096
+	if runtime.GOARCH == "amd64" || runtime.GOOS == "windows" {
+		limit = 2048
 	}
-	if tb > 4096 {
-		return 4096
-	}
-	return tb
+	return min(limit, max(256, tb))
 }
 
 func resolveDisplayHz(specHz int, getenv func(string) string) int {
@@ -79,13 +97,13 @@ func resolveDisplayHz(specHz int, getenv func(string) string) int {
 	return DefaultDisplayHz
 }
 
-// RecommendedTranslationThreads leaves a logical CPU for the SEP, renderer and
-// host I/O when the VM has no explicit CPU count.
+// RecommendedTranslationThreads reserves two logical CPUs on larger hosts,
+// one on hosts with at most four. The SEP gets a separate QEMU slot.
 func RecommendedTranslationThreads(hostCPUs int) int {
-	if hostCPUs <= 1 {
-		return 1
+	if hostCPUs <= 4 {
+		return max(1, hostCPUs-1)
 	}
-	return min(4, hostCPUs-1)
+	return min(8, hostCPUs-2)
 }
 
 // shaderCacheEnv builds persistent Vulkan/Mesa/DXVK shader cache environment
@@ -198,11 +216,14 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	if options.TranslationThreads > 0 {
 		cpus = options.TranslationThreads
 	}
+	if cpus > 31 {
+		return nil, errors.New("vresearch101 为 SEP 预留一个 CPU 插槽，最多支持 31 个应用处理器")
+	}
 	if memory == 0 {
 		memory = 6
 	}
 	hz := resolveDisplayHz(spec.DisplayHz, os.Getenv)
-	tbSize := resolveTBSizeMB(options.TBSizeMB, os.Getenv)
+	tbSize := resolveTBSizeMB(options.TBSizeMB, os.Getenv, spec.Directory)
 	rom := filepath.Join(spec.Directory, "OpenSEP.bin")
 	machine := fmt.Sprintf("vresearch101,ecid=0x%x,sep-rom=%s", ecid, rom)
 	args := []string{"-accel", fmt.Sprintf("tcg,thread=multi,tb-size=%d", tbSize), "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none", "-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="}
@@ -307,6 +328,7 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 		"VPHONE_TARGET_PAGE_BITS=14",
 		"VPHONE_TLB_RANGE_PAGES=1",
 		"VPHONE_XPAGE_LINKS=1",
+		"VPHONE_FAST_CNT=1",
 		"VPHONE_RET_PREFETCH=2",
 		"QEMU_TLB_UNSYNCED=2",
 	} {

@@ -31,10 +31,13 @@ def build(args, elf):
     ], check=True)
 
 
-def measure(qemu, args, elf):
+def measure(qemu, args, elf, before=False):
+    cpus = args.before_cpus if before and args.before_cpus else args.cpus
+    size = args.before_tb if before and args.before_tb else args.tb
+    accel = "tcg,thread=multi" + (f",tb-size={size}" if size else "")
     command = [
-        qemu, "-cpu", args.cpu, "-accel", "tcg,thread=multi",
-        "-smp", f"{args.cpus},maxcpus={args.cpus+1}", "-m", "128M", "-nic", "none", "-display", "none",
+        qemu, "-cpu", args.cpu, "-accel", accel,
+        "-smp", f"{cpus},maxcpus={cpus+1}", "-m", "128M", "-nic", "none", "-display", "none",
         "-monitor", "none", "-serial", "stdio", "-semihosting-config",
         "enable=on,target=native",
     ]
@@ -63,7 +66,12 @@ def compare(args, elf):
     reference = None
     for pair in range(args.pairs):
         for i in (pair % 2, 1 - pair % 2):
-            data = measure((args.before, args.after)[i], args, elf)
+            data = measure((args.before, args.after)[i], args, elf, before=i == 0)
+            expected = args.before_cpus if i == 0 and args.before_cpus else args.cpus
+            if args.case == "smp" and data["checksum"] >> 48 != expected:
+                raise RuntimeError(f"not all {expected} APs completed: {data}")
+            if args.case == "smp":
+                data["checksum"] &= (1 << 48) - 1
             identity = (data["ops"], data["checksum"], data["hz"])
             if reference is None:
                 reference = identity
@@ -83,7 +91,7 @@ def compare(args, elf):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["pac", "switches", "impdef", "eret", "sprr", "branch", "pages"])
+    parser.add_argument("case", choices=["pac", "switches", "impdef", "eret", "sprr", "branch", "pages", "smp"])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("before")
     parser.add_argument("after")
@@ -91,6 +99,9 @@ def main():
     parser.add_argument("--apple", action="store_true")
     parser.add_argument("--no-pmu", action="store_true")
     parser.add_argument("--cpus", type=int, default=1)
+    parser.add_argument("--before-cpus", type=int)
+    parser.add_argument("--tb", type=int)
+    parser.add_argument("--before-tb", type=int)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
     if not args.cpu:

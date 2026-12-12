@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,6 +33,7 @@ func TestNativeCommandTranslationSettings(t *testing.T) {
 		"VPHONE_TARGET_PAGE_BITS": {"14", "12"},
 		"VPHONE_TLB_RANGE_PAGES":  {"1", "0"},
 		"VPHONE_XPAGE_LINKS":      {"1", "0"},
+		"VPHONE_FAST_CNT":         {"1", "0"},
 		"VPHONE_RET_PREFETCH":     {"2", "0"},
 		"QEMU_TLB_UNSYNCED":       {"2", "0"},
 	}
@@ -87,7 +89,7 @@ func TestNativeCommandKeepsLocalChannelsAnd60HzDefault(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		shared = "/proc/self/fd/3"
 	}
-	cmd, err := NativeCommand(spec, NativeOptions{QMP: "tcp://127.0.0.1:1337", GuestTransport: "127.0.0.1:9000", USBTransport: "127.0.0.1:9001", SharedMemory: shared})
+	cmd, err := NativeCommand(spec, NativeOptions{QMP: "tcp://127.0.0.1:1337", GuestTransport: "127.0.0.1:9000", USBTransport: "127.0.0.1:9001", SharedMemory: shared, TBSizeMB: 2048})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,10 +139,46 @@ func TestNativeDisplayAndCPUDefaults(t *testing.T) {
 			t.Errorf("refresh selection with environment %q", value)
 		}
 	}
-	for host, want := range map[int]int{0: 1, 1: 1, 2: 1, 4: 3, 8: 4} {
+	for host, want := range map[int]int{0: 1, 1: 1, 2: 1, 4: 3, 5: 3, 8: 6, 12: 8, 64: 8} {
 		if got := RecommendedTranslationThreads(host); got != want {
 			t.Errorf("%d host CPUs selected %d threads, want %d", host, got, want)
 		}
+	}
+}
+
+func TestNativeResourceLimits(t *testing.T) {
+	for _, test := range []struct{ gib, win, linux, arm int }{
+		{0, 1024, 2048, 2048}, {8, 512, 512, 512}, {12, 1024, 1024, 1024},
+		{16, 1024, 2048, 2048}, {23, 1024, 2048, 2048}, {24, 1280, 2048, 2560},
+		{31, 1280, 2048, 2560}, {32, 1536, 2048, 3072}, {128, 1536, 2048, 3072},
+	} {
+		if recommendedTBSizeMB(test.gib, "windows", "amd64") != test.win ||
+			recommendedTBSizeMB(test.gib, "linux", "amd64") != test.linux ||
+			recommendedTBSizeMB(test.gib, "linux", "arm64") != test.arm {
+			t.Errorf("wrong code cache tier for %d GiB", test.gib)
+		}
+	}
+	spec := nativeFixture(t)
+	spec.CPUs = 0
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "8192")
+	limit := "4096"
+	if runtime.GOARCH == "amd64" || runtime.GOOS == "windows" {
+		limit = "2048"
+	}
+	cmd, err := NativeCommand(spec, NativeOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := RecommendedTranslationThreads(runtime.NumCPU())
+	if !slices.Contains(cmd.Args, fmt.Sprintf("%d,maxcpus=%d", n, n+1)) ||
+		!slices.Contains(cmd.Args, "tcg,thread=multi,tb-size="+limit) {
+		t.Fatal(cmd.Args)
+	}
+	if got := resolveTBSizeMB(1, os.Getenv, spec.Directory); got != 256 {
+		t.Fatalf("explicit lower limit: %d", got)
+	}
+	if _, err := NativeCommand(spec, NativeOptions{Headless: true, TranslationThreads: 32}); err == nil {
+		t.Fatal("accepted AP count with no SEP slot")
 	}
 }
 
@@ -186,9 +224,6 @@ func TestShaderCacheEnvWindowsAndLinuxAndTCGTuning(t *testing.T) {
 	}
 	if got := RecommendedTBSizeMB(12); got != 1024 {
 		t.Fatalf("12 GiB host TB size=%d, want 1024", got)
-	}
-	if got := RecommendedTBSizeMB(32); got != 2048 {
-		t.Fatalf("32 GiB host TB size=%d, want 2048", got)
 	}
 
 	t.Setenv("SINAPIS_TCG_TB_SIZE", "1024")
