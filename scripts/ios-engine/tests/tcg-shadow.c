@@ -25,6 +25,34 @@ enum { PAGE_BYTES = SINAPIS_SHADOW_PAGE, SECTOR = 4096,
     }                                                                       \
 } while (0)
 
+/* Compare every lookup with a linear scan as a window fills in three
+ * orders, including the last boundary just past the highest slot. */
+static int check_boundaries(void)
+{
+    enum { n = SINAPIS_SHADOW_SLOTS + 1 };
+    const unsigned steps[] = { 1, n - 1, 127 };
+    for (unsigned k = 0; k < sizeof(steps) / sizeof(steps[0]); k++) {
+        SinapisShadowBoundaries b = { 0 };
+        bool marks[n] = { false };
+        for (unsigned i = 0; i <= n; i++) {
+            int last = -1;
+            for (unsigned j = 0; j < n; j++) {
+                if (marks[j]) {
+                    last = j;
+                }
+                CHECK(sinapis_shadow_floor(&b, j) == last);
+            }
+            if (i < n) {
+                unsigned at = ((i + 1) * steps[k]) % n;
+                CHECK(!marks[at]);
+                marks[at] = true;
+                sinapis_shadow_mark(&b, at);
+            }
+        }
+    }
+    return 0;
+}
+
 #ifdef SINAPIS_SHADOW_WINDOWS
 static LONG seen;
 
@@ -196,7 +224,8 @@ static int grouped_window(intptr_t file, uint8_t *base)
         }
 #ifdef SINAPIS_SHADOW_WINDOWS
         MEMORY_BASIC_INFORMATION mem;
-        CHECK(s.boundary[slot] && s.boundary[slot + 4] && !s.boundary[slot + 1]);
+        CHECK(sinapis_shadow_floor(&s.boundaries, slot + 3) == (int)slot);
+        CHECK(sinapis_shadow_floor(&s.boundaries, slot + 4) == (int)slot + 4);
         CHECK(VirtualQuery(view + GROUP - 1, &mem, sizeof(mem)) &&
               mem.Protect == PAGE_READONLY);
 #endif
@@ -242,9 +271,13 @@ static int sparse_window(intptr_t file, uint8_t *base)
     CHECK(!sinapis_shadow_map_view(&s, 37, file, BYTES, false));
 #ifdef SINAPIS_SHADOW_WINDOWS
     CHECK(CloseHandle(ro));
-    CHECK(s.boundary[37] && s.boundary[38] && !s.boundary[39]);
-    CHECK(s.boundary[126] && s.boundary[129] && !s.boundary[130]);
-    CHECK(s.boundary[510] && s.boundary[512] && !s.boundary[509]);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 37) == 37);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 39) == 38);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 126) == 126);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 130) == 129);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 509) == 129);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 510) == 510);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 512) == 512);
 #endif
     sinapis_shadow_release(&s);
 #ifdef SINAPIS_SHADOW_WINDOWS
@@ -264,6 +297,7 @@ int main(int argc, char **argv)
     bool groups_only = argc == 2 && !strcmp(argv[1], "--group64");
     bool automatic = argc == 2 && !strcmp(argv[1], "--auto");
     CHECK(argc == 1 || groups_only || automatic);
+    CHECK(!check_boundaries());
     uint64_t value = 42;
     CHECK(!sinapis_shadow_read(&s, 0, 0, &value));
 #ifdef SINAPIS_SHADOW_WINDOWS

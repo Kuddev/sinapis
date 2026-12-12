@@ -38,6 +38,38 @@ enum {
     SINAPIS_SHADOW_EMPTY, SINAPIS_SHADOW_LIVE, SINAPIS_SHADOW_REVOKED,
 };
 
+/* Windows splits placeholders at any of the 513 page boundaries, including
+ * both guards. Keep the predecessor lookup bounded for reverse-order fills.
+ * Only the window owner updates these bits, after a successful split. */
+typedef struct SinapisShadowBoundaries {
+    uint64_t bits[1 + SINAPIS_SHADOW_SLOTS / 64];
+    uint16_t words;
+} SinapisShadowBoundaries;
+
+static inline void sinapis_shadow_mark(SinapisShadowBoundaries *b, unsigned at)
+{
+    unsigned word = at / 64;
+    b->bits[word] |= UINT64_C(1) << (at & 63);
+    b->words |= 1u << word;
+}
+
+/* Return the greatest split <= at, or -1 for the reservation start. */
+static inline int sinapis_shadow_floor(const SinapisShadowBoundaries *b,
+                                       unsigned at)
+{
+    unsigned word = at / 64;
+    uint64_t bits = b->bits[word] & (UINT64_MAX >> (63 - (at & 63)));
+    if (!bits) {
+        unsigned earlier = b->words & ((1u << word) - 1);
+        if (!earlier) {
+            return -1;
+        }
+        word = 31 - __builtin_clz(earlier);
+        bits = b->bits[word];
+    }
+    return word * 64 + 63 - __builtin_clzll(bits);
+}
+
 typedef struct SinapisShadow {
     uint8_t *reservation;
     uint8_t *base;
@@ -49,7 +81,7 @@ typedef struct SinapisShadow {
     uint64_t faults;
 #ifdef SINAPIS_SHADOW_WINDOWS
     void *veh;
-    bool boundary[SINAPIS_SHADOW_SLOTS + 1];
+    SinapisShadowBoundaries boundaries;
     void *(WINAPI *map3)(HANDLE, HANDLE, void *, ULONG64, SIZE_T,
                          ULONG, ULONG, void *, ULONG);
     BOOL (WINAPI *unmap2)(HANDLE, void *, ULONG);
@@ -163,21 +195,17 @@ static LONG CALLBACK sinapis_shadow_exception(EXCEPTION_POINTERS *ep)
  * guards in the reservation makes every split strictly interior. */
 static bool sinapis_shadow_split(SinapisShadow *s, unsigned at)
 {
-    if (s->boundary[at]) {
+    int prior = sinapis_shadow_floor(&s->boundaries, at);
+    if (prior == (int)at) {
         return true;
     }
-    uint8_t *part = s->reservation;
-    for (unsigned i = at; i > 0; i--) {
-        if (s->boundary[i - 1]) {
-            part = s->base + (i - 1) * SINAPIS_SHADOW_PAGE;
-            break;
-        }
-    }
+    uint8_t *part = prior < 0 ? s->reservation :
+                    s->base + prior * SINAPIS_SHADOW_PAGE;
     uint8_t *end = s->base + at * SINAPIS_SHADOW_PAGE;
     if (!VirtualFree(part, end - part, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
         return false;
     }
-    s->boundary[at] = true;
+    sinapis_shadow_mark(&s->boundaries, at);
     return true;
 }
 
@@ -186,16 +214,15 @@ static void sinapis_shadow_release(SinapisShadow *s)
     /* A failed second split or MapViewOfFile3 still owns every successful
      * split. Release just those distinct ranges, including the left guard. */
     VirtualFree(s->reservation, 0, MEM_RELEASE);
-    for (unsigned i = 0; i <= SINAPIS_SHADOW_SLOTS; i++) {
-        if (!s->boundary[i]) {
-            continue;
-        }
+    int i = sinapis_shadow_floor(&s->boundaries, SINAPIS_SHADOW_SLOTS);
+    while (i >= 0) {
         uint8_t *part = s->base + i * SINAPIS_SHADOW_PAGE;
         if (i < SINAPIS_SHADOW_SLOTS && s->state[i] == SINAPIS_SHADOW_LIVE) {
             UnmapViewOfFile(part);
         } else {
             VirtualFree(part, 0, MEM_RELEASE);
         }
+        i = i ? sinapis_shadow_floor(&s->boundaries, i - 1) : -1;
     }
 }
 
