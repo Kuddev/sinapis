@@ -1,0 +1,97 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -285,7 +285,7 @@
+  * vphone-linux: bring the jump cache entry for @pc towards the cache, for a
+  * call's return address: by the time the callee returns, its lookup finds the
+  * entry without a miss (returns were ~58% of an iOS guest's TB lookups, and
+- * the entry load half of their cost). An entry is 48 bytes: both lines.
++ * the entry load half of their cost). Each slot is one aligned cache line.
+  */
+ void vphone_tb_jmp_cache_prefetch(CPUState *cpu, vaddr pc)
+ {
+@@ -293,7 +293,6 @@
+     const char *e = (const char *)&jc->array[tb_jmp_cache_hash_func(pc)];
+
+     __builtin_prefetch(e, 0, 3);
+-    __builtin_prefetch(e + sizeof(jc->array[0]) - 1, 0, 3);
+ }
+
+ static void log_cpu_exec(vaddr pc, CPUState *cpu,
+@@ -444,13 +443,12 @@
+  * else takes helper_lookup_tb_ptr. For position-independent TBs, pc must
+  * be the runtime branch destination, not the translator's guest address.
+  */
+-const void *HELPER(vphone_lookup_fast)(CPUArchState *env, uint64_t pc,
+-                                       uint64_t cs_base, uint32_t flags,
+-                                       uint32_t cflags)
++static inline QEMU_ALWAYS_INLINE
++const void *vphone_lookup_slot(CPUArchState *env, uint64_t pc, uint32_t h,
++                               uint64_t cs_base, uint32_t flags, uint32_t cflags)
+ {
+     CPUState *cpu = env_cpu(env);
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+-    uint32_t h = tb_jmp_cache_hash_func(pc);
+
+     tb_jmp_cache_check_inval(cpu, jc);
+     if (likely(qatomic_read(&jc->array[h].tb) &&
+@@ -465,6 +463,14 @@
+     return HELPER(lookup_tb_ptr)(env);
+ }
+
++const void *HELPER(vphone_lookup_fast)(CPUArchState *env, uint64_t pc,
++                                       uint64_t cs_base, uint32_t flags,
++                                       uint32_t cflags)
++{
++    return vphone_lookup_slot(env, pc, tb_jmp_cache_hash_func(pc),
++                              cs_base, flags, cflags);
++}
++
+ void vphone_tlb_fill_code(CPUState *cpu, vaddr addr);
+
+ /*
+@@ -603,15 +609,15 @@
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+     TranslationBlock *cur = qatomic_read(slot);
+     const void *tc_ptr;
+-    uint32_t h;
++    uint32_t h = tb_jmp_cache_hash_func(pc);
+     TranslationBlock *t;
+     bool stats, other;
+
+-    tc_ptr = HELPER(vphone_lookup_fast)(env, pc, cs_base, flags, cflags);
++    tc_ptr = vphone_lookup_slot(env, pc, h, cs_base, flags, cflags);
+     if (unlikely(tc_ptr == tcg_code_gen_epilogue)) {
+         return tc_ptr;
+     }
+-    h = tb_jmp_cache_hash_func(pc);
++    /* Only the index is stable across a slow lookup. Reload the entry. */
+     t = qatomic_read(&jc->array[h].tb);
+     if (!t || jc->array[h].pc != pc) {
+         return tc_ptr;
+@@ -722,6 +728,7 @@
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+     uint64_t top = qatomic_read(&jc->ras_top);
+     VphoneRasEntry *e = &jc->ras[top / sizeof(*e)];
++    uint32_t h = tb_jmp_cache_hash_func(pc);
+     const void *tc_ptr;
+
+     if (vphone_ras_stats()) {
+@@ -732,8 +739,7 @@
+         vphone_ras_count(why);
+     }
+
+-    tc_ptr = HELPER(vphone_lookup_fast)(env, pc, src->cs_base,
+-                                        src->flags, cflags);
++    tc_ptr = vphone_lookup_slot(env, pc, h, src->cs_base, src->flags, cflags);
+
+     /* A lookup can invalidate the stack. Never resurrect an older prefix. */
+     if (!top || top != qatomic_read(&jc->ras_top)) {
+@@ -741,7 +747,6 @@
+     }
+     qatomic_set(&jc->ras_top, top - sizeof(*e));
+     if (e->pc == pc && e->slot && tc_ptr != tcg_code_gen_epilogue) {
+-        uint32_t h = tb_jmp_cache_hash_func(pc);
+         TranslationBlock *t = qatomic_read(&jc->array[h].tb);
+         TranslationBlock *caller = container_of(e->slot, TranslationBlock,
+                                                  vphone_ret_tb);
