@@ -22,6 +22,13 @@ type DiskBase struct {
 // FindDiskBase never falls back to a writable raw image if a packed base
 // exists. Opening a bundle must not require spawning qemu-img.
 func FindDiskBase(dir string) (DiskBase, error) {
+	if err := checkPendingRestore(dir); err != nil {
+		return DiskBase{}, err
+	}
+	return findDiskBase(dir)
+}
+
+func findDiskBase(dir string) (DiskBase, error) {
 	raw, rawErr := os.Lstat(filepath.Join(dir, "Disk.img"))
 	packed := filepath.Join(dir, PackedBase)
 	info, err := os.Lstat(packed)

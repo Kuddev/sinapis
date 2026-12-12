@@ -239,9 +239,8 @@ func ListSnapshots(vmDir string) ([]SnapshotRecord, error) {
 	return out, nil
 }
 
-// RestoreSnapshot verifies the named snapshot's integrity and atomically
-// restores Disk.qcow2 (plus accompanying nvram.bin, SEPStorage, gfx-res) into
-// the stopped VM bundle.
+// RestoreSnapshot stages the entire cold snapshot under the VM owner lock.
+// An interrupted switch must finish before the VM can boot again.
 func RestoreSnapshot(ctx context.Context, vmDir, name string) (SnapshotRecord, error) {
 	var rec SnapshotRecord
 	if err := ValidateSnapshotName(name); err != nil {
@@ -257,8 +256,14 @@ func RestoreSnapshot(ctx context.Context, vmDir, name string) (SnapshotRecord, e
 	}
 	defer lock()
 
-	snapDir := filepath.Join(absDir, snapshotsDirName, name)
-	metaBytes, err := os.ReadFile(filepath.Join(snapDir, snapshotMetaFile))
+	root := filepath.Join(absDir, snapshotsDirName)
+	snapDir := filepath.Join(root, name)
+	for _, dir := range []string{root, snapDir} {
+		if err := plainDirectory(dir, false); err != nil {
+			return rec, err
+		}
+	}
+	metaBytes, err := regularRead(filepath.Join(snapDir, snapshotMetaFile), 1<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return rec, fmt.Errorf("找不到名为 %q 的快照", name)
 	}
@@ -269,38 +274,17 @@ func RestoreSnapshot(ctx context.Context, vmDir, name string) (SnapshotRecord, e
 		return rec, fmt.Errorf("快照元数据损坏：%w", err)
 	}
 	rec.Directory = snapDir
-
-	snapOverlay := filepath.Join(snapDir, "Disk.qcow2")
-	gotBytes, gotHash, err := hashFile(ctx, snapOverlay)
+	if rec.Name != name || rec.Live || rec.OverlayBytes <= 0 || len(rec.OverlaySHA256) != sha256.Size*2 {
+		return rec, errors.New("冷快照名称或磁盘校验信息无效")
+	}
+	base, err := findDiskBase(absDir)
 	if err != nil {
-		return rec, fmt.Errorf("读取快照磁盘失败：%w", err)
+		return rec, err
 	}
-	if rec.OverlaySHA256 != "" && !strings.EqualFold(gotHash, rec.OverlaySHA256) {
-		return rec, fmt.Errorf("快照 %q 校验失败（期望 %s，实际 %s），已中止恢复以保护当前磁盘", name, rec.OverlaySHA256, gotHash)
+	if base.VirtualBytes <= 0 || base.VirtualBytes != rec.BaseDiskBytes {
+		return rec, errors.New("快照原始基线磁盘大小不符")
 	}
-	if rec.OverlayBytes > 0 && gotBytes != rec.OverlayBytes {
-		return rec, fmt.Errorf("快照 %q 大小异常（期望 %d，实际 %d）", name, rec.OverlayBytes, gotBytes)
-	}
-
-	if err := atomicCopyReplace(ctx, snapOverlay, filepath.Join(absDir, "Disk.qcow2")); err != nil {
-		return rec, fmt.Errorf("恢复 Disk.qcow2 失败：%w", err)
-	}
-	if rec.HasNVRAM {
-		if err := atomicCopyReplace(ctx, filepath.Join(snapDir, "nvram.bin"), filepath.Join(absDir, "nvram.bin")); err != nil {
-			return rec, fmt.Errorf("恢复 nvram.bin 失败：%w", err)
-		}
-	}
-	if rec.HasSEPStorage {
-		if err := atomicCopyReplace(ctx, filepath.Join(snapDir, "SEPStorage"), filepath.Join(absDir, "SEPStorage")); err != nil {
-			return rec, fmt.Errorf("恢复 SEPStorage 失败：%w", err)
-		}
-	}
-	if rec.HasGfxRes {
-		if err := atomicCopyReplace(ctx, filepath.Join(snapDir, "gfx-res"), filepath.Join(absDir, "gfx-res")); err != nil {
-			return rec, fmt.Errorf("恢复 gfx-res 失败：%w", err)
-		}
-	}
-	return rec, nil
+	return rec, restoreColdFiles(ctx, absDir, rec, metaBytes)
 }
 
 // DeleteSnapshot removes a named snapshot from a stopped VM bundle.
@@ -318,6 +302,9 @@ func DeleteSnapshot(vmDir, name string) error {
 	}
 	defer lock()
 
+	if err := checkPendingRestore(absDir); err != nil {
+		return err
+	}
 	snapDir := filepath.Join(absDir, snapshotsDirName, name)
 	if _, err := os.Stat(snapDir); errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("找不到名为 %q 的快照", name)
@@ -355,15 +342,6 @@ func copyOptionalFile(ctx context.Context, src, dst string) (bool, error) {
 	}
 	_, _, err = copyFileHashed(ctx, src, dst)
 	return err == nil, err
-}
-
-func atomicCopyReplace(ctx context.Context, src, dst string) error {
-	tmp := dst + ".sinapis-snap-" + rand.Text()
-	defer os.Remove(tmp)
-	if _, _, err := copyFileHashed(ctx, src, tmp); err != nil {
-		return err
-	}
-	return replaceFile(tmp, dst)
 }
 
 var zeroChunk [256 << 10]byte
