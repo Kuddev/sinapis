@@ -26,6 +26,17 @@ func nativeDoctorFixture() uiapi.Environment {
 	}}
 }
 
+func TestDoctorLegacyWSLFiltering(t *testing.T) {
+	for _, check := range []uiapi.Check{{ID: "Windows.WsL2"}, {Name: "检查 wSL 状态"}} {
+		if nativeEnvironmentCheck(check) {
+			t.Fatal("legacy WSL check counted as native", check)
+		}
+	}
+	if !nativeEnvironmentCheck(uiapi.Check{ID: "windows.w", Name: "SL"}) {
+		t.Fatal("matched WSL across field boundary")
+	}
+}
+
 func TestDoctorNativeFilteringAndCreationGate(t *testing.T) {
 	m := v2Scenario("wizard-confirm", "light")
 	m.state.Environment = nativeDoctorFixture()

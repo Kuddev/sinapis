@@ -47,10 +47,25 @@ func retainEnvironmentReport(previous, incoming uiapi.Environment) uiapi.Environ
 func nativeEnvironmentCheck(check uiapi.Check) bool {
 	// Unscoped legacy reports predate engine metadata. A WSL prerequisite can
 	// never apply to the native launch path, even when such a report is loaded.
-	if strings.Contains(strings.ToLower(check.ID+" "+check.Name), "wsl") {
+	if mentionsWSL(check.ID) || mentionsWSL(check.Name) {
 		return false
 	}
 	return len(check.Engines) == 0 || slices.Contains(check.Engines, uiapi.NativeIOSEngine)
+}
+
+// The sidebar filters the checks on every repaint, including device frames.
+func mentionsWSL(s string) bool {
+	for len(s) >= 3 {
+		i := strings.IndexAny(s, "Ww")
+		if i < 0 || len(s)-i < 3 {
+			return false
+		}
+		if strings.EqualFold(s[i:i+3], "wsl") {
+			return true
+		}
+		s = s[i+1:]
+	}
+	return false
 }
 
 func checkPassed(check uiapi.Check) bool { return check.State == "ok" || check.State == "available" }
