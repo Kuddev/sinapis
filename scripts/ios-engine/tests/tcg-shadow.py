@@ -75,6 +75,10 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False):
         raise RuntimeError(("missing or unexpected AP", mode, log))
     times = {key: int(values[key]) * 1000 / int(values["hz"])
              for key in ("cold", "remap", "hot")}
+    # Older prebuilt guests exercise the four scalar widths only.
+    pair_stores = 4096 if "pair_stores" in values else 0
+    if pair_stores and values["pair_stores"] != str(pair_stores):
+        raise RuntimeError(("unexpected STP loop count", values))
     if group64:
         if values.get("group64") != "1" or values.get("stores") != "1":
             raise RuntimeError(("missing grouped test load", mode, values))
@@ -89,9 +93,9 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False):
                 raise RuntimeError(("unexpected grouped views", mode, log))
             if mode.endswith("verify") and not 1_000_000 < row["hits"] < row["checks"]:
                 raise RuntimeError(("missing grouped reads", mode, log))
-            # Four aligned widths and a second loop on a different group.
+            # Aligned stores and a second loop on a different group.
             # Only one more store can hit after the sibling is restored.
-            expected = 5 * 4096 + 1 if primary and mode == "fastrwverify" else 0
+            expected = 5 * 4096 + pair_stores + 1 if primary and mode == "fastrwverify" else 0
             if row["st_hits"] != expected:
                 raise RuntimeError(("incorrect grouped write grants", expected, log))
         return times, rows
@@ -119,9 +123,9 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False):
             if row["failed"] or row["faults"] or (not adaptive and row["mapped"] < 480):
                 raise RuntimeError(("unexpected mapping failure", mode, log))
             if mode == "fastrwverify" and not row["ap"]:
-                # Four aligned widths, then two writes after BBM. Neither
+                # Aligned widths, then two writes after BBM. Neither
                 # the split store nor the write to translated code may hit.
-                if not 4 * 4096 + 2 == row["st_hits"] < row["st_checks"]:
+                if not 4 * 4096 + pair_stores + 2 == row["st_hits"] < row["st_checks"]:
                     raise RuntimeError(("missing inline stores or misses", mode, log))
             elif row["st_hits"]:
                 raise RuntimeError(("unexpected inline stores", mode, log))

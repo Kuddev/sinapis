@@ -172,19 +172,35 @@ void run_secondary(struct worker *top)
 /* Accept only a same-EL write permission fault at the test instruction. */
 extern void vectors(void);
 extern int denied(uintptr_t va, uint64_t value);
+extern int denied_pair(uintptr_t va, uint64_t value);
 __asm__(".text\n"
         ".balign 2048\n"
         "vectors: b abort_check\n"
         ".space 508\n"
         "b abort_check\n"
         ".space 1532\n"
-        "abort_check: mrs x2, elr_el1; adr x3, denied; cmp x2, x3; b.ne .\n"
+        "abort_check: mrs x2, elr_el1; adr x3, denied; cmp x2, x3; b.eq 1f\n"
+        "adr x3, denied_pair; cmp x2, x3; b.ne .\n"
+        "1:\n"
         "mrs x2, far_el1; cmp x2, x0; b.ne .\n"
         "mrs x2, esr_el1; ubfx x3, x2, #26, #6; cmp x3, #0x25; b.ne .\n"
         "and x2, x2, #127; cmp x2, #0x4f; b.ne .\n"
         "adr x2, denied_return; msr elr_el1, x2; mov w0, #1; eret\n"
-        "denied: str x1, [x0]; mov w0, #0\n"
+        "denied: str x1, [x0]; mov w0, #0; ret\n"
+        "denied_pair: stp x1, x1, [x0]; mov w0, #0\n"
         "denied_return: ret\n");
+
+static int pair_matches(uintptr_t va, uint64_t lo, uint64_t hi)
+{
+    uint64_t a, b;
+    __asm__ volatile("ldp %0, %1, [%2]" : "=r"(a), "=r"(b) : "r"(va) : "memory");
+    return a == lo && b == hi;
+}
+
+static void store_pair(uintptr_t va, uint64_t lo, uint64_t hi)
+{
+    __asm__ volatile("stp %0, %1, [%2]" :: "r"(lo), "r"(hi), "r"(va) : "memory");
+}
 
 static void remap(unsigned slot, unsigned physical, unsigned flags)
 {
@@ -238,8 +254,11 @@ static int check_stores(unsigned aps)
     __asm__ volatile("msr daifset, #15; msr vbar_el1, %0; isb"
                      :: "r"(vectors) : "memory");
     remap(slot, original, 0);
-    int valid = *word == 0;
+    /* After TLBI only a 128-bit load can grant this page to the loop. */
+    int valid = pair_matches(va, 0, 0);
     for (uint64_t i = 1; i <= 4096; i++) {
+        store_pair(va + 16, i, ~i);
+        valid &= a[2] == i && a[3] == ~i && pair_matches(va + 16, i, ~i);
         __asm__ volatile("str %0, [%1]; strb %w0, [%1, #1]; "
                          "strh %w0, [%1, #2]; str %w0, [%1, #4]"
                          :: "r"(i), "r"(va) : "memory");
@@ -251,9 +270,16 @@ static int check_stores(unsigned aps)
     __asm__ volatile("str %0, [%1]" :: "r"(cross), "r"(edge) : "memory");
     valid &= data[original][page / 8 - 1] == (cross << 32);
     valid &= data[moved][0] == (cross >> 32);
+    /* Neither an in-page misalignment nor a split pair can take the grant. */
+    store_pair(va + 40, cross, ~cross);
+    valid &= a[5] == cross && a[6] == ~cross && pair_matches(va + 40, cross, ~cross);
+    store_pair(edge - 4, ~cross, cross);
+    valid &= data[original][page / 8 - 1] == ~cross && data[moved][0] == cross;
+    valid &= pair_matches(edge - 4, ~cross, cross);
     remap(slot, original, 1 << 7);
     valid &= *word == last;
     valid &= denied(va, 0xdeadbeef) && *a == last;
+    valid &= denied_pair(va + 16, cross) && a[2] == 4096 && a[3] == ~UINT64_C(4096);
     /* Relocate a run, including the downgraded page at its end. */
     for (unsigned i = 3; i > 0; i--) {
         remap(slot - i, moved - i, 0);
@@ -365,6 +391,7 @@ void test_main(void)
     report("group64=", 1);
 #endif
     report("stores=", stores);
+    report("pair_stores=", 4096);
     valid &= stores;
 #endif
     report("aps=", aps);
