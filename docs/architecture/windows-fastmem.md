@@ -44,7 +44,7 @@ SEP 不参与。Windows 仅在两种读写模式下给副本句柄增加 `SECTIO
 仅在拆分成功后更新记录。所有 AP 停止后先撤销授权，再按已拆分的边界逆序释放
 视图和占位区，最后关闭句柄。
 映射模式默认使用普通页。Windows 上显式设置 `SINAPIS_LARGE_PAGES=1` 后，
-`indexed` 可复用已通过渲染器一致性检查的大页 RAM。引擎检查宿主大页大小、
+`indexed` 和 `auto` 可复用已通过渲染器一致性检查的大页 RAM。引擎检查宿主大页大小、
 基址和 RAM 长度，仍按 16 KiB 客体页独立授权。其他布局取得大页时使用 SoftMMU。
 若系统未分配大页，Windows 后端自动使用普通页。
 多核要求同步 TLBI，设置 `QEMU_TLB_UNSYNCED=1` 时不建立映射。
@@ -174,7 +174,7 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 输出 `code_aliases=2` 的客体通过两个窗口别名轮流改写同一物理页，执行核经恒等映射
 依次读到返回值 1、2、3。保护代码后，另一数据页的一次写仍须命中，两个代码别名的
 改写均须进入 SoftMMU。此版本主核的 `fastrwverify` 应记录 29,316 次写命中。
-Windows 上可在 `--indexed` 后加 `--large-pages`。该选项要求每次 Fastmem 运行
+Windows 上可在 `--indexed` 或 `--probe-layout --indexed` 后加 `--large-pages`。该选项要求每次 Fastmem 运行
 都报告 `indexed_large_kib`，若回退到普通页则测试失败。
 
 在同一 Fastmem 引擎内交替关闭和开启自动 `indexed` 布局时，可用以下对照。
@@ -196,16 +196,26 @@ python3 scripts/ios-engine/tests/tcg-compare.py pages "$FAST" "$FAST" --apple --
 ### 自动探测视图粒度
 
 Windows 的 fast 系列在未指定布局时使用 `SINAPIS_TCG_SHADOW_LAYOUT=auto`。
-Linux 可显式选择同一模式。每次启动或恢复时，在分配 AP 窗口前，引擎用当前 RAM
+Linux 可显式选择同一模式。使用普通页时，每次启动或恢复都在分配 AP 窗口前用当前 RAM
 共享句柄和独立临时窗口探测 16 KiB 视图。探测覆盖 64 KiB 内四种槽地址与四种文件偏移
 的全部组合，执行只读映射、按运行模式替换和撤销，全程不读写客体数据。
 若探测失败，且基址与偏移满足 64 KiB 对齐要求，引擎另建窗口探测整组视图。
-两种粒度均不可用时沿用 SoftMMU。日志中的 `view_kib=16` 或 `view_kib=64` 表示
-本次选定的视图粒度。`SINAPIS_TCG_SHADOW_BASE=auto` 单独控制每核窗口选址。
+
+补丁 0061 让 `auto` 在探测到 `view_kib=16` 时使用每核独立视图。仅支持整组视图
+或两种视图均不可用时，分别记录 `auto_indexed view_kib=64` 或
+`auto_indexed view_kib=0`，改用 `indexed` 逐页复用原有 RAM 映射。物理页可以分散，
+每页仍须经过 SoftMMU 授权。两种结果共用逐页地址差值表，暂停时撤销授权，
+恢复时可在已有翻译块上使用新探测结果。Windows 大页 RAM 通过校验后直接使用
+`indexed`，跳过视图探测。
+
+`adaptive` 按探测结果使用 16 或 64 KiB 视图，两种均不可用时沿用 SoftMMU。
+`SINAPIS_TCG_SHADOW_BASE=auto` 单独控制每核窗口选址。
 
 独立探针 `tcg-shadow.exe --auto` 分别报告只读和读写模式的粒度。用
 `tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --rw --probe-layout --pairs 1`
-核对自动探测与实际映射。若探针选择 64 KiB，追加 `--group64` 以使用分组负载及相应断言。
+核对 16 KiB 视图。如果只支持 64 KiB 或无法创建视图，改用
+`--auto --probe-layout --indexed --pairs 1` 检查逐页授权。`--auto` 保持窗口基址
+按 64 KiB 对齐。单独使用 `--group64` 可强制检查分组视图。
 
 ## 后续设计约束
 

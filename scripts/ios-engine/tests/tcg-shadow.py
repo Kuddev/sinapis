@@ -82,12 +82,17 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             raise RuntimeError(("indexed Fastmem did not receive large pages", log))
         print(mode, "indexed RAM page size", sizes[0], "KiB", flush=True)
     grouped_views = group64
-    if (probe_layout or adaptive) and mode.startswith("fast"):
+    if probe_layout and indexed and not large_pages and mode.startswith("fast"):
+        sizes = re.findall(r"shadow: auto_indexed view_kib=(\d+)", log)
+        if sizes not in (["0"], ["64"]):
+            raise RuntimeError(("expected automatic indexed RAM grants", sizes, log))
+        print(mode, "auto indexed, compatible view size", sizes[0], "KiB", flush=True)
+    elif (probe_layout or adaptive) and not large_pages and mode.startswith("fast"):
         selected = re.findall(r"shadow: view_kib=(\d+)", log)
-        sizes = ("16", "64") if adaptive else (("64",) if group64 else ("16",))
+        sizes = ("16", "64") if adaptive else ("16",)
         if len(selected) != 1 or selected[0] not in sizes:
             raise RuntimeError(("unexpected automatic view size", selected,
-                                "use --group64 for 64 KiB hosts", log))
+                                "use --probe-layout --indexed for 64 KiB hosts", log))
         grouped_views = selected[0] == "64"
     values = dict(line.split("=", 1) for line in serial.read_text().splitlines())
     if (values.get("valid") != "1" or values.get("checksum") != "2148532224" or
@@ -297,15 +302,17 @@ def main():
     parser.add_argument("--alias-control", action="store_true",
                         help="also compare 16 KiB views on a host supporting both sizes")
     parser.add_argument("--probe-layout", action="store_true",
-                        help="probe views, allow either size with --adaptive and skip 16 KiB controls")
+                        help="probe views, expect single-page grants with --indexed "
+                             "or allow either view size with --adaptive")
     parser.add_argument("--rw", action="store_true", help="test writes, permissions and code invalidation")
     args = parser.parse_args()
     if args.alias_control and not args.group64:
         parser.error("--alias-control requires --group64")
     if args.probe_layout and args.alias_control:
         parser.error("--probe-layout cannot force an alias control")
-    if args.indexed and args.probe_layout:
-        parser.error("--indexed does not create section views")
+    if args.group64 and args.probe_layout:
+        parser.error("use --probe-layout --indexed for automatic selection "
+                     "or --group64 alone to force 64 KiB views")
     if args.large_pages and (not args.indexed or os.name != "nt"):
         parser.error("--large-pages requires --indexed on Windows")
     args.rw = args.rw or args.group64 or args.indexed
