@@ -121,7 +121,7 @@ def main():
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
-        "branch-remap",
+        "branch-remap", "ras",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     layout = parser.add_mutually_exclusive_group()
