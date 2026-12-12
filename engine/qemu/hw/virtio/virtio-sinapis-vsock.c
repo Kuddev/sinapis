@@ -35,7 +35,7 @@ struct SinapisVSock {
     uint64_t guest_cid;
     VirtQueue *rx, *tx, *event;
     uint8_t incoming[PACKET_BYTES], outgoing[PACKET_BYTES];
-    size_t received, expected, sent, sending;
+    size_t received, expected, rx_offset, sent, sending;
     VirtQueueElement *pending;
     guint watch;
     QEMUBH *continue_tx;
@@ -92,39 +92,45 @@ static void receive_packet(SinapisVSock *s)
     struct virtio_vsock_hdr *hdr = (void *)s->incoming;
     VirtQueueElement *elem;
     size_t capacity, payload, length;
+    bool pushed = false;
 
     while (ready(s) && s->received == s->expected &&
            s->expected >= sizeof(*hdr) && virtio_queue_ready(s->rx)) {
         elem = virtqueue_pop(s->rx, sizeof(*elem));
         if (!elem) {
-            return;
+            break;
         }
         capacity = iov_size(elem->in_sg, elem->in_num);
-        payload = le32_to_cpu(hdr->len);
+        payload = s->expected - sizeof(*hdr) - s->rx_offset;
         if (elem->out_num || capacity < sizeof(*hdr) ||
             (payload && capacity == sizeof(*hdr))) {
             virtqueue_detach_element(s->rx, elem, 0);
             g_free(elem);
             virtio_error(VIRTIO_DEVICE(s), "short vsock receive buffer");
-            return;
+            break;
         }
         length = MIN(payload, capacity - sizeof(*hdr));
         hdr->len = cpu_to_le32(length);
-        iov_from_buf(elem->in_sg, elem->in_num, 0,
-                     s->incoming, sizeof(*hdr) + length);
+        if (!s->rx_offset) {
+            iov_from_buf(elem->in_sg, elem->in_num, 0,
+                         s->incoming, sizeof(*hdr) + length);
+        } else {
+            iov_from_buf(elem->in_sg, elem->in_num, 0, hdr, sizeof(*hdr));
+            iov_from_buf(elem->in_sg, elem->in_num, sizeof(*hdr),
+                         s->incoming + sizeof(*hdr) + s->rx_offset, length);
+        }
         virtqueue_push(s->rx, elem, sizeof(*hdr) + length);
         g_free(elem);
-        virtio_notify(VIRTIO_DEVICE(s), s->rx);
-        if (length < payload) {
-            memmove(s->incoming + sizeof(*hdr),
-                    s->incoming + sizeof(*hdr) + length, payload - length);
-            hdr->len = cpu_to_le32(payload - length);
-            s->received = s->expected = sizeof(*hdr) + payload - length;
-        } else {
-            s->received = 0;
+        pushed = true;
+        if (length == payload) {
+            s->received = s->rx_offset = 0;
             s->expected = sizeof(*hdr);
             break;
         }
+        s->rx_offset += length;
+    }
+    if (pushed) {
+        virtio_notify(VIRTIO_DEVICE(s), s->rx);
     }
 }
 
@@ -181,6 +187,7 @@ static void transmit(void *opaque)
     SinapisVSock *s = opaque;
     struct virtio_vsock_hdr *hdr = (void *)s->outgoing;
     unsigned budget = QUEUE_SIZE;
+    bool pushed = false;
 
     if (!ready(s) || !virtio_queue_ready(s->tx) || s->watch) {
         return;
@@ -189,7 +196,7 @@ static void transmit(void *opaque)
         if (!s->pending) {
             s->pending = virtqueue_pop(s->tx, sizeof(*s->pending));
             if (!s->pending) {
-                return;
+                goto notify;
             }
             s->sending = iov_size(s->pending->out_sg, s->pending->out_num);
             if (s->pending->in_num || s->sending < sizeof(*hdr) ||
@@ -217,19 +224,24 @@ static void transmit(void *opaque)
             if (!s->watch) {
                 qemu_chr_fe_disconnect(&s->chr);
             }
-            return;
+            goto notify;
         }
         virtqueue_push(s->tx, s->pending, 0);
         g_clear_pointer(&s->pending, g_free);
-        virtio_notify(VIRTIO_DEVICE(s), s->tx);
+        pushed = true;
     }
     qemu_bh_schedule(s->continue_tx);
-    return;
+    goto notify;
 
 bad_packet:
     virtqueue_detach_element(s->tx, s->pending, 0);
     g_clear_pointer(&s->pending, g_free);
     virtio_error(VIRTIO_DEVICE(s), "invalid vsock transmit packet");
+
+notify:
+    if (pushed) {
+        virtio_notify(VIRTIO_DEVICE(s), s->tx);
+    }
 }
 
 typedef enum PendingDisposition {
@@ -256,9 +268,11 @@ static void clear_pending(SinapisVSock *s, PendingDisposition mode)
         }
         g_clear_pointer(&s->pending, g_free);
     }
-    s->received = s->sent = s->sending = 0;
+    s->received = s->rx_offset = s->sent = s->sending = 0;
     s->expected = sizeof(struct virtio_vsock_hdr);
 }
+
+static void handle_queue(VirtIODevice *vdev, VirtQueue *vq);
 
 static void chr_event(void *opaque, QEMUChrEvent event)
 {

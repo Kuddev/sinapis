@@ -139,7 +139,7 @@ func TestMalformedFrameAndCreditAreRejected(t *testing.T) {
 		_, peer, c, p := testPair(t, windowSize)
 		p.op = data
 		p.payload = make([]byte, maxPayload)
-		for i := 0; i < 5; i++ {
+		for i := 0; i <= windowSize/maxPayload; i++ {
 			if err := writePacket(peer, p); err != nil {
 				t.Fatal(err)
 			}
@@ -210,7 +210,6 @@ func TestForwardedCreditWrap(t *testing.T) {
 	for {
 		m.mu.Lock()
 		got, err := s.peerForwarded, s.err
-		changed := s.changed
 		m.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)
@@ -218,8 +217,57 @@ func TestForwardedCreditWrap(t *testing.T) {
 		if got == 2 {
 			break
 		}
-		if err := wait(changed, deadline); err != nil {
+		if err := s.readWait.wait(deadline); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// The test peer owns each decoded packet and can keep it across reads.
+func readPacket(r io.Reader) (packet, error) {
+	var h [headerSize]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return packet{}, err
+	}
+	p, size, err := decodeHeader(h[:])
+	if err != nil {
+		return packet{}, err
+	}
+	p.payload = make([]byte, size)
+	_, err = io.ReadFull(r, p.payload)
+	return p, err
+}
+
+func writePacket(w io.Writer, p packet) error {
+	wire := make([]byte, headerSize+len(p.payload))
+	p.encodeHeader(wire)
+	copy(wire[headerSize:], p.payload)
+	return writeAll(w, wire)
+}
+
+// The caller owns b again as soon as Write returns, even when the transport
+// writer is blocked. Multiple queued frames must keep their own payload.
+func TestQueuedWritesRetainCallerBytes(t *testing.T) {
+	_, peer, conn, _ := testPair(t, windowSize)
+	buf := make([]byte, 1024)
+	for seq := byte(1); seq <= 24; seq++ {
+		for i := range buf {
+			buf[i] = seq
+		}
+		if n, err := conn.Write(buf); err != nil || n != len(buf) {
+			t.Fatalf("write %d: n=%d, err=%v", seq, n, err)
+		}
+	}
+	clear(buf)
+	for seq := byte(1); seq <= 24; seq++ {
+		p, err := readPacket(peer)
+		if err != nil || len(p.payload) != len(buf) {
+			t.Fatalf("read %d: n=%d, err=%v", seq, len(p.payload), err)
+		}
+		for _, v := range p.payload {
+			if v != seq {
+				t.Fatalf("frame %d contains byte %d", seq, v)
+			}
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package nativevsock
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ func New(transport net.Conn, cid uint32) (*Mux, error) {
 	if transport == nil || cid < 3 || cid == ^uint32(0) {
 		return nil, errors.New("invalid vsock transport or CID")
 	}
-	m := &Mux{transport: transport, cid: uint64(cid), streams: make(map[uint32]*Conn), next: 1024, done: make(chan struct{}), out: make(chan packet, 64)}
+	m := &Mux{transport: transport, cid: uint64(cid), streams: make(map[uint32]*Conn), next: 1024, done: make(chan struct{}), out: make(chan packet, 256)}
 	m.wg.Add(2)
 	go m.readLoop()
 	go m.writeLoop()
@@ -60,6 +61,7 @@ func (m *Mux) send(p packet) error {
 	if m.err != nil {
 		err := m.err
 		m.mu.Unlock()
+		p.releaseOutput()
 		return err
 	}
 	// Credits are sampled at enqueue time so concurrent reads and writes cannot
@@ -73,6 +75,7 @@ func (m *Mux) send(p packet) error {
 		return nil
 	default:
 		m.mu.Unlock()
+		p.releaseOutput()
 		err := errors.New("vsock transport output queue is full")
 		m.fail(err)
 		return err
@@ -81,104 +84,149 @@ func (m *Mux) send(p packet) error {
 
 func (m *Mux) writeLoop() {
 	defer m.wg.Done()
+	defer func() {
+		// fail has closed admission under mu before the writer returns.
+		for len(m.out) > 0 {
+			p := <-m.out
+			p.releaseOutput()
+		}
+	}()
+	w := bufio.NewWriterSize(m.transport, transportBuffer)
+	var refresh time.Time
 	for {
+		var p packet
 		select {
 		case <-m.done:
 			return
-		case p := <-m.out:
-			if err := m.transport.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		case p = <-m.out:
+		}
+		now := time.Now()
+		if !now.Before(refresh) {
+			if err := m.transport.SetWriteDeadline(now.Add(10 * time.Second)); err != nil {
+				p.releaseOutput()
 				m.fail(err)
 				return
 			}
-			if err := writePacket(m.transport, p); err != nil {
+			refresh = now.Add(time.Second)
+		}
+		// Bound each batch and flush immediately when nothing else is queued.
+		pending := min(len(m.out), 31)
+		for {
+			var err error
+			if p.owned != nil && w.Buffered() == 0 && pending == 0 {
+				wire := p.owned[:headerSize+len(p.payload)]
+				p.encodeHeader(wire)
+				err = writeAll(m.transport, wire)
+			} else {
+				err = appendPacket(w, p)
+			}
+			p.releaseOutput()
+			if err != nil {
 				m.fail(err)
 				return
 			}
+			if pending == 0 {
+				break
+			}
+			p = <-m.out
+			pending--
+		}
+		if err := w.Flush(); err != nil {
+			m.fail(err)
+			return
 		}
 	}
 }
 
 func (m *Mux) readLoop() {
 	defer m.wg.Done()
+	r := bufio.NewReaderSize(m.transport, transportBuffer)
 	for {
-		p, err := readPacket(m.transport)
+		p, err := peekPacket(r)
+		if err == nil {
+			err = m.receive(p)
+		}
 		if err != nil {
 			m.fail(err)
 			return
 		}
-		if p.src != m.cid || p.dst != 2 {
-			m.fail(errors.New("vsock peer CID mismatch"))
-			return
+		r.Discard(headerSize + len(p.payload)) // peekPacket already buffered the whole frame.
+	}
+}
+
+func (m *Mux) receive(p packet) error {
+	if p.src != m.cid || p.dst != 2 {
+		return errors.New("vsock peer CID mismatch")
+	}
+	m.mu.Lock()
+	s := m.streams[p.dport]
+	if s == nil || s.remote != p.sport {
+		m.mu.Unlock()
+		if p.op != reset {
+			_ = m.send(packet{src: 2, dst: m.cid, sport: p.dport, dport: p.sport, op: reset})
 		}
-		m.mu.Lock()
-		s := m.streams[p.dport]
-		if s == nil || s.remote != p.sport {
-			m.mu.Unlock()
-			if p.op != reset {
-				_ = m.send(packet{src: 2, dst: m.cid, sport: p.dport, dport: p.sport, op: reset})
+		return nil
+	}
+	var reply *packet
+	// Forwarded counters wrap at 2^32; a peer may acknowledge only sent data.
+	advance := p.forwarded - s.peerForwarded
+	outstanding := s.sent - s.peerForwarded
+	if advance > outstanding {
+		s.err = errors.New("invalid vsock peer credit")
+		r := s.packet(reset)
+		reply = &r
+	} else {
+		s.peerForwarded, s.peerAllocation = p.forwarded, p.alloc
+		s.creditAsked = false
+		switch p.op {
+		case response:
+			if s.connected {
+				s.err = errors.New("duplicate vsock response")
+			} else {
+				s.connected = true
 			}
-			continue
-		}
-		var reply *packet
-		// Forwarded counters wrap at 2^32; a peer may acknowledge only sent data.
-		advance := p.forwarded - s.peerForwarded
-		outstanding := s.sent - s.peerForwarded
-		if advance > outstanding {
-			s.err = errors.New("invalid vsock peer credit")
-			r := s.packet(reset)
-			reply = &r
-		} else {
-			s.peerForwarded, s.peerAllocation = p.forwarded, p.alloc
-			s.creditAsked = false
-			switch p.op {
-			case response:
-				if s.connected {
-					s.err = errors.New("duplicate vsock response")
-				} else {
-					s.connected = true
-				}
-			case reset:
-				s.err = errors.New("guest reset vsock connection")
-			case shutdown:
-				if p.flags&^uint32(3) != 0 {
-					s.err = errors.New("invalid vsock shutdown flags")
-					break
-				}
-				if p.flags&2 != 0 {
-					s.remoteEOF = true
-				}
-				if p.flags&1 != 0 {
-					s.writeClosed = true
-				}
-			case data:
-				if !s.connected || s.remoteEOF || len(p.payload) > windowSize-s.used {
-					s.err = errors.New("guest exceeded vsock receive credit")
-					r := s.packet(reset)
-					reply = &r
-					break
-				}
-				if s.buffer == nil {
-					s.buffer = make([]byte, windowSize)
-				}
-				at := (s.head + s.used) % windowSize
-				n := copy(s.buffer[at:], p.payload)
-				copy(s.buffer, p.payload[n:])
-				s.used += len(p.payload)
-			case creditRequest:
-				r := s.packet(creditUpdate)
-				reply = &r
-			case request:
-				s.err = errors.New("unexpected guest connection request")
+		case reset:
+			s.err = errors.New("guest reset vsock connection")
+		case shutdown:
+			if p.flags&^uint32(3) != 0 {
+				s.err = errors.New("invalid vsock shutdown flags")
+				break
+			}
+			if p.flags&2 != 0 {
+				s.remoteEOF = true
+			}
+			if p.flags&1 != 0 {
+				s.writeClosed = true
+			}
+		case data:
+			if !s.connected || s.remoteEOF || len(p.payload) > windowSize-s.used {
+				s.err = errors.New("guest exceeded vsock receive credit")
 				r := s.packet(reset)
 				reply = &r
+				break
 			}
-		}
-		s.signal()
-		m.mu.Unlock()
-		if reply != nil {
-			_ = m.send(*reply)
+			if s.buffer == nil {
+				s.buffer = make([]byte, windowSize)
+			}
+			at := (s.head + s.used) % windowSize
+			n := copy(s.buffer[at:], p.payload)
+			copy(s.buffer, p.payload[n:])
+			s.used += len(p.payload)
+		case creditRequest:
+			r := s.packet(creditUpdate)
+			reply = &r
+		case request:
+			s.err = errors.New("unexpected guest connection request")
+			r := s.packet(reset)
+			reply = &r
 		}
 	}
+	s.signal()
+	m.mu.Unlock()
+	if reply != nil {
+		_ = m.send(*reply)
+	}
+	return nil
 }
 
 func (m *Mux) DialContext(ctx context.Context, port uint32) (net.Conn, error) {
@@ -207,7 +255,8 @@ func (m *Mux) DialContext(ctx context.Context, port uint32) (net.Conn, error) {
 			break
 		}
 	}
-	s := &Conn{mux: m, local: m.next, remote: port, changed: make(chan struct{})}
+	s := &Conn{mux: m, local: m.next, remote: port,
+		readWait: streamWait{changed: make(chan struct{}, 1)}, writeWait: streamWait{changed: make(chan struct{}, 1)}}
 	m.streams[s.local] = s
 	p := s.packet(request)
 	m.mu.Unlock()
@@ -217,7 +266,7 @@ func (m *Mux) DialContext(ctx context.Context, port uint32) (net.Conn, error) {
 	}
 	for {
 		m.mu.Lock()
-		connected, err, changed := s.connected, s.err, s.changed
+		connected, err := s.connected, s.err
 		m.mu.Unlock()
 		if err != nil {
 			s.Close()
@@ -230,7 +279,7 @@ func (m *Mux) DialContext(ctx context.Context, port uint32) (net.Conn, error) {
 		case <-ctx.Done():
 			s.Close()
 			return nil, ctx.Err()
-		case <-changed:
+		case <-s.readWait.changed:
 		}
 	}
 }
@@ -252,12 +301,31 @@ type Conn struct {
 	buffer                                                 []byte
 	head, used                                             int
 	err                                                    error
-	changed                                                chan struct{}
+	readWait, writeWait                                    streamWait
 	readDeadline, writeDeadline                            time.Time
 	readMu, writeMu                                        sync.Mutex
 }
 
-func (s *Conn) signal() { close(s.changed); s.changed = make(chan struct{}) }
+// Each direction has at most one waiter under readMu or writeMu. Dial uses
+// the read wake before the stream is exposed. A pending wake can coalesce
+// because callers always check credit, buffered bytes and errors under mux.mu.
+type streamWait struct {
+	changed chan struct{}
+	timer   *time.Timer
+}
+
+func (w *streamWait) signal() {
+	select {
+	case w.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Conn) signal() {
+	s.readWait.signal()
+	s.writeWait.signal()
+}
+
 func (s *Conn) packet(op uint16) packet {
 	return packet{src: 2, dst: s.mux.cid, sport: s.local, dport: s.remote, op: op, alloc: windowSize, forwarded: s.forwarded}
 }
@@ -314,9 +382,9 @@ func (s *Conn) Read(b []byte) (int, error) {
 			m.mu.Unlock()
 			return 0, io.EOF
 		}
-		changed, deadline := s.changed, s.readDeadline
+		deadline := s.readDeadline
 		m.mu.Unlock()
-		if err := wait(changed, deadline); err != nil {
+		if err := s.readWait.wait(deadline); err != nil {
 			return 0, err
 		}
 	}
@@ -350,7 +418,9 @@ func (s *Conn) Write(b []byte) (int, error) {
 		if available > 0 {
 			n := min(len(b), maxPayload, int(available))
 			p := s.packet(data)
-			p.payload = append([]byte(nil), b[:n]...)
+			p.owned = outputPool.Get().(*wireFrame)
+			p.payload = p.owned[headerSize : headerSize+n]
+			copy(p.payload, b[:n])
 			s.sent += uint32(n)
 			m.mu.Unlock()
 			if err := m.send(p); err != nil {
@@ -360,7 +430,7 @@ func (s *Conn) Write(b []byte) (int, error) {
 			written += n
 			continue
 		}
-		changed, deadline := s.changed, s.writeDeadline
+		deadline := s.writeDeadline
 		ask := !s.creditAsked
 		s.creditAsked = true
 		p := s.packet(creditRequest)
@@ -370,7 +440,7 @@ func (s *Conn) Write(b []byte) (int, error) {
 				return written, err
 			}
 		}
-		if err := wait(changed, deadline); err != nil {
+		if err := s.writeWait.wait(deadline); err != nil {
 			return written, err
 		}
 	}
@@ -389,14 +459,14 @@ func (s *Conn) SetReadDeadline(t time.Time) error {
 	s.mux.mu.Lock()
 	defer s.mux.mu.Unlock()
 	s.readDeadline = t
-	s.signal()
+	s.readWait.signal()
 	return nil
 }
 func (s *Conn) SetWriteDeadline(t time.Time) error {
 	s.mux.mu.Lock()
 	defer s.mux.mu.Unlock()
 	s.writeDeadline = t
-	s.signal()
+	s.writeWait.signal()
 	return nil
 }
 
@@ -406,21 +476,25 @@ func (timeoutError) Error() string   { return "vsock I/O deadline exceeded" }
 func (timeoutError) Timeout() bool   { return true }
 func (timeoutError) Temporary() bool { return true }
 
-func wait(changed <-chan struct{}, deadline time.Time) error {
+func (w *streamWait) wait(deadline time.Time) error {
 	if deadline.IsZero() {
-		<-changed
+		<-w.changed
 		return nil
 	}
 	duration := time.Until(deadline)
 	if duration <= 0 {
 		return timeoutError{}
 	}
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
+	if w.timer == nil {
+		w.timer = time.NewTimer(duration)
+	} else {
+		w.timer.Reset(duration)
+	}
+	defer w.timer.Stop()
 	select {
-	case <-changed:
+	case <-w.changed:
 		return nil
-	case <-timer.C:
+	case <-w.timer.C:
 		return timeoutError{}
 	}
 }

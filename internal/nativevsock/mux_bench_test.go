@@ -1,0 +1,116 @@
+package nativevsock
+
+import (
+	"context"
+	"encoding/binary"
+	"io"
+	"net"
+	"slices"
+	"testing"
+	"time"
+)
+
+// echoGuest uses the same wire peer for both mux revisions. Its reply also
+// acknowledges the echoed bytes, as a guest that has consumed them would.
+func echoGuest(conn net.Conn) error {
+	var frame [headerSize + maxPayload]byte
+	h := frame[:headerSize]
+	var forwarded uint32
+	for {
+		if _, err := io.ReadFull(conn, h); err != nil {
+			return err
+		}
+		size := binary.LittleEndian.Uint32(h[24:])
+		if size > maxPayload {
+			return io.ErrUnexpectedEOF
+		}
+		if _, err := io.ReadFull(conn, frame[headerSize:headerSize+size]); err != nil {
+			return err
+		}
+		op := binary.LittleEndian.Uint16(h[30:])
+		switch op {
+		case request:
+			op = response
+		case data:
+			forwarded += size
+		case creditRequest:
+			op = creditUpdate
+		default:
+			continue
+		}
+		binary.LittleEndian.PutUint64(h, 3)
+		binary.LittleEndian.PutUint64(h[8:], 2)
+		local := binary.LittleEndian.Uint32(h[16:])
+		copy(h[16:20], h[20:24])
+		binary.LittleEndian.PutUint32(h[20:], local)
+		binary.LittleEndian.PutUint16(h[30:], op)
+		binary.LittleEndian.PutUint32(h[36:], 1<<20)
+		binary.LittleEndian.PutUint32(h[40:], forwarded)
+		if err := writeAll(conn, frame[:headerSize+size]); err != nil {
+			return err
+		}
+	}
+}
+
+func BenchmarkMux(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{{"RPC64", 64}, {"Bulk64KiB", 64 << 10}} {
+		b.Run(tc.name, func(b *testing.B) {
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer listener.Close()
+			host, err := net.Dial("tcp4", listener.Addr().String())
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer host.Close()
+			peer, err := listener.Accept()
+			if err != nil {
+				b.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer peer.Close()
+				_ = echoGuest(peer)
+			}()
+			defer func() { peer.Close(); <-done }()
+			mux, err := New(host, 3)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer mux.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			stream, err := mux.DialContext(ctx, 1339)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer stream.Close()
+			stream.SetDeadline(time.Now().Add(time.Minute))
+			buf := make([]byte, tc.size)
+			var samples [8192]time.Duration
+			var n int
+			b.SetBytes(int64(tc.size))
+			b.ReportAllocs()
+			for b.Loop() {
+				start := time.Now()
+				if _, err := stream.Write(buf); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := io.ReadFull(stream, buf); err != nil {
+					b.Fatal(err)
+				}
+				samples[n%len(samples)] = time.Since(start)
+				n++
+			}
+			latencies := samples[:min(n, len(samples))]
+			slices.Sort(latencies)
+			b.ReportMetric(float64(latencies[(99*len(latencies)+99)/100-1])/1000, "p99-us")
+		})
+	}
+}
