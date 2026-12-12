@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -31,6 +32,87 @@ type fakeController struct {
 	err     error
 	created vm.Spec
 	log     string
+}
+
+type liveController struct {
+	fakeController
+	snapshots []vm.SnapshotRecord
+}
+
+func (c *liveController) Snapshot(ctx context.Context, request uiapi.Request) (any, error) {
+	if request.ID != "phone" || !request.SnapshotLive || request.SnapshotCold {
+		return nil, errors.New("wrong live target")
+	}
+	c.calls = append(c.calls, request.Action)
+	switch request.Action {
+	case "snapshot.list":
+		return c.snapshots, ctx.Err()
+	case "snapshot.create":
+		c.snapshots = []vm.SnapshotRecord{{Name: request.Name, Live: true, CreatedAt: time.Unix(1, 2), VMStateBytes: 123}}
+	case "snapshot.restore":
+	case "snapshot.delete":
+		c.snapshots = nil
+	default:
+		return nil, ErrUnsupported
+	}
+	return request.Name, ctx.Err()
+}
+
+func TestLiveSnapshotInventoryFollowsVerifiedRuntime(t *testing.T) {
+	b := testBackend(t)
+	c := &liveController{}
+	b.Controller = c
+	dir := t.TempDir()
+	b.setRecords([]vm.Record{{State: "paused", Spec: vm.Spec{ID: "phone", Engine: uiapi.NativeIOSEngine, Runtime: dir}}})
+	initial, err := b.Load(t.Context())
+	if err != nil || len(c.calls) != 0 || initial.Devices[0].Capabilities["snapshot"].Available {
+		t.Fatal("unverified runtime probed", c.calls, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"capabilities":{"memory_snapshot":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"snapshot.create", "snapshot.restore", "snapshot.delete"} {
+		event, err := b.Run(t.Context(), uiapi.Request{ID: "phone", Action: action, Name: "warm", SnapshotLive: true}, nil)
+		if err != nil || event.Snapshot == nil || len(event.Snapshot.Devices) != 1 {
+			t.Fatal(action, event, err)
+		}
+		device := event.Snapshot.Devices[0]
+		if !device.Capabilities["snapshot"].Available || c.calls[len(c.calls)-1] != "snapshot.list" {
+			t.Fatal(action, device, c.calls)
+		}
+		if action == "snapshot.delete" {
+			if len(device.Snapshots) != 0 {
+				t.Fatal("stale inventory", device.Snapshots)
+			}
+		} else if len(device.Snapshots) != 1 || !device.Snapshots[0].Live || device.Snapshots[0].SizeBytes != 123 || device.Snapshots[0].Name != "warm" {
+			t.Fatal(action, device.Snapshots)
+		}
+	}
+}
+
+func TestGuestTreeUsesSelectedRunningDevice(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     uint64
+			Method string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Method != "ui.tree" {
+			t.Error(request, err)
+		}
+		fmt.Fprintf(w, `{"id":%d,"result":{"tree":{"type":"XCUIElementTypeButton","label":"Open"}}}`, request.ID)
+	}))
+	defer server.Close()
+	backend := testBackend(t)
+	backend.Controller = &fakeController{records: []vm.Record{{State: "running", Spec: vm.Spec{ID: "phone", Endpoint: server.URL}}}}
+	request := uiapi.Request{ID: "phone", Action: "ai.ui_snapshot", Endpoint: "http://127.0.0.1:1"}
+	event, err := backend.Run(t.Context(), request, nil)
+	if err != nil || !strings.Contains(event.Detail, "Open") || !json.Valid(event.ResultJSON) {
+		t.Fatal(event, err)
+	}
+	request.ID = "other"
+	if _, err := backend.Run(t.Context(), request, nil); err == nil {
+		t.Fatal("missing device accepted")
+	}
 }
 
 func TestWizardCatalogIsOfflineAndMetadataRefreshUsesConfiguredProxy(t *testing.T) {

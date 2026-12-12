@@ -28,7 +28,7 @@ var iosDisplayPresets = []displayPreset{
 	{scale: 1, resolution: "393 × 852", label: "393 × 852", description: "基础像素 · 最低渲染负载"},
 }
 
-var displayHzPresets = []int{60, 90, 120}
+var displayHzPresets = []int{30, 60, 120}
 var cpuPresets = []int{2, 4, 6, 8}
 var memoryPresets = []int{4, 6, 8, 12}
 
@@ -42,7 +42,7 @@ func (m *Model) syncHardwareDraft(device *uiapi.Device) {
 		m.hwScale = 3
 	}
 	m.hwHz = device.DisplayHz
-	if m.hwHz != 60 && m.hwHz != 90 && m.hwHz != 120 {
+	if m.hwHz != 30 && m.hwHz != 60 && m.hwHz != 120 {
 		m.hwHz = 60
 	}
 	m.hwCPUs = device.Resources.CPUs
@@ -221,11 +221,10 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 				ui.Spacer(c)
 				if ui.Button(c, m.tr("保存硬件配置")).Solid().Small().Disabled(running || m.busy).Clicked() {
 					req := uiapi.Request{
-						Action:       "vm.configure",
-						ID:           device.ID,
-						Directory:    device.Directory,
-						DisplayScale: m.hwScale,
-						DisplayHz:    m.hwHz,
+						Action:    "vm.configure",
+						ID:        device.ID,
+						Directory: device.Directory,
+						DisplayHz: m.hwHz,
 						Resources: uiapi.Resources{
 							CPUs:      m.hwCPUs,
 							MemoryGiB: m.hwMemGiB,
@@ -275,25 +274,30 @@ func (m *Model) snapProgress(c ui.C, startedAt, duration time.Duration) float32 
 func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 	m.syncHardwareDraft(device)
 	m.reconcileSnapshotState(device)
-	running := isActiveDeviceState(device.State)
+	live := device.State == "running" || device.State == "paused"
+	capability := device.Capabilities["snapshot"]
+	disabled := m.busy || !capability.Available || (!live && device.State != "stopped" && device.State != "failed")
+	title := "快拆基线快照"
+	if live {
+		title = "运行状态快照"
+	}
 
 	ui.Column(c).FillWidth().Gap(design.S16).Children(func() {
-		if running {
-			m.callout(c, "创建或恢复基线快照需先关机，确保磁盘一致性与 SHA-256 校验通过")
+		if !capability.Available && capability.Reason != "" {
+			m.callout(c, capability.Reason)
 		}
 		m.panel(c, func() {
 			ui.Row(c).FillWidth().Gap(design.S8).Items(ui.Center).Children(func() {
 				ui.Icon(c, lucide.HardDrive).Size(design.Icon16, design.Icon16).Color(m.palette.Accent)
-				ui.Text(c, m.tr("快拆基线快照")).FontSize(design.FontH2).Bold().Grow(1)
+				ui.Text(c, m.tr(title)).FontSize(design.FontH2).Bold().Grow(1)
 				ui.Text(c, fmt.Sprintf(m.tr("共 %d 个快照"), len(device.Snapshots))).FontSize(design.FontCaption).Color(m.palette.Secondary)
 			})
-			ui.Text(c, m.tr("基于 qcow2 外部基线与 SHA-256 校验，磁吸快拆轨道支持约 10ms 切换干净测试环境")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 
 			ui.Row(c).FillWidth().Gap(design.S8).Items(ui.Center).Children(func() {
 				ui.TextField(c, &m.snapshotName, m.tr("快照名称"), "clean-baseline").Grow(1).Mono()
 				name := strings.TrimSpace(m.snapshotName)
-				if ui.Button(c, m.tr("创建快照")).Solid().Small().Disabled(running || m.busy || name == "").Clicked() {
-					req := uiapi.Request{Action: "snapshot.create", ID: device.ID, Name: name, Directory: device.Directory}
+				if ui.Button(c, m.tr("创建快照")).Solid().Small().Disabled(disabled || name == "").Clicked() {
+					req := uiapi.Request{Action: "snapshot.create", ID: device.ID, Name: name, SnapshotLive: live, SnapshotCold: !live}
 					c.After(func() {
 						m.snapPrevActive = m.snapActive
 						m.snapActive = name
@@ -305,8 +309,7 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 
 			if len(device.Snapshots) == 0 {
 				ui.Column(c).FillWidth().Pad(design.S16).Radius(design.RMD).Background(m.palette.Surface2).Gap(design.S4).Children(func() {
-					ui.Text(c, m.tr("尚无基线快照")).FontSize(design.FontSmall).Bold()
-					ui.Text(c, m.tr("首次完成 iOS 初始化后建议立刻创建一个干净基线，后续测试出错可瞬间快拆恢复")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+					ui.Text(c, m.tr("尚无快照")).FontSize(design.FontSmall).Bold()
 				})
 				return
 			}
@@ -321,7 +324,7 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 					isFirst := idx == 0
 					isLast := idx == len(device.Snapshots)-1
 					active := snap.Name == m.snapActive
-					deleteInFlight := m.busy && m.lastRequest.Action == "snapshot.delete" && m.lastRequest.Name == snap.Name
+					deleteInFlight := m.busy && m.lastRequest.Action == "snapshot.delete" && m.lastRequest.ID == device.ID && m.lastRequest.Name == snap.Name
 					ejecting := snap.Name == m.snapEjectName && (eject < design.One || deleteInFlight)
 
 					var shiftX float32
@@ -356,7 +359,7 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 									ui.Text(c, snap.Name).FontSize(design.FontSmall).Bold()
 									if active && !ejecting {
 										ui.Row(c).PadX(design.S8).Radius(design.RFull).Background(m.palette.Tonal).Children(func() {
-											ui.Text(c, m.tr("已锁入基线")).FontSize(design.FontMicro).Color(m.palette.TonalText)
+											ui.Text(c, m.tr("已选择")).FontSize(design.FontMicro).Color(m.palette.TonalText)
 										})
 									}
 								})
@@ -366,8 +369,8 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 								}
 								ui.Text(c, meta).FontSize(design.FontCaption).Color(m.palette.Tertiary).Mono()
 							})
-							if ui.Button(c, m.tr("快拆恢复")).Outline().Small().Disabled(running || m.busy).Clicked() {
-								req := uiapi.Request{Action: "snapshot.restore", ID: device.ID, Name: snap.Name, Directory: device.Directory}
+							if ui.Button(c, m.tr("快拆恢复")).Outline().Small().Disabled(disabled || live != snap.Live).Clicked() {
+								req := uiapi.Request{Action: "snapshot.restore", ID: device.ID, Name: snap.Name, SnapshotLive: live, SnapshotCold: !live}
 								c.After(func() {
 									m.snapPrevActive = m.snapActive
 									m.snapActive = snap.Name
@@ -375,8 +378,8 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 									m.run(req)
 								})
 							}
-							if ui.Button(c, m.tr("删除")).Ghost().Small().Disabled(running || m.busy).Clicked() {
-								req := uiapi.Request{Action: "snapshot.delete", ID: device.ID, Name: snap.Name, Directory: device.Directory}
+							if ui.Button(c, m.tr("删除")).Ghost().Small().Disabled(disabled || live != snap.Live).Clicked() {
+								req := uiapi.Request{Action: "snapshot.delete", ID: device.ID, Name: snap.Name, SnapshotLive: live, SnapshotCold: !live}
 								c.After(func() {
 									m.snapEjectName = snap.Name
 									m.snapEjectAt = m.now
@@ -454,7 +457,10 @@ func formatMCPCommand(dataDir string, isWindows bool) string {
 
 func quoteShellArg(arg string, isWindows bool) string {
 	if isWindows {
-		needsQuote := arg == "" || strings.ContainsAny(arg, " \t\"&|<>^%")
+		if strings.ContainsAny(arg, "$`'\"{}@#\r\n") {
+			return "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+		}
+		needsQuote := arg == "" || strings.ContainsAny(arg, " \t&|<>^%;()")
 		if !needsQuote {
 			return arg
 		}
@@ -496,7 +502,7 @@ func quoteShellArg(arg string, isWindows bool) string {
 }
 
 func (m *Model) aiBridgePanel(c ui.C, device *uiapi.Device) {
-	running := isActiveDeviceState(device.State)
+	running := device.State == "running"
 	endpoint := device.Endpoint
 	if endpoint == "" && device.GuestCID > 0 {
 		endpoint = fmt.Sprintf("vsock://%d:1339", device.GuestCID)
@@ -513,7 +519,7 @@ func (m *Model) aiBridgePanel(c ui.C, device *uiapi.Device) {
 				ui.Text(c, m.tr("AI 元素树与 MCP 通信")).FontSize(design.FontH2).Bold().Grow(1)
 				status := "待机（启动后就绪）"
 				if running {
-					status = "已就绪 · 零截图 DOM 模式"
+					status = "运行中"
 				}
 				ui.Row(c).PadX(design.S8).Radius(design.RFull).Background(m.palette.Tonal).Children(func() {
 					ui.Text(c, m.tr(status)).FontSize(design.FontMicro).Color(m.palette.TonalText)
@@ -522,7 +528,7 @@ func (m *Model) aiBridgePanel(c ui.C, device *uiapi.Device) {
 			ui.Text(c, m.tr("通过 virtio-vsock 直连客体 vphoned，支持类似 HTML/Playwright 的语义元素树读写、选择器点击、等待与断言，无需反复截图")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 
 			m.property(c, "客体端点", endpoint)
-			m.property(c, "通信协议", m.tr("MCP JSON-RPC 2.0 (stdio) · 25 个工具"))
+			m.property(c, "通信协议", "MCP JSON-RPC 2.0 (stdio)")
 			m.property(c, "DOM 选择器工具", "ios_ui_snapshot · ios_ui_query · ios_ui_click · ios_ui_fill · ios_ui_wait_for · ios_ui_assert · ios_ui_diff")
 
 			ui.Row(c).FillWidth().Pad(design.S12).Gap(design.S8).Radius(design.RMD).Background(m.palette.Surface2).Items(ui.Center).Children(func() {

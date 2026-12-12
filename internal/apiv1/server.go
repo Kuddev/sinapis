@@ -40,7 +40,7 @@ func route(action string) (policy, bool) {
 	switch action {
 	case "refresh", "logs", "snapshot.list":
 		return policy{"Vms", "read", false}, true
-	case "start", "stop", "pause", "resume", "snapshot.create", "snapshot.restore", "snapshot.delete":
+	case "start", "stop", "pause", "resume", "snapshot.create", "snapshot.restore", "snapshot.delete", "vm.display-scale", "vm.configure":
 		return policy{"Vms", "operate", true}, true
 	case "register", "provision":
 		return policy{"Vms", "install", true}, true
@@ -52,7 +52,7 @@ func route(action string) (policy, bool) {
 		return policy{"Engines", "install", true}, true
 	case "recipe.list", "catalog", "notices", "update.check":
 		return policy{"Engines", "read", false}, true
-	case "guest.health", "connect", "apps.list":
+	case "guest.health", "connect", "apps.list", "ai.ui_snapshot":
 		return policy{"Devices", "read", false}, true
 	case "input.type":
 		return policy{"Devices", "operate", true}, true
@@ -183,6 +183,12 @@ func (s *Server) run(service string, r *pb.Operation, stream grpc.ServerStreamin
 	}
 	if r.IdempotencyKey != "" {
 		return status.Error(codes.Unimplemented, "idempotency keys are not implemented; request was not executed")
+	}
+	if r.SnapshotCold && r.SnapshotLive {
+		return status.Error(codes.InvalidArgument, "conflicting snapshot modes")
+	}
+	if r.DisplayScale < 0 || r.DisplayScale > 3 || (r.DisplayHz != 0 && r.DisplayHz != 30 && r.DisplayHz != 60 && r.DisplayHz != 120) {
+		return status.Error(codes.InvalidArgument, "invalid display scale or refresh rate")
 	}
 	if r.Force && r.Action != "start" {
 		return status.Error(codes.InvalidArgument, "force applies only to VM start")

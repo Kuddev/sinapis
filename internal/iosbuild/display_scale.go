@@ -42,7 +42,11 @@ func ConfigureBundleDisplayScale(directory string, scale int) (DisplayScaleUpdat
 		return DisplayScaleUpdate{}, fmt.Errorf("无法获取设备目录锁（请先停止虚拟机）：%w", err)
 	}
 	defer lock.Close()
+	return ConfigureOwnedDisplayScale(directory, scale)
+}
 
+// ConfigureOwnedDisplayScale requires the caller to hold .sinapis-owner.lock.
+func ConfigureOwnedDisplayScale(directory string, scale int) (DisplayScaleUpdate, error) {
 	nvramPath := filepath.Join(directory, "nvram.bin")
 	nvram, err := os.ReadFile(nvramPath)
 	if err != nil {

@@ -79,6 +79,8 @@ func TestFormatMCPCommandWindowsAndPOSIXPaths(t *testing.T) {
 	}{
 		{dir: "", isWindows: true, want: "sinapis mcp"},
 		{dir: `C:\Sinapis\data`, isWindows: true, want: `sinapis mcp --data-dir C:\Sinapis\data`},
+		{dir: `C:\vm;(test)`, isWindows: true, want: `sinapis mcp --data-dir "C:\vm;(test)"`},
+		{dir: `C:\vm\$a'b`, isWindows: true, want: `sinapis mcp --data-dir 'C:\vm\$a''b'`},
 		{dir: `C:\Users\Alice Smith\Sinapis`, isWindows: true, want: `sinapis mcp --data-dir "C:\Users\Alice Smith\Sinapis"`},
 		{dir: `\\server\share\sinapis`, isWindows: true, want: `sinapis mcp --data-dir \\server\share\sinapis`},
 		{dir: `\\server\share\my data\`, isWindows: true, want: `sinapis mcp --data-dir "\\server\share\my data\\"`},
@@ -132,6 +134,13 @@ func TestSnapshotStateResetsAcrossDevicesAndReconcilesDeletes(t *testing.T) {
 	if m.snapActive != "b-next" {
 		t.Fatalf("expected rollback to b-next on restore error, got %q", m.snapActive)
 	}
+	m.selected = devB.ID
+	m.lastRequest.SnapshotCold = true
+	devB.DisplayScale = 2
+	m.accept(message{operation: 7, event: uiapi.Event{Finished: true}})
+	if m.hwScale != 2 {
+		t.Fatalf("restored scale = %d", m.hwScale)
+	}
 
 	// 5. Optimistic delete failure clears snapEjectName so the row restores cleanly.
 	m.operation = 8
@@ -141,6 +150,15 @@ func TestSnapshotStateResetsAcrossDevicesAndReconcilesDeletes(t *testing.T) {
 	m.accept(message{operation: 8, event: uiapi.Event{Finished: true, Err: errors.New("disk locked")}})
 	if m.snapEjectName != "" || m.snapEjectAt != 0 {
 		t.Fatalf("expected delete rollback to clear snapEjectName, got %q (%v)", m.snapEjectName, m.snapEjectAt)
+	}
+	for _, action := range []string{"snapshot.create", "snapshot.restore", "snapshot.delete"} {
+		m.operation++
+		m.lastRequest = uiapi.Request{Action: action, ID: devA.ID, Name: "shared"}
+		m.snapActive, m.snapEjectName, m.snapEjectAt = "shared", "shared", time.Second
+		m.accept(message{operation: m.operation, event: uiapi.Event{Finished: true, Err: errors.New("late result")}})
+		if m.snapActive != "shared" || m.snapEjectName != "shared" || m.snapEjectAt != time.Second {
+			t.Fatal(action, "rolled back another device")
+		}
 	}
 }
 
@@ -175,6 +193,9 @@ func TestActiveSnapshotDeleteEjectsAndHoldsWhileBusy(t *testing.T) {
 	if err := d.Paint(); err != nil {
 		t.Fatalf("paint post-eject while busy: %v", err)
 	}
+	if m.snapEjectName != "clean-baseline" || m.snapActive != "clean-baseline" {
+		t.Fatal("snapshot selection changed before acknowledgement")
+	}
 }
 
 func TestRunningVMHardwarePanelDisablesResolutionPresets(t *testing.T) {
@@ -188,6 +209,11 @@ func TestRunningVMHardwarePanelDisablesResolutionPresets(t *testing.T) {
 	d := driver(t, m, 1280, 820)
 	if err := d.Paint(); err != nil {
 		t.Fatalf("paint running hardware tab: %v", err)
+	}
+	for _, label := range []string{"30 Hz", "60 Hz", "120 Hz", "应用分辨率"} {
+		if hit, ok := a11yHighestHit(d.Snapshot(), label); !ok || !hit.Disabled {
+			t.Fatalf("running hardware control %q: found=%v disabled=%v", label, ok, hit.Disabled)
+		}
 	}
 }
 

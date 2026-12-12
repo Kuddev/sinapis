@@ -11,6 +11,7 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -23,7 +24,7 @@ func TestSnapshotOwnershipAndQMP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	snapshot := func(op, name string, live bool) (any, error) {
-		return manager.Snapshot(ctx, spec.ID, "snapshot."+op, name, live)
+		return manager.Snapshot(ctx, uiapi.Request{ID: spec.ID, Action: "snapshot." + op, Name: name, SnapshotLive: live})
 	}
 	if _, err := snapshot("list", "", true); err == nil {
 		t.Fatal("--live accepted a stopped VM")
@@ -68,6 +69,9 @@ func TestSnapshotOwnershipAndQMP(t *testing.T) {
 		t.Fatal(list)
 	}
 	active.record.State = "running"
+	if _, err := manager.Snapshot(ctx, uiapi.Request{ID: spec.ID, Action: "snapshot.delete", Name: "warm", SnapshotCold: true}); err == nil {
+		t.Fatal("stale cold request deleted a live snapshot")
+	}
 	if _, err := snapshot("create", "warm", false); err == nil {
 		t.Fatal("duplicate accepted")
 	}

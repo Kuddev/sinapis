@@ -35,6 +35,9 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 		return nil, errors.New("此引擎产物尚未提供原生共享画面")
 	}
 	sessionCtx, cancel := context.WithCancel(ctx)
+	if r.FPS == 0 {
+		r.FPS = uint32(engine.DisplayHz(spec.DisplayHz))
+	}
 	native, err := engine.OpenNativeDisplay(sessionCtx, qmp, filepath.Join(spec.Directory, ".sinapis-display"), r.Display, r.FPS, r.Scale)
 	if err != nil {
 		cancel()

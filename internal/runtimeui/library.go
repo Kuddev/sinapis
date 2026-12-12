@@ -26,13 +26,14 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 		return uiapi.Snapshot{}, err
 	}
 	options, cacheDir, proxy, _ := b.config()
+	controller := b.controller(options)
 	if b.ControllerFor != nil {
 		var err error
 		cacheDir, err = store.DataRoot(options.DataDir)
 		if err != nil {
 			return uiapi.Snapshot{}, err
 		}
-		records, err := b.controller(options).List(ctx)
+		records, err := controller.List(ctx)
 		if err != nil {
 			return uiapi.Snapshot{}, err
 		}
@@ -90,8 +91,15 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 	}
 	snapshot := uiapi.Snapshot{Revision: revision, Systems: systemRoutes(), Tasks: tasks, Environment: environment}
 	registeredDirs := make(map[string]struct{}, len(records))
+	snapshots, _ := controller.(snapshotController)
+	inventoryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	for _, record := range records {
-		snapshot.Devices = append(snapshot.Devices, device(record, confirmed))
+		item := device(record, confirmed)
+		if confirmed && snapshots != nil && (record.Engine == uiapi.NativeIOSEngine || record.Engine == "vphone-linux") {
+			loadSnapshotInfo(inventoryCtx, snapshots, &item)
+		}
+		snapshot.Devices = append(snapshot.Devices, item)
 		if key := normalizedDeviceDir(record.Directory); key != "" {
 			registeredDirs[key] = struct{}{}
 		}
@@ -185,7 +193,7 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 	capabilities["logs"] = uiapi.Capability{Available: confirmed, Reason: "刷新资料库后读取后台日志。"}
 	capabilities["app.install"] = uiapi.Capability{Available: confirmed && record.Engine == "sinapis-ios" && record.GuestReady && state == "running", Reason: "客体代理就绪后可以安装 IPA"}
 	capabilities["console"] = capabilities["console.embed"]
-	capabilities["snapshot"] = capabilities["snapshot.full"]
+	capabilities["snapshot"] = uiapi.Capability{Reason: "刷新资料库后读取快照。"}
 
 	d := uiapi.Device{RuntimePath: record.Runtime, GuestCID: record.CID, Endpoint: record.Endpoint, ID: record.ID, Name: record.Name, System: "ios", Engine: record.Engine, State: state, Directory: record.Directory, LogPath: record.Log, Detail: record.Detail, Capabilities: capabilities}
 	if record.System != "" {
@@ -196,7 +204,8 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 	if record.Engine == "sinapis-ios" {
 		d.Accelerator = "ARM64 → x86-64 转译"
 		d.Network = "NAT (virtio-net)"
-		d.Display = nativeDisplaySummary(record.Directory, record.DisplayHz)
+		d.DisplayHz = engine.DisplayHz(record.DisplayHz)
+		d.Display, d.DisplayScale = nativeDisplaySummary(record.Directory, d.DisplayHz)
 	}
 	if d.Endpoint == "" && runtime.GOOS == "linux" && record.Engine == "vphone-linux" {
 		d.Endpoint = fmt.Sprintf("vsock://%d:1339", record.CID)
@@ -267,7 +276,7 @@ func (b *Backend) register(ctx context.Context, controller Controller, request u
 	}
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	spec, err := controller.Create(bounded, vm.Spec{Name: request.Name, Engine: engine, Directory: request.Directory, Runtime: request.Runtime, CID: cid, Endpoint: endpoint, CPUs: request.Resources.CPUs, MemoryGiB: request.Resources.MemoryGiB, DiskGiB: request.Resources.DiskGiB, System: request.System, Version: request.Version, Model: request.Model})
+	spec, err := controller.Create(bounded, vm.Spec{Name: request.Name, Engine: engine, Directory: request.Directory, Runtime: request.Runtime, CID: cid, Endpoint: endpoint, CPUs: request.Resources.CPUs, MemoryGiB: request.Resources.MemoryGiB, DiskGiB: request.Resources.DiskGiB, System: request.System, Version: request.Version, Model: request.Model, DisplayHz: request.DisplayHz})
 	if err != nil {
 		return uiapi.Event{}, err
 	}
@@ -330,17 +339,50 @@ func normalizedDeviceDir(dir string) string {
 	return cleaned
 }
 
-func nativeDisplaySummary(dir string, hz int) string {
-	if hz <= 0 {
-		hz = engine.DefaultDisplayHz
+func loadSnapshotInfo(ctx context.Context, controller snapshotController, device *uiapi.Device) {
+	live := device.State == "running" || device.State == "paused"
+	if !live && device.State != "stopped" && device.State != "failed" {
+		return
 	}
+	kind := "snapshot.disk"
+	if live {
+		kind = "snapshot.full"
+		if device.Engine == uiapi.NativeIOSEngine && !device.Capabilities[kind].Available {
+			device.Capabilities["snapshot"] = device.Capabilities[kind]
+			return
+		}
+	}
+	result, err := controller.Snapshot(ctx, uiapi.Request{ID: device.ID, Action: "snapshot.list", SnapshotLive: live, SnapshotCold: !live})
+	if err != nil {
+		device.Capabilities["snapshot"] = uiapi.Capability{Reason: err.Error()}
+		device.Capabilities[kind] = device.Capabilities["snapshot"]
+		return
+	}
+	records, ok := result.([]vm.SnapshotRecord)
+	if !ok {
+		return
+	}
+	device.Capabilities["snapshot"] = uiapi.Capability{Available: true}
+	device.Capabilities[kind] = device.Capabilities["snapshot"]
+	for _, rec := range records {
+		device.Snapshots = append(device.Snapshots, uiapi.SnapshotInfo{Name: rec.Name, CreatedAt: rec.CreatedAt, SizeBytes: rec.OverlayBytes + rec.VMStateBytes, SHA256: rec.OverlaySHA256, Live: rec.Live})
+	}
+}
+
+func nativeDisplaySummary(dir string, hz int) (string, int) {
 	if dir != "" {
 		if raw, err := os.ReadFile(filepath.Join(dir, "gfx-res")); err == nil {
 			res := strings.TrimSpace(string(raw))
 			if res != "" {
-				return fmt.Sprintf("%s @ %d Hz", strings.ReplaceAll(res, "x", "×"), hz)
+				scale := 0
+				for candidate := 1; candidate <= 3; candidate++ {
+					if res == fmt.Sprintf("%dx%d", 393*candidate, 852*candidate) {
+						scale = candidate
+					}
+				}
+				return fmt.Sprintf("%s @ %d Hz", strings.ReplaceAll(res, "x", "×"), hz), scale
 			}
 		}
 	}
-	return fmt.Sprintf("原生共享画面 @ %d Hz", hz)
+	return fmt.Sprintf("原生共享画面 @ %d Hz", hz), 0
 }

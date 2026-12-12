@@ -39,7 +39,7 @@ func (b *recoveringInputFixture) Send(ctx context.Context, _ uiapi.DisplayInput)
 
 func TestDisplayStreamAllowsRecoveryOnlyOnFirstInput(t *testing.T) {
 	b := &recoveringInputFixture{displayFixture: newDisplayFixture(), results: make(chan error, 2)}
-	s := newDisplayStream(context.Background(), b, "phone", func() {})
+	s := newDisplayStream(context.Background(), b, "phone", 60, func() {})
 	t.Cleanup(func() { s.stop(); <-s.done })
 	s.input <- uiapi.DisplayInput{}
 	select {

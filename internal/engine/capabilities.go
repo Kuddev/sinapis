@@ -17,6 +17,7 @@ func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
 	for _, key := range []string{"start", "stop", "pause", "resume", "snapshot.disk", "snapshot.full", "clone", "frames.shm", "frames.gpu", "console.embed", "input.touch", "input.keyboard", "input.text", "agent.vsock", "gpu.accel", "net.policy"} {
 		result[key] = uiapi.Capability{Reason: "当前引擎尚未实现此能力"}
 	}
+	result["snapshot.full"] = uiapi.Capability{Reason: "此引擎产物尚未验证热快照，请关机后使用基线快照"}
 	switch name {
 	case "vphone-linux":
 		for _, key := range []string{"start", "stop", "pause", "resume", "agent.vsock"} {
@@ -33,6 +34,9 @@ func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
 		// The native core has a truthful feature manifest. A frame transport library
 		// alone does not establish that the renderer publishes frames.
 		if manifest, err := ReadManifest(runtimePath); err == nil {
+			if manifest.Capabilities.MemorySnapshot {
+				result["snapshot.full"] = uiapi.Capability{Available: true}
+			}
 			if manifest.Capabilities.Graphics && manifest.Capabilities.FrameBus {
 				result["frames.shm"] = uiapi.Capability{Available: true}
 				result["console.embed"] = uiapi.Capability{Available: true}
@@ -45,7 +49,6 @@ func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
 			result["start"] = uiapi.Capability{Reason: "原生引擎清单不可用"}
 		}
 	}
-	result["snapshot.full"] = uiapi.Capability{Reason: "GPU 和客体通道的保存／恢复尚未实现；可暂停保留运行进程"}
 	return result
 }
 

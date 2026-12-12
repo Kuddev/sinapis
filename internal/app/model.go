@@ -533,12 +533,12 @@ func (m *Model) accept(msg message) {
 		if m.lastRequest.Action == "start" {
 			m.deviceView.autoOpen = ""
 		}
-		if m.lastRequest.Action == "snapshot.create" || m.lastRequest.Action == "snapshot.restore" {
+		if m.hwDeviceID == m.lastRequest.ID && (m.lastRequest.Action == "snapshot.create" || m.lastRequest.Action == "snapshot.restore") {
 			m.snapActive = m.snapPrevActive
 			m.snapPrevActive = ""
 			m.snapSwitchAt = 0
 			m.snapFlashAt = 0
-		} else if m.lastRequest.Action == "snapshot.delete" {
+		} else if m.hwDeviceID == m.lastRequest.ID && m.lastRequest.Action == "snapshot.delete" {
 			m.snapEjectName = ""
 			m.snapEjectAt = 0
 		}
@@ -547,6 +547,11 @@ func (m *Model) accept(msg message) {
 			m.status = "任务已取消"
 		}
 	} else if msg.operation != 0 {
+		if m.lastRequest.Action == "snapshot.restore" && m.lastRequest.SnapshotCold && m.hwDeviceID == m.lastRequest.ID {
+			if d := m.currentDevice(); d != nil && d.ID == m.hwDeviceID && d.DisplayScale != 0 {
+				m.hwScale = d.DisplayScale
+			}
+		}
 		if m.lastRequest.Action == "settings" {
 			m.settingsSaved = true
 			m.savedAt = m.now
@@ -554,6 +559,11 @@ func (m *Model) accept(msg message) {
 			m.registrationOpen = false
 			m.registrationName, m.registrationDir, m.registrationRuntime, m.endpoint = "", "", "", ""
 			m.toasts.Show(m.tr("设备已导入"), e.Detail, ui.ToastSuccess)
+		} else if m.lastRequest.Action == "ai.ui_snapshot" {
+			if m.selected == m.lastRequest.ID {
+				m.licenseTitle, m.licenseBody, m.licenseOpen = m.tr("客体元素树"), e.Detail, true
+			}
+			m.detail = ""
 		} else if m.lastRequest.Action == "notices" {
 			body := e.Detail
 			if body == "" {

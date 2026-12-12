@@ -239,6 +239,7 @@ func cloneSnapshot(s uiapi.Snapshot) uiapi.Snapshot {
 	for i := range s.Devices {
 		d := &s.Devices[i]
 		d.Thumbnail = d.Thumbnail.Clone()
+		d.Snapshots = append([]uiapi.SnapshotInfo(nil), d.Snapshots...)
 		d.Apps = append([]uiapi.App(nil), d.Apps...)
 		for j := range d.Apps {
 			d.Apps[j].Icon = d.Apps[j].Icon.Clone()

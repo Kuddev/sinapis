@@ -19,6 +19,7 @@ type Resources struct {
 }
 
 type SnapshotInfo struct {
+	Live      bool      `json:"live,omitempty"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"created_at"`
 	SizeBytes int64     `json:"size_bytes"`
@@ -208,7 +209,7 @@ type Snapshot struct {
 }
 
 type Request struct {
-	SnapshotLive                                                         bool
+	SnapshotLive, SnapshotCold                                           bool
 	Force                                                                bool
 	CacheDir, Proxy, Mirror                                              string
 	Engine                                                               string

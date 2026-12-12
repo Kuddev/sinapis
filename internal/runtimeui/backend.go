@@ -30,6 +30,10 @@ type Controller interface {
 	Log(context.Context, string) (string, error)
 }
 
+type snapshotController interface {
+	Snapshot(context.Context, uiapi.Request) (any, error)
+}
+
 // Configure fields before use. Configure updates settings under a lock; Controller
 // and Catalog can be supplied before use for integration tests or another daemon.
 type Backend struct {
@@ -122,19 +126,40 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 		} else {
 			event.Stage = "资料库刷新失败"
 		}
-	case "snapshot.create", "snapshot.restore", "snapshot.delete", "snapshot.list":
-		snapshots, ok := controller.(interface {
-			Snapshot(context.Context, string, string, string, bool) (any, error)
+	case "ai.ui_snapshot":
+		event, err = readUITree(ctx, controller, request.ID)
+	case "vm.display-scale", "vm.configure":
+		config, ok := controller.(interface {
+			ConfigureVM(context.Context, uiapi.Request) (vm.Record, error)
 		})
 		if !ok {
 			err = ErrUnsupported
 			break
 		}
+		var record vm.Record
+		record, err = config.ConfigureVM(ctx, request)
+		if err == nil {
+			b.upsert(record)
+			event, err = b.snapshotEvent(ctx, "设备配置已保存")
+		}
+	case "snapshot.create", "snapshot.restore", "snapshot.delete", "snapshot.list":
+		snapshots, ok := controller.(snapshotController)
+		if !ok {
+			err = ErrUnsupported
+			break
+		}
 		var result any
-		result, err = snapshots.Snapshot(ctx, request.ID, request.Action, request.Name, request.SnapshotLive)
+		result, err = snapshots.Snapshot(ctx, request)
 		if err == nil {
 			event.ResultJSON, err = json.Marshal(result)
 			event.Stage = "快照操作已完成"
+			if err == nil && request.Action != "snapshot.list" {
+				if updated, refreshErr := b.Load(ctx); refreshErr == nil {
+					event.Snapshot = &updated
+				} else {
+					event.Detail = "快照已更新，刷新资料库失败：" + refreshErr.Error()
+				}
+			}
 		}
 	case "register":
 		event, err = b.register(ctx, controller, request)

@@ -386,6 +386,9 @@ type VM struct {
 	LastUsedUnixNs int64                  `protobuf:"varint,21,opt,name=last_used_unix_ns,json=lastUsedUnixNs,proto3" json:"last_used_unix_ns,omitempty"`
 	RuntimePath    string                 `protobuf:"bytes,22,opt,name=runtime_path,json=runtimePath,proto3" json:"runtime_path,omitempty"`
 	GuestCid       uint32                 `protobuf:"varint,23,opt,name=guest_cid,json=guestCid,proto3" json:"guest_cid,omitempty"`
+	DisplayScale   int32                  `protobuf:"varint,24,opt,name=display_scale,json=displayScale,proto3" json:"display_scale,omitempty"`
+	DisplayHz      int32                  `protobuf:"varint,25,opt,name=display_hz,json=displayHz,proto3" json:"display_hz,omitempty"`
+	Snapshots      []*SnapshotInfo        `protobuf:"bytes,26,rep,name=snapshots,proto3" json:"snapshots,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -581,6 +584,103 @@ func (x *VM) GetGuestCid() uint32 {
 	return 0
 }
 
+func (x *VM) GetDisplayScale() int32 {
+	if x != nil {
+		return x.DisplayScale
+	}
+	return 0
+}
+
+func (x *VM) GetDisplayHz() int32 {
+	if x != nil {
+		return x.DisplayHz
+	}
+	return 0
+}
+
+func (x *VM) GetSnapshots() []*SnapshotInfo {
+	if x != nil {
+		return x.Snapshots
+	}
+	return nil
+}
+
+type SnapshotInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	CreatedUnixNs int64                  `protobuf:"varint,2,opt,name=created_unix_ns,json=createdUnixNs,proto3" json:"created_unix_ns,omitempty"`
+	SizeBytes     int64                  `protobuf:"varint,3,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	Sha256        string                 `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	Live          bool                   `protobuf:"varint,5,opt,name=live,proto3" json:"live,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SnapshotInfo) Reset() {
+	*x = SnapshotInfo{}
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SnapshotInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SnapshotInfo) ProtoMessage() {}
+
+func (x *SnapshotInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SnapshotInfo.ProtoReflect.Descriptor instead.
+func (*SnapshotInfo) Descriptor() ([]byte, []int) {
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *SnapshotInfo) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SnapshotInfo) GetCreatedUnixNs() int64 {
+	if x != nil {
+		return x.CreatedUnixNs
+	}
+	return 0
+}
+
+func (x *SnapshotInfo) GetSizeBytes() int64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
+}
+
+func (x *SnapshotInfo) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *SnapshotInfo) GetLive() bool {
+	if x != nil {
+		return x.Live
+	}
+	return false
+}
+
 type Metric struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -594,7 +694,7 @@ type Metric struct {
 
 func (x *Metric) Reset() {
 	*x = Metric{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[8]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -606,7 +706,7 @@ func (x *Metric) String() string {
 func (*Metric) ProtoMessage() {}
 
 func (x *Metric) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[8]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -619,7 +719,7 @@ func (x *Metric) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Metric.ProtoReflect.Descriptor instead.
 func (*Metric) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{8}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Metric) GetName() string {
@@ -671,7 +771,7 @@ type Application struct {
 
 func (x *Application) Reset() {
 	*x = Application{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[9]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -683,7 +783,7 @@ func (x *Application) String() string {
 func (*Application) ProtoMessage() {}
 
 func (x *Application) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[9]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -696,7 +796,7 @@ func (x *Application) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Application.ProtoReflect.Descriptor instead.
 func (*Application) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{9}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Application) GetBundleId() string {
@@ -752,7 +852,7 @@ type Guide struct {
 
 func (x *Guide) Reset() {
 	*x = Guide{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[10]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -764,7 +864,7 @@ func (x *Guide) String() string {
 func (*Guide) ProtoMessage() {}
 
 func (x *Guide) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[10]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -777,7 +877,7 @@ func (x *Guide) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Guide.ProtoReflect.Descriptor instead.
 func (*Guide) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{10}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Guide) GetTitle() string {
@@ -817,7 +917,7 @@ type Step struct {
 
 func (x *Step) Reset() {
 	*x = Step{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[11]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -829,7 +929,7 @@ func (x *Step) String() string {
 func (*Step) ProtoMessage() {}
 
 func (x *Step) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[11]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -842,7 +942,7 @@ func (x *Step) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Step.ProtoReflect.Descriptor instead.
 func (*Step) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{11}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Step) GetId() string {
@@ -912,7 +1012,7 @@ type Log struct {
 
 func (x *Log) Reset() {
 	*x = Log{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[12]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -924,7 +1024,7 @@ func (x *Log) String() string {
 func (*Log) ProtoMessage() {}
 
 func (x *Log) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[12]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -937,7 +1037,7 @@ func (x *Log) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Log.ProtoReflect.Descriptor instead.
 func (*Log) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{12}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Log) GetSequence() uint64 {
@@ -988,7 +1088,7 @@ type Task struct {
 
 func (x *Task) Reset() {
 	*x = Task{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[13]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1000,7 +1100,7 @@ func (x *Task) String() string {
 func (*Task) ProtoMessage() {}
 
 func (x *Task) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[13]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1013,7 +1113,7 @@ func (x *Task) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Task.ProtoReflect.Descriptor instead.
 func (*Task) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{13}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Task) GetId() string {
@@ -1169,7 +1269,7 @@ type Engine struct {
 
 func (x *Engine) Reset() {
 	*x = Engine{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[14]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1181,7 +1281,7 @@ func (x *Engine) String() string {
 func (*Engine) ProtoMessage() {}
 
 func (x *Engine) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[14]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1194,7 +1294,7 @@ func (x *Engine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Engine.ProtoReflect.Descriptor instead.
 func (*Engine) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{14}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Engine) GetId() string {
@@ -1294,7 +1394,7 @@ type Check struct {
 
 func (x *Check) Reset() {
 	*x = Check{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[15]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1306,7 +1406,7 @@ func (x *Check) String() string {
 func (*Check) ProtoMessage() {}
 
 func (x *Check) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[15]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1319,7 +1419,7 @@ func (x *Check) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Check.ProtoReflect.Descriptor instead.
 func (*Check) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{15}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Check) GetId() string {
@@ -1376,7 +1476,7 @@ type Environment struct {
 
 func (x *Environment) Reset() {
 	*x = Environment{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[16]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1388,7 +1488,7 @@ func (x *Environment) String() string {
 func (*Environment) ProtoMessage() {}
 
 func (x *Environment) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[16]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1401,7 +1501,7 @@ func (x *Environment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Environment.ProtoReflect.Descriptor instead.
 func (*Environment) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{16}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Environment) GetOs() string {
@@ -1512,7 +1612,7 @@ type Preferences struct {
 
 func (x *Preferences) Reset() {
 	*x = Preferences{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[17]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1524,7 +1624,7 @@ func (x *Preferences) String() string {
 func (*Preferences) ProtoMessage() {}
 
 func (x *Preferences) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[17]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1537,7 +1637,7 @@ func (x *Preferences) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Preferences.ProtoReflect.Descriptor instead.
 func (*Preferences) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{17}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Preferences) GetAppearance() string {
@@ -1716,7 +1816,7 @@ type System struct {
 
 func (x *System) Reset() {
 	*x = System{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[18]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1728,7 +1828,7 @@ func (x *System) String() string {
 func (*System) ProtoMessage() {}
 
 func (x *System) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[18]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1741,7 +1841,7 @@ func (x *System) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use System.ProtoReflect.Descriptor instead.
 func (*System) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{18}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *System) GetId() string {
@@ -1808,7 +1908,7 @@ type Version struct {
 
 func (x *Version) Reset() {
 	*x = Version{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[19]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1820,7 +1920,7 @@ func (x *Version) String() string {
 func (*Version) ProtoMessage() {}
 
 func (x *Version) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[19]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1833,7 +1933,7 @@ func (x *Version) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Version.ProtoReflect.Descriptor instead.
 func (*Version) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{19}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Version) GetId() string {
@@ -1902,7 +2002,7 @@ type Snapshot struct {
 
 func (x *Snapshot) Reset() {
 	*x = Snapshot{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[20]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1914,7 +2014,7 @@ func (x *Snapshot) String() string {
 func (*Snapshot) ProtoMessage() {}
 
 func (x *Snapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[20]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1927,7 +2027,7 @@ func (x *Snapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Snapshot.ProtoReflect.Descriptor instead.
 func (*Snapshot) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{20}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Snapshot) GetRevision() uint64 {
@@ -2016,13 +2116,17 @@ type Operation struct {
 	Proxy          string                 `protobuf:"bytes,19,opt,name=proxy,proto3" json:"proxy,omitempty"`
 	Mirror         string                 `protobuf:"bytes,20,opt,name=mirror,proto3" json:"mirror,omitempty"`
 	SnapshotLive   bool                   `protobuf:"varint,21,opt,name=snapshot_live,json=snapshotLive,proto3" json:"snapshot_live,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	DisplayScale   int32                  `protobuf:"varint,22,opt,name=display_scale,json=displayScale,proto3" json:"display_scale,omitempty"`
+	DisplayHz      int32                  `protobuf:"varint,23,opt,name=display_hz,json=displayHz,proto3" json:"display_hz,omitempty"`
+	// Unset modes retain automatic routing for CLI and older clients.
+	SnapshotCold  bool `protobuf:"varint,24,opt,name=snapshot_cold,json=snapshotCold,proto3" json:"snapshot_cold,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Operation) Reset() {
 	*x = Operation{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[21]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2034,7 +2138,7 @@ func (x *Operation) String() string {
 func (*Operation) ProtoMessage() {}
 
 func (x *Operation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[21]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2047,7 +2151,7 @@ func (x *Operation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Operation.ProtoReflect.Descriptor instead.
 func (*Operation) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{21}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Operation) GetAction() string {
@@ -2197,6 +2301,27 @@ func (x *Operation) GetSnapshotLive() bool {
 	return false
 }
 
+func (x *Operation) GetDisplayScale() int32 {
+	if x != nil {
+		return x.DisplayScale
+	}
+	return 0
+}
+
+func (x *Operation) GetDisplayHz() int32 {
+	if x != nil {
+		return x.DisplayHz
+	}
+	return 0
+}
+
+func (x *Operation) GetSnapshotCold() bool {
+	if x != nil {
+		return x.SnapshotCold
+	}
+	return false
+}
+
 type Update struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Snapshot      *Snapshot              `protobuf:"bytes,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
@@ -2219,7 +2344,7 @@ type Update struct {
 
 func (x *Update) Reset() {
 	*x = Update{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[22]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2231,7 +2356,7 @@ func (x *Update) String() string {
 func (*Update) ProtoMessage() {}
 
 func (x *Update) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[22]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2244,7 +2369,7 @@ func (x *Update) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Update.ProtoReflect.Descriptor instead.
 func (*Update) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{22}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *Update) GetSnapshot() *Snapshot {
@@ -2359,7 +2484,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[23]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2371,7 +2496,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[23]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2384,7 +2509,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{23}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *Event) GetSeq() uint64 {
@@ -2441,7 +2566,7 @@ type Subscription struct {
 
 func (x *Subscription) Reset() {
 	*x = Subscription{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[24]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2453,7 +2578,7 @@ func (x *Subscription) String() string {
 func (*Subscription) ProtoMessage() {}
 
 func (x *Subscription) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[24]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2466,7 +2591,7 @@ func (x *Subscription) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Subscription.ProtoReflect.Descriptor instead.
 func (*Subscription) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{24}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *Subscription) GetSince() uint64 {
@@ -2507,7 +2632,7 @@ type LeaseRequest struct {
 
 func (x *LeaseRequest) Reset() {
 	*x = LeaseRequest{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[25]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2519,7 +2644,7 @@ func (x *LeaseRequest) String() string {
 func (*LeaseRequest) ProtoMessage() {}
 
 func (x *LeaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[25]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2532,7 +2657,7 @@ func (x *LeaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseRequest.ProtoReflect.Descriptor instead.
 func (*LeaseRequest) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{25}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *LeaseRequest) GetTemplate() string {
@@ -2558,7 +2683,7 @@ type LeaseReply struct {
 
 func (x *LeaseReply) Reset() {
 	*x = LeaseReply{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[26]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2570,7 +2695,7 @@ func (x *LeaseReply) String() string {
 func (*LeaseReply) ProtoMessage() {}
 
 func (x *LeaseReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[26]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2583,7 +2708,7 @@ func (x *LeaseReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseReply.ProtoReflect.Descriptor instead.
 func (*LeaseReply) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{26}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *LeaseReply) GetVms() []*VM {
@@ -2602,7 +2727,7 @@ type ReturnRequest struct {
 
 func (x *ReturnRequest) Reset() {
 	*x = ReturnRequest{}
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[27]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2614,7 +2739,7 @@ func (x *ReturnRequest) String() string {
 func (*ReturnRequest) ProtoMessage() {}
 
 func (x *ReturnRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_sinapis_v1_control_proto_msgTypes[27]
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2627,7 +2752,7 @@ func (x *ReturnRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReturnRequest.ProtoReflect.Descriptor instead.
 func (*ReturnRequest) Descriptor() ([]byte, []int) {
-	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{27}
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ReturnRequest) GetId() string {
@@ -2661,7 +2786,7 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\x02OS\x12\x16\n" +
 	"\x06family\x18\x01 \x01(\tR\x06family\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x14\n" +
-	"\x05build\x18\x03 \x01(\tR\x05build\"\xd5\x06\n" +
+	"\x05build\x18\x03 \x01(\tR\x05build\"\xd1\a\n" +
 	"\x02VM\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
@@ -2686,10 +2811,21 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\blog_path\x18\x14 \x01(\tR\alogPath\x12)\n" +
 	"\x11last_used_unix_ns\x18\x15 \x01(\x03R\x0elastUsedUnixNs\x12!\n" +
 	"\fruntime_path\x18\x16 \x01(\tR\vruntimePath\x12\x1b\n" +
-	"\tguest_cid\x18\x17 \x01(\rR\bguestCid\x1aW\n" +
+	"\tguest_cid\x18\x17 \x01(\rR\bguestCid\x12#\n" +
+	"\rdisplay_scale\x18\x18 \x01(\x05R\fdisplayScale\x12\x1d\n" +
+	"\n" +
+	"display_hz\x18\x19 \x01(\x05R\tdisplayHz\x126\n" +
+	"\tsnapshots\x18\x1a \x03(\v2\x18.sinapis.v1.SnapshotInfoR\tsnapshots\x1aW\n" +
 	"\x11CapabilitiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12,\n" +
-	"\x05value\x18\x02 \x01(\v2\x16.sinapis.v1.CapabilityR\x05value:\x028\x01\"v\n" +
+	"\x05value\x18\x02 \x01(\v2\x16.sinapis.v1.CapabilityR\x05value:\x028\x01\"\x95\x01\n" +
+	"\fSnapshotInfo\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12&\n" +
+	"\x0fcreated_unix_ns\x18\x02 \x01(\x03R\rcreatedUnixNs\x12\x1d\n" +
+	"\n" +
+	"size_bytes\x18\x03 \x01(\x03R\tsizeBytes\x12\x16\n" +
+	"\x06sha256\x18\x04 \x01(\tR\x06sha256\x12\x12\n" +
+	"\x04live\x18\x05 \x01(\bR\x04live\"v\n" +
 	"\x06Metric\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04unit\x18\x02 \x01(\tR\x04unit\x12\x14\n" +
@@ -2841,7 +2977,7 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\venvironment\x18\a \x01(\v2\x17.sinapis.v1.EnvironmentR\venvironment\x12\x1f\n" +
 	"\vcache_bytes\x18\b \x01(\x03R\n" +
 	"cacheBytes\x12!\n" +
-	"\fevent_cursor\x18\t \x01(\x04R\veventCursor\"\xdd\x04\n" +
+	"\fevent_cursor\x18\t \x01(\x04R\veventCursor\"\xc6\x05\n" +
 	"\tOperation\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x16\n" +
@@ -2864,7 +3000,11 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\tcache_dir\x18\x12 \x01(\tR\bcacheDir\x12\x14\n" +
 	"\x05proxy\x18\x13 \x01(\tR\x05proxy\x12\x16\n" +
 	"\x06mirror\x18\x14 \x01(\tR\x06mirror\x12#\n" +
-	"\rsnapshot_live\x18\x15 \x01(\bR\fsnapshotLive\"\xb3\x03\n" +
+	"\rsnapshot_live\x18\x15 \x01(\bR\fsnapshotLive\x12#\n" +
+	"\rdisplay_scale\x18\x16 \x01(\x05R\fdisplayScale\x12\x1d\n" +
+	"\n" +
+	"display_hz\x18\x17 \x01(\x05R\tdisplayHz\x12#\n" +
+	"\rsnapshot_cold\x18\x18 \x01(\bR\fsnapshotCold\"\xb3\x03\n" +
 	"\x06Update\x120\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x14.sinapis.v1.SnapshotR\bsnapshot\x12/\n" +
 	"\bversions\x18\x02 \x03(\v2\x13.sinapis.v1.VersionR\bversions\x12$\n" +
@@ -2939,7 +3079,7 @@ func file_api_sinapis_v1_control_proto_rawDescGZIP() []byte {
 	return file_api_sinapis_v1_control_proto_rawDescData
 }
 
-var file_api_sinapis_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_api_sinapis_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_api_sinapis_v1_control_proto_goTypes = []any{
 	(*Session)(nil),              // 0: sinapis.v1.Session
 	(*GrantRequest)(nil),         // 1: sinapis.v1.GrantRequest
@@ -2949,90 +3089,92 @@ var file_api_sinapis_v1_control_proto_goTypes = []any{
 	(*Resources)(nil),            // 5: sinapis.v1.Resources
 	(*OS)(nil),                   // 6: sinapis.v1.OS
 	(*VM)(nil),                   // 7: sinapis.v1.VM
-	(*Metric)(nil),               // 8: sinapis.v1.Metric
-	(*Application)(nil),          // 9: sinapis.v1.Application
-	(*Guide)(nil),                // 10: sinapis.v1.Guide
-	(*Step)(nil),                 // 11: sinapis.v1.Step
-	(*Log)(nil),                  // 12: sinapis.v1.Log
-	(*Task)(nil),                 // 13: sinapis.v1.Task
-	(*Engine)(nil),               // 14: sinapis.v1.Engine
-	(*Check)(nil),                // 15: sinapis.v1.Check
-	(*Environment)(nil),          // 16: sinapis.v1.Environment
-	(*Preferences)(nil),          // 17: sinapis.v1.Preferences
-	(*System)(nil),               // 18: sinapis.v1.System
-	(*Version)(nil),              // 19: sinapis.v1.Version
-	(*Snapshot)(nil),             // 20: sinapis.v1.Snapshot
-	(*Operation)(nil),            // 21: sinapis.v1.Operation
-	(*Update)(nil),               // 22: sinapis.v1.Update
-	(*Event)(nil),                // 23: sinapis.v1.Event
-	(*Subscription)(nil),         // 24: sinapis.v1.Subscription
-	(*LeaseRequest)(nil),         // 25: sinapis.v1.LeaseRequest
-	(*LeaseReply)(nil),           // 26: sinapis.v1.LeaseReply
-	(*ReturnRequest)(nil),        // 27: sinapis.v1.ReturnRequest
-	nil,                          // 28: sinapis.v1.VM.CapabilitiesEntry
-	nil,                          // 29: sinapis.v1.Engine.CapabilitiesEntry
-	(*DisplayClientMessage)(nil), // 30: sinapis.v1.DisplayClientMessage
-	(*DisplayServerMessage)(nil), // 31: sinapis.v1.DisplayServerMessage
+	(*SnapshotInfo)(nil),         // 8: sinapis.v1.SnapshotInfo
+	(*Metric)(nil),               // 9: sinapis.v1.Metric
+	(*Application)(nil),          // 10: sinapis.v1.Application
+	(*Guide)(nil),                // 11: sinapis.v1.Guide
+	(*Step)(nil),                 // 12: sinapis.v1.Step
+	(*Log)(nil),                  // 13: sinapis.v1.Log
+	(*Task)(nil),                 // 14: sinapis.v1.Task
+	(*Engine)(nil),               // 15: sinapis.v1.Engine
+	(*Check)(nil),                // 16: sinapis.v1.Check
+	(*Environment)(nil),          // 17: sinapis.v1.Environment
+	(*Preferences)(nil),          // 18: sinapis.v1.Preferences
+	(*System)(nil),               // 19: sinapis.v1.System
+	(*Version)(nil),              // 20: sinapis.v1.Version
+	(*Snapshot)(nil),             // 21: sinapis.v1.Snapshot
+	(*Operation)(nil),            // 22: sinapis.v1.Operation
+	(*Update)(nil),               // 23: sinapis.v1.Update
+	(*Event)(nil),                // 24: sinapis.v1.Event
+	(*Subscription)(nil),         // 25: sinapis.v1.Subscription
+	(*LeaseRequest)(nil),         // 26: sinapis.v1.LeaseRequest
+	(*LeaseReply)(nil),           // 27: sinapis.v1.LeaseReply
+	(*ReturnRequest)(nil),        // 28: sinapis.v1.ReturnRequest
+	nil,                          // 29: sinapis.v1.VM.CapabilitiesEntry
+	nil,                          // 30: sinapis.v1.Engine.CapabilitiesEntry
+	(*DisplayClientMessage)(nil), // 31: sinapis.v1.DisplayClientMessage
+	(*DisplayServerMessage)(nil), // 32: sinapis.v1.DisplayServerMessage
 }
 var file_api_sinapis_v1_control_proto_depIdxs = []int32{
 	6,  // 0: sinapis.v1.VM.os:type_name -> sinapis.v1.OS
 	5,  // 1: sinapis.v1.VM.resources:type_name -> sinapis.v1.Resources
-	28, // 2: sinapis.v1.VM.capabilities:type_name -> sinapis.v1.VM.CapabilitiesEntry
-	8,  // 3: sinapis.v1.VM.metrics:type_name -> sinapis.v1.Metric
-	9,  // 4: sinapis.v1.VM.apps:type_name -> sinapis.v1.Application
-	10, // 5: sinapis.v1.Task.action_required:type_name -> sinapis.v1.Guide
-	11, // 6: sinapis.v1.Task.steps:type_name -> sinapis.v1.Step
-	12, // 7: sinapis.v1.Task.logs:type_name -> sinapis.v1.Log
-	29, // 8: sinapis.v1.Engine.capabilities:type_name -> sinapis.v1.Engine.CapabilitiesEntry
-	15, // 9: sinapis.v1.Environment.checks:type_name -> sinapis.v1.Check
-	5,  // 10: sinapis.v1.System.resources:type_name -> sinapis.v1.Resources
-	17, // 11: sinapis.v1.Snapshot.settings:type_name -> sinapis.v1.Preferences
-	18, // 12: sinapis.v1.Snapshot.systems:type_name -> sinapis.v1.System
-	7,  // 13: sinapis.v1.Snapshot.vms:type_name -> sinapis.v1.VM
-	13, // 14: sinapis.v1.Snapshot.tasks:type_name -> sinapis.v1.Task
-	14, // 15: sinapis.v1.Snapshot.engines:type_name -> sinapis.v1.Engine
-	16, // 16: sinapis.v1.Snapshot.environment:type_name -> sinapis.v1.Environment
-	5,  // 17: sinapis.v1.Operation.resources:type_name -> sinapis.v1.Resources
-	17, // 18: sinapis.v1.Operation.settings:type_name -> sinapis.v1.Preferences
-	20, // 19: sinapis.v1.Update.snapshot:type_name -> sinapis.v1.Snapshot
-	19, // 20: sinapis.v1.Update.versions:type_name -> sinapis.v1.Version
-	13, // 21: sinapis.v1.Update.task:type_name -> sinapis.v1.Task
-	7,  // 22: sinapis.v1.LeaseReply.vms:type_name -> sinapis.v1.VM
-	4,  // 23: sinapis.v1.VM.CapabilitiesEntry.value:type_name -> sinapis.v1.Capability
-	4,  // 24: sinapis.v1.Engine.CapabilitiesEntry.value:type_name -> sinapis.v1.Capability
-	3,  // 25: sinapis.v1.Vms.List:input_type -> sinapis.v1.Query
-	21, // 26: sinapis.v1.Vms.Run:input_type -> sinapis.v1.Operation
-	21, // 27: sinapis.v1.Tasks.Run:input_type -> sinapis.v1.Operation
-	21, // 28: sinapis.v1.Engines.Run:input_type -> sinapis.v1.Operation
-	21, // 29: sinapis.v1.Devices.Run:input_type -> sinapis.v1.Operation
-	30, // 30: sinapis.v1.Devices.Display:input_type -> sinapis.v1.DisplayClientMessage
-	21, // 31: sinapis.v1.Store.Run:input_type -> sinapis.v1.Operation
-	21, // 32: sinapis.v1.Settings.Run:input_type -> sinapis.v1.Operation
-	24, // 33: sinapis.v1.Events.Subscribe:input_type -> sinapis.v1.Subscription
-	2,  // 34: sinapis.v1.Access.LocalSession:input_type -> sinapis.v1.Empty
-	1,  // 35: sinapis.v1.Access.Grant:input_type -> sinapis.v1.GrantRequest
-	0,  // 36: sinapis.v1.Access.Revoke:input_type -> sinapis.v1.Session
-	25, // 37: sinapis.v1.Pool.Lease:input_type -> sinapis.v1.LeaseRequest
-	27, // 38: sinapis.v1.Pool.Return:input_type -> sinapis.v1.ReturnRequest
-	20, // 39: sinapis.v1.Vms.List:output_type -> sinapis.v1.Snapshot
-	22, // 40: sinapis.v1.Vms.Run:output_type -> sinapis.v1.Update
-	22, // 41: sinapis.v1.Tasks.Run:output_type -> sinapis.v1.Update
-	22, // 42: sinapis.v1.Engines.Run:output_type -> sinapis.v1.Update
-	22, // 43: sinapis.v1.Devices.Run:output_type -> sinapis.v1.Update
-	31, // 44: sinapis.v1.Devices.Display:output_type -> sinapis.v1.DisplayServerMessage
-	22, // 45: sinapis.v1.Store.Run:output_type -> sinapis.v1.Update
-	22, // 46: sinapis.v1.Settings.Run:output_type -> sinapis.v1.Update
-	23, // 47: sinapis.v1.Events.Subscribe:output_type -> sinapis.v1.Event
-	0,  // 48: sinapis.v1.Access.LocalSession:output_type -> sinapis.v1.Session
-	0,  // 49: sinapis.v1.Access.Grant:output_type -> sinapis.v1.Session
-	2,  // 50: sinapis.v1.Access.Revoke:output_type -> sinapis.v1.Empty
-	26, // 51: sinapis.v1.Pool.Lease:output_type -> sinapis.v1.LeaseReply
-	2,  // 52: sinapis.v1.Pool.Return:output_type -> sinapis.v1.Empty
-	39, // [39:53] is the sub-list for method output_type
-	25, // [25:39] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	29, // 2: sinapis.v1.VM.capabilities:type_name -> sinapis.v1.VM.CapabilitiesEntry
+	9,  // 3: sinapis.v1.VM.metrics:type_name -> sinapis.v1.Metric
+	10, // 4: sinapis.v1.VM.apps:type_name -> sinapis.v1.Application
+	8,  // 5: sinapis.v1.VM.snapshots:type_name -> sinapis.v1.SnapshotInfo
+	11, // 6: sinapis.v1.Task.action_required:type_name -> sinapis.v1.Guide
+	12, // 7: sinapis.v1.Task.steps:type_name -> sinapis.v1.Step
+	13, // 8: sinapis.v1.Task.logs:type_name -> sinapis.v1.Log
+	30, // 9: sinapis.v1.Engine.capabilities:type_name -> sinapis.v1.Engine.CapabilitiesEntry
+	16, // 10: sinapis.v1.Environment.checks:type_name -> sinapis.v1.Check
+	5,  // 11: sinapis.v1.System.resources:type_name -> sinapis.v1.Resources
+	18, // 12: sinapis.v1.Snapshot.settings:type_name -> sinapis.v1.Preferences
+	19, // 13: sinapis.v1.Snapshot.systems:type_name -> sinapis.v1.System
+	7,  // 14: sinapis.v1.Snapshot.vms:type_name -> sinapis.v1.VM
+	14, // 15: sinapis.v1.Snapshot.tasks:type_name -> sinapis.v1.Task
+	15, // 16: sinapis.v1.Snapshot.engines:type_name -> sinapis.v1.Engine
+	17, // 17: sinapis.v1.Snapshot.environment:type_name -> sinapis.v1.Environment
+	5,  // 18: sinapis.v1.Operation.resources:type_name -> sinapis.v1.Resources
+	18, // 19: sinapis.v1.Operation.settings:type_name -> sinapis.v1.Preferences
+	21, // 20: sinapis.v1.Update.snapshot:type_name -> sinapis.v1.Snapshot
+	20, // 21: sinapis.v1.Update.versions:type_name -> sinapis.v1.Version
+	14, // 22: sinapis.v1.Update.task:type_name -> sinapis.v1.Task
+	7,  // 23: sinapis.v1.LeaseReply.vms:type_name -> sinapis.v1.VM
+	4,  // 24: sinapis.v1.VM.CapabilitiesEntry.value:type_name -> sinapis.v1.Capability
+	4,  // 25: sinapis.v1.Engine.CapabilitiesEntry.value:type_name -> sinapis.v1.Capability
+	3,  // 26: sinapis.v1.Vms.List:input_type -> sinapis.v1.Query
+	22, // 27: sinapis.v1.Vms.Run:input_type -> sinapis.v1.Operation
+	22, // 28: sinapis.v1.Tasks.Run:input_type -> sinapis.v1.Operation
+	22, // 29: sinapis.v1.Engines.Run:input_type -> sinapis.v1.Operation
+	22, // 30: sinapis.v1.Devices.Run:input_type -> sinapis.v1.Operation
+	31, // 31: sinapis.v1.Devices.Display:input_type -> sinapis.v1.DisplayClientMessage
+	22, // 32: sinapis.v1.Store.Run:input_type -> sinapis.v1.Operation
+	22, // 33: sinapis.v1.Settings.Run:input_type -> sinapis.v1.Operation
+	25, // 34: sinapis.v1.Events.Subscribe:input_type -> sinapis.v1.Subscription
+	2,  // 35: sinapis.v1.Access.LocalSession:input_type -> sinapis.v1.Empty
+	1,  // 36: sinapis.v1.Access.Grant:input_type -> sinapis.v1.GrantRequest
+	0,  // 37: sinapis.v1.Access.Revoke:input_type -> sinapis.v1.Session
+	26, // 38: sinapis.v1.Pool.Lease:input_type -> sinapis.v1.LeaseRequest
+	28, // 39: sinapis.v1.Pool.Return:input_type -> sinapis.v1.ReturnRequest
+	21, // 40: sinapis.v1.Vms.List:output_type -> sinapis.v1.Snapshot
+	23, // 41: sinapis.v1.Vms.Run:output_type -> sinapis.v1.Update
+	23, // 42: sinapis.v1.Tasks.Run:output_type -> sinapis.v1.Update
+	23, // 43: sinapis.v1.Engines.Run:output_type -> sinapis.v1.Update
+	23, // 44: sinapis.v1.Devices.Run:output_type -> sinapis.v1.Update
+	32, // 45: sinapis.v1.Devices.Display:output_type -> sinapis.v1.DisplayServerMessage
+	23, // 46: sinapis.v1.Store.Run:output_type -> sinapis.v1.Update
+	23, // 47: sinapis.v1.Settings.Run:output_type -> sinapis.v1.Update
+	24, // 48: sinapis.v1.Events.Subscribe:output_type -> sinapis.v1.Event
+	0,  // 49: sinapis.v1.Access.LocalSession:output_type -> sinapis.v1.Session
+	0,  // 50: sinapis.v1.Access.Grant:output_type -> sinapis.v1.Session
+	2,  // 51: sinapis.v1.Access.Revoke:output_type -> sinapis.v1.Empty
+	27, // 52: sinapis.v1.Pool.Lease:output_type -> sinapis.v1.LeaseReply
+	2,  // 53: sinapis.v1.Pool.Return:output_type -> sinapis.v1.Empty
+	40, // [40:54] is the sub-list for method output_type
+	26, // [26:40] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_api_sinapis_v1_control_proto_init() }
@@ -3047,7 +3189,7 @@ func file_api_sinapis_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_sinapis_v1_control_proto_rawDesc), len(file_api_sinapis_v1_control_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   30,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   9,
 		},

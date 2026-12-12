@@ -81,13 +81,13 @@ func (m *Manager) List() ([]vm.Record, error) {
 
 func (m *Manager) Start(id string) (vm.Record, error) { return m.StartWithOptions(id, false) }
 func (m *Manager) StartWithOptions(id string, force bool) (vm.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	spec, err := m.library.Read(id)
 	if err != nil {
 		return vm.Record{}, err
 	}
 	id = spec.ID
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if p, ok := m.active[id]; ok && p.record.State != "stopped" && p.record.State != "failed" {
 		return p.record, errors.New("这台设备的引擎已经启动")
 	}

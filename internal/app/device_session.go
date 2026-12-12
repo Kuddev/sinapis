@@ -78,12 +78,12 @@ func (s *displayStream) stop() {
 	s.cancel()
 }
 
-func newDisplayStream(ctx context.Context, backend uiapi.DisplayBackend, id string, wake func()) *displayStream {
+func newDisplayStream(ctx context.Context, backend uiapi.DisplayBackend, id string, fps uint32, wake func()) *displayStream {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &displayStream{id: id, cancel: cancel, input: make(chan uiapi.DisplayInput, deviceInputQueue), done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
-		session, err := backend.OpenDisplay(ctx, uiapi.DisplayRequest{ID: id, FPS: 120, Scale: 1})
+		session, err := backend.OpenDisplay(ctx, uiapi.DisplayRequest{ID: id, FPS: fps, Scale: 1})
 		if err != nil {
 			if ctx.Err() == nil {
 				s.publish(uiapi.DisplayUpdate{Err: err}, wake)
@@ -180,7 +180,7 @@ func (m *Model) syncDisplay() {
 	if v.stream != nil || v.err != "" {
 		return
 	}
-	v.stream = newDisplayStream(m.ctx, m.backend.(uiapi.DisplayBackend), id, m.wake)
+	v.stream = newDisplayStream(m.ctx, m.backend.(uiapi.DisplayBackend), id, uint32(device.DisplayHz), m.wake)
 	v.sequence = 0
 	v.input.sequence = 0
 }

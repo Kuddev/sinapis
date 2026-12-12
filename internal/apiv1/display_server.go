@@ -72,9 +72,6 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 	if open == nil || !vm.ValidID(open.Id) || open.Display > 15 || open.Fps > 240 || (open.Scale != 1 && open.Scale != 2 && open.Scale != 4) {
 		return status.Error(codes.InvalidArgument, "first display message must contain a valid open request")
 	}
-	if open.Fps == 0 {
-		open.Fps = 120
-	}
 	backend := s.DisplayBackend
 	if backend == nil {
 		backend, _ = s.Backend.(uiapi.DisplayBackend)
@@ -95,6 +92,9 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 	}
 	if device == nil {
 		return status.Error(codes.NotFound, "device not found")
+	}
+	if open.Fps == 0 && device.DisplayHz > 0 {
+		open.Fps = uint32(device.DisplayHz)
 	}
 	if !device.Capabilities["console.embed"].Available || !device.Capabilities["frames.shm"].Available {
 		return status.Error(codes.FailedPrecondition, "shared native display is not available")

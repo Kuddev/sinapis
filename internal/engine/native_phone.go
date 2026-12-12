@@ -65,6 +65,10 @@ func resolveTBSizeMB(option int, getenv func(string) string) int {
 	return tb
 }
 
+func DisplayHz(specHz int) int {
+	return resolveDisplayHz(specHz, os.Getenv)
+}
+
 func resolveDisplayHz(specHz int, getenv func(string) string) int {
 	if specHz > 0 {
 		return specHz
@@ -201,7 +205,7 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	if memory == 0 {
 		memory = 6
 	}
-	hz := resolveDisplayHz(spec.DisplayHz, os.Getenv)
+	hz := DisplayHz(spec.DisplayHz)
 	tbSize := resolveTBSizeMB(options.TBSizeMB, os.Getenv)
 	rom := filepath.Join(spec.Directory, "OpenSEP.bin")
 	machine := fmt.Sprintf("vresearch101,ecid=0x%x,sep-rom=%s", ecid, rom)
