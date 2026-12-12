@@ -403,6 +403,54 @@ static inline bool sinapis_shadow_map_view(SinapisShadow *s, unsigned slot,
     return ok;
 }
 
+/* Probe the real backing handle without touching guest data. Test every
+ * slot/offset residue in a 64 KiB allocation unit, including replacement
+ * and revocation. Each attempt owns a fresh reservation: a failed split
+ * must never constrain the next layout. */
+static inline bool sinapis_shadow_probe_views(intptr_t file, uint64_t start,
+                                              bool writable, bool grouped)
+{
+    SinapisShadow s = { .group64 = grouped };
+    unsigned step = grouped ? SINAPIS_SHADOW_GROUP : 1;
+    unsigned size = step * SINAPIS_SHADOW_PAGE;
+    if (start % size || start > INT64_MAX - SINAPIS_SHADOW_GUARD ||
+        !sinapis_shadow_platform_init(&s, false)) {
+        return false;
+    }
+    bool ok = false;
+    for (unsigned slot = 0; slot < SINAPIS_SHADOW_GROUP; slot += step) {
+        for (unsigned i = 0; i < SINAPIS_SHADOW_GROUP; i += step) {
+            uint64_t off = start + i * SINAPIS_SHADOW_PAGE;
+            if (!sinapis_shadow_map_view(&s, slot, file, off, false) ||
+                !sinapis_shadow_map_view(&s, slot, file, off, writable) ||
+                !sinapis_shadow_revoke(&s, slot)) {
+                goto out;
+            }
+        }
+    }
+    ok = true;
+out:
+    sinapis_shadow_release(&s);
+    return ok;
+}
+
+/* A fixed, unaligned guest window cannot safely share four-leaf views. */
+static inline unsigned sinapis_shadow_view_size(intptr_t file, uint64_t start,
+                                                uint64_t length, uint64_t base,
+                                                bool writable)
+{
+    if (length >= SINAPIS_SHADOW_GUARD) {
+        if (sinapis_shadow_probe_views(file, start, writable, false)) {
+            return SINAPIS_SHADOW_PAGE;
+        }
+        if (!(base % SINAPIS_SHADOW_GUARD) &&
+            sinapis_shadow_probe_views(file, start, writable, true)) {
+            return SINAPIS_SHADOW_GUARD;
+        }
+    }
+    return 0;
+}
+
 static inline bool sinapis_shadow_map(SinapisShadow *s, unsigned slot,
                                       intptr_t file, uint64_t offset)
 {

@@ -160,6 +160,19 @@ static int expect_segv(SinapisShadow *s, bool write_access)
 }
 #endif
 
+/* Link this probe with -Wl,--wrap=mmap -DTEST_GROUP_ONLY on Linux to
+ * emulate a host that rejects 16 KiB section views. */
+#if defined(TEST_GROUP_ONLY) && !defined(SINAPIS_SHADOW_WINDOWS)
+void *__real_mmap(void *, size_t, int, int, int, off_t);
+void *__wrap_mmap(void *addr, size_t size, int prot, int flags, int fd, off_t off)
+{
+    if (size == PAGE_BYTES && (flags & MAP_SHARED) && (flags & MAP_FIXED)) {
+        return MAP_FAILED;
+    }
+    return __real_mmap(addr, size, prot, flags, fd, off);
+}
+#endif
+
 static int grouped_window(intptr_t file, uint8_t *base)
 {
     static const unsigned slots[] = { 508, 0, 4, 252, 256, 252, 508 };
@@ -249,7 +262,8 @@ int main(int argc, char **argv)
 {
     SinapisShadow s = { 0 }, other = { 0 };
     bool groups_only = argc == 2 && !strcmp(argv[1], "--group64");
-    CHECK(argc == 1 || groups_only);
+    bool automatic = argc == 2 && !strcmp(argv[1], "--auto");
+    CHECK(argc == 1 || groups_only || automatic);
     uint64_t value = 42;
     CHECK(!sinapis_shadow_read(&s, 0, 0, &value));
 #ifdef SINAPIS_SHADOW_WINDOWS
@@ -274,6 +288,27 @@ int main(int argc, char **argv)
     uint8_t *base = mmap(NULL, BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
     CHECK(base != MAP_FAILED);
 #endif
+    if (automatic) {
+        memset(base, 0x5a, BYTES);
+        CHECK(!sinapis_shadow_view_size(file, 0, GROUP - 1, 0, false));
+        CHECK(!sinapis_shadow_view_size(file, UINT64_MAX, BYTES, 0, false));
+        CHECK(!sinapis_shadow_view_size(-1, 0, BYTES, 0, false));
+        for (int rw = 0; rw <= 1; rw++) {
+            unsigned size = sinapis_shadow_view_size(file, 0, BYTES, 0, rw);
+            CHECK(size == PAGE_BYTES || size == GROUP);
+#ifdef TEST_GROUP_ONLY
+            CHECK(size == GROUP);
+#endif
+            unsigned unaligned = sinapis_shadow_view_size(file, 0, BYTES,
+                                                          PAGE_BYTES, rw);
+            CHECK(unaligned == (size == GROUP ? 0 : PAGE_BYTES));
+            printf("tcg-shadow: rw=%d view_kib=%u\n", rw, size / 1024);
+            groups_only = size == GROUP;
+        }
+        for (unsigned i = 0; i < BYTES; i++) {
+            CHECK(base[i] == 0x5a);
+        }
+    }
     CHECK(!grouped_window(file, base));
     puts("tcg-shadow: grouped 64 KiB views, replacement and revocation passed");
     if (groups_only) {

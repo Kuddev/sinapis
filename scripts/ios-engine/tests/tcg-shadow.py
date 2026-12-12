@@ -28,8 +28,11 @@ def build(cc, directory, rw=False, group64=False):
                     "-o", directory / "guest.elf"], check=True)
 
 
-def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False):
+def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
+            probe_layout=False):
     layout = "group64" if group64 else "adaptive" if adaptive else "alias"
+    if probe_layout:
+        layout = "auto"
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
                SINAPIS_TCG_SHADOW_BASE="auto" if automatic else "0x60000000",
                SINAPIS_TCG_SHADOW_LAYOUT=layout,
@@ -65,6 +68,11 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False):
     replies = [json.loads(line) for line in stream.splitlines()]
     if proc.returncode or sum("return" in msg for msg in replies) != 3:
         raise RuntimeError((proc.returncode, replies, log))
+    if probe_layout and mode.startswith("fast"):
+        selected = re.findall(r"shadow: view_kib=(\d+)", log)
+        if selected != (["64"] if group64 else ["16"]):
+            raise RuntimeError(("unexpected automatic view size", selected,
+                                "use --group64 for 64 KiB hosts", log))
     values = dict(line.split("=", 1) for line in serial.read_text().splitlines())
     if (values.get("valid") != "1" or values.get("checksum") != "2148532224" or
             int(values.get("aps", 1)) != aps):
@@ -196,10 +204,14 @@ def main():
                         help="test aligned 64 KiB views and group revocation (implies --rw)")
     parser.add_argument("--alias-control", action="store_true",
                         help="also compare 16 KiB views on a host supporting both sizes")
+    parser.add_argument("--probe-layout", action="store_true",
+                        help="auto-detect views, expect 16 KiB or 64 KiB with --group64")
     parser.add_argument("--rw", action="store_true", help="test writes, permissions and code invalidation")
     args = parser.parse_args()
     if args.alias_control and not args.group64:
         parser.error("--alias-control requires --group64")
+    if args.probe_layout and (args.adaptive or args.alias_control):
+        parser.error("--probe-layout requires an unforced view layout")
     args.rw = args.rw or args.group64
     if args.pairs < 1:
         parser.error("--pairs must be positive")
@@ -228,7 +240,8 @@ def main():
                 times, stats = measure(qemu.resolve(), mode.removesuffix("-alias"), d,
                                        args.smp, args.auto, args.rw,
                                        args.adaptive and not mode.endswith("-alias"),
-                                       args.group64 and not mode.endswith("-alias"))
+                                       args.group64 and not mode.endswith("-alias"),
+                                       args.probe_layout)
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():

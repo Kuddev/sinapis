@@ -87,6 +87,20 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 该负载反向填充四页，降级其中一页后核对相邻页的 512 次写全部回退，恢复后再次核对写命中。
 支持两种视图粒度的主机可以加上 `--alias-control` 在同一轮中对比 16 KiB 逐页视图。
 
+### 自动探测视图粒度
+
+Windows 的 fast 系列在未指定布局时使用 `SINAPIS_TCG_SHADOW_LAYOUT=auto`。
+Linux 可显式选择同一模式。每次启动或恢复时，在分配 AP 窗口前，引擎用当前 RAM
+共享句柄和独立临时窗口探测 16 KiB 视图。探测覆盖 64 KiB 内四种槽地址与四种文件偏移
+的全部组合，执行只读映射、按运行模式替换和撤销，全程不读写客体数据。
+若探测失败，且基址与偏移满足 64 KiB 对齐要求，引擎另建窗口探测整组视图。
+两种粒度均不可用时沿用 SoftMMU。日志中的 `view_kib=16` 或 `view_kib=64` 表示
+本次选定的视图粒度。`SINAPIS_TCG_SHADOW_BASE=auto` 单独控制每核窗口选址。
+
+独立探针 `tcg-shadow.exe --auto` 分别报告只读和读写模式的粒度。用
+`tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --rw --probe-layout --pairs 1`
+核对自动探测与实际映射。若探针选择 64 KiB，追加 `--group64` 以使用分组负载及相应断言。
+
 ## 后续设计约束
 
 仅在独立的 Windows x64 引擎进程、vresearch101、TCG、16 KiB 目标页、4 KiB 宿主页、

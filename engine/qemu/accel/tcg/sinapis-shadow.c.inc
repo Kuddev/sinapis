@@ -31,7 +31,7 @@ typedef struct SinapisShadowConfig {
     intptr_t file;
     uint64_t base, file_start;
     unsigned ap_count;
-    bool observe, verify, fast, automatic, rw, adaptive, group64;
+    bool observe, verify, fast, automatic, rw, adaptive, group64, probe_layout;
     SinapisProbe *probes;
 } SinapisShadowConfig;
 
@@ -70,6 +70,21 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
             cfg->file = (intptr_t)section;
         }
 #endif
+        if (cfg->probe_layout) {
+            unsigned size = sinapis_shadow_view_size(
+                cfg->file, cfg->file_start,
+                qemu_ram_get_used_length(cfg->ram->ram_block),
+                cfg->base, cfg->rw);
+            if (!size) {
+#ifdef CONFIG_WIN32
+                CloseHandle((HANDLE)cfg->file);
+#endif
+                warn_report("shadow: no compatible section views, using SoftMMU");
+                return;
+            }
+            cfg->group64 = size == SINAPIS_SHADOW_GUARD;
+            info_report("shadow: view_kib=%u", size / 1024);
+        }
         memory_region_ref(cfg->ram);
         cfg->probes = g_new0(SinapisProbe, cfg->ap_count);
         for (unsigned i = 0; i < cfg->ap_count; i++) {
@@ -138,10 +153,15 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     }
     cfg->rw = !strcmp(mode, "fastrw") || !strcmp(mode, "fastrwverify");
     cfg->fast = cfg->rw || !strcmp(mode, "fastread") || !strcmp(mode, "fastverify");
-    cfg->adaptive = cfg->fast && !g_strcmp0(
-        g_getenv("SINAPIS_TCG_SHADOW_LAYOUT"), "adaptive");
-    cfg->group64 = cfg->fast && !g_strcmp0(
-        g_getenv("SINAPIS_TCG_SHADOW_LAYOUT"), "group64");
+    const char *layout = g_getenv("SINAPIS_TCG_SHADOW_LAYOUT");
+#ifdef CONFIG_WIN32
+    if (!layout || !*layout) {
+        layout = "auto";
+    }
+#endif
+    cfg->adaptive = cfg->fast && !g_strcmp0(layout, "adaptive");
+    cfg->group64 = cfg->fast && !g_strcmp0(layout, "group64");
+    cfg->probe_layout = cfg->fast && !g_strcmp0(layout, "auto");
     cfg->observe = !strcmp(mode, "observe");
     cfg->verify = !strcmp(mode, "verify");
     if (!cfg->fast && !cfg->observe && !cfg->verify && strcmp(mode, "read")) {
