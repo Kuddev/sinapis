@@ -1,0 +1,14 @@
+diff --git a/hw/vmapple/vresearch101.c b/hw/vmapple/vresearch101.c
+--- a/hw/vmapple/vresearch101.c
++++ b/hw/vmapple/vresearch101.c
+@@ -999,9 +999,7 @@
+     memory_region_add_subregion(sysmem, vms->memmap[VR_MEM].base,
+                                 machine->ram);
+ #ifdef SINAPIS_SHADOW_PROBE
+-    if (smp_cpus == 1) {
+-        sinapis_tcg_shadow_register(machine->ram);
+-    }
++    sinapis_tcg_shadow_register(machine->ram, smp_cpus);
+ #endif
+
+     create_gic(vms);

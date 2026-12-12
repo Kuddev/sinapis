@@ -1,6 +1,6 @@
 # Windows x64 Fastmem 与影子 MMU
 
-默认构建使用 QEMU SoftMMU。补丁 0025 和 0027 提供可选的单核只读实验路径。
+默认构建使用 QEMU SoftMMU。补丁 0025、0027 和 0028 提供可选的每核只读实验路径。
 性能对比须同时计入映射、异常和失效成本。架构边界见 [原生引擎](../architecture.md)。
 
 ## 可选构建
@@ -13,22 +13,29 @@
 - `observe` 统计候选；`read` 在助手函数内读别名；`verify` 另测撤销后的精确故障回退。
 - `fastread` 在 x64 JIT 生成窗口检查；`fastverify` 额外统计检查与命中次数。
 
-实验要求 vresearch101、一个 AP、16 KiB 客体页和 16 KiB 对齐的
+实验要求 vresearch101、16 KiB 客体页和 16 KiB 对齐的
 `SINAPIS_TCG_SHADOW_BASE`，仅覆盖从该地址开始的 8 MiB。Windows 使用普通
 Sinapis 共享 section，Linux 对照使用禁止缩小的共享 memfd。每个 MMU 模式的
 512 位位图仅由当前 SoftMMU 读标签和 RAM 偏移共同验证后填充。JIT 仅对自然对齐、
 小端的普通 64 位读复用映射；其他访问沿用原路径。换页、TLB 淘汰、失效、
 ASID 切换和暂停撤销相应授权。TB 中不嵌入窗口指针。
 
+每个 AP 首次命中候选页时单独创建窗口，同一 VA 可在各核映射到不同的 RAM 页。
+SEP 不参与。Windows 运行期间持有一份只读 section 句柄，所有 AP 停止后先撤销授权，
+再释放窗口和句柄。多核要求同步 TLBI，设置 `QEMU_TLB_UNSYNCED=1` 时不建立映射。
+仅单核 `verify` 安装故障处理器；正常模式不接管进程异常。
+
 可在 x64 主机用以下命令比较两份引擎。测试用的是自编 EL1 负载，不需要系统盘。
 Windows 没有 A64 编译器时使用 `--elf` 传入同一负载。
 
 ```sh
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --pairs 5
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --pairs 1
 ```
 
 测试覆盖窗口外同槽地址、整表失效、512 页重映射、跨页读取、热循环校验与命中统计。
-Windows 原生映射和性能、下述多核和更大窗口设计仍待验证。
+`--smp` 支持 1 到 8 个 AP；多核时副核用各自页表逐字核验同一 VA 的不同内容，
+主核同时执行重映射和广播 TLBI。Windows 原生映射和性能、更大窗口仍待验证。
 
 ## 后续设计约束
 

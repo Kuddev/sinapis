@@ -25,11 +25,12 @@ def build(cc, directory):
                     "-o", directory / "guest.elf"], check=True)
 
 
-def measure(qemu, mode, directory):
+def measure(qemu, mode, directory, aps):
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode, SINAPIS_TCG_SHADOW_BASE="0x60000000",
                SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
     backend = "memory-backend-sinapis" if os.name == "nt" else "memory-backend-memfd"
-    cmd = [qemu, "-cpu", "apple-gxf", "-accel", "tcg,thread=multi", "-smp", "1,maxcpus=2",
+    cmd = [qemu, "-cpu", "apple-gxf", "-accel", "tcg,thread=multi",
+           "-smp", f"{aps},maxcpus={aps + 1}",
            "-object", backend + ",size=128M,id=ram,share=on", "-m", "128M",
            "-machine", "vresearch101,gfx-device=none,memory-backend=ram",
            "-nic", "none", "-nodefaults", "-display", "none", "-monitor", "none",
@@ -59,9 +60,19 @@ def measure(qemu, mode, directory):
     if proc.returncode or sum("return" in msg for msg in replies) != 3:
         raise RuntimeError((proc.returncode, replies, log))
     values = dict(line.split("=", 1) for line in serial.read_text().splitlines())
-    if values.get("valid") != "1" or values.get("checksum") != "2148532224":
+    if (values.get("valid") != "1" or values.get("checksum") != "2148532224" or
+            int(values.get("aps", 1)) != aps):
         raise RuntimeError((mode, values, log))
-    stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", log)}
+    rows = [{k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
+            for line in log.splitlines() if "shadow: ap=" in line]
+    if mode not in ("before", "off") and sorted(r["ap"] for r in rows) != list(range(aps)):
+        raise RuntimeError(("missing or unexpected AP", mode, log))
+    stats = next((r for r in rows if not r["ap"]), {})
+    for row in rows:
+        if row["ap"] and (row["mapped"] != (0 if mode == "observe" else 512) or
+                          row["failed"] or row["faults"] or row["replaced"] or
+                          (mode == "fastverify" and not 1_000_000 < row["hits"] < row["checks"])):
+            raise RuntimeError(("unexpected secondary statistics", mode, log))
     if mode in ("read", "verify", "fastread", "fastverify"):
         if (stats.get("mapped") != 1024 or stats.get("replaced") != 512 or
                 stats.get("faults") != (512 if mode == "verify" else 0) or
@@ -80,7 +91,7 @@ def measure(qemu, mode, directory):
     elif "candidates" in stats:
         raise RuntimeError(("unexpected shadow activity", mode, stats))
     return {key: int(values[key]) * 1000 / int(values["hz"])
-            for key in ("cold", "remap", "hot")}, stats
+            for key in ("cold", "remap", "hot")}, rows
 
 
 def main():
@@ -91,6 +102,7 @@ def main():
     source.add_argument("--cc", default="aarch64-linux-gnu-gcc")
     source.add_argument("--elf", type=Path)
     parser.add_argument("--pairs", type=int, default=5)
+    parser.add_argument("--smp", type=int, choices=range(1, 9), default=1)
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error("--pairs must be positive")
@@ -105,11 +117,13 @@ def main():
             with (d / f"flash{index}").open("wb") as disk:
                 disk.truncate(16 << 20)
         modes = ["before", "off", "observe", "read", "verify", "fastread", "fastverify"]
+        if args.smp > 1:
+            modes.remove("verify")
         results = {mode: [] for mode in modes}
         for i in range(args.pairs):
             for mode in (modes if i % 2 == 0 else reversed(modes)):
                 qemu = args.before if mode == "before" else args.after
-                times, stats = measure(qemu.resolve(), mode, d)
+                times, stats = measure(qemu.resolve(), mode, d, args.smp)
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():

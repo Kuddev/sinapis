@@ -6,9 +6,15 @@
 
 enum { page = 16384, pages = 512, base = 0x60000000, ram = 0x70000000,
        uart = 0x20010000, normal = (1 << 10) | (3 << 8), rounds = 1024 };
-static volatile uint64_t root[2048] __attribute__((aligned(page)));
-static volatile uint64_t leaf[2048] __attribute__((aligned(page)));
+enum { max_aps = 8 };
+static volatile uint64_t roots[max_aps][2048] __attribute__((aligned(page)));
+static volatile uint64_t leaves[max_aps][2048] __attribute__((aligned(page)));
 static volatile uint64_t data[pages][page / 8] __attribute__((aligned(page)));
+static struct worker {
+    unsigned ap, ready, done;
+    char stack[8192] __attribute__((aligned(16)));
+} workers[max_aps];
+static unsigned start_remap;
 
 static uint64_t ticks(void)
 {
@@ -50,19 +56,16 @@ static uint64_t scan(void)
     return sum;
 }
 
-void test_main(void)
+static void enable_mmu(unsigned ap)
 {
-    uint64_t ctl, hz;
-    __asm__ volatile("mrs %0, sctlr_el1; mrs %1, cntfrq_el0"
-                     : "=r"(ctl), "=r"(hz));
+    uint64_t ctl;
+    volatile uint64_t *root = roots[ap], *leaf = leaves[ap];
+    __asm__ volatile("mrs %0, sctlr_el1" : "=r"(ctl));
     root[ram >> 25] = ram | normal | 1;
     root[uart >> 25] = (uart & ~0x1ffffff) | (1 << 10) | (1 << 2) | 1;
     root[base >> 25] = (uintptr_t)leaf | 3;
     for (unsigned i = 0; i < pages; i++) {
-        leaf[i] = (uintptr_t)data[i] | normal | 3;
-        for (unsigned j = 0; j < 4; j++) {
-            data[i][j * 512] = 4 * i + j + 1;
-        }
+        leaf[i] = (uintptr_t)data[(i + 17 * ap) % pages] | normal | 3;
     }
     /* Just past the alias window: the low nine page bits match slot 0. */
     leaf[pages] = (uintptr_t)data[37] | normal | 3;
@@ -72,6 +75,56 @@ void test_main(void)
         "tlbi vmalle1; dsb sy; isb; msr sctlr_el1, %3; isb"
         :: "r"(0x4ffull), "r"(0x751cb51cull), "r"(root), "r"(ctl | 1)
         : "memory");
+}
+
+extern void secondary(void);
+__asm__(".text\n"
+        "secondary: mov sp, x0; bl run_secondary\n"
+        "1: wfi; b 1b\n");
+
+void run_secondary(struct worker *top)
+{
+    struct worker *w = top - 1;
+    unsigned ap = w->ap;
+    enable_mmu(ap);
+    int valid = *(volatile uint64_t *)base == 4 * 17 * ap + 1;
+    __atomic_store_n(&w->ready, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&start_remap, __ATOMIC_ACQUIRE)) {}
+    /* Check each word: rotating a page table preserves the aggregate sum. */
+    for (unsigned r = 0; r < rounds; r++) {
+        for (uintptr_t i = 0; i < pages * 4; i++) {
+            uint64_t v = *(volatile uint64_t *)(base + i * 4096);
+            valid &= v == (i + 4 * 17 * ap) % (pages * 4) + 1;
+        }
+    }
+    __atomic_store_n(&w->done, valid ? 1 : 2, __ATOMIC_RELEASE);
+}
+
+void test_main(void)
+{
+    uint64_t hz;
+    volatile uint64_t *leaf = leaves[0];
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    for (unsigned i = 0; i < pages; i++) {
+        for (unsigned j = 0; j < 4; j++) {
+            data[i][j * 512] = 4 * i + j + 1;
+        }
+    }
+    enable_mmu(0);
+    unsigned aps;
+    for (aps = 1; aps < max_aps; aps++) {
+        workers[aps].ap = aps;
+        register uint64_t op __asm__("x0") = 0xc4000003; /* PSCI CPU_ON */
+        register uint64_t id __asm__("x1") = aps;
+        register uint64_t entry __asm__("x2") = (uintptr_t)secondary;
+        register uint64_t arg __asm__("x3") = (uintptr_t)(&workers[aps] + 1);
+        __asm__ volatile("dsb sy; hvc #0" : "+r"(op), "+r"(id), "+r"(entry),
+                         "+r"(arg) :: "memory", "cc");
+        if (op) {
+            break;
+        }
+        while (!__atomic_load_n(&workers[aps].ready, __ATOMIC_ACQUIRE)) {}
+    }
     const uint64_t expected = (pages * 4ull) * (pages * 4 + 1) / 2;
     uint64_t start = ticks(), initial = scan(), cold = ticks() - start;
     int valid = initial == expected;
@@ -79,6 +132,7 @@ void test_main(void)
     /* A global invalidation must retire every derived read translation. */
     __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
     valid &= scan() == expected;
+    __atomic_store_n(&start_remap, 1, __ATOMIC_RELEASE);
     start = ticks();
     for (unsigned i = 0; i < pages; i++) {
         uintptr_t va = base + i * page;
@@ -102,6 +156,14 @@ void test_main(void)
         sum += scan();
     }
     uint64_t hot = ticks() - start;
+    for (unsigned ap = 1; ap < aps; ap++) {
+        unsigned done;
+        do {
+            done = __atomic_load_n(&workers[ap].done, __ATOMIC_ACQUIRE);
+        } while (!done);
+        valid &= done == 1;
+    }
+    report("aps=", aps);
     report("hz=", hz);
     report("cold=", cold);
     report("remap=", remap);

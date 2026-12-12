@@ -7,6 +7,6 @@
     defined(__x86_64__) && !defined(__ILP32__) && \
     (defined(CONFIG_WIN32) || defined(CONFIG_LINUX))
 #define SINAPIS_SHADOW_PROBE
-void sinapis_tcg_shadow_register(MemoryRegion *ram);
+void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count);
 #endif
 #endif
