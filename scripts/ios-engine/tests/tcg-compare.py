@@ -23,6 +23,8 @@ def build(args, elf):
             flags.append("-DTCG_PAGED")
     if args.stores_only:
         flags.append("-DTCG_STORES_ONLY")
+    if args.alternate:
+        flags.append("-DTCG_ALTERNATE")
     if args.carry_tail:
         flags.append("-DTCG_CARRY_TAIL")
     if args.case == "tlb-conflict":
@@ -198,8 +200,11 @@ def main():
                         help="use EL1 translation and 16 KiB leaves for pages --apple")
     parser.add_argument("--shadow", action="store_true",
                         help="request auto indexed Fastmem off/on with shared RAM")
-    parser.add_argument("--stores-only", action="store_true",
-                        help="time 4,194,304 stores and verify the backing RAM after timing")
+    fastmem = parser.add_mutually_exclusive_group()
+    fastmem.add_argument("--stores-only", action="store_true",
+                         help="time 4,194,304 stores and verify the backing RAM after timing")
+    fastmem.add_argument("--alternate", action="store_true",
+                         help="alternate alias and identity-mapped read/write pairs")
     parser.add_argument("--carry-tail", action="store_true",
                         help="time 2,097,152 ADC/SBC consumers of adjacent ADDS/SUBS")
     parser.add_argument("--gap-mib", type=int, choices=(8, 16, 32, 48, 64, 128),
@@ -239,8 +244,8 @@ def main():
     args = parser.parse_args()
     if args.paged and (args.case != "pages" or not args.apple):
         parser.error("--paged requires pages --apple")
-    if args.stores_only and args.case != "fastmem":
-        parser.error("--stores-only requires fastmem")
+    if (args.stores_only or args.alternate) and args.case != "fastmem":
+        parser.error("--stores-only and --alternate require fastmem")
     if args.carry_tail and args.case != "carry":
         parser.error("--carry-tail requires carry")
     if (args.gap_mib or args.conflict_bursts or args.conflict_policy) and args.case != "tlb-conflict":

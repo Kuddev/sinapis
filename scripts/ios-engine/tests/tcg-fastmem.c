@@ -8,7 +8,14 @@ enum { ram = 0x70000000, uart = 0x20010000 };
 #else
 enum { ram = 0x40000000, uart = 0x09000000 };
 #endif
-enum { page = 16384, pages = 512, sectors = 4, rounds = 1024 };
+enum { page = 16384, pages = 512, sectors = 4 };
+#ifdef TCG_ALTERNATE
+enum { rounds = 512, accesses = 4 };
+/* Keep the running sum on an identity-mapped page outside the alias window. */
+static volatile uint64_t sum __attribute__((aligned(page)));
+#else
+enum { rounds = 1024, accesses = 2 };
+#endif
 enum { alias = 0x60000000, normal = (1 << 10) | (3 << 8) };
 static volatile uint64_t root[2048] __attribute__((aligned(page)));
 static volatile uint64_t leaf[2048] __attribute__((aligned(page)));
@@ -54,7 +61,7 @@ uint64_t prepare(void)
     for (unsigned i = 0; i < sectors; i++) {
         ready &= *word(alias, i) == i;
     }
-    return (uint64_t)pages * sectors * rounds * 2;
+    return (uint64_t)pages * sectors * rounds * accesses;
 }
 
 uint64_t workload(void)
@@ -67,7 +74,9 @@ uint64_t workload(void)
     }
     return *word(alias, pages * sectors - 1);
 #else
+#ifndef TCG_ALTERNATE
     uint64_t sum = 0;
+#endif
     for (unsigned r = 0; r < rounds; r++) {
         for (unsigned i = 0; i < pages * sectors; i++) {
             volatile uint64_t *p = word(alias, i);

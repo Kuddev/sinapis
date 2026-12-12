@@ -174,13 +174,16 @@ Windows 上可在 `--indexed` 后加 `--large-pages`。该选项要求每次 Fas
 
 在同一 Fastmem 引擎内交替关闭和开启自动 `indexed` 布局时，可用以下对照。
 前两条命令分别测量 8 MiB 热区的混合读写和 4,194,304 次写入。纯写负载在
-计时后核对每个物理页的四个区段及被替换页。后两条测量 16 和 64 MiB 随机读取，
+计时后核对每个物理页的四个区段及被替换页。`--alternate` 在同一循环中先更新窗口内
+的数据，再读写恒等映射页上的累加器。两条路径各执行 1,048,576 次读写对，
+校验和为 1,341,128,704。后两条测量 16 和 64 MiB 随机读取，
 `--paged` 启用 EL1 的 16 KiB 页表，去掉该参数可测量关闭客体 MMU 的访问。
 计时模式关闭命中计数，使用上面的 `tcg-shadow.py` 单独核对切换和命中。
 
 ```sh
 python3 scripts/ios-engine/tests/tcg-compare.py fastmem "$FAST" "$FAST" --apple --no-pmu --shadow --pairs 7
 python3 scripts/ios-engine/tests/tcg-compare.py fastmem "$FAST" "$FAST" --apple --no-pmu --shadow --stores-only --pairs 7
+python3 scripts/ios-engine/tests/tcg-compare.py fastmem "$FAST" "$FAST" --apple --no-pmu --shadow --alternate --pairs 7
 python3 scripts/ios-engine/tests/tcg-compare.py pages "$FAST" "$FAST" --apple --no-pmu --shadow --paged --mib 16 --pairs 7
 python3 scripts/ios-engine/tests/tcg-compare.py pages "$FAST" "$FAST" --apple --no-pmu --shadow --paged --mib 64 --pairs 7
 ```
