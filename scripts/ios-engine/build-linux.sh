@@ -23,8 +23,13 @@ Cflags: -I\${includedir}
 EOF
 export PKG_CONFIG_PATH="$work/deps/lib/pkgconfig:$renderer/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cd "$work/build"
+arch_flags=""
+if [[ $(${CC:-cc} -dumpmachine) == x86_64-* ]]; then
+    arch_flags="-march=${SINAPIS_X86_ARCH:-x86-64-v3}"
+fi
 "$work/qemu/configure" --target-list=aarch64-softmmu \
-    --extra-cflags="-I$work/deps/include" --extra-ldflags="-L$work/deps/lib" \
+    -Doptimization=3 --disable-debug-tcg --disable-debug-info --enable-lto -Db_lto_threads="${SINAPIS_BUILD_JOBS:-2}" \
+    --extra-cflags="-I$work/deps/include $arch_flags" --extra-ldflags="-L$work/deps/lib" \
     --without-default-features --enable-tcg --enable-slirp --enable-zstd \
     --enable-pixman --enable-png --enable-tools --enable-lzfse --enable-nettle \
     --enable-pvg --disable-werror

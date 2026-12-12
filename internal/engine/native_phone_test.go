@@ -78,8 +78,9 @@ func TestNativeCommandTranslationSettings(t *testing.T) {
 	}
 }
 
-func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
+func TestNativeCommandKeepsLocalChannelsAnd60HzDefault(t *testing.T) {
 	t.Setenv("VPHONE_XHCI_NONREMOVABLE", "0")
+	t.Setenv("SINAPIS_DISPLAY_HZ", "")
 	spec := nativeFixture(t)
 	os.WriteFile(filepath.Join(spec.Runtime, "manifest.json"), []byte(`{"capabilities":{"graphics":true}}`), 0600)
 	shared := filepath.Join(t.TempDir(), "ram")
@@ -91,7 +92,7 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(cmd.Args, "\n")
-	for _, expected := range []string{"gfx-modes=1290x2796@120", "6,maxcpus=7", "tcg,thread=multi,tb-size=2048", "-serial\nstdio", "-monitor\nnone", "sinapis-vsock-pci,guest-cid=3,chardev=vsock", "socket,id=vsock,host=127.0.0.1,port=9000,server=off"} {
+	for _, expected := range []string{"gfx-modes=1290x2796@60", "6,maxcpus=7", "id=root-pci,format=raw,file.locking=off,cache=writeback,aio=threads", "tcg,thread=multi,tb-size=2048", "-serial\nstdio", "-monitor\nnone", "sinapis-vsock-pci,guest-cid=3,chardev=vsock", "socket,id=vsock,host=127.0.0.1,port=9000,server=off"} {
 		if !strings.Contains(joined, expected) {
 			t.Fatalf("missing %s: %s", expected, joined)
 		}
@@ -126,6 +127,20 @@ func TestNativeCommandKeepsLocalChannelsAnd120HzDefault(t *testing.T) {
 	}
 	if _, err := NativeCommand(spec, NativeOptions{Headless: true, GuestTransport: "0.0.0.0:9000"}); err == nil {
 		t.Fatal("public channel allowed")
+	}
+}
+
+func TestNativeDisplayAndCPUDefaults(t *testing.T) {
+	for value, want := range map[string]int{"30": 30, "60": 60, "120": 120, "bad": 60} {
+		env := func(string) string { return value }
+		if resolveDisplayHz(0, env) != want || resolveDisplayHz(120, env) != 120 {
+			t.Errorf("refresh selection with environment %q", value)
+		}
+	}
+	for host, want := range map[int]int{0: 1, 1: 1, 2: 1, 4: 3, 8: 4} {
+		if got := RecommendedTranslationThreads(host); got != want {
+			t.Errorf("%d host CPUs selected %d threads, want %d", host, got, want)
+		}
 	}
 }
 

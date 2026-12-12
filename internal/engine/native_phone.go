@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	DefaultDisplayHz   = 120
-	DefaultDisplayHz60 = 60
+	DefaultDisplayHz   = 60
+	DefaultDisplayHz60 = DefaultDisplayHz
 	DefaultTCG_TBSize  = 2048
 )
 
@@ -71,12 +71,21 @@ func resolveDisplayHz(specHz int, getenv func(string) string) int {
 	}
 	if getenv != nil {
 		if raw := strings.TrimSpace(getenv("SINAPIS_DISPLAY_HZ")); raw != "" {
-			if parsed, err := strconv.Atoi(raw); err == nil && (parsed == 60 || parsed == 120) {
+			if parsed, err := strconv.Atoi(raw); err == nil && (parsed == 30 || parsed == 60 || parsed == 120) {
 				return parsed
 			}
 		}
 	}
 	return DefaultDisplayHz
+}
+
+// RecommendedTranslationThreads leaves a logical CPU for the SEP, renderer and
+// host I/O when the VM has no explicit CPU count.
+func RecommendedTranslationThreads(hostCPUs int) int {
+	if hostCPUs <= 1 {
+		return 1
+	}
+	return min(4, hostCPUs-1)
 }
 
 // shaderCacheEnv builds persistent Vulkan/Mesa/DXVK shader cache environment
@@ -184,7 +193,7 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	}
 	cpus, memory := spec.CPUs, spec.MemoryGiB
 	if cpus == 0 {
-		cpus = 4
+		cpus = RecommendedTranslationThreads(runtime.NumCPU())
 	}
 	if options.TranslationThreads > 0 {
 		cpus = options.TranslationThreads
@@ -247,7 +256,7 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 		format = "qcow2"
 		readOnly = ",readonly=on"
 	}
-	args = append(args, "-drive", "file="+disk+",if=pflash,format=raw,file.locking=off"+readOnly, "-drive", "file="+rootDisk+",if=none,id=root-pci,format="+format+",file.locking=off")
+	args = append(args, "-drive", "file="+disk+",if=pflash,format=raw,file.locking=off"+readOnly, "-drive", "file="+rootDisk+",if=none,id=root-pci,format="+format+",file.locking=off,cache=writeback,aio=threads")
 	if sep := filepath.Join(spec.Directory, "SEPStorage"); regular(sep) == nil {
 		args = append(args, "-drive", "file="+sep+",if=none,id=sep-storage,format=raw,file.locking=off")
 	}

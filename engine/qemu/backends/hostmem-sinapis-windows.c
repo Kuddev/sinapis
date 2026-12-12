@@ -6,8 +6,10 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
+#include "qemu/units.h"
 #include "qemu/sinapis-shared-memory.h"
 #include "system/hostmem.h"
+#include "sinapis-windows-pages.h"
 
 #define TYPE_MEMORY_BACKEND_SINAPIS "memory-backend-sinapis"
 OBJECT_DECLARE_SIMPLE_TYPE(SinapisMemory, MEMORY_BACKEND_SINAPIS)
@@ -16,7 +18,24 @@ struct SinapisMemory {
     HostMemoryBackend parent_obj;
     HANDLE section;
     void *view;
+    GThread *prefetch;
 };
+
+static gpointer prefetch_startup(gpointer opaque)
+{
+    SinapisMemory *s = opaque;
+    typedef BOOL (WINAPI *Prefetch)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    Prefetch prefetch = (Prefetch)(void *)GetProcAddress(kernel, "PrefetchVirtualMemory");
+    if (prefetch) {
+        WIN32_MEMORY_RANGE_ENTRY range = {
+            .VirtualAddress = s->view,
+            .NumberOfBytes = MIN(s->parent_obj.size, 16 * MiB),
+        };
+        prefetch(GetCurrentProcess(), 1, &range, 0);
+    }
+    return NULL;
+}
 
 static bool allocate(HostMemoryBackend *backend, Error **errp)
 {
@@ -37,25 +56,29 @@ static bool allocate(HostMemoryBackend *backend, Error **errp)
     }
     /* An unnamed, non-inheritable section. A GPU consumer must explicitly
      * duplicate its handle while retaining this MemoryRegion's owner. */
-    s->section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL,
-                      PAGE_READWRITE | SEC_COMMIT,
-                      (DWORD)(backend->size >> 32), (DWORD)backend->size, NULL);
-    if (!s->section) {
-        error_setg_win32(errp, GetLastError(), "CreateFileMappingW for guest RAM failed");
-        return false;
-    }
-    s->view = MapViewOfFile(s->section, FILE_MAP_READ | FILE_MAP_WRITE,
-                            0, 0, (SIZE_T)backend->size);
-    if (!s->view) {
-        DWORD code = GetLastError();
-        CloseHandle(s->section);
-        s->section = NULL;
-        error_setg_win32(errp, code, "MapViewOfFile for guest RAM failed");
-        return false;
+    const char *mode = g_getenv("SINAPIS_LARGE_PAGES");
+    bool large = (!mode || (strcmp(mode, "0") && g_ascii_strcasecmp(mode, "off"))) &&
+                 sinapis_try_large_pages(backend->size, info.dwPageSize, &s->section, &s->view);
+    if (!large) {
+        s->section = sinapis_section(backend->size, 0);
+        if (!s->section) {
+            error_setg_win32(errp, GetLastError(), "CreateFileMappingW for guest RAM failed");
+            return false;
+        }
+        s->view = MapViewOfFile(s->section, FILE_MAP_READ | FILE_MAP_WRITE,
+                                0, 0, (SIZE_T)backend->size);
+        if (!s->view) {
+            DWORD code = GetLastError();
+            CloseHandle(s->section);
+            s->section = NULL;
+            error_setg_win32(errp, code, "MapViewOfFile for guest RAM failed");
+            return false;
+        }
+        s->prefetch = g_thread_try_new("sinapis-prefetch", prefetch_startup, s, NULL);
     }
     memory_region_init_ram_ptr(&backend->mr, OBJECT(backend), name,
                                backend->size, s->view);
-    backend->mr.align = info.dwAllocationGranularity;
+    backend->mr.align = large ? GetLargePageMinimum() : info.dwAllocationGranularity;
     return true;
 }
 
@@ -83,6 +106,9 @@ static void finalize(Object *obj)
     SinapisMemory *s = MEMORY_BACKEND_SINAPIS(obj);
     /* QOM removes the child MemoryRegion before the owner's finalizer. The
      * backend cannot be deleted while mapped into a running machine. */
+    if (s->prefetch) {
+        g_thread_join(s->prefetch);
+    }
     if (s->view) {
         UnmapViewOfFile(s->view);
     }
