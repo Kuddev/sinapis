@@ -21,8 +21,10 @@ Sinapis 共享 section，Linux 对照使用禁止缩小的共享 memfd。每个 
 ASID 切换和暂停撤销相应授权。TB 中不嵌入窗口指针。
 
 每个 AP 首次命中候选页时单独创建窗口，同一 VA 可在各核映射到不同的 RAM 页。
-SEP 不参与。Windows 运行期间持有一份只读 section 句柄，所有 AP 停止后先撤销授权，
-再释放窗口和句柄。多核要求同步 TLBI，设置 `QEMU_TLB_UNSYNCED=1` 时不建立映射。
+SEP 不参与。Windows 运行期间持有一份只读 section 句柄，首次映射一页最多拆分两个
+placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤销授权，再释放窗口和句柄。
+映射模式默认使用普通页；显式启用 `SINAPIS_LARGE_PAGES` 且成功取得大页时使用 SoftMMU。
+多核要求同步 TLBI，设置 `QEMU_TLB_UNSYNCED=1` 时不建立映射。
 仅单核 `verify` 安装故障处理器；正常模式不接管进程异常。
 
 可在 x64 主机用以下命令比较两份引擎。测试用的是自编 EL1 负载，不需要系统盘。

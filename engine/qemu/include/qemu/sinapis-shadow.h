@@ -45,7 +45,7 @@ typedef struct SinapisShadow {
     uint64_t faults;
 #ifdef SINAPIS_SHADOW_WINDOWS
     void *veh;
-    unsigned splits;
+    bool boundary[SINAPIS_SHADOW_SLOTS + 1];
     void *(WINAPI *map3)(HANDLE, HANDLE, void *, ULONG64, SIZE_T,
                          ULONG, ULONG, void *, ULONG);
     BOOL (WINAPI *unmap2)(HANDLE, void *, ULONG);
@@ -155,19 +155,43 @@ static LONG CALLBACK sinapis_shadow_exception(EXCEPTION_POINTERS *ep)
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+/* Split only the placeholder containing this boundary. Keeping the two
+ * guards in the reservation makes every split strictly interior. */
+static bool sinapis_shadow_split(SinapisShadow *s, unsigned at)
+{
+    if (s->boundary[at]) {
+        return true;
+    }
+    uint8_t *part = s->reservation;
+    for (unsigned i = at; i > 0; i--) {
+        if (s->boundary[i - 1]) {
+            part = s->base + (i - 1) * SINAPIS_SHADOW_PAGE;
+            break;
+        }
+    }
+    uint8_t *end = s->base + at * SINAPIS_SHADOW_PAGE;
+    if (!VirtualFree(part, end - part, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
+        return false;
+    }
+    s->boundary[at] = true;
+    return true;
+}
+
 static void sinapis_shadow_release(SinapisShadow *s)
 {
-    /* Each successful split leaves one more independent placeholder. This
-     * also handles a partially split reservation on unsupported systems. */
-    uint8_t *part = s->reservation;
-    for (unsigned i = 0; i <= s->splits; i++) {
-        if (i && i <= SINAPIS_SHADOW_SLOTS &&
-            s->state[i - 1] == SINAPIS_SHADOW_LIVE) {
+    /* A failed second split or MapViewOfFile3 still owns every successful
+     * split. Release just those distinct ranges, including the left guard. */
+    VirtualFree(s->reservation, 0, MEM_RELEASE);
+    for (unsigned i = 0; i <= SINAPIS_SHADOW_SLOTS; i++) {
+        if (!s->boundary[i]) {
+            continue;
+        }
+        uint8_t *part = s->base + i * SINAPIS_SHADOW_PAGE;
+        if (i < SINAPIS_SHADOW_SLOTS && s->state[i] == SINAPIS_SHADOW_LIVE) {
             UnmapViewOfFile(part);
         } else {
             VirtualFree(part, 0, MEM_RELEASE);
         }
-        part += i ? SINAPIS_SHADOW_PAGE : SINAPIS_SHADOW_GUARD;
     }
 }
 
@@ -196,15 +220,6 @@ static bool sinapis_shadow_platform_init(SinapisShadow *s, bool trap)
         return false;
     }
     s->base = s->reservation + SINAPIS_SHADOW_GUARD;
-    uint8_t *part = s->reservation;
-    for (; s->splits <= SINAPIS_SHADOW_SLOTS; s->splits++) {
-        SIZE_T size = s->splits ? SINAPIS_SHADOW_PAGE : SINAPIS_SHADOW_GUARD;
-        if (!VirtualFree(part, size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
-            sinapis_shadow_release(s);
-            return false;
-        }
-        part += size;
-    }
     if (!trap) {
         return true;
     }
@@ -358,7 +373,8 @@ static inline bool sinapis_shadow_map_view(SinapisShadow *s, unsigned slot,
     }
     void *p = s->base + slot * SINAPIS_SHADOW_PAGE;
 #ifdef SINAPIS_SHADOW_WINDOWS
-    if (file && (HANDLE)file != INVALID_HANDLE_VALUE) {
+    if (file && (HANDLE)file != INVALID_HANDLE_VALUE &&
+        sinapis_shadow_split(s, slot) && sinapis_shadow_split(s, slot + 1)) {
         ok = s->map3((HANDLE)file, GetCurrentProcess(), p, offset,
                      SINAPIS_SHADOW_PAGE, MEM_REPLACE_PLACEHOLDER,
                      PAGE_READONLY, NULL, 0) == p;

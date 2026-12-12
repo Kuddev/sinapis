@@ -57,6 +57,15 @@ static bool allocate(HostMemoryBackend *backend, Error **errp)
     /* An unnamed, non-inheritable section. A GPU consumer must explicitly
      * duplicate its handle while retaining this MemoryRegion's owner. */
     const char *mode = g_getenv("SINAPIS_LARGE_PAGES");
+#ifdef SINAPIS_TCG_SHADOW
+    /* Explicit large pages take precedence. The shadow window requires a
+     * normal section, so do not auto-promote RAM during an alias run. */
+    const char *shadow = g_getenv("SINAPIS_TCG_SHADOW");
+    if (!mode && shadow && (!strcmp(shadow, "read") || !strcmp(shadow, "verify") ||
+                            !strcmp(shadow, "fastread") || !strcmp(shadow, "fastverify"))) {
+        mode = "off";
+    }
+#endif
     bool large = (!mode || (strcmp(mode, "0") && g_ascii_strcasecmp(mode, "off"))) &&
                  sinapis_try_large_pages(backend->size, info.dwPageSize, &s->section, &s->view);
     if (!large) {

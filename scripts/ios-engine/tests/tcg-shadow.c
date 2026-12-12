@@ -159,6 +159,45 @@ static int expect_segv(SinapisShadow *s, bool write_access)
 }
 #endif
 
+static int sparse_window(intptr_t file, uint8_t *base)
+{
+    static const unsigned slots[] = { 511, 127, 0, 128, 126, 510, 127 };
+    SinapisShadow s = { 0 };
+    CHECK(sinapis_shadow_platform_init(&s, false));
+#ifdef SINAPIS_SHADOW_WINDOWS
+    HANDLE proc = GetCurrentProcess(), ro;
+    CHECK(!s.veh);
+    CHECK(DuplicateHandle(proc, (HANDLE)file, proc, &ro, SECTION_MAP_READ,
+                          FALSE, 0));
+    file = (intptr_t)ro;
+#endif
+    for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
+        unsigned offset = (i % 4) * PAGE_BYTES;
+        uint64_t value;
+        *(uint64_t *)(base + offset) = i + 1;
+        CHECK(sinapis_shadow_map_view(&s, slots[i], file, offset));
+        CHECK(sinapis_shadow_load64(s.base + slots[i] * PAGE_BYTES, &value));
+        CHECK(value == i + 1);
+    }
+    CHECK(!sinapis_shadow_map_view(&s, 37, file, BYTES));
+#ifdef SINAPIS_SHADOW_WINDOWS
+    CHECK(CloseHandle(ro));
+    CHECK(s.boundary[37] && s.boundary[38] && !s.boundary[39]);
+    CHECK(s.boundary[126] && s.boundary[129] && !s.boundary[130]);
+    CHECK(s.boundary[510] && s.boundary[512] && !s.boundary[509]);
+#endif
+    sinapis_shadow_release(&s);
+#ifdef SINAPIS_SHADOW_WINDOWS
+    MEMORY_BASIC_INFORMATION mem;
+    CHECK(VirtualQuery(s.reservation, &mem, sizeof(mem)) && mem.State == MEM_FREE);
+    for (unsigned i = 0; i <= SINAPIS_SHADOW_SLOTS; i++) {
+        CHECK(VirtualQuery(s.base + i * PAGE_BYTES, &mem, sizeof(mem)) &&
+              mem.State == MEM_FREE);
+    }
+#endif
+    return 0;
+}
+
 int main(void)
 {
     SinapisShadow s = { 0 }, other = { 0 };
@@ -259,6 +298,7 @@ int main(void)
     CHECK(!sinapis_shadow_map(&s, 1, file, UINT64_MAX - PAGE_BYTES + 1));
     CHECK(!sinapis_shadow_read(&s, 1, 0, &value));
     CHECK(value == 42 && s.faults == 512);
+    CHECK(!sparse_window(file, base));
     CHECK(sinapis_shadow_map(&s, 511, file, 0));
 #ifdef SINAPIS_SHADOW_WINDOWS
     uint8_t *last = s.base + 511 * PAGE_BYTES;
