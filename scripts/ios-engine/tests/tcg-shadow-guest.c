@@ -131,7 +131,7 @@ static void enable_mmu(unsigned ap)
         "dsb sy; msr mair_el1, %0; msr tcr_el1, %1\n"
         "msr ttbr0_el1, %2; msr ttbr1_el1, %2; isb\n"
         "tlbi vmalle1; dsb sy; isb; msr sctlr_el1, %3; isb"
-        :: "r"(0x4ffull), "r"(0x751cb51cull), "r"(root), "r"(ctl | 1)
+        :: "r"(0xf004ffull), "r"(0x751cb51cull), "r"(root), "r"(ctl | 1)
         : "memory");
 }
 
@@ -280,6 +280,14 @@ static int check_stores(unsigned aps)
     valid &= *word == last;
     valid &= denied(va, 0xdeadbeef) && *a == last;
     valid &= denied_pair(va + 16, cross) && a[2] == 4096 && a[3] == ~UINT64_C(4096);
+    /* Device and tagged-normal PTEs can refer to the same RAM. Neither
+     * may install a fast write grant after a successful aligned load. */
+    for (unsigned attr = 1; attr <= 2; attr++) {
+        remap(slot, original, attr << 2);
+        valid &= pair_matches(va, last, 0);
+        store_pair(va + 16, cross, attr);
+        valid &= a[2] == cross && a[3] == attr;
+    }
     /* Relocate a run, including the downgraded page at its end. */
     for (unsigned i = 3; i > 0; i--) {
         remap(slot - i, moved - i, 0);

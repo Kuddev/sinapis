@@ -286,10 +286,6 @@ static bool sinapis_shadow_group_ready(CPUState *cpu, MMULookupLocals *l,
 {
     CPUTLBEntryFull *ref = l->page[0].full;
     CPUTLBDesc *d = &cpu->neg.tlb.d[l->mmu_idx];
-    /* Exclude device and tagged normal memory. */
-    if (!(ref->extra.arm.pte_attrs & 0xf0) || ref->extra.arm.pte_attrs == 0xf0) {
-        return false;
-    }
     for (unsigned i = 0; i < SINAPIS_SHADOW_GROUP; i++) {
         uintptr_t va = first + i * SINAPIS_SHADOW_PAGE;
         CPUTLBEntry *te = tlb_entry(cpu, l->mmu_idx, va);
@@ -351,6 +347,10 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
          page->addr - cfg->base > SINAPIS_SHADOW_SIZE - width) ||
         (within & (width - 1)) || (l->memop & MO_BSWAP) ||
         page->full->lg_page_size < 14 || page->full->tlb_fill_flags ||
+        /* Only untagged Normal memory can seed a window or a grant.
+         * Grouped views additionally require four identical attributes. */
+        !(page->full->extra.arm.pte_attrs & 0xf0) ||
+        page->full->extra.arm.pte_attrs == 0xf0 ||
         page->full->section->mr != cfg->ram || page->full->section->readonly ||
         cpu->singlestep_enabled || !QTAILQ_EMPTY(&cpu->watchpoints) ||
         /* Code protection uses TLB_NOTDIRTY and tlb_reset_dirty. */
