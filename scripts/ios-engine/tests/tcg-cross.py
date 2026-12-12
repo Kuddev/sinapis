@@ -23,7 +23,8 @@ def probe(args, win):
         shutil.copyfile(args.zlib / header, out / header)
     tools = sdk / "usr/bin"
     env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"])
-    defines = ["HOST_X86_64", "CONFIG_INT128", "CONFIG_INT128_TYPE", "CONFIG_ATOMIC64"]
+    defines = ["HOST_X86_64", "CONFIG_TCG", "CONFIG_INT128", "CONFIG_INT128_TYPE",
+               "CONFIG_ATOMIC64"]
     if win:
         defines.append("CONFIG_WIN32")
         cmd = [tools / "x86_64-w64-mingw32-gcc-posix",
@@ -41,9 +42,9 @@ def probe(args, win):
         encoding="utf-8")
     cmd += ["-I", out, "-O2", "-march=x86-64", "-std=gnu11", "-Wall",
             "-Werror=implicit-function-declaration", "-fno-strict-aliasing",
-            "-D_FILE_OFFSET_BITS=64", "-DCOMPILING_PER_TARGET",
-            '-DCONFIG_TARGET="aarch64-softmmu-config-target.h"',
-            '-DCONFIG_DEVICES="aarch64-softmmu-config-devices.h"']
+            "-D_FILE_OFFSET_BITS=64"]
+    target = ["-DCOMPILING_PER_TARGET", '-DCONFIG_TARGET="aarch64-softmmu-config-target.h"',
+              '-DCONFIG_DEVICES="aarch64-softmmu-config-devices.h"']
     for directory in (out, build, src, build / "target/arm", src / "target/arm",
                       build / "libqemu-aarch64-softmmu.a.p",
                       build / "qapi", build / "trace", src / "include",
@@ -52,7 +53,9 @@ def probe(args, win):
         cmd += ["-iquote", directory]
     for unit in args.units:
         obj = out / (unit.replace("/", "_") + ".o")
-        subprocess.run([*cmd, "-c", src / unit, "-o", obj], env=env, check=True)
+        # libsystem builds the TCG backend without a guest target header.
+        config = ["-DCONFIG_SOFTMMU"] if unit == "tcg/tcg.c" else target
+        subprocess.run([*cmd, *config, "-c", src / unit, "-o", obj], env=env, check=True)
         fmt = subprocess.check_output(["file", "-b", obj], text=True)
         if ("amd64 COFF" if win else "ELF 64-bit LSB relocatable, x86-64") not in fmt:
             raise RuntimeError(fmt)

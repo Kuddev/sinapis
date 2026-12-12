@@ -93,7 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=[
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
-        "smp", "genter", "asid", "flush", "zva",
+        "smp", "genter", "asid", "flush", "zva", "lse", "contention",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("before")
@@ -107,6 +107,8 @@ def main():
     parser.add_argument("--before-tb", type=int)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
+    if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
+        parser.error("contention needs --cpus 2 or more")
     if not args.cpu:
         args.cpu = "apple-gxf" if args.apple else "max"
         if args.case == "pac":

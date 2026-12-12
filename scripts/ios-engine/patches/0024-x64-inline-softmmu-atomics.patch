@@ -1,0 +1,148 @@
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+index b1c6a78..c3f1741 100644
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -286,6 +286,7 @@ static bool tcg_target_const_match(int64_t val, int ct,
+ #define OPC_BSWAP	(0xc8 | P_EXT)
+ #define OPC_CALL_Jz	(0xe8)
+ #define OPC_CMOVCC      (0x40 | P_EXT)  /* ... plus condition code */
++#define OPC_CMPXCHG_EvGv (0xb1 | P_EXT)
+ #define OPC_CMP_GvEv	(OPC_ARITH_GvEv | (ARITH_CMP << 3))
+ #define OPC_DEC_r32	(0x48)
+ #define OPC_IMUL_GvEv	(0xaf | P_EXT)
+@@ -490,6 +491,7 @@ static bool tcg_target_const_match(int64_t val, int ct,
+ #define OPC_VPTESTNMD   (0x27 | P_EXT38 | P_SIMDF3 | P_EVEX)
+ #define OPC_VPTESTNMQ   (0x27 | P_EXT38 | P_SIMDF3 | P_VEXW | P_EVEX)
+ #define OPC_VZEROUPPER  (0x77 | P_EXT)
++#define OPC_XADD_EvGv   (0xc1 | P_EXT)
+ #define OPC_XCHG_ax_r32	(0x90)
+ #define OPC_XCHG_EvGv   (0x87)
+ 
+@@ -2299,6 +2301,101 @@ static bool tcg_out_qemu_st_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+ 
+ #define MIN_TLB_MASK_TABLE_OFS  INT_MIN
+ 
++#if TCG_TARGET_REG_BITS == 64 && UINTPTR_MAX == UINT64_MAX && \
++    defined(CONFIG_SOFTMMU) && defined(CONFIG_ATOMIC64) && !defined(CONFIG_PLUGIN)
++#define TCG_TARGET_HAS_inline_atomic 1
++
++/*
++ * The allocator has prepared the original helper call. R10, R11 and RAX
++ * are scratch on both x64 ABIs; leave all arguments (including Win64's
++ * stacked MemOpIdx for CAS) intact until both TLB checks have succeeded.
++ * Return a label beyond the call, keeping GETPC inside this guest insn.
++ */
++static TCGLabel *tcg_out_inline_atomic(TCGContext *s, TCGOp *op)
++{
++    const TCGReg addr = tcg_target_call_iarg_regs[1];
++    const TCGReg entry = TCG_REG_R10;
++    const TCGReg tag = TCG_REG_R11;
++    void *func = tcg_call_func(op);
++    TCGLabel *slow, *done;
++    TCGTemp *oi;
++    TCGType type;
++    MemOp mop;
++    unsigned align;
++    int opc, ofs, mask;
++    TCGReg src;
++
++    if (TCGOP_CALLO(op) != 1 || s->addr_type != TCG_TYPE_I64 ||
++        (s->gen_tb->cflags & (CF_PARALLEL | CF_MEMI_ONLY)) != CF_PARALLEL) {
++        return NULL;
++    }
++    if (func == HELPER(atomic_cmpxchgl_le) ||
++        func == HELPER(atomic_cmpxchgq_le)) {
++        opc = OPC_CMPXCHG_EvGv;
++    } else if (func == HELPER(atomic_fetch_addl_le) ||
++               func == HELPER(atomic_fetch_addq_le)) {
++        opc = OPC_XADD_EvGv;
++    } else if (func == HELPER(atomic_xchgl_le) ||
++               func == HELPER(atomic_xchgq_le)) {
++        opc = OPC_XCHG_EvGv;
++    } else {
++        return NULL;
++    }
++
++    /* One result followed by the arguments; MemOpIdx is the last input. */
++    oi = arg_temp(op->args[TCGOP_CALLI(op)]);
++    if (oi->kind != TEMP_CONST) {
++        return NULL;
++    }
++    type = arg_temp(op->args[0])->type;
++    mop = get_memop(oi->val);
++    if ((mop & (MO_SIZE | MO_BSWAP | MO_SIGN)) !=
++        (type == TCG_TYPE_I64 ? MO_LEUQ : MO_LEUL)) {
++        return NULL;
++    }
++    ofs = tlb_mask_table_ofs(s, get_mmuidx(oi->val));
++    slow = gen_new_label();
++    done = gen_new_label();
++
++    tcg_out_mov(s, TCG_TYPE_I64, entry, addr);
++    tcg_out_shifti(s, SHIFT_SHR | P_REXW, entry,
++                   TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
++    tcg_out_modrm_offset(s, OPC_AND_GvEv | P_REXW, entry, TCG_AREG0,
++                         ofs + offsetof(CPUTLBDescFast, mask));
++    tcg_out_modrm_offset(s, OPC_ADD_GvEv | P_REXW, entry, TCG_AREG0,
++                         ofs + offsetof(CPUTLBDescFast, table));
++
++    /*
++     * Require natural and guest alignment (therefore no page crossing).
++     * Compare both tags to the bare page: all permission failures,
++     * notdirty, watchpoints, MMIO and other TLB flags take the helper.
++     */
++    align = MAX(memop_alignment_bits(mop), mop & MO_SIZE);
++    mask = TARGET_PAGE_MASK | ((1u << align) - 1);
++    tcg_out_mov(s, TCG_TYPE_I64, tag, addr);
++    tgen_arithi(s, ARITH_AND | P_REXW, tag, mask, 0);
++    tcg_out_modrm_offset(s, OPC_CMP_GvEv | P_REXW, tag, entry,
++                         offsetof(CPUTLBEntry, addr_write));
++    tcg_out_jxx(s, JCC_JNE, slow, true);
++    tcg_out_modrm_offset(s, OPC_CMP_GvEv | P_REXW, tag, entry,
++                         offsetof(CPUTLBEntry, addr_read));
++    tcg_out_jxx(s, JCC_JNE, slow, true);
++
++    /* CMPXCHG uses EAX/RAX as expected; XADD and XCHG return in src. */
++    tcg_out_ld(s, TCG_TYPE_PTR, entry, entry, offsetof(CPUTLBEntry, addend));
++    tcg_out_mov(s, type, TCG_REG_RAX, tcg_target_call_iarg_regs[2]);
++    src = opc == OPC_CMPXCHG_EvGv ? tcg_target_call_iarg_regs[3] : TCG_REG_RAX;
++    if (opc != OPC_XCHG_EvGv) {
++        tcg_out8(s, 0xf0); /* LOCK; memory XCHG is already locked. */
++    }
++    tcg_out_modrm_sib_offset(s, opc | (type == TCG_TYPE_I64 ? P_REXW : 0),
++                             src, addr, entry, 0, 0);
++    tcg_out_jxx(s, JCC_JMP, done, true);
++    tcg_out_label(s, slow);
++    return done;
++}
++#endif
++
+ /*
+  * Perform the TLB load and compare.
+  * Return a TCGLabelQemuLdst structure if the slow path
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+index e48b9c8..608fbbb 100644
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -6199,6 +6199,7 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
+     const TCGLifeData arg_life = op->life;
+     const TCGHelperInfo *info = tcg_call_info(op);
+     TCGRegSet allocated_regs = s->reserved_regs;
++    TCGLabel *done = NULL;
+     int i;
+ 
+     /*
+@@ -6268,7 +6269,13 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
+         load_arg_ref(s, 0, ts->mem_base->reg, ts->mem_offset, &allocated_regs);
+     }
+ 
++#ifdef TCG_TARGET_HAS_inline_atomic
++    done = tcg_out_inline_atomic(s, op);
++#endif
+     tcg_out_call(s, tcg_call_func(op), info);
++    if (done) {
++        tcg_out_label(s, done);
++    }
+ 
+     /* Assign output registers and emit moves if needed.  */
+     switch (info->out_kind) {
