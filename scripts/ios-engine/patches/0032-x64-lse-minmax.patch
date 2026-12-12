@@ -1,0 +1,83 @@
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2324,10 +2324,11 @@
+     TCGType type;
+     MemOp mop;
+     unsigned align;
+-    int opc = 0, ofs, mask, logic = -1;
++    int opc = 0, ofs, mask, logic = -1, select_cc = 0;
+     TCGReg src;
+
+     if (TCGOP_CALLO(op) != 1 || s->addr_type != TCG_TYPE_I64 ||
++        (TCGOP_CALLI(op) != 4 && TCGOP_CALLI(op) != 5) ||
+         (s->gen_tb->cflags & (CF_PARALLEL | CF_MEMI_ONLY)) != CF_PARALLEL) {
+         return NULL;
+     }
+@@ -2347,6 +2348,14 @@
+         logic = ARITH_OR;
+     } else if (IS_ATOMIC(fetch_xor)) {
+         logic = ARITH_XOR;
++    } else if (IS_ATOMIC(fetch_smin)) {
++        select_cc = JCC_JG;
++    } else if (IS_ATOMIC(fetch_smax)) {
++        select_cc = JCC_JL;
++    } else if (IS_ATOMIC(fetch_umin)) {
++        select_cc = JCC_JA;
++    } else if (IS_ATOMIC(fetch_umax)) {
++        select_cc = JCC_JB;
+     } else {
+         return NULL;
+     }
+@@ -2393,10 +2402,10 @@
+     tcg_out_jxx(s, JCC_JNE, slow, true);
+
+     tcg_out_ld(s, TCG_TYPE_PTR, entry, entry, offsetof(CPUTLBEntry, addend));
+-    if (logic < 0) {
++    if (opc) {
+         tcg_out_mov(s, type, TCG_REG_RAX, val);
+         src = opc == OPC_CMPXCHG_EvGv ? tcg_target_call_iarg_regs[3] : TCG_REG_RAX;
+-    } else if (discard) {
++    } else if (discard && logic >= 0) {
+         /* STCLR/STSET/STEOR: no live or pending synced copy of the old value. */
+         opc = OPC_ARITH_EvGv | (logic << 3);
+         src = val;
+@@ -2409,7 +2418,17 @@
+         retry = gen_new_label();
+         tcg_out_label(s, retry);
+         tcg_out_mov(s, type, tag, TCG_REG_RAX);
+-        tgen_arithr(s, logic | (size == MO_64 ? P_REXW : 0), tag, val);
++        int rexw = size == MO_64 ? P_REXW : 0;
++        if (select_cc) {
++            /* Compare at guest width: upper input bits are unspecified.
++             * Even an unchanged min/max must complete a locked RMW. */
++            int cmp = size == MO_8 ? (OPC_CMP_GvEv - 1) | P_REXB_RM :
++                      OPC_CMP_GvEv | (size == MO_16 ? P_DATA16 : rexw);
++            tcg_out_modrm(s, cmp, TCG_REG_RAX, val);
++            tcg_out_cmov(s, select_cc, rexw, tag, val);
++        } else {
++            tgen_arithr(s, logic | rexw, tag, val);
++        }
+         opc = OPC_CMPXCHG_EvGv;
+         src = tag;
+     }
+@@ -2429,10 +2448,16 @@
+     if (retry) {
+         tcg_out_jxx(s, JCC_JNE, retry, true);
+     }
+-    /* The logic loop already zero-extended its initial narrow load. */
+-    if (logic < 0 && size == MO_8) {
++    /* Match the signed helper's uint32_t ABI even after a failed CAS
++     * replaced just AL/AX. Other retry loops start with a zero extension. */
++    bool signed_minmax = select_cc == JCC_JG || select_cc == JCC_JL;
++    if (signed_minmax && size == MO_8) {
++        tcg_out_ext8s(s, TCG_TYPE_I32, TCG_REG_RAX, TCG_REG_RAX);
++    } else if (signed_minmax && size == MO_16) {
++        tcg_out_ext16s(s, TCG_TYPE_I32, TCG_REG_RAX, TCG_REG_RAX);
++    } else if (!retry && logic < 0 && size == MO_8) {
+         tcg_out_ext8u(s, TCG_REG_RAX, TCG_REG_RAX);
+-    } else if (logic < 0 && size == MO_16) {
++    } else if (!retry && logic < 0 && size == MO_16) {
+         tcg_out_ext16u(s, TCG_REG_RAX, TCG_REG_RAX);
+     }
+     tcg_out_jxx(s, JCC_JMP, done, true);

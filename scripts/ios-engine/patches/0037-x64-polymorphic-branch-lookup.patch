@@ -1,0 +1,145 @@
+diff --git a/accel/tcg/tb-hash.h b/accel/tcg/tb-hash.h
+--- a/accel/tcg/tb-hash.h
++++ b/accel/tcg/tb-hash.h
+@@ -40,6 +40,10 @@
+    missed on a slot of another pc and went to the hash table).  */
+ #define TB_JMP_PAGE_BITS 8
+ #define TB_JMP_INSN_SHIFT 2
++/* For a 16 KiB code page, mix instruction bits 4..11 with bits 0..7.
++ * This is one-to-one within each KiB and distributes equal offsets in
++ * different KiB across the bucket. Leave the page hash intact for TLBI. */
++#define TB_JMP_FOLD_SHIFT (TB_JMP_INSN_SHIFT + TB_JMP_PAGE_BITS / 2)
+ #define TB_JMP_PAGE_SIZE (1 << TB_JMP_PAGE_BITS)
+ QEMU_BUILD_BUG_ON(TB_JMP_PAGE_BITS != TB_JMP_BUCKET_SHIFT);
+ #define TB_JMP_ADDR_MASK (TB_JMP_PAGE_SIZE - 1)
+@@ -54,8 +58,8 @@
+
+ static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
+ {
+-    return tb_jmp_cache_hash_page(pc) |
+-           ((pc >> TB_JMP_INSN_SHIFT) & TB_JMP_ADDR_MASK);
++    unsigned int slot = (pc >> TB_JMP_INSN_SHIFT) ^ (pc >> TB_JMP_FOLD_SHIFT);
++    return tb_jmp_cache_hash_page(pc) | (slot & TB_JMP_ADDR_MASK);
+ }
+
+ #else
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -478,6 +478,24 @@
+  * updated pc, not a constant: A64 TBs are CF_PCREL, run at any virtual
+  * address that maps their code.
+  */
++/* Keep both generated probes in sync with tb_jmp_cache_hash_func(). */
++static void vphone_gen_jc_offset(TCGv_i64 h, TCGv_i64 pc)
++{
++    TCGv_i64 t = tcg_temp_new_i64();
++    int sh = TARGET_PAGE_BITS - TB_JMP_PAGE_BITS;
++
++    tcg_gen_shri_i64(h, pc, TB_JMP_INSN_SHIFT);
++    tcg_gen_shri_i64(t, pc, TB_JMP_FOLD_SHIFT);
++    tcg_gen_xor_i64(h, h, t);
++    tcg_gen_andi_i64(h, h, TB_JMP_ADDR_MASK);
++    tcg_gen_shri_i64(t, pc, sh);
++    tcg_gen_xor_i64(t, t, pc);
++    tcg_gen_shri_i64(t, t, sh);
++    tcg_gen_andi_i64(t, t, TB_JMP_PAGE_MASK);
++    tcg_gen_or_i64(h, h, t);
++    tcg_gen_muli_i64(h, h, sizeof(((CPUJumpCache *)0)->array[0]));
++}
++
+ /* VPHONE_RET_PREFETCH=1: at a call, prefetch the return address's jump cache entry. */
+ static void vphone_gen_prefetch_ret(DisasContext *s, TCGv_i64 lr)
+ {
+@@ -498,16 +516,8 @@
+          */
+         TCGv_i64 h = tcg_temp_new_i64(), t = tcg_temp_new_i64();
+         TCGv_ptr jc = tcg_temp_new_ptr(), e = tcg_temp_new_ptr();
+-        int sh = TARGET_PAGE_BITS - TB_JMP_PAGE_BITS;
+
+-        tcg_gen_shri_i64(t, lr, sh);
+-        tcg_gen_xor_i64(t, t, lr);
+-        tcg_gen_shri_i64(t, t, sh);
+-        tcg_gen_andi_i64(t, t, TB_JMP_PAGE_MASK);
+-        tcg_gen_shri_i64(h, lr, TB_JMP_INSN_SHIFT);
+-        tcg_gen_andi_i64(h, h, TB_JMP_ADDR_MASK);
+-        tcg_gen_or_i64(h, h, t);
+-        tcg_gen_muli_i64(h, h, sizeof(((CPUJumpCache *)0)->array[0]));
++        vphone_gen_jc_offset(h, lr);
+         tcg_gen_ld_ptr(jc, tcg_env,
+                        offsetof(CPUState, tb_jmp_cache) - sizeof(CPUState));
+         tcg_gen_trunc_i64_ptr(e, h);
+@@ -823,6 +833,17 @@
+     return on;
+ }
+
++static bool vphone_ibc_jcache(void)
++{
++    static __thread int enabled = -1;
++
++    if (unlikely(enabled < 0)) {
++        const char *v = getenv("VPHONE_IBC_JCACHE");
++        enabled = v && *v ? !strcmp(v, "1") : vphone_tcg_defaults();
++    }
++    return enabled;
++}
++
+ static void vphone_gen_ibc(DisasContext *s)
+ {
+     TranslationBlock *tb = s->base.tb;
+@@ -857,7 +878,29 @@
+     tcg_gen_ld_i64(t, entry, offsetof(CPUTLBEntry, addend));
+     tcg_gen_add_i64(t, t, cpu_pc);
+     tcg_gen_ld_i64(t2, rtb, offsetof(TranslationBlock, vphone_host));
+-    tcg_gen_brcond_i64(TCG_COND_NE, t, t2, miss);
++    if (vphone_ibc_jcache()) {
++        TCGLabel *check_keys = gen_new_label();
++        TCGv_ptr jc, slot = tcg_temp_new_ptr();
++        TCGv_i64 h = tcg_temp_new_i64();
++
++        tcg_gen_brcond_i64(TCG_COND_EQ, t, t2, check_keys);
++        /* A polymorphic site need not overwrite another vCPU's prediction.
++         * Use the per-CPU jump cache only as a second TB prediction. Never
++         * take an unchecked tc_ptr from it: even a stale entry must match
++         * the live code TLB translation and all keys, including CF_PCREL.
++         * Two-page TBs have no vphone_host. */
++        vphone_gen_jc_offset(h, cpu_pc);
++        jc = vphone_gen_jc();
++        tcg_gen_trunc_i64_ptr(slot, h);
++        tcg_gen_add_ptr(slot, slot, jc);
++        tcg_gen_ld_ptr(rtb, slot, offsetof(CPUJumpCache, array[0].tb));
++        tcg_gen_brcondi_ptr(TCG_COND_EQ, rtb, 0, miss);
++        tcg_gen_ld_i64(t2, rtb, offsetof(TranslationBlock, vphone_host));
++        tcg_gen_brcond_i64(TCG_COND_NE, t, t2, miss);
++        gen_set_label(check_keys);
++    } else {
++        tcg_gen_brcond_i64(TCG_COND_NE, t, t2, miss);
++    }
+     /* cflags first: CF_INVALID makes it differ */
+     tcg_gen_ld_i32(w, rtb, offsetof(TranslationBlock, cflags));
+     tcg_gen_brcondi_i32(TCG_COND_NE, w, cflags, miss);
+@@ -885,7 +928,6 @@
+     TCGv_i64 h, t;
+     TCGv_ptr jc, e;
+     TCGv_i32 w;
+-    int sh = TARGET_PAGE_BITS - TB_JMP_PAGE_BITS;
+
+     if (!vphone_inline_lookup() || (tb_cflags(tb) & CF_NO_GOTO_PTR)) {
+         tcg_gen_lookup_and_goto_ptr();
+@@ -911,15 +953,7 @@
+     slow = gen_new_label();
+     h = tcg_temp_new_i64();
+     t = tcg_temp_new_i64();
+-    /* tb_jmp_cache_hash_func(pc) */
+-    tcg_gen_shri_i64(t, cpu_pc, sh);
+-    tcg_gen_xor_i64(t, t, cpu_pc);
+-    tcg_gen_shri_i64(t, t, sh);
+-    tcg_gen_andi_i64(t, t, TB_JMP_PAGE_MASK);
+-    tcg_gen_shri_i64(h, cpu_pc, TB_JMP_INSN_SHIFT);
+-    tcg_gen_andi_i64(h, h, TB_JMP_ADDR_MASK);
+-    tcg_gen_or_i64(h, h, t);
+-    tcg_gen_muli_i64(h, h, sizeof(((CPUJumpCache *)0)->array[0]));
++    vphone_gen_jc_offset(h, cpu_pc);
+     jc = tcg_temp_new_ptr();
+     tcg_gen_ld_ptr(jc, tcg_env,
+                    offsetof(CPUState, tb_jmp_cache) - sizeof(CPUState));

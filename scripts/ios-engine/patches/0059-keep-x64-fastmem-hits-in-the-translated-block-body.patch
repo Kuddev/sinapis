@@ -1,0 +1,296 @@
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -96,12 +96,18 @@
+
+ struct TCGLabelQemuLdst {
+     bool is_ld;             /* qemu_ld: true, qemu_st: false */
++#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++    uint8_t shadow_align;
++#endif
+     MemOpIdx oi;
+     TCGType type;           /* result type of a load */
+     TCGReg addr_reg;        /* reg index for guest virtual addr */
+     TCGReg datalo_reg;      /* reg index for low word to be loaded or stored */
+     TCGReg datahi_reg;      /* reg index for high word to be loaded or stored */
+     const tcg_insn_unit *raddr;   /* addr of the next IR of qemu_ld/st IR */
++#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++    const tcg_insn_unit *shadow_resume; /* RX address of the memory operation */
++#endif
+     tcg_insn_unit *label_ptr[2]; /* label pointers to be updated */
+     QSIMPLEQ_ENTRY(TCGLabelQemuLdst) next;
+ };
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2253,20 +2253,16 @@
+     tcg_out8(s, 1);
+ }
+
++static void tcg_out_qemu_ldst_resolve(TCGContext *s, TCGLabelQemuLdst *l);
++
+ /*
+  * Generate code for the slow path for a load at the end of block
+  */
+ static bool tcg_out_qemu_ld_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+ {
+     MemOp opc = get_memop(l->oi);
+-    tcg_insn_unit **label_ptr = &l->label_ptr[0];
+-
+-    /* resolve label address */
+-    tcg_patch32(label_ptr[0], s->code_ptr - label_ptr[0] - 4);
+-    if (label_ptr[1]) {
+-        tcg_patch32(label_ptr[1], s->code_ptr - label_ptr[1] - 4);
+-    }
+-
++
++    tcg_out_qemu_ldst_resolve(s, l);
+     tcg_out_ld_helper_args(s, l, &ldst_helper_param);
+     tcg_out_branch(s, 1, qemu_ld_helpers[opc & MO_SIZE]);
+     tcg_out_ld_helper_ret(s, l, false, &ldst_helper_param);
+@@ -2281,14 +2277,8 @@
+ static bool tcg_out_qemu_st_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+ {
+     MemOp opc = get_memop(l->oi);
+-    tcg_insn_unit **label_ptr = &l->label_ptr[0];
+-
+-    /* resolve label address */
+-    tcg_patch32(label_ptr[0], s->code_ptr - label_ptr[0] - 4);
+-    if (label_ptr[1]) {
+-        tcg_patch32(label_ptr[1], s->code_ptr - label_ptr[1] - 4);
+-    }
+-
++
++    tcg_out_qemu_ldst_resolve(s, l);
+     tcg_out_st_helper_args(s, l, &ldst_helper_param);
+     tcg_out_branch(s, 1, qemu_st_helpers[opc & MO_SIZE]);
+
+@@ -2483,9 +2473,12 @@
+
+ /* Choose once per translation thread. A shared TB does not contain a CPU,
+  * a RAM address or a window base. The descriptor belongs to the running CPU. */
+-static TCGLabel *sinapis_out_shadow_access(TCGContext *s, TCGReg addr, int ofs,
+-                                          unsigned width, bool is_ld)
+-{
++static bool sinapis_out_shadow_access(TCGContext *s, TCGLabelQemuLdst *l,
++                                      unsigned align, unsigned width)
++{
++    TCGReg addr = l->addr_reg;
++    int ofs = tlb_mask_table_ofs(s, get_mmuidx(l->oi));
++    bool is_ld = l->is_ld;
+     enum { SH_OFF = 1, SH_READ, SH_RW, SH_COUNT = 4 };
+     static __thread unsigned mode;
+     static __thread bool indexed, automatic;
+@@ -2502,10 +2495,9 @@
+         (automatic && !(s->gen_tb->cflags & CF_SINAPIS_WINDOW)) ||
+         s->addr_type != TCG_TYPE_I64 || TARGET_PAGE_BITS != 14 ||
+         (s->gen_tb->cflags & (CF_SINGLE_STEP | CF_MEMI_ONLY | CF_USE_ICOUNT))) {
+-        return NULL;
+-    }
+-
+-    TCGLabel *normal = gen_new_label(), *done = gen_new_label();
++        return false;
++    }
++
+     if (mode & SH_COUNT) {
+         int checks = is_ld ? offsetof(CPUTLBDescFast, shadow_checks) :
+                      offsetof(CPUTLBDescFast, shadow_st_checks);
+@@ -2523,47 +2515,39 @@
+                 -16384 | ((int)width - 1), 0);
+     tcg_out_modrm_sib_offset(s, OPC_CMP_GvEv | P_REXW, TCG_REG_L1,
+                              TCG_AREG0, TCG_REG_L0, 3, ofs + tags);
++    /* Hit falls through. Place the direct TLB probe beside the helper
++     * at TB finalization, with the original operands still live. */
++    tcg_out_opc(s, OPC_JCC_long + JCC_JNE, 0, 0, 0);
++    l->label_ptr[0] = s->code_ptr;
++    s->code_ptr += 4;
+     if (mode & SH_COUNT) {
+         int hits = is_ld ? offsetof(CPUTLBDescFast, shadow_hits)
+                          : offsetof(CPUTLBDescFast, shadow_st_hits);
+-        tcg_out_jxx(s, JCC_JNE, normal, true);
+         tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
+                              ofs + hits);
+     }
+-    /* Both forms of MOV preserve the tag comparison's flags. */
+     if (indexed) {
+         sinapis_out_page_addend(s, ofs);
+     } else {
+         tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
+                    ofs + offsetof(CPUTLBDescFast, shadow_addend));
+     }
+-    tcg_out_jxx(s, mode & SH_COUNT ? JCC_JMP : JCC_JE, done, true);
+-    tcg_out_label(s, normal);
+-    return done;
++    l->shadow_resume = tcg_splitwx_to_rx(s->code_ptr);
++    l->shadow_align = align;
++    return true;
+ }
+ #endif
+
+-/*
+- * Perform the TLB load and compare.
+- * Return a TCGLabelQemuLdst structure if the slow path
+- * is required and fill in @h with the host address for the fast path.
+- */
+-static TCGLabelQemuLdst *prepare_host_addr(TCGContext *s, HostAddress *h,
+-                                           TCGReg addr, MemOpIdx oi, bool is_ld)
+-{
+-    TCGLabelQemuLdst *ldst = NULL;
+-    MemOp opc = get_memop(oi);
+-    MemOp s_bits = opc & MO_SIZE;
+-    unsigned a_mask;
+-
+-    h->index = TCG_REG_L0;
+-    h->ofs = 0;
+-    h->seg = 0;
+-
+-    h->base = addr;
+-    h->aa = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN, s_bits == MO_128);
+-    a_mask = (1 << h->aa.align) - 1;
+-
++/* Both the normal fast path and a shadow miss use the same alignment,
++ * page-crossing and permission checks. Leave the entry in L0 on a hit. */
++static void tcg_out_tlb_cmp(TCGContext *s, TCGLabelQemuLdst *l, unsigned align,
++                            bool shadow_miss)
++{
++    MemOpIdx oi = l->oi;
++    TCGReg addr = l->addr_reg;
++    bool is_ld = l->is_ld;
++    MemOp s_bits = get_memop(oi) & MO_SIZE;
++    unsigned a_mask = (1u << align) - 1;
+     int cmp_ofs = is_ld ? offsetof(CPUTLBEntry, addr_read)
+                         : offsetof(CPUTLBEntry, addr_write);
+     TCGType ttype = TCG_TYPE_I32;
+@@ -2572,12 +2556,6 @@
+     unsigned mem_index = get_mmuidx(oi);
+     unsigned s_mask = (1 << s_bits) - 1;
+     int fast_ofs = tlb_mask_table_ofs(s, mem_index);
+-    int tlb_mask;
+-
+-    ldst = new_ldst_label(s);
+-    ldst->is_ld = is_ld;
+-    ldst->oi = oi;
+-    ldst->addr_reg = addr;
+
+     if (TCG_TARGET_REG_BITS == 64) {
+         ttype = s->addr_type;
+@@ -2589,15 +2567,6 @@
+         }
+     }
+
+-#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+-    TCGLabel *shadow_done = NULL;
+-    /* A naturally aligned pair fits one grant. Only the address changes:
+-     * the direct emitter still selects scalar or atomic vector accesses. */
+-    if (!(opc & MO_BSWAP) && s_bits <= MO_128 && h->aa.align <= s_bits) {
+-        shadow_done = sinapis_out_shadow_access(s, addr, fast_ofs,
+-                                                1u << s_bits, is_ld);
+-    }
+-#endif
+     tcg_out_mov(s, tlbtype, TCG_REG_L0, addr);
+     tcg_out_shifti(s, SHIFT_SHR + tlbrexw, TCG_REG_L0,
+                     TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
+@@ -2608,37 +2577,78 @@
+     tcg_out_modrm_offset(s, OPC_ADD_GvEv + hrexw, TCG_REG_L0, TCG_AREG0,
+                             fast_ofs + offsetof(CPUTLBDescFast, table));
+
+-    /*
+-        * If the required alignment is at least as large as the access,
+-        * simply copy the address and mask.  For lesser alignments,
+-        * check that we don't cross pages for the complete access.
+-        */
+-    if (a_mask >= s_mask) {
+-        tcg_out_mov(s, ttype, TCG_REG_L1, addr);
+-    } else {
+-        tcg_out_modrm_offset(s, OPC_LEA + trexw, TCG_REG_L1,
+-                                addr, s_mask - a_mask);
+-    }
+-    tlb_mask = TARGET_PAGE_MASK | a_mask;
+-    tgen_arithi(s, ARITH_AND + trexw, TCG_REG_L1, tlb_mask, 0);
++    /* A shadow miss leaves the naturally aligned tag in L1. A weaker
++     * alignment still needs the last-byte check for page crossing. */
++    if (!shadow_miss || a_mask != s_mask) {
++        if (a_mask >= s_mask) {
++            tcg_out_mov(s, ttype, TCG_REG_L1, addr);
++        } else {
++            tcg_out_modrm_offset(s, OPC_LEA + trexw, TCG_REG_L1,
++                                 addr, s_mask - a_mask);
++        }
++        tgen_arithi(s, ARITH_AND + trexw, TCG_REG_L1,
++                    (int)(TARGET_PAGE_MASK | a_mask), 0);
++    }
+
+     /* cmp 0(TCG_REG_L0), TCG_REG_L1 */
+     tcg_out_modrm_offset(s, OPC_CMP_GvEv + trexw,
+                             TCG_REG_L1, TCG_REG_L0, cmp_ofs);
+-
+-    /* jne slow_path */
++}
++
++static void tcg_out_tlb_addend(TCGContext *s)
++{
++    tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_REG_L0,
++               offsetof(CPUTLBEntry, addend));
++}
++
++static void tcg_out_qemu_ldst_resolve(TCGContext *s, TCGLabelQemuLdst *l)
++{
++    tcg_insn_unit **label_ptr = &l->label_ptr[0];
++
++    /* resolve label address */
++    tcg_patch32(label_ptr[0], s->code_ptr - label_ptr[0] - 4);
++    if (label_ptr[1]) {
++        tcg_patch32(label_ptr[1], s->code_ptr - label_ptr[1] - 4);
++    }
++#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++    if (l->shadow_resume) {
++        TCGLabel *helper = gen_new_label();
++        tcg_out_tlb_cmp(s, l, l->shadow_align, true);
++        tcg_out_jxx(s, JCC_JNE, helper, true);
++        tcg_out_tlb_addend(s);
++        /* Rejoin before the single original memory operation. The helper
++         * still uses l->raddr after it for faults and completed accesses. */
++        tcg_out_jmp(s, l->shadow_resume);
++        tcg_out_label(s, helper);
++    }
++#endif
++}
++
++static TCGLabelQemuLdst *prepare_host_addr(TCGContext *s, HostAddress *h,
++                                           TCGReg addr, MemOpIdx oi, bool is_ld)
++{
++    TCGLabelQemuLdst *ldst = new_ldst_label(s);
++    MemOp opc = get_memop(oi);
++    MemOp s_bits = opc & MO_SIZE;
++
++    h->index = TCG_REG_L0;
++    h->ofs = 0;
++    h->seg = 0;
++    h->base = addr;
++    h->aa = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN, s_bits == MO_128);
++    ldst->is_ld = is_ld;
++    ldst->oi = oi;
++    ldst->addr_reg = addr;
++#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++    if (!(opc & MO_BSWAP) && s_bits <= MO_128 && h->aa.align <= s_bits &&
++        sinapis_out_shadow_access(s, ldst, h->aa.align, 1u << s_bits)) {
++        return ldst;
++    }
++#endif
++    tcg_out_tlb_cmp(s, ldst, h->aa.align, false);
+     tcg_out_opc(s, OPC_JCC_long + JCC_JNE, 0, 0, 0);
+     ldst->label_ptr[0] = s->code_ptr;
+     s->code_ptr += 4;
+-
+-    /* TLB Hit.  */
+-    tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_REG_L0,
+-                offsetof(CPUTLBEntry, addend));
+-#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+-    if (shadow_done) {
+-        tcg_out_label(s, shadow_done);
+-    }
+-#endif
+-
++    tcg_out_tlb_addend(s);
+     return ldst;
+ }

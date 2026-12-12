@@ -3,7 +3,7 @@
 #define QEMU_SINAPIS_SHADOW_H
 
 /*
- * Synthetic TCG probe only. Include in one translation unit. The caller owns
+ * Include in one translation unit. The caller owns
  * the backing object and must keep it stable (in particular, never truncate
  * it) while mapped. No handler or address space is acquired before init.
  */
@@ -30,6 +30,7 @@ enum {
     SINAPIS_SHADOW_SLOTS = 512,
     SINAPIS_SHADOW_PAGE = 16384,
     SINAPIS_SHADOW_GUARD = 65536,
+    SINAPIS_SHADOW_GROUP = 4,
     SINAPIS_SHADOW_SIZE = SINAPIS_SHADOW_SLOTS * SINAPIS_SHADOW_PAGE,
 };
 
@@ -37,15 +38,53 @@ enum {
     SINAPIS_SHADOW_EMPTY, SINAPIS_SHADOW_LIVE, SINAPIS_SHADOW_REVOKED,
 };
 
+/* Windows splits placeholders at any of the 513 page boundaries, including
+ * both guards. Keep the predecessor lookup bounded for reverse-order fills.
+ * Only the window owner updates these bits, after a successful split. */
+typedef struct SinapisShadowBoundaries {
+    uint64_t bits[1 + SINAPIS_SHADOW_SLOTS / 64];
+    uint16_t words;
+} SinapisShadowBoundaries;
+
+static inline void sinapis_shadow_mark(SinapisShadowBoundaries *b, unsigned at)
+{
+    unsigned word = at / 64;
+    b->bits[word] |= UINT64_C(1) << (at & 63);
+    b->words |= 1u << word;
+}
+
+/* Return the greatest split <= at, or -1 for the reservation start. */
+static inline int sinapis_shadow_floor(const SinapisShadowBoundaries *b,
+                                       unsigned at)
+{
+    unsigned word = at / 64;
+    uint64_t bits = b->bits[word] & (UINT64_MAX >> (63 - (at & 63)));
+    if (!bits) {
+        unsigned earlier = b->words & ((1u << word) - 1);
+        if (!earlier) {
+            return -1;
+        }
+        word = 31 - __builtin_clz(earlier);
+        bits = b->bits[word];
+    }
+    return word * 64 + 63 - __builtin_clzll(bits);
+}
+
 typedef struct SinapisShadow {
     uint8_t *reservation;
     uint8_t *base;
     uint8_t state[SINAPIS_SHADOW_SLOTS];
+    /* Maximum access of the original mapping, independent of a temporary
+     * downgrade. A read-only section view can only be upgraded by remap. */
+    uint64_t write_views[SINAPIS_SHADOW_SLOTS / 64];
+    /* Set once before mapping a private window. Only the first slot of
+     * each aligned group owns a view and can replace or revoke it. */
+    bool group64;
     bool disabled;
     uint64_t faults;
 #ifdef SINAPIS_SHADOW_WINDOWS
     void *veh;
-    unsigned splits;
+    SinapisShadowBoundaries boundaries;
     void *(WINAPI *map3)(HANDLE, HANDLE, void *, ULONG64, SIZE_T,
                          ULONG, ULONG, void *, ULONG);
     BOOL (WINAPI *unmap2)(HANDLE, void *, ULONG);
@@ -155,23 +194,42 @@ static LONG CALLBACK sinapis_shadow_exception(EXCEPTION_POINTERS *ep)
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+/* Split only the placeholder containing this boundary. Keeping the two
+ * guards in the reservation makes every split strictly interior. */
+static bool sinapis_shadow_split(SinapisShadow *s, unsigned at)
+{
+    int prior = sinapis_shadow_floor(&s->boundaries, at);
+    if (prior == (int)at) {
+        return true;
+    }
+    uint8_t *part = prior < 0 ? s->reservation :
+                    s->base + prior * SINAPIS_SHADOW_PAGE;
+    uint8_t *end = s->base + at * SINAPIS_SHADOW_PAGE;
+    if (!VirtualFree(part, end - part, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
+        return false;
+    }
+    sinapis_shadow_mark(&s->boundaries, at);
+    return true;
+}
+
 static void sinapis_shadow_release(SinapisShadow *s)
 {
-    /* Each successful split leaves one more independent placeholder. This
-     * also handles a partially split reservation on unsupported systems. */
-    uint8_t *part = s->reservation;
-    for (unsigned i = 0; i <= s->splits; i++) {
-        if (i && i <= SINAPIS_SHADOW_SLOTS &&
-            s->state[i - 1] == SINAPIS_SHADOW_LIVE) {
+    /* A failed second split or MapViewOfFile3 still owns every successful
+     * split. Release just those distinct ranges, including the left guard. */
+    VirtualFree(s->reservation, 0, MEM_RELEASE);
+    int i = sinapis_shadow_floor(&s->boundaries, SINAPIS_SHADOW_SLOTS);
+    while (i >= 0) {
+        uint8_t *part = s->base + i * SINAPIS_SHADOW_PAGE;
+        if (i < SINAPIS_SHADOW_SLOTS && s->state[i] == SINAPIS_SHADOW_LIVE) {
             UnmapViewOfFile(part);
         } else {
             VirtualFree(part, 0, MEM_RELEASE);
         }
-        part += i ? SINAPIS_SHADOW_PAGE : SINAPIS_SHADOW_GUARD;
+        i = i ? sinapis_shadow_floor(&s->boundaries, i - 1) : -1;
     }
 }
 
-static bool sinapis_shadow_platform_init(SinapisShadow *s)
+static bool sinapis_shadow_platform_init(SinapisShadow *s, bool trap)
 {
     typedef void *(WINAPI *Alloc2)(HANDLE, void *, SIZE_T, ULONG, ULONG,
                                     void *, ULONG);
@@ -196,14 +254,8 @@ static bool sinapis_shadow_platform_init(SinapisShadow *s)
         return false;
     }
     s->base = s->reservation + SINAPIS_SHADOW_GUARD;
-    uint8_t *part = s->reservation;
-    for (; s->splits <= SINAPIS_SHADOW_SLOTS; s->splits++) {
-        SIZE_T size = s->splits ? SINAPIS_SHADOW_PAGE : SINAPIS_SHADOW_GUARD;
-        if (!VirtualFree(part, size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
-            sinapis_shadow_release(s);
-            return false;
-        }
-        part += size;
+    if (!trap) {
+        return true;
     }
     /* VEH has no public enumeration API. Never precede existing handlers. */
     s->veh = AddVectoredExceptionHandler(0, sinapis_shadow_exception);
@@ -253,13 +305,18 @@ static bool sinapis_shadow_handler_active(void)
            current.sa_sigaction == sinapis_shadow_exception;
 }
 
-static bool sinapis_shadow_platform_init(SinapisShadow *s)
+static void sinapis_shadow_release(SinapisShadow *s)
+{
+    munmap(s->reservation, SINAPIS_SHADOW_RESERVE);
+}
+
+static bool sinapis_shadow_platform_init(SinapisShadow *s, bool trap)
 {
     struct sigaction action = { .sa_sigaction = sinapis_shadow_exception,
                                 .sa_flags = SA_SIGINFO };
     if (sysconf(_SC_PAGESIZE) != 4096 ||
-        sigaction(SIGSEGV, NULL, &s->previous) ||
-        s->previous.sa_handler != SIG_DFL) {
+        (trap && (sigaction(SIGSEGV, NULL, &s->previous) ||
+                  s->previous.sa_handler != SIG_DFL))) {
         return false;
     }
     s->reservation = mmap(NULL, SINAPIS_SHADOW_RESERVE, PROT_NONE,
@@ -270,6 +327,9 @@ static bool sinapis_shadow_platform_init(SinapisShadow *s)
     uintptr_t start = (uintptr_t)s->reservation + SINAPIS_SHADOW_GUARD;
     s->base = (uint8_t *)((start + SINAPIS_SHADOW_GUARD - 1) &
                           ~(uintptr_t)(SINAPIS_SHADOW_GUARD - 1));
+    if (!trap) {
+        return true;
+    }
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGSEGV, &action, &s->previous) == 0) {
         if (s->previous.sa_handler == SIG_DFL) {
@@ -277,7 +337,7 @@ static bool sinapis_shadow_platform_init(SinapisShadow *s)
         }
         sigaction(SIGSEGV, &s->previous, NULL);
     }
-    munmap(s->reservation, SINAPIS_SHADOW_RESERVE);
+    sinapis_shadow_release(s);
     return false;
 }
 #endif
@@ -288,7 +348,7 @@ static inline bool sinapis_shadow_init(SinapisShadow *s)
         return false;
     }
     memset(s, 0, sizeof(*s));
-    bool ok = sinapis_shadow_platform_init(s);
+    bool ok = sinapis_shadow_platform_init(s, true);
     if (ok) {
         sinapis_shadow_instance = s;
     } else {
@@ -300,7 +360,8 @@ static inline bool sinapis_shadow_init(SinapisShadow *s)
 
 static bool sinapis_shadow_revoke(SinapisShadow *s, unsigned slot)
 {
-    if (s->disabled) {
+    if (s->disabled || slot >= SINAPIS_SHADOW_SLOTS ||
+        (s->group64 && slot % SINAPIS_SHADOW_GROUP)) {
         return false;
     }
     if (s->state[slot] == SINAPIS_SHADOW_LIVE) {
@@ -308,7 +369,8 @@ static bool sinapis_shadow_revoke(SinapisShadow *s, unsigned slot)
 #ifdef SINAPIS_SHADOW_WINDOWS
         bool ok = s->unmap2(GetCurrentProcess(), p, MEM_PRESERVE_PLACEHOLDER);
 #else
-        bool ok = mmap(p, SINAPIS_SHADOW_PAGE, PROT_NONE,
+        size_t size = SINAPIS_SHADOW_PAGE * (s->group64 ? SINAPIS_SHADOW_GROUP : 1);
+        bool ok = mmap(p, size, PROT_NONE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == p;
 #endif
         if (!ok) {
@@ -330,42 +392,128 @@ static inline bool sinapis_shadow_unmap(SinapisShadow *s, unsigned slot)
     return ok;
 }
 
-static inline bool sinapis_shadow_map(SinapisShadow *s, unsigned slot,
-                                      intptr_t file, uint64_t offset)
+/* A private window is owned by one stopped or currently executing vCPU.
+ * No exception handler is armed and no other CPU can change these views. */
+static inline bool sinapis_shadow_map_view(SinapisShadow *s, unsigned slot,
+                                           intptr_t file, uint64_t offset,
+                                           bool writable)
 {
-    if (slot >= SINAPIS_SHADOW_SLOTS || !sinapis_shadow_enter(s, false)) {
-        return false;
-    }
     bool ok = false;
-    if (!sinapis_shadow_revoke(s, slot)) {
-        goto done;
+    if (slot >= SINAPIS_SHADOW_SLOTS || !sinapis_shadow_revoke(s, slot)) {
+        return false;
     }
     /* A failed replacement must not leave the old translation readable. */
     s->state[slot] = SINAPIS_SHADOW_EMPTY;
-    if (offset % SINAPIS_SHADOW_PAGE ||
-        offset > INT64_MAX - SINAPIS_SHADOW_PAGE) {
-        goto done;
+    unsigned count = s->group64 ? SINAPIS_SHADOW_GROUP : 1;
+    size_t size = count * SINAPIS_SHADOW_PAGE;
+    if (offset % size || offset > INT64_MAX - size) {
+        return false;
     }
     void *p = s->base + slot * SINAPIS_SHADOW_PAGE;
 #ifdef SINAPIS_SHADOW_WINDOWS
-    if (file && (HANDLE)file != INVALID_HANDLE_VALUE) {
+    if (file && (HANDLE)file != INVALID_HANDLE_VALUE &&
+        sinapis_shadow_split(s, slot) && sinapis_shadow_split(s, slot + count)) {
         ok = s->map3((HANDLE)file, GetCurrentProcess(), p, offset,
-                     SINAPIS_SHADOW_PAGE, MEM_REPLACE_PLACEHOLDER,
-                     PAGE_READONLY, NULL, 0) == p;
+                     size, MEM_REPLACE_PLACEHOLDER,
+                     writable ? PAGE_READWRITE : PAGE_READONLY, NULL, 0) == p;
     }
 #else
     struct stat st;
     if (file >= 0 && file <= INT_MAX && !fstat((int)file, &st) &&
         S_ISREG(st.st_mode) && st.st_size >= 0 &&
-        (uint64_t)st.st_size >= offset + SINAPIS_SHADOW_PAGE) {
-        ok = mmap(p, SINAPIS_SHADOW_PAGE, PROT_READ, MAP_SHARED | MAP_FIXED,
+        (uint64_t)st.st_size >= offset + size) {
+        int prot = PROT_READ | (writable ? PROT_WRITE : 0);
+        ok = mmap(p, size, prot, MAP_SHARED | MAP_FIXED,
                   (int)file, (off_t)offset) == p;
     }
 #endif
     if (ok) {
         s->state[slot] = SINAPIS_SHADOW_LIVE;
+        uint64_t bit = UINT64_C(1) << (slot & 63);
+        uint64_t *word = &s->write_views[slot / 64];
+        *word = (*word & ~bit) | (writable ? bit : 0);
     }
-done:
+    return ok;
+}
+
+/* The owner has invalidated all grants for this slot and verified that
+ * the backing section and offset are unchanged. On failure the caller
+ * must replace the view or disable the window before publishing a tag. */
+static inline bool sinapis_shadow_protect_view(SinapisShadow *s, unsigned slot,
+                                               bool writable)
+{
+    unsigned count = s->group64 ? SINAPIS_SHADOW_GROUP : 1;
+    if (s->disabled || slot >= SINAPIS_SHADOW_SLOTS || slot % count ||
+        s->state[slot] != SINAPIS_SHADOW_LIVE ||
+        !(s->write_views[slot / 64] & (UINT64_C(1) << (slot & 63)))) {
+        return false;
+    }
+    uint8_t *view = s->base + slot * SINAPIS_SHADOW_PAGE;
+    size_t size = count * SINAPIS_SHADOW_PAGE;
+#ifdef SINAPIS_SHADOW_WINDOWS
+    DWORD previous;
+    return VirtualProtect(view, size, writable ? PAGE_READWRITE : PAGE_READONLY,
+                          &previous) != 0;
+#else
+    return !mprotect(view, size, writable ? PROT_READ | PROT_WRITE : PROT_READ);
+#endif
+}
+
+/* Probe the real backing handle without touching guest data. Test every
+ * slot/offset residue in a 64 KiB allocation unit, including replacement
+ * and revocation. Each attempt owns a fresh reservation: a failed split
+ * must never constrain the next layout. */
+static inline bool sinapis_shadow_probe_views(intptr_t file, uint64_t start,
+                                              bool writable, bool grouped)
+{
+    SinapisShadow s = { .group64 = grouped };
+    unsigned step = grouped ? SINAPIS_SHADOW_GROUP : 1;
+    unsigned size = step * SINAPIS_SHADOW_PAGE;
+    if (start % size || start > INT64_MAX - SINAPIS_SHADOW_GUARD ||
+        !sinapis_shadow_platform_init(&s, false)) {
+        return false;
+    }
+    bool ok = false;
+    for (unsigned slot = 0; slot < SINAPIS_SHADOW_GROUP; slot += step) {
+        for (unsigned i = 0; i < SINAPIS_SHADOW_GROUP; i += step) {
+            uint64_t off = start + i * SINAPIS_SHADOW_PAGE;
+            if (!sinapis_shadow_map_view(&s, slot, file, off, false) ||
+                !sinapis_shadow_map_view(&s, slot, file, off, writable) ||
+                !sinapis_shadow_revoke(&s, slot)) {
+                goto out;
+            }
+        }
+    }
+    ok = true;
+out:
+    sinapis_shadow_release(&s);
+    return ok;
+}
+
+/* A fixed, unaligned guest window cannot safely share four-leaf views. */
+static inline unsigned sinapis_shadow_view_size(intptr_t file, uint64_t start,
+                                                uint64_t length, uint64_t base,
+                                                bool writable)
+{
+    if (length >= SINAPIS_SHADOW_GUARD) {
+        if (sinapis_shadow_probe_views(file, start, writable, false)) {
+            return SINAPIS_SHADOW_PAGE;
+        }
+        if (!(base % SINAPIS_SHADOW_GUARD) &&
+            sinapis_shadow_probe_views(file, start, writable, true)) {
+            return SINAPIS_SHADOW_GUARD;
+        }
+    }
+    return 0;
+}
+
+static inline bool sinapis_shadow_map(SinapisShadow *s, unsigned slot,
+                                      intptr_t file, uint64_t offset)
+{
+    if (!sinapis_shadow_enter(s, false)) {
+        return false;
+    }
+    bool ok = sinapis_shadow_map_view(s, slot, file, offset, false);
     sinapis_shadow_leave();
     return ok;
 }
@@ -422,13 +570,12 @@ static inline void sinapis_shadow_destroy(SinapisShadow *s)
         sinapis_shadow_leave();
         return;
     }
-    sinapis_shadow_release(s);
 #else
     if (sinapis_shadow_handler_active()) {
         sigaction(SIGSEGV, &s->previous, NULL);
     }
-    munmap(s->reservation, SINAPIS_SHADOW_RESERVE);
 #endif
+    sinapis_shadow_release(s);
     sinapis_shadow_instance = NULL;
     memset(s, 0, sizeof(*s));
     sinapis_shadow_leave();

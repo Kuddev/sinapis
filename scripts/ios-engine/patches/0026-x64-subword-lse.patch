@@ -1,0 +1,63 @@
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2329,13 +2329,19 @@
+         (s->gen_tb->cflags & (CF_PARALLEL | CF_MEMI_ONLY)) != CF_PARALLEL) {
+         return NULL;
+     }
+-    if (func == HELPER(atomic_cmpxchgl_le) ||
++    if (func == HELPER(atomic_cmpxchgb) ||
++        func == HELPER(atomic_cmpxchgw_le) ||
++        func == HELPER(atomic_cmpxchgl_le) ||
+         func == HELPER(atomic_cmpxchgq_le)) {
+         opc = OPC_CMPXCHG_EvGv;
+-    } else if (func == HELPER(atomic_fetch_addl_le) ||
++    } else if (func == HELPER(atomic_fetch_addb) ||
++               func == HELPER(atomic_fetch_addw_le) ||
++               func == HELPER(atomic_fetch_addl_le) ||
+                func == HELPER(atomic_fetch_addq_le)) {
+         opc = OPC_XADD_EvGv;
+-    } else if (func == HELPER(atomic_xchgl_le) ||
++    } else if (func == HELPER(atomic_xchgb) ||
++               func == HELPER(atomic_xchgw_le) ||
++               func == HELPER(atomic_xchgl_le) ||
+                func == HELPER(atomic_xchgq_le)) {
+         opc = OPC_XCHG_EvGv;
+     } else {
+@@ -2349,8 +2355,9 @@
+     }
+     type = arg_temp(op->args[0])->type;
+     mop = get_memop(oi->val);
+-    if ((mop & (MO_SIZE | MO_BSWAP | MO_SIGN)) !=
+-        (type == TCG_TYPE_I64 ? MO_LEUQ : MO_LEUL)) {
++    MemOp size = mop & MO_SIZE;
++    if ((mop & (MO_BSWAP | MO_SIGN)) ||
++        (type == TCG_TYPE_I64 ? size != MO_64 : size > MO_32)) {
+         return NULL;
+     }
+     ofs = tlb_mask_table_ofs(s, get_mmuidx(oi->val));
+@@ -2388,8 +2395,22 @@
+     if (opc != OPC_XCHG_EvGv) {
+         tcg_out8(s, 0xf0); /* LOCK; memory XCHG is already locked. */
+     }
+-    tcg_out_modrm_sib_offset(s, opc | (type == TCG_TYPE_I64 ? P_REXW : 0),
+-                             src, addr, entry, 0, 0);
++    /* All three instructions encode their byte form one opcode lower.
++     * Force low-byte registers on both SysV and Win64 (CAS uses R9B). */
++    if (size == MO_8) {
++        opc = (opc - 1) | P_REXB_R;
++    } else if (size == MO_16) {
++        opc |= P_DATA16;
++    } else if (size == MO_64) {
++        opc |= P_REXW;
++    }
++    tcg_out_modrm_sib_offset(s, opc, src, addr, entry, 0, 0);
++    /* XADD, XCHG and both CMPXCHG outcomes leave high bits untouched. */
++    if (size == MO_8) {
++        tcg_out_ext8u(s, TCG_REG_RAX, TCG_REG_RAX);
++    } else if (size == MO_16) {
++        tcg_out_ext16u(s, TCG_REG_RAX, TCG_REG_RAX);
++    }
+     tcg_out_jxx(s, JCC_JMP, done, true);
+     tcg_out_label(s, slow);
+     return done;

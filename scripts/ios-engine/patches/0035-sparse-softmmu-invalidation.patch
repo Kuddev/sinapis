@@ -1,0 +1,135 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -257,6 +257,7 @@
+     g_free(fast->table);
+     g_free(desc->fulltlb);
+
++    desc->filled_count = UINT_MAX;
+     tlb_window_reset(desc, now, 0);
+     /* desc->n_used_entries is cleared by the caller */
+     fast->mask = (new_size - 1) << CPU_TLB_ENTRY_BITS;
+@@ -285,6 +286,21 @@
+     }
+ }
+
++/* Record only empty-to-occupied transitions. Page invalidations may
++ * leave duplicates, but never remove an index from this conservative
++ * list. Replacements keep the same index, including victim swaps. */
++static inline void tlb_record_fill(CPUTLBDesc *desc, unsigned int index)
++{
++    unsigned int count = desc->filled_count;
++
++    if (count < ARRAY_SIZE(desc->filled)) {
++        desc->filled[count] = index;
++        desc->filled_count = count + 1;
++    } else if (count == ARRAY_SIZE(desc->filled)) {
++        desc->filled_count = UINT_MAX;
++    }
++}
++
+ static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
+ {
+     sinapis_shadow_invalidate(fast);
+@@ -292,7 +308,14 @@
+     desc->large_page_addr = -1;
+     desc->large_page_mask = -1;
+     desc->vindex = 0;
+-    memset(fast->table, -1, sizeof_tlb(fast));
++    if (desc->filled_count == UINT_MAX) {
++        memset(fast->table, -1, sizeof_tlb(fast));
++    } else {
++        for (unsigned int i = 0; i < desc->filled_count; i++) {
++            memset(&fast->table[desc->filled[i]], -1, sizeof(CPUTLBEntry));
++        }
++    }
++    desc->filled_count = 0;
+     memset(desc->vtable, -1, sizeof(desc->vtable));
+ }
+
+@@ -317,6 +340,7 @@
+     fast->mask = (n_entries - 1) << CPU_TLB_ENTRY_BITS;
+     fast->table = g_new(CPUTLBEntry, n_entries);
+     desc->fulltlb = g_new(CPUTLBEntryFull, n_entries);
++    desc->filled_count = UINT_MAX;
+     tlb_mmu_flush_locked(desc, fast);
+ }
+
+@@ -775,6 +799,7 @@
+     }
+     f->table = table;
+     d->fulltlb = full;
++    d->filled_count = UINT_MAX;
+     f->mask = (2 * size - 1) << CPU_TLB_ENTRY_BITS;
+     tlb_window_reset(d, get_clock_realtime(), used);
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+@@ -1281,20 +1306,28 @@
+  */
+ void tlb_reset_dirty(CPUState *cpu, uintptr_t start, uintptr_t length)
+ {
+-    int mmu_idx;
+-
+     qemu_spin_lock(&cpu->neg.tlb.c.lock);
+-    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
++    /* Clean modes have neither TLB entries nor derived write grants. */
++    for (MMUIdxMap work = cpu->neg.tlb.c.dirty; work; work &= work - 1) {
++        int mmu_idx = ctz32(work);
+         CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
+         CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
+-        unsigned int n = tlb_n_entries(fast);
+         unsigned int i;
+
+         /* Serialize with shadow write grants even for physical aliases. */
+         sinapis_shadow_reset_write(fast);
+-        for (i = 0; i < n; i++) {
+-            tlb_reset_dirty_range_locked(&desc->fulltlb[i], &fast->table[i],
+-                                         start, length);
++        if (desc->filled_count == UINT_MAX) {
++            unsigned int n = tlb_n_entries(fast);
++            for (i = 0; i < n; i++) {
++                tlb_reset_dirty_range_locked(&desc->fulltlb[i], &fast->table[i],
++                                             start, length);
++            }
++        } else {
++            for (i = 0; i < desc->filled_count; i++) {
++                unsigned int j = desc->filled[i];
++                tlb_reset_dirty_range_locked(&desc->fulltlb[j], &fast->table[j],
++                                             start, length);
++            }
+         }
+
+         for (i = 0; i < CPU_VTLB_SIZE; i++) {
+@@ -1550,7 +1583,10 @@
+                     MMU_DATA_STORE, prot & PAGE_WRITE);
+
+     copy_tlb_helper_locked(te, &tn);
+-    desc->n_used_entries += was_empty;
++    if (was_empty) {
++        tlb_record_fill(desc, index);
++        desc->n_used_entries++;
++    }
+     desc->n_used_entries -= tlb_entry_is_empty(&tn);
+     qemu_spin_unlock(&tlb->c.lock);
+     if (unlikely(check_growth) && current_cpu == cpu &&
+@@ -1697,6 +1733,7 @@
+             sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), tlb->addr_read);
+             sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), page);
+             if (tlb_entry_is_empty(tlb)) {
++                tlb_record_fill(&cpu->neg.tlb.d[mmu_idx], index);
+                 tlb_n_used_entries_inc(cpu, mmu_idx);
+             }
+             copy_tlb_helper_locked(&tmptlb, tlb);
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -290,6 +290,10 @@
+     CPUTLBEntry vtable[CPU_VTLB_SIZE];
+     CPUTLBEntryFull vfulltlb[CPU_VTLB_SIZE];
+     CPUTLBEntryFull *fulltlb;
++    /* Direct slots populated since the last flush. UINT_MAX selects a
++     * full scan after overflow or when the table has been reallocated. */
++    unsigned int filled_count;
++    unsigned int filled[16];
+ } CPUTLBDesc;
+
+ /*

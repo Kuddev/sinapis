@@ -44,6 +44,20 @@ func TestARM64MemoryBudgets(t *testing.T) {
 	}
 }
 
+func TestAppleReturnPrefetch(t *testing.T) {
+	for _, tt := range []struct{ arch, ras, lookup, want string }{
+		{"amd64", "", "", "0"},
+		{"amd64", "1", "2", "0"},
+		{"amd64", "0", "", "2"},
+		{"amd64", "", "0", "2"},
+		{"arm64", "1", "2", "2"},
+	} {
+		if got := appleReturnPrefetch(tt.arch, tt.ras, tt.lookup); got != tt.want {
+			t.Errorf("prefetch(%q, %q, %q) = %s, want %s", tt.arch, tt.ras, tt.lookup, got, tt.want)
+		}
+	}
+}
+
 func TestARM64AccelProfiles(t *testing.T) {
 	t.Setenv("VPHONE_TARGET_PAGE_BITS", "")
 	t.Setenv("QEMU_TLB_UNSYNCED", "0")

@@ -1,0 +1,94 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1264,6 +1264,26 @@
+ }
+
+
++#ifdef SINAPIS_SHADOW_INLINE
++/* Walk the same physical aliases as tlb_reset_dirty. The remote vCPU can
++ * clear grants concurrently, but a new grant needs the lock held here.
++ * A tag comparison excludes unrelated windows sharing the slot. */
++static inline void sinapis_shadow_reset_dirty_page(CPUTLBDescFast *fast,
++                                                   uintptr_t page)
++{
++    unsigned index = (page >> 14) & 511;
++    if (qatomic_read(&fast->shadow_write_tag[index]) == page) {
++        unsigned count = qatomic_read(&fast->shadow_group64) ? 4 : 1;
++        unsigned first = index & ~(count - 1);
++        uint64_t mask = ((UINT64_C(1) << count) - 1) << (first & 63);
++        for (unsigned i = 0; i < count; i++) {
++            qatomic_set(&fast->shadow_write_tag[first + i], UINT64_MAX);
++        }
++        qatomic_and(&fast->shadow_write[first / 64], ~mask);
++    }
++}
++#endif
++
+ /*
+  * Dirty write flag handling
+  *
+@@ -1280,7 +1300,8 @@
+  *
+  * Called with tlb_c.lock held.
+  */
+-static void tlb_reset_dirty_range_locked(CPUTLBEntryFull *full, CPUTLBEntry *ent,
++static void tlb_reset_dirty_range_locked(CPUTLBDescFast *fast,
++                                         CPUTLBEntryFull *full, CPUTLBEntry *ent,
+                                          uintptr_t start, uintptr_t length)
+ {
+     const uintptr_t addr = ent->addr_write;
+@@ -1290,6 +1311,9 @@
+     if (flags == 0) {
+         uintptr_t host = (addr & TARGET_PAGE_MASK) + ent->addend;
+         if ((host - start) < length) {
++#ifdef SINAPIS_SHADOW_INLINE
++            sinapis_shadow_reset_dirty_page(fast, addr & TARGET_PAGE_MASK);
++#endif
+             qatomic_set(&ent->addr_write, addr | TLB_NOTDIRTY);
+         }
+     }
+@@ -1305,9 +1329,8 @@
+ }
+
+ /* This is a cross vCPU call (i.e. another vCPU resetting the flags of
+- * the target vCPU).
+- * We must take tlb_c.lock to avoid racing with another vCPU update. The only
+- * thing actually updated is the target TLB entry ->addr_write flags.
++ * the target vCPU). Serialize TLB write flags and derived write grants
++ * with the owning vCPU.
+  */
+ void tlb_reset_dirty(CPUState *cpu, uintptr_t start, uintptr_t length)
+ {
+@@ -1319,25 +1342,23 @@
+         CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
+         unsigned int i;
+
+-        /* Serialize with shadow write grants even for physical aliases. */
+-        sinapis_shadow_reset_write(fast);
+         if (desc->filled_count == UINT_MAX) {
+             unsigned int n = tlb_n_entries(fast);
+             for (i = 0; i < n; i++) {
+-                tlb_reset_dirty_range_locked(&desc->fulltlb[i], &fast->table[i],
+-                                             start, length);
++                tlb_reset_dirty_range_locked(fast, &desc->fulltlb[i],
++                                             &fast->table[i], start, length);
+             }
+         } else {
+             for (i = 0; i < desc->filled_count; i++) {
+                 unsigned int j = desc->filled[i];
+-                tlb_reset_dirty_range_locked(&desc->fulltlb[j], &fast->table[j],
+-                                             start, length);
++                tlb_reset_dirty_range_locked(fast, &desc->fulltlb[j],
++                                             &fast->table[j], start, length);
+             }
+         }
+
+         for (i = 0; i < CPU_VTLB_SIZE; i++) {
+-            tlb_reset_dirty_range_locked(&desc->vfulltlb[i], &desc->vtable[i],
+-                                         start, length);
++            tlb_reset_dirty_range_locked(fast, &desc->vfulltlb[i],
++                                         &desc->vtable[i], start, length);
+         }
+     }
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);

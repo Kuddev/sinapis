@@ -1,0 +1,26 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -2167,7 +2167,7 @@
+             l->memop ^= MO_BSWAP;
+         }
+ #ifdef SINAPIS_SHADOW_PROBE
+-        if (type == MMU_DATA_LOAD && !flags && l->page[0].size <= 8) {
++        if (type == MMU_DATA_LOAD && !flags && l->page[0].size <= 16) {
+             sinapis_shadow_redirect_load(cpu, l);
+         }
+ #endif
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2578,7 +2578,9 @@
+
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+     TCGLabel *shadow_done = NULL;
+-    if (!(opc & MO_BSWAP) && s_bits <= MO_64 && h->aa.align <= s_bits) {
++    /* A naturally aligned pair fits one grant. Only the address changes:
++     * the direct emitter still selects scalar or atomic vector accesses. */
++    if (!(opc & MO_BSWAP) && s_bits <= MO_128 && h->aa.align <= s_bits) {
+         shadow_done = sinapis_out_shadow_access(s, addr, fast_ofs,
+                                                 1u << s_bits, is_ld);
+     }

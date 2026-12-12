@@ -1,0 +1,185 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -470,21 +470,40 @@
+ /*
+  * vphone-linux: the slow way of a checked cross-page link (VPHONE_XPAGE_LINKS,
+  * translate-a64.c gen_goto_tb_checked) with VPHONE_XPAGE_REFILL: the jump
+- * cache lookup with the branching TB's own keys (a direct branch changes
+- * none of them), then, when it found a TB, the destination page's code entry
+- * in the softmmu TLB, which the link checks, is filled if it is not there:
+- * a jump cache hit never fills it, so after a TLB flush the link would
+- * otherwise miss at every execution.
++ * cache is a second prediction if a shared caller branches into a private
++ * mapping. Validate the exact code translation, including all tag bits,
++ * and the live TB keys. A stale generation can only hit for the same code.
++ * Keep this path shared instead of expanding every direct branch.
+  */
+ const void *HELPER(vphone_xpage_slow)(CPUArchState *env, uint64_t pc,
+-                                      uint64_t cs_base, uint32_t flags,
+-                                      uint32_t cflags)
++                                      void *opaque, uint32_t fi)
+ {
+-    const void *tc_ptr = HELPER(vphone_lookup_fast)(env, pc, cs_base,
+-                                                    flags, cflags);
++    CPUState *cpu = env_cpu(env);
++    TranslationBlock *src = opaque;
++    uint32_t cflags = tb_cflags(src) & ~CF_INVALID;
++    CPUTLBDescFast *f = &cpu->neg.tlb.f[fi];
++    uintptr_t off = (pc >> (TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS)) & f->mask;
++    CPUTLBEntry *entry = (CPUTLBEntry *)((char *)f->table + off);
++    const void *tc_ptr;
++
++    if (qatomic_read(&entry->addr_code) == (pc & TARGET_PAGE_MASK)) {
++        CPUJumpCache *jc = cpu->tb_jmp_cache;
++        uint32_t h = tb_jmp_cache_hash_func(pc);
++        TranslationBlock *dst = qatomic_read(&jc->array[h].tb);
+
++        if (dst && dst->vphone_host && dst->vphone_host == entry->addend + pc &&
++            tb_cflags(dst) == cflags && dst->flags == src->flags &&
++            dst->cs_base == src->cs_base) {
++            cpu->neg.can_do_io = true;
++            return dst->tc.ptr;
++        }
++        return HELPER(lookup_tb_ptr)(env);
++    }
++
++    /* A jump cache hit alone does not refill the fetch TLB after TLBI. */
++    tc_ptr = HELPER(vphone_lookup_fast)(env, pc, src->cs_base, src->flags, cflags);
+     if (likely(tc_ptr != tcg_code_gen_epilogue)) {
+-        vphone_tlb_fill_code(env_cpu(env), pc);
++        vphone_tlb_fill_code(cpu, pc);
+     }
+     return tc_ptr;
+ }
+@@ -947,16 +966,26 @@
+ }
+
+ static inline void tb_add_jump(TranslationBlock *tb, int n,
+-                               TranslationBlock *tb_next, uintptr_t host)
++                               TranslationBlock *tb_next)
+ {
+-    uintptr_t old;
++    uintptr_t old, host = tb_next->vphone_host;
+
+     qemu_thread_jit_write();
+     assert(n < ARRAY_SIZE(tb->jmp_list_next));
+     qemu_spin_lock(&tb_next->jmp_lock);
+
+     /* make sure the destination TB is valid */
+-    if (tb_next->cflags & CF_INVALID) {
++    if (!host || (tb_next->cflags & CF_INVALID)) {
++        goto out_unlock_next;
++    }
++    /*
++     * A vCPU that passed the host check can still be approaching the
++     * patched jump while a different vCPU unlinks it. Keep the physical
++     * destination fixed across relinks. A different mapping uses the
++     * per-CPU lookup, even if it raced the very first link.
++     */
++    old = qatomic_cmpxchg(&tb->vphone_jmp_host[n], 0, host);
++    if (old && old != host) {
+         goto out_unlock_next;
+     }
+     /* Atomically claim the jump destination slot only if it was NULL */
+@@ -966,12 +995,6 @@
+         goto out_unlock_next;
+     }
+
+-    /*
+-     * The link's host address, for a checked cross-page exit, before the
+-     * jump is patched: a CPU that sees the patched jump sees it.
+-     */
+-    qatomic_store_release(&tb->vphone_jmp_host[n], host);
+-
+     /* patch the native jump address */
+     tb_set_jmp_target(tb, n, (uintptr_t)tb_next->tc.ptr);
+
+@@ -1306,12 +1329,10 @@
+                 last_tb = NULL;
+             }
+
+-            /* See if we can patch the calling TB. */
++            /* Single-page TBs already carry the exact code host address.
++             * No extra TLB probe or RAMBlock scan is needed for linking. */
+             if (last_tb) {
+-                void *host = NULL;
+-
+-                get_page_addr_code_hostp(cpu_env(cpu), s.pc, &host);
+-                tb_add_jump(last_tb, tb_exit, tb, (uintptr_t)host);
++                tb_add_jump(last_tb, tb_exit, tb);
+             }
+
+             cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
+diff --git a/accel/tcg/tcg-runtime.h b/accel/tcg/tcg-runtime.h
+--- a/accel/tcg/tcg-runtime.h
++++ b/accel/tcg/tcg-runtime.h
+@@ -29,8 +29,8 @@
+                    env, i64, i64, i32, i32)
+ DEF_HELPER_FLAGS_5(vphone_ras_miss, TCG_CALL_NO_WG, cptr,
+                    env, i64, i64, i32, i32)
+-DEF_HELPER_FLAGS_5(vphone_xpage_slow, TCG_CALL_NO_WG, cptr,
+-                   env, i64, i64, i32, i32)
++DEF_HELPER_FLAGS_4(vphone_xpage_slow, TCG_CALL_NO_WG, cptr,
++                   env, i64, ptr, i32)
+ DEF_HELPER_FLAGS_6(vphone_ibc_miss, TCG_CALL_NO_WG, cptr,
+                    env, i64, ptr, i64, i32, i32)
+ DEF_HELPER_FLAGS_0(vphone_ras_hit, TCG_CALL_NO_RWG, void)
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -79,8 +79,7 @@
+                                 uint32_t flags, uint32_t cflags);
+ void tcg_gen_vphone_ras_miss(TCGv_i64 pc, uint64_t cs_base,
+                              uint32_t flags, uint32_t cflags);
+-void tcg_gen_vphone_xpage_slow(TCGv_i64 pc, uint64_t cs_base,
+-                               uint32_t flags, uint32_t cflags);
++void tcg_gen_vphone_xpage_slow(TCGv_i64 pc, TranslationBlock *src, unsigned fi);
+ void tcg_gen_vphone_ibc_miss(TCGv_i64 pc, void *slot, uint64_t cs_base,
+                              uint32_t flags, uint32_t cflags);
+ void tcg_gen_vphone_ras_hit(void);
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -3253,14 +3253,12 @@
+ }
+
+ /* vphone-linux: a checked cross-page link's slow way (VPHONE_XPAGE_REFILL), then goto_ptr. */
+-void tcg_gen_vphone_xpage_slow(TCGv_i64 pc, uint64_t cs_base,
+-                               uint32_t flags, uint32_t cflags)
++void tcg_gen_vphone_xpage_slow(TCGv_i64 pc, TranslationBlock *src, unsigned fi)
+ {
+     TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
+
+-    gen_helper_vphone_xpage_slow(ptr, tcg_env, pc, tcg_constant_i64(cs_base),
+-                                 tcg_constant_i32(flags),
+-                                 tcg_constant_i32(cflags));
++    gen_helper_vphone_xpage_slow(ptr, tcg_env, pc, tcg_constant_ptr(src),
++                                tcg_constant_i32(fi));
+     tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+     tcg_temp_free_ptr(ptr);
+ }
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -606,9 +606,7 @@
+      */
+     if (vphone_xpage_refill() && !(tb_cflags(s->base.tb) & CF_NO_GOTO_PTR) &&
+         !(s->base.tb->cs_base & R_TBFLAG_A64_BTYPE_MASK)) {
+-        tcg_gen_vphone_xpage_slow(cpu_pc, s->base.tb->cs_base,
+-                                  s->base.tb->flags,
+-                                  tb_cflags(s->base.tb) & ~CF_INVALID);
++        tcg_gen_vphone_xpage_slow(cpu_pc, s->base.tb, fi);
+     } else {
+         tcg_gen_lookup_and_goto_ptr();
+     }
+@@ -1056,7 +1054,8 @@
+         gen_a64_update_pc(s, diff);
+         if (s->ss_active) {
+             gen_step_complete_exception(s);
+-        } else if ((tb_cflags(s->base.tb) & CF_PCREL) && vphone_xpage_links()) {
++        } else if ((tb_cflags(s->base.tb) & (CF_PCREL | CF_NO_GOTO_TB)) ==
++                   CF_PCREL && vphone_xpage_links()) {
+             gen_goto_tb_checked(s, n);
+         } else {
+             vphone_gen_lookup_stat(s, n == 1 && diff == 4 ? 10 : 11);

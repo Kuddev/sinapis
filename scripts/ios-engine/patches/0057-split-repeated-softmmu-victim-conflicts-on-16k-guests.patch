@@ -1,0 +1,191 @@
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -294,6 +294,8 @@
+      * full scan after overflow or when the table has been reallocated. */
+     unsigned int filled_count;
+     unsigned int filled[16];
++    /* Victim swaps that would stop colliding with 2K, 4K or 8K slots. */
++    uint16_t split_hits[3];
+ } CPUTLBDesc;
+
+ /*
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -308,6 +308,7 @@
+     desc->large_page_addr = -1;
+     desc->large_page_mask = -1;
+     desc->vindex = 0;
++    memset(desc->split_hits, 0, sizeof(desc->split_hits));
+     if (desc->filled_count == UINT_MAX) {
+         memset(fast->table, -1, sizeof_tlb(fast));
+     } else {
+@@ -755,9 +756,8 @@
+ /* Run on the owning vCPU after leaving translated code. A fill can be
+  * nested inside a page walk or split access holding a fulltlb pointer.
+  * Queue only the index, never a pointer borrowed from a previous fill. */
+-static void tlb_grow_busy_index(CPUState *cpu, run_on_cpu_data data)
+-{
+-    int idx = data.host_int;
++static void tlb_grow_index(CPUState *cpu, int idx, size_t target)
++{
+     CPUTLBDescFast *f = cpu_tlb_fast(cpu, idx);
+     CPUTLBDesc *d = &cpu->neg.tlb.d[idx];
+     size_t size = tlb_n_entries(f);
+@@ -766,36 +766,38 @@
+     size_t used = 0;
+
+     assert_cpu_is_self(cpu);
+-    /* An intervening flush resets vindex. Limit only live growth; normal
+-     * resizes at a flush keep their own bounds and shrinking policy. */
+-    if (d->vindex < 2 * size || d->n_used_entries * 10 <= size * 7 ||
+-        size >= 8192 || size >= (1u << CPU_TLB_DYN_MAX_BITS)) {
++    if (target <= size || target > 8192 ||
++        target > (1u << CPU_TLB_DYN_MAX_BITS)) {
+         return;
+     }
+-    table = g_try_new(CPUTLBEntry, 2 * size);
+-    full = g_try_new0(CPUTLBEntryFull, 2 * size);
++    table = g_try_new(CPUTLBEntry, target);
++    full = g_try_new0(CPUTLBEntryFull, target);
+     if (!table || !full) {
+         g_free(table);
+         g_free(full);
+         return;
+     }
+-    memset(table, -1, 2 * size * sizeof(*table));
++    memset(table, -1, target * sizeof(*table));
+
+     /* The remote dirty reset is the only other writer. Preserve the
+      * fast tags and full metadata as a pair, including NOTDIRTY flags.
+-     * Doubling splits each bucket without collisions. Victims are fully
++     * Power-of-two growth preserves the old index bits. Victims are fully
+      * associative and still belong to the same MMU mode. */
+     qemu_spin_lock(&cpu->neg.tlb.c.lock);
+     old = f->table;
+     old_full = d->fulltlb;
++    d->filled_count = 0;
+     for (size_t i = 0; i < size; i++) {
+         CPUTLBEntry *te = &old[i];
+         /* All present tags have identical page bits. Absent tags are -1. */
+         uintptr_t va = te->addr_read & te->addr_write & te->addr_code;
+         if (va != UINTPTR_MAX) {
+-            size_t j = i | ((va >> TARGET_PAGE_BITS) & size);
++            size_t j = (va >> TARGET_PAGE_BITS) & (target - 1);
+             table[j] = *te;
+             full[j] = old_full[i];
++            if (d->filled_count != UINT_MAX) {
++                tlb_record_fill(d, j);
++            }
+             used++;
+         }
+     }
+@@ -804,16 +806,67 @@
+     }
+     f->table = table;
+     d->fulltlb = full;
+-    d->filled_count = UINT_MAX;
+-    f->mask = (2 * size - 1) << CPU_TLB_ENTRY_BITS;
++    memset(d->split_hits, 0, sizeof(d->split_hits));
++    f->mask = (target - 1) << CPU_TLB_ENTRY_BITS;
+     tlb_window_reset(d, get_clock_realtime(), used);
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+     g_free(old);
+     g_free(old_full);
+     if (!g_strcmp0(getenv("VPHONE_TLB_GROW_STATS"), "1")) {
+         info_report("TLB live grow cpu=%d idx=%d entries=%zu->%zu used=%zu",
+-                    cpu->cpu_index, idx, size, size * 2, used);
+-    }
++                    cpu->cpu_index, idx, size, target, used);
++    }
++}
++
++static void tlb_grow_busy_index(CPUState *cpu, run_on_cpu_data data)
++{
++    int idx = data.host_int;
++    CPUTLBDesc *d = &cpu->neg.tlb.d[idx];
++    size_t size = tlb_n_entries(cpu_tlb_fast(cpu, idx));
++
++    if (d->vindex >= 2 * size && d->n_used_entries * 10 > size * 7) {
++        tlb_grow_index(cpu, idx, 2 * size);
++    }
++}
++
++static void tlb_grow_conflicts(CPUState *cpu, run_on_cpu_data data)
++{
++    int idx = data.host_int;
++    CPUTLBDesc *d = &cpu->neg.tlb.d[idx];
++
++    /* A flush or another resize between scheduling and execution clears
++     * the evidence. Recheck before allocating anything. */
++    for (unsigned i = 0; i < ARRAY_SIZE(d->split_hits); i++) {
++        unsigned target = 2048u << i;
++        if (d->split_hits[i] == target) {
++            tlb_grow_index(cpu, idx, target);
++            return;
++        }
++    }
++}
++
++/* Count only repeated use of a displaced translation. A cold walk over
++ * unrelated pages or an empty main slot is not a conflict. */
++static inline bool tlb_note_conflict(CPUTLBDesc *d, CPUTLBEntry *te,
++                                     vaddr page, size_t size)
++{
++    if (TARGET_PAGE_BITS != 14 || size >= 8192) {
++        return false;
++    }
++    uintptr_t old = te->addr_read & te->addr_write & te->addr_code;
++    unsigned diff = ((old ^ page) >> 14) & (8192 - 1);
++    /* The lowest differing page bit gives the smallest useful table.
++     * An index beyond 8K cannot be separated within the live budget. */
++    if (!diff || (diff & (size - 1))) {
++        return false;
++    }
++    unsigned bin = ctz32(diff) - 10;
++    if (bin >= ARRAY_SIZE(d->split_hits)) {
++        return false;
++    }
++    uint16_t *hits = &d->split_hits[bin];
++    unsigned target = 2048u << bin;
++    return *hits < target && ++*hits == target;
+ }
+
+ static bool tlb_live_growth_enabled(void)
+@@ -1753,14 +1806,19 @@
+
+         if (cmp == page) {
+             /* Found entry in victim tlb, swap tlb and iotlb.  */
+-            CPUTLBEntry tmptlb, *tlb = &cpu_tlb_fast(cpu, mmu_idx)->table[index];
++            CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
++            CPUTLBEntry tmptlb, *tlb = &fast->table[index];
++            bool split = false;
+
+             qemu_spin_lock(&cpu->neg.tlb.c.lock);
+-            sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), tlb->addr_read);
+-            sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), page);
++            sinapis_shadow_forget(fast, tlb->addr_read);
++            sinapis_shadow_forget(fast, page);
+             if (tlb_entry_is_empty(tlb)) {
+                 tlb_record_fill(&cpu->neg.tlb.d[mmu_idx], index);
+                 tlb_n_used_entries_inc(cpu, mmu_idx);
++            } else {
++                split = tlb_note_conflict(&cpu->neg.tlb.d[mmu_idx], tlb, page,
++                                          tlb_n_entries(fast));
+             }
+             copy_tlb_helper_locked(&tmptlb, tlb);
+             copy_tlb_helper_locked(tlb, vtlb);
+@@ -1771,6 +1829,12 @@
+             CPUTLBEntryFull tmpf;
+             tmpf = *f1; *f1 = *f2; *f2 = tmpf;
+             qemu_spin_unlock(&cpu->neg.tlb.c.lock);
++            if (unlikely(split) && current_cpu == cpu &&
++                tlb_live_growth_enabled() &&
++                g_strcmp0(getenv("VPHONE_TLB_CONFLICT_GROW"), "0")) {
++                async_run_on_cpu(cpu, tlb_grow_conflicts,
++                                 RUN_ON_CPU_HOST_INT(mmu_idx));
++            }
+             return true;
+         }
+     }

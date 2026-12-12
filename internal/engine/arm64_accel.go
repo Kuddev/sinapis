@@ -32,6 +32,15 @@ type ARM64TCGConfig struct {
 	Env   []string // Defaults to append to the inherited environment.
 }
 
+// A return-stack hit jumps directly to its translation block. Prefetching
+// the jump cache on every BL/BLR only helps a later lookup on a miss.
+func appleReturnPrefetch(arch, ras, lookup string) string {
+	if arch == "amd64" && ras != "0" && lookup != "0" {
+		return "0"
+	}
+	return "2"
+}
+
 func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, error) {
 	var cfg ARM64TCGConfig
 	switch profile {
@@ -41,7 +50,7 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 			"VPHONE_TLB_RANGE_PAGES=1",
 			"VPHONE_XPAGE_LINKS=1",
 			"VPHONE_FAST_CNT=1",
-			"VPHONE_RET_PREFETCH=2",
+			"VPHONE_RET_PREFETCH=" + appleReturnPrefetch(runtime.GOARCH, os.Getenv("VPHONE_RAS"), os.Getenv("VPHONE_INLINE_LOOKUP")),
 			"QEMU_TLB_UNSYNCED=2",
 		} {
 			name, _, _ := strings.Cut(setting, "=")
