@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"math"
 	"time"
 
@@ -18,6 +19,8 @@ type deviceView struct {
 	stream                                            *displayStream
 	frame                                             *uiapi.DisplayFrame
 	retired                                           []*uiapi.DisplayFrame
+	bitmap                                            gfx.Bitmap
+	bitmapStream                                      *displayStream
 	sequence                                          uint64
 	version                                           uint32
 	input                                             deviceInput
@@ -122,10 +125,19 @@ func (v *deviceView) init(m *Model) {
 }
 
 func (v *deviceView) retireFrame() {
-	if v.frame != nil {
-		v.retired = append(v.retired, v.frame)
-		v.frame = nil
+	if v.frame == nil {
+		return
 	}
+	// Several wakes can precede a paint. Only a frame referenced by the
+	// retained canvas needs to keep its slot pinned until the next paint.
+	if v.bitmap.Pix != nil {
+		v.retired = append(v.retired, v.frame)
+		// Keep only the previous bitmap's identity and dimensions for damage.
+		v.bitmap.Pix = nil
+	} else {
+		releaseDisplayFrame(v.frame)
+	}
+	v.frame = nil
 }
 
 // Called after the page has replaced its retained bitmap commands, before the
@@ -134,7 +146,48 @@ func (v *deviceView) releaseRetired() {
 	for _, frame := range v.retired {
 		releaseDisplayFrame(frame)
 	}
+	clear(v.retired)
 	v.retired = v.retired[:0]
+	if v.bitmap.Pix == nil {
+		v.bitmapStream = nil
+	}
+}
+
+// frameDamage runs before replacing bitmap. An empty rectangle requests a
+// full upload. The producer, mailbox and canvas can each skip different frames.
+func (v *deviceView) frameDamage() (image.Rectangle, uint32) {
+	if v.frame == nil || len(v.retired) != 1 || v.stream == nil || v.stream != v.bitmapStream ||
+		v.bitmap.ID != v.screenID.Bits() || v.version <= 1 || v.bitmap.Version != v.version-1 {
+		return image.Rectangle{}, 0
+	}
+	prev, next := v.retired[0].Descriptor, v.frame.Descriptor
+	if prev == nil || next == nil || prev.Path == "" || prev.Path != next.Path ||
+		prev.Generation == 0 || prev.Generation != next.Generation ||
+		prev.Sequence == 0 || next.Sequence == 0 || next.Sequence != prev.Sequence+1 {
+		return image.Rectangle{}, 0
+	}
+	f := v.frame.Frame
+	if f.Revision != v.retired[0].Frame.Revision+1 || f.Width != v.bitmap.Width ||
+		f.Height != v.bitmap.Height || f.Stride != v.bitmap.Stride ||
+		len(v.frame.Dirty) == 0 || len(v.frame.Dirty) > 8 {
+		return image.Rectangle{}, 0
+	}
+	var damage image.Rectangle
+	limit := f.Width * f.Height / 2
+	area := 0
+	for _, r := range v.frame.Dirty {
+		if r.Width == 0 || r.Height == 0 || r.X >= uint32(f.Width) || r.Y >= uint32(f.Height) ||
+			r.Width > uint32(f.Width)-r.X || r.Height > uint32(f.Height)-r.Y {
+			return image.Rectangle{}, 0
+		}
+		area += int(r.Width * r.Height)
+		damage = damage.Union(image.Rect(int(r.X), int(r.Y), int(r.X+r.Width), int(r.Y+r.Height)))
+	}
+	// The renderer receives one bounding rectangle, including any gaps.
+	if area > limit || damage.Dx()*damage.Dy() > limit {
+		return image.Rectangle{}, 0
+	}
+	return damage, v.bitmap.Version
 }
 
 func (v *deviceView) canInput(capability string) bool {
@@ -255,33 +308,35 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 	c.RoundedBorder(g.body, g.radius, design.Hairline, p.BodyBorder, p.Body)
 	c.RoundedOutline(insetRect(g.body, design.Hairline), g.radius-design.Hairline, design.Hairline, p.BodyHighlight)
 	c.Fill(g.screen, design.Black)
-	wallpaper := design.DefaultWallpaper(true)
 	if v.frame == nil {
-		drawCoverBitmap(c, wallpaper, g.screen)
+		drawCoverBitmap(c, design.DefaultWallpaper(true), g.screen)
 		drawStandbyPhoneChrome(c, g.screen, v.model.settings.Language == "en")
 	} else {
-		f := v.frame.Frame
+		progress := design.One
 		if v.revealAt >= 0 {
 			duration := design.DeviceReveal
 			if v.model.settings.ReduceMotion {
 				duration = design.Fast
 			}
-			progress := min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
+			progress = min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
 			if progress < design.One {
-				drawCoverBitmap(c, wallpaper, g.screen)
+				drawCoverBitmap(c, design.DefaultWallpaper(true), g.screen)
 			}
 		}
-		c.DrawBitmap(gfx.Bitmap{Pix: f.BGRA, Width: f.Width, Height: f.Height, Stride: f.Stride, ID: uint64(v.screenID.Scope())<<32 | uint64(v.screenID.Name()), Version: v.version}, g.screen)
-		if v.revealAt >= 0 {
-			duration := design.DeviceReveal
-			if v.model.settings.ReduceMotion {
-				duration = design.Fast
+		if v.bitmap.Pix == nil || v.bitmap.ID != v.screenID.Bits() {
+			f := v.frame.Frame
+			dirty, base := v.frameDamage()
+			v.bitmap = gfx.Bitmap{
+				Pix: f.BGRA, Width: f.Width, Height: f.Height, Stride: f.Stride,
+				ID: v.screenID.Bits(), Version: v.version,
+				Stream: f.Width*f.Height <= 16*1024*1024, Dirty: dirty, BaseVersion: base,
 			}
-			progress := min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
-			if progress < design.One {
-				c.Fill(g.screen, design.Black.WithAlpha((design.One-progress)*design.DeviceRevealVeilAlpha))
-				c.RequestFrameIn(design.FrameInterval)
-			}
+			v.bitmapStream = v.stream
+		}
+		c.DrawBitmap(v.bitmap, g.screen)
+		if progress < design.One {
+			c.Fill(g.screen, design.Black.WithAlpha((design.One-progress)*design.DeviceRevealVeilAlpha))
+			c.RequestFrameIn(design.FrameInterval)
 		}
 	}
 	device := v.model.currentDevice()

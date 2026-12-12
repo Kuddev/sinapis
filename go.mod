@@ -3,7 +3,7 @@ module github.com/Kuddev/sinapis
 go 1.26.0
 
 require (
-	github.com/Kuddev/mujica-ui v0.0.0-20261206090058-22fcf4ba4413
+	github.com/Kuddev/mujica-ui v0.0.0-20261212024041-a51206ac6791
 	golang.org/x/crypto v0.50.0
 	golang.org/x/sys v0.50.0
 	google.golang.org/grpc v1.77.0

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"slices"
 	"time"
@@ -2219,12 +2220,12 @@ func (painter *painter) syncLabels() {
 // appendImageLabel adds image number index of painter.clippedImages to the
 // frame's labels, after shapesBefore shapes.
 func (painter *painter) appendImageLabel(index int, shapesBefore uint32) {
-	image := painter.clippedImages[index]
-	bitmap := image.Bitmap
-	left := max(int(image.Source.X), 0)
-	top := max(int(image.Source.Y), 0)
-	right := min(int(math.Ceil(float64(image.Source.X+image.Source.Width))), bitmap.Width)
-	bottom := min(int(math.Ceil(float64(image.Source.Y+image.Source.Height))), bitmap.Height)
+	draw := painter.clippedImages[index]
+	bitmap := draw.Bitmap
+	left := max(int(draw.Source.X), 0)
+	top := max(int(draw.Source.Y), 0)
+	right := min(int(math.Ceil(float64(draw.Source.X+draw.Source.Width))), bitmap.Width)
+	bottom := min(int(math.Ceil(float64(draw.Source.Y+draw.Source.Height))), bitmap.Height)
 	if left >= right || top >= bottom {
 		return
 	}
@@ -2233,19 +2234,23 @@ func (painter *painter) appendImageLabel(index int, shapesBefore uint32) {
 	if offset < 0 || length <= 0 || offset > len(bitmap.Pix) || length > len(bitmap.Pix)-offset {
 		return
 	}
-	width := roundPixel(image.Bounds.Width)
-	height := roundPixel(image.Bounds.Height)
+	width := roundPixel(draw.Bounds.Width)
+	height := roundPixel(draw.Bounds.Height)
 	if width <= 0 || height <= 0 {
 		return
 	}
-	layer := painter.platformLayer(image.Layer)
-	if image.Backdrop {
+	layer := painter.platformLayer(draw.Layer)
+	if draw.Backdrop {
 		layer = 0
 	}
 	// Rounded to logical pixels, unless the image is laid out in device pixels.
-	x, y, w, h := float32(roundPosition(image.Bounds.X)), float32(roundPosition(image.Bounds.Y)), float32(width), float32(height)
-	if image.DevicePixels {
-		x, y, w, h = image.Bounds.X, image.Bounds.Y, image.Bounds.Width, image.Bounds.Height
+	x, y, w, h := float32(roundPosition(draw.Bounds.X)), float32(roundPosition(draw.Bounds.Y)), float32(width), float32(height)
+	if draw.DevicePixels {
+		x, y, w, h = draw.Bounds.X, draw.Bounds.Y, draw.Bounds.Width, draw.Bounds.Height
+	}
+	var dirty image.Rectangle
+	if bitmap.Stream && !bitmap.Dirty.Empty() && bitmap.Dirty.In(image.Rect(0, 0, bitmap.Width, bitmap.Height)) {
+		dirty = bitmap.Dirty.Intersect(image.Rect(left, top, right, bottom)).Sub(image.Pt(left, top))
 	}
 	painter.labels = append(painter.labels, platform.TextLabel{
 		X: x, Y: y,
@@ -2254,7 +2259,8 @@ func (painter *painter) appendImageLabel(index int, shapesBefore uint32) {
 		ShapesBefore: shapesBefore,
 		Bitmap:       bitmap.Pix[offset : offset+length], BitmapWidth: right - left, BitmapHeight: bottom - top,
 		BitmapStride: bitmap.Stride, BitmapID: bitmap.ID, BitmapVersion: bitmap.Version,
-		BitmapUpload: painter.bitmapUpload(image, index),
+		BitmapStream: bitmap.Stream, BitmapOrigin: image.Pt(left, top), BitmapDirty: dirty, BitmapBaseVersion: bitmap.BaseVersion,
+		BitmapUpload: painter.bitmapUpload(draw, index),
 	})
 	painter.labelImage = append(painter.labelImage, int32(index))
 }
@@ -2617,7 +2623,7 @@ func sameImages(left, right []gfx.Image) bool {
 		a, b := left[index], right[index]
 		if a.Bounds != b.Bounds || a.Source != b.Source || a.Layer != b.Layer || a.Order != b.Order || a.Backdrop != b.Backdrop || a.Bitmap.Width != b.Bitmap.Width ||
 			a.Bitmap.Height != b.Bitmap.Height || a.Bitmap.Stride != b.Bitmap.Stride || a.Bitmap.ID != b.Bitmap.ID ||
-			a.Bitmap.Version != b.Bitmap.Version || len(a.Bitmap.Pix) != len(b.Bitmap.Pix) {
+			a.Bitmap.Stream != b.Bitmap.Stream || a.Bitmap.Version != b.Bitmap.Version || len(a.Bitmap.Pix) != len(b.Bitmap.Pix) {
 			return false
 		}
 		if len(a.Bitmap.Pix) > 0 && &a.Bitmap.Pix[0] != &b.Bitmap.Pix[0] {
@@ -2633,7 +2639,7 @@ func sameImages(left, right []gfx.Image) bool {
 func sameImageBitmap(a, b gfx.Image) bool {
 	if a.Source != b.Source || a.Bitmap.Width != b.Bitmap.Width || a.Bitmap.Height != b.Bitmap.Height ||
 		a.Bitmap.Stride != b.Bitmap.Stride || a.Bitmap.ID != b.Bitmap.ID || a.Bitmap.Version != b.Bitmap.Version ||
-		len(a.Bitmap.Pix) != len(b.Bitmap.Pix) || a.Bitmap.ID == 0 {
+		a.Bitmap.Stream != b.Bitmap.Stream || len(a.Bitmap.Pix) != len(b.Bitmap.Pix) || a.Bitmap.ID == 0 {
 		return false
 	}
 	return len(a.Bitmap.Pix) == 0 || &a.Bitmap.Pix[0] == &b.Bitmap.Pix[0]

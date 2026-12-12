@@ -1,7 +1,7 @@
 # al.essio.dev/pkg/shellescape v1.5.1
 ## explicit; go 1.18
 al.essio.dev/pkg/shellescape
-# github.com/Kuddev/mujica-ui v0.0.0-20261206090058-22fcf4ba4413
+# github.com/Kuddev/mujica-ui v0.0.0-20261212024041-a51206ac6791
 ## explicit; go 1.26.0
 github.com/Kuddev/mujica-ui
 github.com/Kuddev/mujica-ui/app

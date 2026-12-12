@@ -130,6 +130,10 @@ func areaWeights(source, destination int) []areaSpan {
 // alias. The darwin backend computes the same size in native.m.
 func BitmapTextureExtent(label TextLabel, scale float32) (width, height int) {
 	width, height = label.BitmapWidth, label.BitmapHeight
+	if label.BitmapStream {
+		// Keep the source grid stable across frames; the GPU samples it at draw size.
+		return width, height
+	}
 	shown, high := DeviceExtent(label.X, label.Width, scale), DeviceExtent(label.Y, label.Height, scale)
 	if shown > 0 && high > 0 && shown <= width && high <= height && (shown < width || high < height) {
 		return shown, high

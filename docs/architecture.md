@@ -71,8 +71,12 @@ Windows UI 管理 vphone-linux 时，`control` 以参数数组调用 WSL 内的 
 共享内存租约，直到窗口完成替换对应绘制命令。离开视图、最小化或关闭窗口取消订阅，
 会话关闭释放它持有的客体按键和触点。接口与接入条件见 [设备视图](arch/UI-device-view.md)。
 
+窗口直接引用共享 BGRA 行及其原始步长。脏矩形只相对同一映射的上一帧有效；
+窗口丢帧、重连、尺寸变化或纹理版本不符时上传全帧。D3D11 按行距读取映射，
+Vulkan 将更新区域直接写入上传缓冲区，两个后端均复用同尺寸的流式纹理。
+
 Mujica 的 `sinapis-polish` 分支提供主题 token、Classic、静态 Lucide 图标、物理弹簧和
-绘制层变换；当前依赖固定为 `22fcf4ba44133b8d4387479c9794163e3a30cb75`。
+绘制层变换；当前依赖固定为 `a51206ac6791e696bd153d59eef8a1010f7c22f6`。
 `go.mod`、`vendor/modules.txt` 与 `third_party/mujica/source.json` 同步固定同一版本，
 生产构建使用 vendor，不依赖开发机上的 module replacement。
 

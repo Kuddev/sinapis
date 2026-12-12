@@ -5,6 +5,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"image"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1064,15 +1065,19 @@ type Label struct {
 	Runs     []gfx.TextRun
 	// Clip is the region the label may paint into when Clipped (see
 	// platform.TextLabel.Clip).
-	Clip          gfx.Rect
-	Clipped       bool
-	Bitmap        []byte
-	BitmapWidth   int
-	BitmapHeight  int
-	BitmapStride  int
-	BitmapID      uint64
-	BitmapVersion uint32
-	BitmapUpload  bool
+	Clip              gfx.Rect
+	Clipped           bool
+	Bitmap            []byte
+	BitmapWidth       int
+	BitmapHeight      int
+	BitmapStride      int
+	BitmapID          uint64
+	BitmapVersion     uint32
+	BitmapStream      bool
+	BitmapOrigin      image.Point
+	BitmapDirty       image.Rectangle
+	BitmapBaseVersion uint32
+	BitmapUpload      bool
 	// Quad, while HasQuad, is where the label's picture lands: four corners in
 	// logical pixels with the colour multiplied into each, as gfx.Canvas.LabelQuad
 	// draws it. Bounds stays the box the picture was rasterised in.
@@ -1234,6 +1239,8 @@ func (driver *Driver) Snapshot() Snapshot {
 			Clip: label.Clip, Clipped: label.Clipped,
 			BitmapWidth: label.BitmapWidth, BitmapHeight: label.BitmapHeight, BitmapStride: label.BitmapStride,
 			BitmapID: label.BitmapID, BitmapVersion: label.BitmapVersion,
+			BitmapStream: label.BitmapStream, BitmapOrigin: label.BitmapOrigin,
+			BitmapDirty: label.BitmapDirty, BitmapBaseVersion: label.BitmapBaseVersion,
 			BitmapUpload: label.BitmapUpload,
 			Quad:         label.Quad, HasQuad: label.HasQuad,
 		}

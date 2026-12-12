@@ -5,6 +5,7 @@
 package gfx
 
 import (
+	"image"
 	"math"
 
 	"github.com/Kuddev/mujica-ui/internal/textmetrics"
@@ -299,6 +300,13 @@ type Bitmap struct {
 	Stride        int
 	ID            uint64
 	Version       uint32
+	// Stream opts native frame sources into GPU scaling and incremental uploads.
+	// Pix must still contain the whole current frame and remain valid until
+	// replaced. Dirty bounds all changed source pixels since BaseVersion;
+	// an empty rectangle requests a full upload.
+	Stream      bool
+	Dirty       image.Rectangle
+	BaseVersion uint32
 }
 
 // Image is one bitmap draw. Source is measured in bitmap pixels. ClipOf and
@@ -1115,11 +1123,10 @@ func (canvas *Canvas) DrawBitmap(bitmap Bitmap, bounds Rect) {
 // DrawBitmapRegion appends a source region of bitmap sampled into bounds.
 // Source is clipped to the bitmap without allocating or copying pixels.
 func (canvas *Canvas) DrawBitmapRegion(bitmap Bitmap, source, bounds Rect) {
-	if bitmap.Width <= 0 || bitmap.Height <= 0 || bitmap.Stride < bitmap.Width*4 || bounds.Width <= 0 || bounds.Height <= 0 {
+	if bitmap.Width <= 0 || bitmap.Height <= 0 || bitmap.Width > bitmap.Stride/4 || bounds.Width <= 0 || bounds.Height <= 0 {
 		return
 	}
-	required := (bitmap.Height-1)*bitmap.Stride + bitmap.Width*4
-	if required < 0 || len(bitmap.Pix) < required {
+	if len(bitmap.Pix) < bitmap.Width*4 || bitmap.Height-1 > (len(bitmap.Pix)-bitmap.Width*4)/bitmap.Stride {
 		return
 	}
 	left := max(source.X, 0)

@@ -3,6 +3,7 @@ package linux
 import (
 	"fmt"
 	"hash/maphash"
+	"image"
 	"math"
 	"runtime"
 	"unsafe"
@@ -159,6 +160,7 @@ type vkBufferImageCopy struct {
 
 type vulkanLabelTexture struct {
 	label                    platform.TextLabel
+	uploaded                 platform.StreamVersion
 	runs                     []gfx.TextRun
 	image, memory, view, set uintptr
 	scale                    float32
@@ -208,6 +210,10 @@ var vulkanTextRunSeed = maphash.MakeSeed()
 // textureKey normalizes away unused width. Grid labels also ignore the viewport
 // width here; contentChanged checks whether their retained texture covers it.
 func textureKey(label platform.TextLabel) vulkanTextureKey {
+	if label.BitmapStream {
+		// Match the stream, not its rotating frame buffers or current version.
+		return vulkanTextureKey{bitmapID: label.BitmapID}
+	}
 	key := vulkanTextureKey{
 		value: label.Value, width: label.Width, height: label.Height,
 		fontSize: label.FontSize, weight: label.Weight, cellWidth: label.CellWidth, baseline: label.Baseline,
@@ -237,7 +243,10 @@ func textureKey(label platform.TextLabel) vulkanTextureKey {
 	return key
 }
 
-type vulkanStagingBuffer struct{ buffer, memory uintptr }
+type vulkanStagingBuffer struct {
+	buffer, memory uintptr
+	stream         *vulkanLabelTexture
+}
 
 func registerVulkanText(api *vulkanAPI, library uintptr) {
 	puregoRegister(&api.createImage, library, "vkCreateImage")
@@ -395,6 +404,11 @@ func (label *vulkanLabelTexture) update(renderer *vulkanRenderer, next platform.
 // the scissor supplies the new right edge. All other content still has to match.
 func (label *vulkanLabelTexture) contentChanged(next platform.TextLabel) bool {
 	previous := label.label
+	if previous.BitmapStream || next.BitmapStream {
+		// Version changes need an upload, not a new image and descriptor.
+		return !previous.BitmapStream || !next.BitmapStream || next.BitmapID == 0 ||
+			previous.BitmapID != next.BitmapID || previous.BitmapWidth != next.BitmapWidth || previous.BitmapHeight != next.BitmapHeight
+	}
 	if len(next.Bitmap) == 0 && len(next.Runs) > 0 && label.view != 0 && label.scale > 0 {
 		if needed, ok := neededLabelWidth(next); ok &&
 			math.Ceil(float64(min(next.Width, needed)*label.scale)) <= float64(label.width) {
@@ -406,6 +420,9 @@ func (label *vulkanLabelTexture) contentChanged(next platform.TextLabel) bool {
 
 // bitmapTextureStale is whether an image's texture no longer suits the size it is drawn at.
 func bitmapTextureStale(label *vulkanLabelTexture, scale float32) bool {
+	if label.label.BitmapStream {
+		return label.uploaded != label.label.StreamVersion()
+	}
 	return len(label.label.Bitmap) > 0 && label.view != 0 && platform.BitmapTextureStale(label.label, scale, label.width, label.height)
 }
 
@@ -587,7 +604,11 @@ func validateTextLabel(index int, label platform.TextLabel) error {
 	if len(label.Runs) > 0 && label.CellWidth <= 0 {
 		return fmt.Errorf("linux: text label %d has invalid cell width", index)
 	}
-	if len(label.Bitmap) > 0 {
+	if label.BitmapStream {
+		if _, ok := label.StreamUpload(platform.StreamVersion{}); !ok {
+			return fmt.Errorf("linux: bitmap label %d has invalid stream pixels", index)
+		}
+	} else if len(label.Bitmap) > 0 {
 		if label.BitmapWidth <= 0 || label.BitmapHeight <= 0 || label.BitmapStride < label.BitmapWidth*4 {
 			return fmt.Errorf("linux: bitmap label %d has invalid dimensions", index)
 		}
@@ -619,8 +640,17 @@ func (textState *vulkanText) upload(renderer *vulkanRenderer, scale float32) err
 		return err
 	}
 	staging := make([]vulkanStagingBuffer, 0, len(textState.labels))
+	completed := false
 	closeStaging := func() {
 		for index := range staging {
+			if label := staging[index].stream; label != nil {
+				if completed {
+					label.uploaded = label.label.StreamVersion()
+				} else {
+					// A failed submission cannot serve as a base for future updates.
+					label.closeImage(renderer)
+				}
+			}
 			staging[index].close(renderer)
 		}
 	}
@@ -635,7 +665,9 @@ func (textState *vulkanText) upload(renderer *vulkanRenderer, scale float32) err
 		var pixels []byte
 		lcd := false
 		var spans []colorSpan
-		if len(label.label.Bitmap) > 0 {
+		if label.label.BitmapStream {
+			width, height = label.label.BitmapWidth, label.label.BitmapHeight
+		} else if len(label.label.Bitmap) > 0 {
 			width, height = label.label.BitmapWidth, label.label.BitmapHeight
 			if shown, high := platform.BitmapTextureExtent(label.label, scale); shown < width || high < height {
 				// A bitmap drawn smaller than it is stored is averaged down to the device
@@ -673,7 +705,11 @@ func (textState *vulkanText) upload(renderer *vulkanRenderer, scale float32) err
 	if err := vkCheck(renderer.api.queueSubmit(renderer.queue, 1, &submit, 0), "submit text upload"); err != nil {
 		return err
 	}
-	return vkCheck(renderer.api.deviceWaitIdle(renderer.device), "wait for text upload")
+	if err := vkCheck(renderer.api.deviceWaitIdle(renderer.device), "wait for text upload"); err != nil {
+		return err
+	}
+	completed = true
+	return nil
 }
 
 // Reserve up to sixteen cells on a grid row, so a pixel-by-pixel window resize
@@ -713,10 +749,28 @@ func tightBitmap(source []byte, width, height, stride int) []byte {
 }
 
 func (label *vulkanLabelTexture) createImage(renderer *vulkanRenderer, textState *vulkanText, command uintptr, pixels []byte, width, height uint32) (vulkanStagingBuffer, error) {
-	label.closeImage(renderer)
-	stage, err := createTextStaging(renderer, pixels)
+	reuse := label.label.BitmapStream && label.image != 0 && label.view != 0 &&
+		label.width == int(width) && label.height == int(height)
+	if !reuse {
+		label.closeImage(renderer)
+	}
+	upload := platform.PixelUpload{Pixels: pixels, Stride: int(width) * 4, Rect: image.Rect(0, 0, int(width), int(height))}
+	if label.label.BitmapStream {
+		var ok bool
+		if upload, ok = label.label.StreamUpload(label.uploaded); !ok {
+			return vulkanStagingBuffer{}, fmt.Errorf("linux: invalid stream bitmap")
+		}
+	}
+	stage, err := createTextStaging(renderer, upload)
 	if err != nil {
 		return vulkanStagingBuffer{}, err
+	}
+	if label.label.BitmapStream {
+		stage.stream = label
+	}
+	if reuse {
+		label.recordUpload(renderer, command, stage.buffer, upload.Rect, true)
+		return stage, nil
 	}
 	failed := true
 	defer func() {
@@ -747,19 +801,7 @@ func (label *vulkanLabelTexture) createImage(renderer *vulkanRenderer, textState
 	if err := vkCheck(renderer.api.bindImageMemory(renderer.device, label.image, label.memory, 0), "bind text image memory"); err != nil {
 		return vulkanStagingBuffer{}, err
 	}
-	barrier := vkImageMemoryBarrier{
-		SType: vkStructureImageMemoryBarrier, OldLayout: vkImageLayoutUndefined, NewLayout: vkImageLayoutTransferDestination,
-		SourceQueueFamily: vkQueueFamilyIgnored, DestinationQueueFamily: vkQueueFamilyIgnored, Image: label.image,
-		Range: vkSubresourceRange{Aspect: vkImageAspectColor, LevelCount: 1, LayerCount: 1}, DestinationAccess: vkAccessTransferWrite,
-	}
-	renderer.api.cmdPipelineBarrier(command, vkPipelineStageTop, vkPipelineStageTransfer, 0, 0, nil, 0, nil, 1, &barrier)
-	region := vkBufferImageCopy{ImageSubresource: vkImageSubresourceLayers{Aspect: vkImageAspectColor, LayerCount: 1}, ImageExtent: vkExtent3D{Width: width, Height: height, Depth: 1}}
-	renderer.api.cmdCopyBufferToImage(command, stage.buffer, label.image, vkImageLayoutTransferDestination, 1, &region)
-	barrier.SourceAccess = vkAccessTransferWrite
-	barrier.DestinationAccess = vkAccessShaderRead
-	barrier.OldLayout = vkImageLayoutTransferDestination
-	barrier.NewLayout = vkImageLayoutShaderReadOnly
-	renderer.api.cmdPipelineBarrier(command, vkPipelineStageTransfer, vkPipelineStageFragment, 0, 0, nil, 0, nil, 1, &barrier)
+	label.recordUpload(renderer, command, stage.buffer, upload.Rect, false)
 	viewInfo := vkImageViewCreateInfo{SType: vkStructureImageViewCreateInfo, Image: label.image, ViewType: vkImageViewType2D, Format: vkFormatBGRA8, Range: vkSubresourceRange{Aspect: vkImageAspectColor, LevelCount: 1, LayerCount: 1}}
 	if err := vkCheck(renderer.api.createImageView(renderer.device, &viewInfo, nil, &label.view), "create text image view"); err != nil {
 		return vulkanStagingBuffer{}, err
@@ -777,9 +819,36 @@ func (label *vulkanLabelTexture) createImage(renderer *vulkanRenderer, textState
 	return stage, nil
 }
 
-func createTextStaging(renderer *vulkanRenderer, pixels []byte) (vulkanStagingBuffer, error) {
+func (label *vulkanLabelTexture) recordUpload(renderer *vulkanRenderer, command, buffer uintptr, rect image.Rectangle, reuse bool) {
+	barrier := vkImageMemoryBarrier{
+		SType: vkStructureImageMemoryBarrier, OldLayout: vkImageLayoutUndefined, NewLayout: vkImageLayoutTransferDestination,
+		SourceQueueFamily: vkQueueFamilyIgnored, DestinationQueueFamily: vkQueueFamilyIgnored, Image: label.image,
+		Range: vkSubresourceRange{Aspect: vkImageAspectColor, LevelCount: 1, LayerCount: 1}, DestinationAccess: vkAccessTransferWrite,
+	}
+	source := uint32(vkPipelineStageTop)
+	if reuse {
+		// UNDEFINED would discard the texels outside the dirty rectangle.
+		barrier.OldLayout, barrier.SourceAccess = vkImageLayoutShaderReadOnly, vkAccessShaderRead
+		source = vkPipelineStageFragment
+	}
+	renderer.api.cmdPipelineBarrier(command, source, vkPipelineStageTransfer, 0, 0, nil, 0, nil, 1, &barrier)
+	region := vkBufferImageCopy{
+		ImageSubresource: vkImageSubresourceLayers{Aspect: vkImageAspectColor, LayerCount: 1},
+		ImageOffset:      [3]int32{int32(rect.Min.X), int32(rect.Min.Y)},
+		ImageExtent:      vkExtent3D{Width: uint32(rect.Dx()), Height: uint32(rect.Dy()), Depth: 1},
+	}
+	renderer.api.cmdCopyBufferToImage(command, buffer, label.image, vkImageLayoutTransferDestination, 1, &region)
+	barrier.SourceAccess = vkAccessTransferWrite
+	barrier.DestinationAccess = vkAccessShaderRead
+	barrier.OldLayout = vkImageLayoutTransferDestination
+	barrier.NewLayout = vkImageLayoutShaderReadOnly
+	renderer.api.cmdPipelineBarrier(command, vkPipelineStageTransfer, vkPipelineStageFragment, 0, 0, nil, 0, nil, 1, &barrier)
+}
+
+func createTextStaging(renderer *vulkanRenderer, upload platform.PixelUpload) (vulkanStagingBuffer, error) {
 	var stage vulkanStagingBuffer
-	info := vkBufferCreateInfo{SType: vkStructureBufferCreateInfo, Size: uint64(len(pixels)), Usage: vkBufferUsageTransferSource, SharingMode: vkSharingExclusive}
+	size := upload.Rect.Dx() * upload.Rect.Dy() * 4
+	info := vkBufferCreateInfo{SType: vkStructureBufferCreateInfo, Size: uint64(size), Usage: vkBufferUsageTransferSource, SharingMode: vkSharingExclusive}
 	if err := vkCheck(renderer.api.createBuffer(renderer.device, &info, nil, &stage.buffer), "create text staging buffer"); err != nil {
 		return stage, err
 	}
@@ -800,12 +869,12 @@ func createTextStaging(renderer *vulkanRenderer, pixels []byte) (vulkanStagingBu
 		return stage, err
 	}
 	var mapped unsafe.Pointer
-	if err := vkCheck(renderer.api.mapMemory(renderer.device, stage.memory, 0, uint64(len(pixels)), 0, &mapped), "map text staging memory"); err != nil {
+	if err := vkCheck(renderer.api.mapMemory(renderer.device, stage.memory, 0, uint64(size), 0, &mapped), "map text staging memory"); err != nil {
 		stage.close(renderer)
 		return stage, err
 	}
-	copy(unsafe.Slice((*byte)(mapped), len(pixels)), pixels)
-	runtime.KeepAlive(pixels)
+	upload.CopyTo(unsafe.Slice((*byte)(mapped), size))
+	runtime.KeepAlive(upload.Pixels)
 	renderer.api.unmapMemory(renderer.device, stage.memory)
 	return stage, nil
 }
@@ -934,6 +1003,7 @@ func labelScissor(label platform.TextLabel, scale float32, extent vkExtent2D) (s
 }
 
 func (label *vulkanLabelTexture) closeImage(renderer *vulkanRenderer) {
+	label.uploaded = platform.StreamVersion{}
 	if renderer == nil || renderer.api == nil || renderer.device == 0 {
 		label.image, label.memory, label.view, label.scale, label.lcd = 0, 0, 0, 0, false
 		label.width, label.height, label.spans = 0, 0, label.spans[:0]

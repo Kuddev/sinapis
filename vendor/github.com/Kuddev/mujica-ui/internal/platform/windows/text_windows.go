@@ -29,6 +29,7 @@ type textServices struct {
 }
 type labelTexture struct {
 	label         platform.TextLabel
+	uploaded      platform.StreamVersion
 	picture       *labelPicture
 	runs          []gfx.TextRun // the label's own copy of its runs
 	texture, view uintptr
@@ -155,6 +156,7 @@ func (label *labelTexture) close() {
 
 // dropTexture gives the label's texture back, keeping what the label is.
 func (label *labelTexture) dropTexture() {
+	label.uploaded = platform.StreamVersion{}
 	if label.picture != nil {
 		label.picture.release()
 		label.picture = nil
@@ -253,6 +255,7 @@ func labelContentChanged(previous, next platform.TextLabel) bool {
 	return previous.Value != next.Value || (!isBitmap && (previous.Width != next.Width || previous.Height != next.Height)) || previous.FontSize != next.FontSize || previous.Weight != next.Weight || previous.Italic != next.Italic || previous.Color != next.Color || previous.FontGeneration != next.FontGeneration ||
 		previous.Mono != next.Mono || previous.MonoFace != next.MonoFace || previous.CellWidth != next.CellWidth || !sameRuns(previous.Runs, next.Runs) ||
 		previous.Baseline != next.Baseline ||
+		previous.BitmapStream != next.BitmapStream || previous.BitmapOrigin != next.BitmapOrigin ||
 		previous.BitmapID != next.BitmapID || previous.BitmapVersion != next.BitmapVersion || previous.BitmapWidth != next.BitmapWidth ||
 		previous.BitmapHeight != next.BitmapHeight || previous.BitmapStride != next.BitmapStride || !sameBitmapStorage(previous.Bitmap, next.Bitmap)
 }
@@ -296,7 +299,10 @@ func (renderer *renderer) rasterize(label *labelTexture, scale float32) error {
 	var err error
 	label.lcd = false
 	label.spans = label.spans[:0]
-	if len(label.label.Bitmap) > 0 {
+	if label.label.BitmapStream {
+		// The immediate context consumes the caller's rows synchronously.
+		pixels = label.label.Bitmap
+	} else if len(label.label.Bitmap) > 0 {
 		if pixels, err = bitmapPixels(label.label, width, height); err != nil {
 			return err
 		}
@@ -327,15 +333,35 @@ func (renderer *renderer) uploadLabel(label *labelTexture, pixels []byte, scale 
 	if label.picture != nil {
 		label.dropTexture()
 	}
-	if label.texture != 0 && label.view != 0 && label.width == width && label.height == height {
+	reuse := label.texture != 0 && label.view != 0 && label.width == width && label.height == height
+	pitch := width * 4
+	var region *box
+	if label.label.BitmapStream {
+		var base platform.StreamVersion
+		if reuse {
+			base = label.uploaded
+		}
+		upload, ok := label.label.StreamUpload(base)
+		if !ok {
+			return fmt.Errorf("windows: invalid stream bitmap")
+		}
+		pixels, pitch = upload.Pixels, upload.Stride
+		r := upload.Rect
+		if r.Dx() != width || r.Dy() != height {
+			region = &box{Left: uint32(r.Min.X), Top: uint32(r.Min.Y), Right: uint32(r.Max.X), Bottom: uint32(r.Max.Y), Back: 1}
+		}
+	}
+	if reuse {
 		// The same size as the texture it replaces: write the new pixels into it.
-		comCall(renderer.context, 48, label.texture, 0, 0, uintptr(unsafe.Pointer(&pixels[0])), uintptr(width*4), 0)
+		comCall(renderer.context, 48, label.texture, 0, uintptr(unsafe.Pointer(region)), uintptr(unsafe.Pointer(&pixels[0])), uintptr(pitch), 0)
+		label.uploaded = label.label.StreamVersion()
 		label.scale, label.skip, label.stale = scale, skip, false
 		renderer.labelRebuilds++
 		return nil
 	}
 	description := textureDesc{Width: uint32(width), Height: uint32(height), Mips: 1, Array: 1, Format: 87, Samples: 1, Usage: 0, Bind: 8} // DEFAULT, not IMMUTABLE: a changed label's pixels are written into it
-	data := resourceData{Data: unsafe.Pointer(&pixels[0]), Pitch: uint32(width * 4)}
+	data := resourceData{Data: unsafe.Pointer(&pixels[0]), Pitch: uint32(pitch)}
+	label.uploaded = platform.StreamVersion{}
 	release(&label.view)
 	release(&label.texture)
 	if err := hresult(comCall(renderer.device, 5, uintptr(unsafe.Pointer(&description)), uintptr(unsafe.Pointer(&data)), uintptr(unsafe.Pointer(&label.texture)))); err != nil {
@@ -344,6 +370,7 @@ func (renderer *renderer) uploadLabel(label *labelTexture, pixels []byte, scale 
 	if err := hresult(comCall(renderer.device, 7, label.texture, 0, uintptr(unsafe.Pointer(&label.view)))); err != nil {
 		return err
 	}
+	label.uploaded = label.label.StreamVersion()
 	label.scale = scale
 	label.width, label.height = width, height
 	label.skip = skip

@@ -2,6 +2,7 @@ package platform
 
 import (
 	"errors"
+	"image"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -396,6 +397,12 @@ type TextLabel struct {
 	BitmapStride  int
 	BitmapID      uint64
 	BitmapVersion uint32
+	// BitmapDirty is relative to the cropped pixels in Bitmap. BitmapOrigin
+	// locates that crop in the stream's original source.
+	BitmapStream      bool
+	BitmapOrigin      image.Point
+	BitmapDirty       image.Rectangle
+	BitmapBaseVersion uint32
 	// BitmapUpload is true only when Bitmap content must cross a native
 	// boundary. A false bitmap label references the matching retained texture.
 	BitmapUpload bool
