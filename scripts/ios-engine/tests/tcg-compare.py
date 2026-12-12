@@ -94,7 +94,7 @@ def main():
     parser.add_argument("case", choices=[
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
-        "contention", "fastmem",
+        "contention", "fastmem", "broadcast",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("before")
@@ -110,6 +110,8 @@ def main():
     args = parser.parse_args()
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
         parser.error("contention needs --cpus 2 or more")
+    if args.case == "broadcast" and (not args.apple or min(args.before_cpus or args.cpus, args.cpus) < 2):
+        parser.error("broadcast needs --apple --cpus 2 or more")
     if not args.cpu:
         args.cpu = "apple-gxf" if args.apple else "max"
         if args.case == "pac":
