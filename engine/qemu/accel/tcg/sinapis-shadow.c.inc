@@ -314,7 +314,12 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, unsigned slot,
     f->shadow_base = p->base;
     f->shadow_addend = addend;
     f->shadow_group64 = sinapis_shadow.group64;
-    f->shadow_valid[slot / 64] |= bits;
+    /* A four-page grant starts at an aligned index and fits one line. */
+    unsigned index = (tag >> 14) & (SINAPIS_SHADOW_SLOTS - 1);
+    f->shadow_lines |= UINT64_C(1) << (index >> 3);
+    for (unsigned i = 0; i < count; i++) {
+        f->shadow_read_tag[index + i] = tag + i * SINAPIS_SHADOW_PAGE;
+    }
     if (writable) {
         /* A remote dirty reset can revoke addr_write while the host maps
          * a view. Recheck under the resetter's lock. */

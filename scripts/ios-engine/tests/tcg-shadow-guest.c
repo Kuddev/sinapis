@@ -23,6 +23,18 @@ static struct worker {
 static unsigned start_remap;
 
 #ifdef TEST_RW
+/* These aliases collide with the first fast-read slot. The high alias
+ * also has the same low 32 address bits as the authorized window. */
+static volatile uint64_t aliases[2048] __attribute__((aligned(page)));
+#define HIGH_ALIAS (UINT64_C(0x100000000) + base)
+
+static uint64_t load_word(uintptr_t va)
+{
+    uint64_t value;
+    __asm__ volatile("ldr %0, [%1]" : "=r"(value) : "r"(va) : "memory");
+    return value;
+}
+
 static unsigned request, ack, response;
 static unsigned (*run_code)(void);
 
@@ -121,6 +133,13 @@ static void enable_mmu(unsigned ap)
     root[ram >> 25] = ram | normal | 1;
     root[uart >> 25] = (uart & ~0x1ffffff) | (1 << 10) | (1 << 2) | 1;
     root[base >> 25] = (uintptr_t)leaf | 3;
+#ifdef TEST_RW
+    if (!ap) {
+        aliases[0] = (uintptr_t)data[77] | normal | 3;
+        root[0] = (uintptr_t)aliases | 3;
+        root[HIGH_ALIAS >> 25] = (uintptr_t)aliases | 3;
+    }
+#endif
     for (unsigned i = 0; i < pages; i++) {
         leaf[i] = (uintptr_t)data[(i + stride * ap) % pages] | normal | 3;
         leaf[2 * pages + i] = (uintptr_t)data[(i + 53) % pages] | normal | 3;
@@ -337,6 +356,10 @@ void test_main(void)
         }
     }
     enable_mmu(0);
+#ifdef TEST_RW
+    /* A fresh MMU descriptor must not interpret zero as a grant. */
+    int aliases_ok = load_word(0) == 4 * 77 + 1;
+#endif
     unsigned aps;
     for (aps = 1; aps < max_aps; aps++) {
         workers[aps].ap = aps;
@@ -356,6 +379,11 @@ void test_main(void)
     __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
     uint64_t start = ticks(), initial = scan(), cold = ticks() - start;
     valid &= initial == expected;
+#ifdef TEST_RW
+    aliases_ok &= load_word(base) == 1 && load_word(HIGH_ALIAS) == 4 * 77 + 1;
+    aliases_ok &= load_word(base) == 1 && load_word(0) == 4 * 77 + 1;
+    valid &= aliases_ok;
+#endif
     valid &= *(volatile uint64_t *)(uintptr_t)(base + pages * page) == 149;
     valid &= check_window(alternate, 53);
     valid &= check_window(base, 0);
