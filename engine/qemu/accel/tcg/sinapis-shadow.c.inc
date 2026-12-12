@@ -18,6 +18,11 @@ typedef struct SinapisProbe {
     uint64_t base, challenger, samples, selections;
     unsigned votes;
     uint64_t candidates, mapped, replaced, reads, failed;
+    uint64_t direct, bypass, sparse;
+    uintptr_t bias, next_bias;
+    uint64_t seen[8];
+    unsigned consecutive, misses, covered;
+    bool anchored, scattered;
     bool ready;
 } SinapisProbe;
 
@@ -26,7 +31,7 @@ typedef struct SinapisShadowConfig {
     intptr_t file;
     uint64_t base, file_start;
     unsigned ap_count;
-    bool observe, verify, fast, automatic, rw;
+    bool observe, verify, fast, automatic, rw, adaptive;
     SinapisProbe *probes;
 } SinapisShadowConfig;
 
@@ -97,10 +102,12 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
                     " replaced=%" PRIu64 " reads=%" PRIu64 " faults=%" PRIu64
                     " failed=%" PRIu64 " samples=%" PRIu64
                     " selections=%" PRIu64 " base=%" PRIu64
-                    " st_checks=%" PRIu64 " st_hits=%" PRIu64,
+                    " st_checks=%" PRIu64 " st_hits=%" PRIu64
+                    " direct=%" PRIu64 " bypass=%" PRIu64 " sparse=%" PRIu64,
                     ap, checks, hits, p->candidates, p->mapped, p->replaced,
                     p->reads, p->window.faults, p->failed, p->samples,
-                    p->selections, p->base, st_checks, st_hits);
+                    p->selections, p->base, st_checks, st_hits,
+                    p->direct, p->bypass, p->sparse);
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -130,6 +137,8 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     }
     cfg->rw = !strcmp(mode, "fastrw") || !strcmp(mode, "fastrwverify");
     cfg->fast = cfg->rw || !strcmp(mode, "fastread") || !strcmp(mode, "fastverify");
+    cfg->adaptive = cfg->fast && !g_strcmp0(
+        g_getenv("SINAPIS_TCG_SHADOW_LAYOUT"), "adaptive");
     cfg->observe = !strcmp(mode, "observe");
     cfg->verify = !strcmp(mode, "verify");
     if (!cfg->fast && !cfg->observe && !cfg->verify && strcmp(mode, "read")) {
@@ -195,8 +204,72 @@ static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
         sinapis_drop_aliases(cpu);
     }
     p->base = region;
+    p->anchored = p->scattered = false;
+    p->misses = p->consecutive = 0;
     p->selections++;
     p->votes = 0;
+}
+
+/* Only the TLB bitmaps grant access. The seen set survives TLBI so a
+ * remap can be distinguished from a short run at the end of a window. */
+static bool sinapis_shadow_linear(CPUState *cpu, SinapisProbe *p, unsigned slot,
+                                  uintptr_t bias)
+{
+    uint64_t bit = UINT64_C(1) << (slot & 63);
+    uint64_t *word = &p->seen[slot / 64];
+    if (p->anchored && p->bias != bias) {
+        if (!p->consecutive || p->next_bias != bias) {
+            p->consecutive = 0;
+            p->next_bias = bias;
+            if (++p->misses >= 16) {
+                sinapis_drop_aliases(cpu);
+                p->scattered = true;
+                p->sparse++;
+                return false;
+            }
+        }
+        if (++p->consecutive < 4 ||
+            (!(*word & bit) && p->consecutive <= p->covered)) {
+            return false;
+        }
+        sinapis_drop_aliases(cpu);
+        p->anchored = false;
+    }
+    if (!p->anchored) {
+        memset(p->seen, 0, sizeof(p->seen));
+        p->covered = 0;
+        p->bias = bias;
+        p->anchored = true;
+    }
+    p->consecutive = 0;
+    if (p->misses) {
+        p->misses--;
+    }
+    if (!(*word & bit)) {
+        *word |= bit;
+        p->covered++;
+    }
+    return true;
+}
+
+static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, unsigned slot,
+                                  uintptr_t tag, uintptr_t addend, bool writable)
+{
+    CPUTLBDescFast *f = cpu_tlb_fast(cpu, mmu_idx);
+    SinapisProbe *p = &sinapis_shadow.probes[cpu->cpu_index];
+    uint64_t bit = UINT64_C(1) << (slot & 63);
+    f->shadow_base = p->base;
+    f->shadow_addend = addend;
+    f->shadow_valid[slot / 64] |= bit;
+    if (writable) {
+        /* A remote dirty reset can revoke addr_write while the host maps
+         * a view. Recheck under the resetter's lock. */
+        qemu_spin_lock(&cpu->neg.tlb.c.lock);
+        if (tlb_addr_write(tlb_entry(cpu, mmu_idx, tag)) == tag) {
+            qatomic_or(&f->shadow_write[slot / 64], bit);
+        }
+        qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+    }
 }
 
 static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
@@ -243,6 +316,23 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
     }
     uint64_t delta = page->addr - p->base;
     unsigned slot = delta / SINAPIS_SHADOW_PAGE;
+    CPUTLBEntry *entry = tlb_entry(cpu, l->mmu_idx, page->addr);
+    uintptr_t tag = page->addr - within;
+    /* A helper-only lookup cannot authorize an inline access. */
+    bool eligible = cfg->fast && entry->addr_read == tag &&
+                    entry->addend + page->addr == (uintptr_t)page->haddr;
+    bool writable = eligible && cfg->rw && tlb_addr_write(entry) == tag;
+    if (cfg->adaptive && !p->scattered) {
+        if (eligible && sinapis_shadow_linear(cpu, p, slot, entry->addend)) {
+            sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, p->bias, writable);
+            p->direct++;
+            return;
+        }
+        if (!p->scattered) {
+            p->bypass++;
+            return;
+        }
+    }
     if (!p->ready) {
         /* Cold APs do not allocate placeholders. Only the single-AP fault
          * injection mode may install a process-wide exception handler. */
@@ -254,11 +344,6 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         }
         memset(p->offsets, 0xff, sizeof(p->offsets));
     }
-    CPUTLBEntry *entry = tlb_entry(cpu, l->mmu_idx, page->addr);
-    uintptr_t tag = page->addr - within;
-    bool writable = cfg->rw && entry->addr_read == tag &&
-                    tlb_addr_write(entry) == tag &&
-                    entry->addend + page->addr == (uintptr_t)page->haddr;
     if (p->offsets[slot] != offset || p->writable[slot] != writable) {
         bool replace = p->offsets[slot] != UINT64_MAX;
         if (replace && cfg->fast) {
@@ -300,26 +385,9 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
             }
         }
     }
-    if (cfg->fast) {
-        /* Never promote a helper-only lookup (MMIO, flags, subpage, etc.).
-         * The current direct-mapped entry must authorize this exact read. */
-        if (entry->addr_read == tag &&
-            entry->addend + page->addr == (uintptr_t)page->haddr) {
-            CPUTLBDescFast *f = cpu_tlb_fast(cpu, l->mmu_idx);
-            f->shadow_base = p->base;
-            f->shadow_addend = (uintptr_t)p->window.base - p->base;
-            f->shadow_valid[slot / 64] |= UINT64_C(1) << (slot & 63);
-            if (writable) {
-                /* A remote dirty reset can revoke addr_write while the
-                 * host maps the view. Recheck under the resetter's lock. */
-                qemu_spin_lock(&cpu->neg.tlb.c.lock);
-                if (tlb_addr_write(entry) == tag) {
-                    qatomic_or(&f->shadow_write[slot / 64],
-                               UINT64_C(1) << (slot & 63));
-                }
-                qemu_spin_unlock(&cpu->neg.tlb.c.lock);
-            }
-        }
+    if (eligible) {
+        sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag,
+                             (uintptr_t)p->window.base - p->base, writable);
     }
     /* Keep QEMU's width, ordering and extension logic on helper reads. */
     page->haddr = p->window.base + delta;

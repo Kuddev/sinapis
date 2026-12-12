@@ -26,9 +26,10 @@ def build(cc, directory, rw=False):
                     "-o", directory / "guest.elf"], check=True)
 
 
-def measure(qemu, mode, directory, aps, automatic, rw):
+def measure(qemu, mode, directory, aps, automatic, rw, adaptive):
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
                SINAPIS_TCG_SHADOW_BASE="auto" if automatic else "0x60000000",
+               SINAPIS_TCG_SHADOW_LAYOUT="adaptive" if adaptive else "alias",
                SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
     backend = "memory-backend-sinapis" if os.name == "nt" else "memory-backend-memfd"
     cmd = [qemu, "-cpu", "apple-gxf", "-accel", "tcg,thread=multi",
@@ -71,11 +72,28 @@ def measure(qemu, mode, directory, aps, automatic, rw):
         raise RuntimeError(("missing or unexpected AP", mode, log))
     times = {key: int(values[key]) * 1000 / int(values["hz"])
              for key in ("cold", "remap", "hot")}
+    if adaptive and mode.startswith("fast"):
+        for row in rows:
+            primary = row["ap"] == 0
+            if (row["failed"] or row["faults"] or row["direct"] < (1300 if primary else 300)
+                    or row["direct"] + row["bypass"] + row["reads"] != row["candidates"]):
+                raise RuntimeError(("missing linear translations", mode, log))
+            if rw and primary:
+                if row["sparse"] != 1 or not 100 <= row["mapped"] <= 128:
+                    raise RuntimeError(("no transition to private mappings", mode, log))
+            elif row["mapped"] or row["sparse"]:
+                raise RuntimeError(("unexpected private mappings", mode, log))
+            if mode.endswith("verify"):
+                minimum = 2_000_000 if primary else 1_400_000
+                if not minimum <= row["hits"] < row["checks"]:
+                    raise RuntimeError(("missing adaptive hits", mode, log))
+        if not rw:
+            return times, rows
     if rw:
         if values.get("stores") != "1":
             raise RuntimeError(("missing --rw test load", mode, values))
         for row in rows:
-            if row["failed"] or row["faults"] or row["mapped"] < 480:
+            if row["failed"] or row["faults"] or (not adaptive and row["mapped"] < 480):
                 raise RuntimeError(("unexpected mapping failure", mode, log))
             if mode == "fastrwverify" and not row["ap"]:
                 # Four aligned widths, then two writes after BBM. Neither
@@ -145,6 +163,7 @@ def main():
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--smp", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--auto", action="store_true", help="exercise per-AP window selection")
+    parser.add_argument("--adaptive", action="store_true", help="reuse linear RAM mappings")
     parser.add_argument("--rw", action="store_true", help="test writes, permissions and code invalidation")
     args = parser.parse_args()
     if args.pairs < 1:
@@ -164,11 +183,16 @@ def main():
             modes.remove("verify")
         if args.rw:
             modes = ["before", "off", "fastverify", "fastrw", "fastrwverify"]
+        if args.adaptive:
+            case = "fastrw" if args.rw else "fastread"
+            modes.insert(modes.index(case), case + "-alias")
         results = {mode: [] for mode in modes}
         for i in range(args.pairs):
             for mode in (modes if i % 2 == 0 else reversed(modes)):
                 qemu = args.before if mode == "before" else args.after
-                times, stats = measure(qemu.resolve(), mode, d, args.smp, args.auto, args.rw)
+                times, stats = measure(qemu.resolve(), mode.removesuffix("-alias"), d,
+                                       args.smp, args.auto, args.rw,
+                                       args.adaptive and not mode.endswith("-alias"))
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():

@@ -44,6 +44,12 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 跨核 `tlb_reset_dirty` 在同一把锁下先清空目标核写权限，再修改原 TLB；
 只读授权仍可复用。用 `fastrwverify` 的 `st_hits/st_checks` 查看写命中率。
 
+在 fast 系列模式下可另设 `SINAPIS_TCG_SHADOW_LAYOUT=adaptive`。若各页经 SoftMMU
+核准的地址差值相同，JIT 复用 RAM 原有映射。每页独立检查权限，变更差值前撤销本核
+当前窗口的授权。较短的异址尾段继续走 SoftMMU。遇到持续分散的物理页后，该核改用
+独立视图，直至下一次选区。暂停时 `direct` 统计复用原映射的填充数，`bypass` 统计
+留给 SoftMMU 的候选数，`sparse` 统计转入独立视图的次数。默认布局仍为逐页视图。
+
 可在 x64 主机用以下命令比较两份引擎。测试用的是自编 EL1 负载，不需要系统盘。
 Windows 没有 A64 编译器时使用 `--elf` 传入同一负载。
 
@@ -52,6 +58,7 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --pairs 1
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --auto --pairs 1
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --pairs 1
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --adaptive --pairs 5
 ```
 
 测试覆盖窄读首次填充、符号扩展、窗口外同槽地址、整表失效、512 页重映射、
@@ -61,6 +68,8 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 主核同时执行重映射和广播 TLBI。Windows 原生映射和性能、更大窗口仍待验证。
 `--rw` 使用 `-DTEST_RW` 客体，检查四种宽度、跨页写、页权限降级后的 ESR/FAR/ELR、
 换页后的物理内容和代码失效。多核时由副核通过另一地址执行主核修改的代码。
+`--adaptive` 同时运行同一引擎的逐页视图对照。与 `--rw` 配合时使用当前版测试 ELF，
+负载末尾按置换顺序访问 128 个物理页，核验从连续区切换到离散映射。
 
 ## 后续设计约束
 

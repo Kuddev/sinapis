@@ -216,6 +216,11 @@ static int check_stores(unsigned aps)
     remap(slot, original, 1 << 7);
     valid &= *word == last;
     valid &= denied(va, 0xdeadbeef) && *a == last;
+    /* Relocate a run, including the downgraded page at its end. */
+    for (unsigned i = 3; i > 0; i--) {
+        remap(slot - i, moved - i, 0);
+        valid &= *(volatile uint64_t *)(va - page * i) == data[moved - i][off / 8];
+    }
     remap(slot, moved, 0);
     valid &= *word == 0;
     *word = 0x1234;
@@ -230,6 +235,17 @@ static int check_stores(unsigned aps)
     *word = UINT64_C(0xd65f03c052800040); /* mov w0, #2; ret */
     __asm__ volatile("dsb ish; isb" ::: "memory");
     valid &= execute(aps, 2) == 2;
+
+    /* Force a transition from a linear run to private, scattered views.
+     * Re-read each VA to exercise both the fill and the inline load. */
+    for (unsigned i = 0; i < 128; i++) {
+        unsigned physical = 256 + ((37 * i + 7) % 128);
+        remap(128 + i, physical, 0);
+        volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)
+                               (base + (128 + i) * page);
+        valid &= *p == 4 * physical + 1;
+        valid &= *p == 4 * physical + 1;
+    }
     return valid;
 }
 #endif
