@@ -67,10 +67,12 @@ def measure(qemu, args, elf, before=False):
     else:
         command += ["-machine", "virt,gic-version=3", "-kernel", elf]
     growth = args.case == "tlb-grow"
-    env = dict(os.environ) if growth else None
+    env = None
     if growth:
-        env.update(VPHONE_TLB_LIVE_GROW="0" if before else "1",
+        env = dict(os.environ, VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
+    elif args.case == "nzcv":
+        env = dict(os.environ, SINAPIS_TCG_ADDSUB_CV="0" if before else "1")
     # Full invalidations and large indirect calls can exceed 30s under nested emulation.
     timeout = 180 if args.case in ("flush", "branch", "branch-remap") else 30
     out = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=timeout,
@@ -123,7 +125,7 @@ def main():
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
-        "branch-remap", "ras",
+        "branch-remap", "ras", "nzcv",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("--direct-remap", action="store_true",

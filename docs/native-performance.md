@@ -59,6 +59,20 @@ python3 scripts/ios-engine/tests/tcg-compare.py branch "$BEFORE" "$AFTER" --appl
 python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2
 ```
 
+## AArch64 加减与比较
+
+补丁 `0043` 在 x86-64 TCG 后端合并 ADDS、SUBS 和比较指令的结果、进位和溢出计算。
+减法取无借位条件，32 位运算清零目标寄存器的高 32 位。后续指令覆盖标志且中途无需保存时，
+省略相应的 SETcc。设置 `SINAPIS_TCG_ADDSUB_CV=0` 可切回原有标志计算路径。
+
+`nzcv` 在同一引擎上交替关闭和开启这条路径。先用 144 组边界输入和 4096 组伪随机输入
+检查寄存器、立即数、移位、扩展及条件比较，再计时 2,097,152 次加减及其标志消费者。
+预期校验和为 `4183786653`，可与原生 ARM64 执行结果对照。
+
+```sh
+python3 scripts/ios-engine/tests/tcg-compare.py nzcv "$QEMU" "$QEMU" --apple --no-pmu --pairs 7
+```
+
 ## 可重复的宿主 GPU 核验
 
 ```powershell
