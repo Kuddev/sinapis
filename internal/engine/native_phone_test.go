@@ -174,9 +174,6 @@ func TestNativeResourceLimits(t *testing.T) {
 		!slices.Contains(cmd.Args, "tcg,thread=multi,tb-size="+limit) {
 		t.Fatal(cmd.Args)
 	}
-	if got := resolveTBSizeMB(1, os.Getenv, spec.Directory); got != 256 {
-		t.Fatalf("explicit lower limit: %d", got)
-	}
 	if _, err := NativeCommand(spec, NativeOptions{Headless: true, TranslationThreads: 32}); err == nil {
 		t.Fatal("accepted AP count with no SEP slot")
 	}

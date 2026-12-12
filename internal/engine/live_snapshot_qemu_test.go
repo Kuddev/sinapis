@@ -40,9 +40,14 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	args := []string{"-machine", "virt", "-cpu", "cortex-a57", "-accel", "tcg",
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	tcg, err := ARM64Generic.TCG(ARM64TCGOptions{MemoryGiB: 1, CPUs: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-machine", "virt", "-cpu", "cortex-a57", "-accel", tcg.Accel,
 		"-m", "64M", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
-		"-kernel", kernel, "-drive", nativeRootDrive(disk, "qcow2", runtime.GOOS),
+		"-kernel", kernel, "-drive", nativeRootDrive(disk, "qcow2", runtime.GOOS, 1),
 		"-qmp", "tcp:" + addr + ",server=on,wait=off"}
 	cmd := exec.CommandContext(ctx, qemu, args...)
 	in, err := cmd.StdinPipe()

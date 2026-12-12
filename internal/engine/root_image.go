@@ -54,16 +54,19 @@ func CheckRawInstallStorage(dir string, diskBytes int64) error {
 
 // rootImageOptions applies to the active disk only. Firmware and raw recovery
 // media must retain their own cache and discard policies.
-func rootImageOptions(format, goos string) string {
+func rootImageOptions(format, goos string, memoryGiB int) string {
 	if format != "qcow2" || (goos != "linux" && goos != "windows") {
 		return ""
 	}
-	// A 64 KiB cluster needs 8 bytes of L2 metadata. Cover up to 512 GiB
-	// without forcing smaller disks to allocate more than their L2 tables.
-	options := ",discard=unmap,detect-zeroes=unmap,l2-cache-size=64M"
-	// QEMU rejects nonzero cleanup intervals without Linux madvise support.
-	if goos == "linux" {
-		return options + ",cache-clean-interval=300"
+	// At 64 KiB per cluster, even the smallest 8 MiB L2 cache covers 64 GiB.
+	l2MB, interval := 64, 300
+	if memoryGiB > 0 && memoryGiB <= 4 {
+		l2MB = 8 << max(0, memoryGiB-2)
+		interval = 60
 	}
-	return options + ",cache-clean-interval=0"
+	// QEMU rejects nonzero cleanup intervals without Linux madvise support.
+	if goos != "linux" {
+		interval = 0
+	}
+	return fmt.Sprintf(",discard=unmap,detect-zeroes=unmap,l2-cache-size=%dM,cache-clean-interval=%d", l2MB, interval)
 }

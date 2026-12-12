@@ -40,7 +40,7 @@ func TestNativeCommandPackedBaseIsNeverWritable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Contains(cmd.Args, "file="+base+",if=pflash,format=qcow2,file.locking=off,readonly=on") ||
-		!slices.Contains(cmd.Args, nativeRootDrive(leaf, "qcow2", runtime.GOOS)) {
+		!slices.Contains(cmd.Args, nativeRootDrive(leaf, "qcow2", runtime.GOOS, spec.MemoryGiB)) {
 		t.Fatal(cmd.Args)
 	}
 }

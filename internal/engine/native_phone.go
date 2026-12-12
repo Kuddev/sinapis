@@ -12,14 +12,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
 const (
 	DefaultDisplayHz   = 60
 	DefaultDisplayHz60 = DefaultDisplayHz
-	DefaultTCG_TBSize  = 2048
 )
 
 type NativeOptions struct {
@@ -28,60 +26,6 @@ type NativeOptions struct {
 	Headless                          bool
 	TranslationThreads                int
 	TBSizeMB                          int
-}
-
-// RecommendedTBSizeMB sizes the shared TCG code cache, not guest RAM.
-func RecommendedTBSizeMB(hostMemoryGiB int) int {
-	return recommendedTBSizeMB(hostMemoryGiB, runtime.GOOS, runtime.GOARCH)
-}
-
-func recommendedTBSizeMB(hostMemoryGiB int, goos, arch string) int {
-	switch {
-	case goos == "windows" && hostMemoryGiB >= 32:
-		return 1536
-	case goos == "windows" && hostMemoryGiB >= 24:
-		return 1280
-	case goos == "windows" && (hostMemoryGiB <= 0 || hostMemoryGiB >= 16):
-		return 1024
-	case hostMemoryGiB <= 0:
-		return DefaultTCG_TBSize
-	case hostMemoryGiB < 12:
-		return 512
-	case hostMemoryGiB < 16:
-		return 1024
-	// The x86-64 TCG backend patches direct jumps with a signed rel32.
-	case goos == "linux" && arch == "arm64" && hostMemoryGiB >= 32:
-		return 3072
-	case goos == "linux" && arch == "arm64" && hostMemoryGiB >= 24:
-		return 2560
-	default:
-		return DefaultTCG_TBSize
-	}
-}
-
-func resolveTBSizeMB(option int, getenv func(string) string, directory string) int {
-	tb := option
-	if tb <= 0 && getenv != nil {
-		if raw := strings.TrimSpace(getenv("SINAPIS_TCG_TB_SIZE")); raw != "" {
-			if parsed, err := strconv.Atoi(raw); err == nil {
-				tb = parsed
-			}
-		}
-	}
-	if tb <= 0 {
-		for _, check := range host.InspectDirectory(directory).Checks {
-			if check.Resource == "memory" {
-				// Account for RAM reserved by the platform before boot.
-				return RecommendedTBSizeMB(int((check.Bytes + (1 << 29)) >> 30))
-			}
-		}
-		return RecommendedTBSizeMB(0)
-	}
-	limit := 4096
-	if runtime.GOARCH == "amd64" || runtime.GOOS == "windows" {
-		limit = 2048
-	}
-	return min(limit, max(256, tb))
 }
 
 func DisplayHz(specHz int) int {
@@ -100,15 +44,6 @@ func resolveDisplayHz(specHz int, getenv func(string) string) int {
 		}
 	}
 	return DefaultDisplayHz
-}
-
-// RecommendedTranslationThreads reserves two logical CPUs on larger hosts,
-// one on hosts with at most four. The SEP gets a separate QEMU slot.
-func RecommendedTranslationThreads(hostCPUs int) int {
-	if hostCPUs <= 4 {
-		return max(1, hostCPUs-1)
-	}
-	return min(8, hostCPUs-2)
 }
 
 // shaderCacheEnv builds persistent Vulkan/Mesa/DXVK shader cache environment
@@ -219,9 +154,9 @@ func localChardev(id, address string, server bool) (string, error) {
 	return value, nil
 }
 
-func nativeRootDrive(path, format, goos string) string {
+func nativeRootDrive(path, format, goos string, memoryGiB int) string {
 	drive := "file=" + path + ",if=none,id=root-pci,format=" + format + ",file.locking=off,cache=writeback,aio=threads"
-	return drive + rootImageOptions(format, goos)
+	return drive + rootImageOptions(format, goos, memoryGiB)
 }
 
 // NativeCommand uses argv directly and never launches a shell or WSL. Graphic
@@ -242,24 +177,24 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	if err != nil || ecid == 0 {
 		return nil, errors.New("设备ECID无效")
 	}
-	cpus, memory := spec.CPUs, spec.MemoryGiB
-	if cpus == 0 {
-		cpus = RecommendedTranslationThreads(runtime.NumCPU())
-	}
-	if options.TranslationThreads > 0 {
-		cpus = options.TranslationThreads
-	}
-	if cpus > 31 {
-		return nil, errors.New("vresearch101 为 SEP 预留一个 CPU 插槽，最多支持 31 个应用处理器")
-	}
+	memory := spec.MemoryGiB
 	if memory == 0 {
 		memory = 6
 	}
+	tcg, err := ARM64AppleGXF.TCG(ARM64TCGOptions{
+		CPUs: spec.CPUs, MemoryGiB: memory,
+		TranslationThreads: options.TranslationThreads, TBSizeMB: options.TBSizeMB,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if tcg.CPUs > 31 {
+		return nil, errors.New("vresearch101 为 SEP 预留一个 CPU 插槽，最多支持 31 个应用处理器")
+	}
 	hz := DisplayHz(spec.DisplayHz)
-	tbSize := resolveTBSizeMB(options.TBSizeMB, os.Getenv, spec.Directory)
 	rom := filepath.Join(spec.Directory, "OpenSEP.bin")
 	machine := fmt.Sprintf("vresearch101,ecid=0x%x,sep-rom=%s", ecid, rom)
-	args := []string{"-accel", fmt.Sprintf("tcg,thread=multi,tb-size=%d", tbSize), "-smp", fmt.Sprintf("%d,maxcpus=%d", cpus, cpus+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none", "-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="}
+	args := []string{"-accel", tcg.Accel, "-smp", fmt.Sprintf("%d,maxcpus=%d", tcg.CPUs, tcg.CPUs+1), "-m", fmt.Sprintf("%dG", memory), "-bios", filepath.Join(spec.Directory, "OpenAVB.bin"), "-display", "none", "-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="}
 	if !options.Headless {
 		// The daemon captures stdout in engine.log, including guest boot and
 		// panic diagnostics that QEMU's default virtual console would hide.
@@ -311,7 +246,7 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 	if format == "qcow2" {
 		readOnly = ",readonly=on"
 	}
-	args = append(args, "-drive", "file="+disk+",if=pflash,format="+base.Format+",file.locking=off"+readOnly, "-drive", nativeRootDrive(rootDisk, format, runtime.GOOS))
+	args = append(args, "-drive", "file="+disk+",if=pflash,format="+base.Format+",file.locking=off"+readOnly, "-drive", nativeRootDrive(rootDisk, format, runtime.GOOS, memory))
 	if sep := filepath.Join(spec.Directory, "SEPStorage"); regular(sep) == nil {
 		args = append(args, "-drive", "file="+sep+",if=none,id=sep-storage,format=raw,file.locking=off")
 	}
@@ -356,20 +291,6 @@ func NativeCommand(spec vm.Spec, options NativeOptions) (*exec.Cmd, error) {
 		// the fixed QEMU xHCI reports the root ports as non-removable.
 		cmd.Env = append(cmd.Env, "VPHONE_XHCI_NONREMOVABLE=0x1fe")
 	}
-	// 恢复系统和 SSH 安装同样执行 ARM 客体；CPU 转译参数与是否创建图形设备无关。
-	// 沿用正常启动已固定的上游参数，并保留显式覆盖以进行同机性能对照。
-	for _, setting := range []string{
-		"VPHONE_TARGET_PAGE_BITS=14",
-		"VPHONE_TLB_RANGE_PAGES=1",
-		"VPHONE_XPAGE_LINKS=1",
-		"VPHONE_FAST_CNT=1",
-		"VPHONE_RET_PREFETCH=2",
-		"QEMU_TLB_UNSYNCED=2",
-	} {
-		name, _, _ := strings.Cut(setting, "=")
-		if os.Getenv(name) == "" {
-			cmd.Env = append(cmd.Env, setting)
-		}
-	}
+	cmd.Env = append(cmd.Env, tcg.Env...)
 	return cmd, nil
 }

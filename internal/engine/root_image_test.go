@@ -33,7 +33,7 @@ func TestQEMUReclaimPreservesBackingAndSnapshot(t *testing.T) {
 	run(img, "create", "-f", "qcow2", "-F", "raw", "-b", "base", "leaf")
 	run(qio, "-f", "qcow2", "-c", "write -P 0x55 0 8M", "leaf")
 	run(img, "snapshot", "-c", "before", "leaf")
-	opts := "driver=qcow2,file.driver=file,file.filename=leaf" + rootImageOptions("qcow2", runtime.GOOS)
+	opts := "driver=qcow2,file.driver=file,file.filename=leaf" + rootImageOptions("qcow2", runtime.GOOS, 2)
 	run(qio, "--image-opts", "-c", "write -P 0 0 4M", "-c", "discard 4M 4M", opts)
 	run(qio, "-f", "qcow2", "-c", "read -P 0 0 8M", "leaf")
 	var extents []struct {
