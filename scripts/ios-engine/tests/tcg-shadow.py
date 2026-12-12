@@ -15,17 +15,18 @@ import time
 HERE = Path(__file__).resolve().parent
 
 
-def build(cc, directory):
+def build(cc, directory, rw=False):
     linker = directory / "guest.ld"
     script = (HERE / "guest.ld").read_text(encoding="utf-8")
     linker.write_text(script.replace("0x40080000", "0x70080000"), encoding="utf-8")
-    subprocess.run([cc, "-O2", "-ffreestanding", "-nostdlib", "-fno-pie", "-no-pie",
+    defines = ["-DTEST_RW"] if rw else []
+    subprocess.run([cc, *defines, "-O2", "-ffreestanding", "-nostdlib", "-fno-pie", "-no-pie",
                     "-mgeneral-regs-only", "-Wl,--build-id=none", "-Wl,-T," + str(linker),
                     "-Wall", "-Werror", HERE / "guest.S", HERE / "tcg-shadow-guest.c",
                     "-o", directory / "guest.elf"], check=True)
 
 
-def measure(qemu, mode, directory, aps, automatic):
+def measure(qemu, mode, directory, aps, automatic, rw):
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
                SINAPIS_TCG_SHADOW_BASE="auto" if automatic else "0x60000000",
                SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
@@ -46,7 +47,7 @@ def measure(qemu, mode, directory, aps, automatic):
         try:
             deadline = time.monotonic() + 12
             while proc.poll() is None and time.monotonic() < deadline:
-                if serial.exists() and b"valid=1\n" in serial.read_bytes():
+                if serial.exists() and re.search(rb"valid=[01]\n", serial.read_bytes()):
                     break
                 time.sleep(0.01)
             # Stop first: VM change callbacks report counters and revoke views.
@@ -70,6 +71,20 @@ def measure(qemu, mode, directory, aps, automatic):
         raise RuntimeError(("missing or unexpected AP", mode, log))
     times = {key: int(values[key]) * 1000 / int(values["hz"])
              for key in ("cold", "remap", "hot")}
+    if rw:
+        if values.get("stores") != "1":
+            raise RuntimeError(("missing --rw test load", mode, values))
+        for row in rows:
+            if row["failed"] or row["faults"] or row["mapped"] < 480:
+                raise RuntimeError(("unexpected mapping failure", mode, log))
+            if mode == "fastrwverify" and not row["ap"]:
+                # Four aligned widths, then two writes after BBM. Neither
+                # the split store nor the write to translated code may hit.
+                if not 4 * 4096 + 2 == row["st_hits"] < row["st_checks"]:
+                    raise RuntimeError(("missing inline stores or misses", mode, log))
+            elif row["st_hits"]:
+                raise RuntimeError(("unexpected inline stores", mode, log))
+        return times, rows
     if automatic and mode not in ("before", "off"):
         for row in rows:
             primary = row["ap"] == 0
@@ -130,6 +145,7 @@ def main():
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--smp", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--auto", action="store_true", help="exercise per-AP window selection")
+    parser.add_argument("--rw", action="store_true", help="test writes, permissions and code invalidation")
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error("--pairs must be positive")
@@ -138,7 +154,7 @@ def main():
         if args.elf:
             (d / "guest.elf").write_bytes(args.elf.read_bytes())
         else:
-            build(args.cc, d)
+            build(args.cc, d, args.rw)
         (d / "boot.rom").write_bytes(struct.pack("<IIQ", 0x58000050, 0xd61f0200, 0x70080000))
         for index in range(2):
             with (d / f"flash{index}").open("wb") as disk:
@@ -146,11 +162,13 @@ def main():
         modes = ["before", "off", "observe", "read", "verify", "fastread", "fastverify"]
         if args.smp > 1 or args.auto:
             modes.remove("verify")
+        if args.rw:
+            modes = ["before", "off", "fastverify", "fastrw", "fastrwverify"]
         results = {mode: [] for mode in modes}
         for i in range(args.pairs):
             for mode in (modes if i % 2 == 0 else reversed(modes)):
                 qemu = args.before if mode == "before" else args.after
-                times, stats = measure(qemu.resolve(), mode, d, args.smp, args.auto)
+                times, stats = measure(qemu.resolve(), mode, d, args.smp, args.auto, args.rw)
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():

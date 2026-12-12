@@ -359,7 +359,8 @@ static inline bool sinapis_shadow_unmap(SinapisShadow *s, unsigned slot)
 /* A private window is owned by one stopped or currently executing vCPU.
  * No exception handler is armed and no other CPU can change these views. */
 static inline bool sinapis_shadow_map_view(SinapisShadow *s, unsigned slot,
-                                           intptr_t file, uint64_t offset)
+                                           intptr_t file, uint64_t offset,
+                                           bool writable)
 {
     bool ok = false;
     if (slot >= SINAPIS_SHADOW_SLOTS || !sinapis_shadow_revoke(s, slot)) {
@@ -377,14 +378,15 @@ static inline bool sinapis_shadow_map_view(SinapisShadow *s, unsigned slot,
         sinapis_shadow_split(s, slot) && sinapis_shadow_split(s, slot + 1)) {
         ok = s->map3((HANDLE)file, GetCurrentProcess(), p, offset,
                      SINAPIS_SHADOW_PAGE, MEM_REPLACE_PLACEHOLDER,
-                     PAGE_READONLY, NULL, 0) == p;
+                     writable ? PAGE_READWRITE : PAGE_READONLY, NULL, 0) == p;
     }
 #else
     struct stat st;
     if (file >= 0 && file <= INT_MAX && !fstat((int)file, &st) &&
         S_ISREG(st.st_mode) && st.st_size >= 0 &&
         (uint64_t)st.st_size >= offset + SINAPIS_SHADOW_PAGE) {
-        ok = mmap(p, SINAPIS_SHADOW_PAGE, PROT_READ, MAP_SHARED | MAP_FIXED,
+        int prot = PROT_READ | (writable ? PROT_WRITE : 0);
+        ok = mmap(p, SINAPIS_SHADOW_PAGE, prot, MAP_SHARED | MAP_FIXED,
                   (int)file, (off_t)offset) == p;
     }
 #endif
@@ -400,7 +402,7 @@ static inline bool sinapis_shadow_map(SinapisShadow *s, unsigned slot,
     if (!sinapis_shadow_enter(s, false)) {
         return false;
     }
-    bool ok = sinapis_shadow_map_view(s, slot, file, offset);
+    bool ok = sinapis_shadow_map_view(s, slot, file, offset, false);
     sinapis_shadow_leave();
     return ok;
 }

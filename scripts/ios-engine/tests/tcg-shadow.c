@@ -164,6 +164,9 @@ static int sparse_window(intptr_t file, uint8_t *base)
     static const unsigned slots[] = { 511, 127, 0, 128, 126, 510, 127 };
     SinapisShadow s = { 0 };
     CHECK(sinapis_shadow_platform_init(&s, false));
+    CHECK(sinapis_shadow_map_view(&s, 127, file, PAGE_BYTES, true));
+    *(volatile uint64_t *)(s.base + 127 * PAGE_BYTES) = 0xfeed;
+    CHECK(*(volatile uint64_t *)(base + PAGE_BYTES) == 0xfeed);
 #ifdef SINAPIS_SHADOW_WINDOWS
     HANDLE proc = GetCurrentProcess(), ro;
     CHECK(!s.veh);
@@ -175,11 +178,11 @@ static int sparse_window(intptr_t file, uint8_t *base)
         unsigned offset = (i % 4) * PAGE_BYTES;
         uint64_t value;
         *(uint64_t *)(base + offset) = i + 1;
-        CHECK(sinapis_shadow_map_view(&s, slots[i], file, offset));
+        CHECK(sinapis_shadow_map_view(&s, slots[i], file, offset, false));
         CHECK(sinapis_shadow_load64(s.base + slots[i] * PAGE_BYTES, &value));
         CHECK(value == i + 1);
     }
-    CHECK(!sinapis_shadow_map_view(&s, 37, file, BYTES));
+    CHECK(!sinapis_shadow_map_view(&s, 37, file, BYTES, false));
 #ifdef SINAPIS_SHADOW_WINDOWS
     CHECK(CloseHandle(ro));
     CHECK(s.boundary[37] && s.boundary[38] && !s.boundary[39]);

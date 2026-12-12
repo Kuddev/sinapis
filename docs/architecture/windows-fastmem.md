@@ -1,6 +1,7 @@
 # Windows x64 Fastmem 与影子 MMU
 
-默认构建使用 QEMU SoftMMU。补丁 0025、0027、0028 和 0030 提供可选的每核只读实验路径。
+默认构建使用 QEMU SoftMMU。补丁 0025、0027、0028 和 0030 提供可选的每核只读路径，
+0033 增加独立的实验性写入开关。
 性能对比须同时计入映射、异常和失效成本。架构边界见 [原生引擎](../architecture.md)。
 
 ## 可选构建
@@ -12,17 +13,19 @@
 - `SINAPIS_TCG_SHADOW=off`：不生成影子快路径。
 - `observe` 统计候选；`read` 在助手函数内读别名；`verify` 另测撤销后的精确故障回退。
 - `fastread` 在 x64 JIT 生成窗口检查；`fastverify` 额外统计检查与命中次数。
+- `fastrw` 允许已授权的读映射派生写权限；`fastrwverify` 分别统计读写检查与命中。
 
 实验要求 vresearch101、16 KiB 客体页。将 `SINAPIS_TCG_SHADOW_BASE` 设为
 16 KiB 对齐的地址可固定 8 MiB 窗口；设为 `auto` 则由每个 AP 独立选择窗口。
 单核故障注入模式 `verify` 仅接受固定地址。Windows 使用普通
 Sinapis 共享 section，Linux 对照使用禁止缩小的共享 memfd。每个 MMU 模式的
 512 位位图仅由当前 SoftMMU 读标签和 RAM 偏移共同验证后填充。JIT 仅对自然对齐、
-小端的普通 8、16、32、64 位读复用映射；其他访问沿用原路径。换页、TLB 淘汰、失效、
+小端的普通 8、16、32、64 位访存复用映射；其他访问沿用原路径。换页、TLB 淘汰、失效、
 ASID 切换和暂停撤销相应授权。TB 中不嵌入窗口指针。
 
 每个 AP 首次命中候选页时单独创建窗口，同一 VA 可在各核映射到不同的 RAM 页。
-SEP 不参与。Windows 运行期间持有一份只读 section 句柄，首次映射一页最多拆分两个
+SEP 不参与。Windows 仅在两种读写模式下给副本句柄增加 `SECTION_MAP_WRITE`。
+首次映射一页最多拆分两个
 placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤销授权，再释放窗口和句柄。
 映射模式默认使用普通页；显式启用 `SINAPIS_LARGE_PAGES` 且成功取得大页时使用 SoftMMU。
 多核要求同步 TLBI，设置 `QEMU_TLB_UNSYNCED=1` 时不建立映射。
@@ -30,10 +33,16 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 
 自动模式在 SoftMMU 助手内按 8 MiB 对齐区间采样低 48 位普通 RAM 读。
 来自其他区间的样本抵消一票，首次净得 16 票时选定窗口，切换需净得 128 票。
-切换前清除本核所有 MMU 模式的读授权，允许复用同一物理视图，新地址须重新授权。
+切换前清除本核所有 MMU 模式的读写授权，允许复用同一物理视图，新地址须重新授权。
 暂停报告中的 `selections` 含首次选定，`base` 是最后的十进制基址。
 `candidates/samples` 衡量自动选区对合格助手读的覆盖率；JIT 命中率另看
 `fastverify` 的 `hits/checks`。
+
+读写模式仅在一次合格的读填充时建立映射。读写标签均精确匹配无标志页地址，
+且主机偏移与 SoftMMU 结果一致时才建立可写视图。映射后在 TLB 锁内再核对写标签，
+发布独立的 512 位写权限表。只写负载、未授权的写和需要脏页处理的写沿用 SoftMMU。
+跨核 `tlb_reset_dirty` 在同一把锁下先清空目标核写权限，再修改原 TLB；
+只读授权仍可复用。用 `fastrwverify` 的 `st_hits/st_checks` 查看写命中率。
 
 可在 x64 主机用以下命令比较两份引擎。测试用的是自编 EL1 负载，不需要系统盘。
 Windows 没有 A64 编译器时使用 `--elf` 传入同一负载。
@@ -42,6 +51,7 @@ Windows 没有 A64 编译器时使用 `--elf` 传入同一负载。
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --pairs 5
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --pairs 1
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --auto --pairs 1
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --pairs 1
 ```
 
 测试覆盖窄读首次填充、符号扩展、窗口外同槽地址、整表失效、512 页重映射、
@@ -49,6 +59,8 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 往返切换，副核保留原窗口。
 `--smp` 支持 1 到 8 个 AP；多核时副核用各自页表逐字核验同一 VA 的不同内容，
 主核同时执行重映射和广播 TLBI。Windows 原生映射和性能、更大窗口仍待验证。
+`--rw` 使用 `-DTEST_RW` 客体，检查四种宽度、跨页写、页权限降级后的 ESR/FAR/ELR、
+换页后的物理内容和代码失效。多核时由副核通过另一地址执行主核修改的代码。
 
 ## 后续设计约束
 

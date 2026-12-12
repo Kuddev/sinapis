@@ -62,7 +62,8 @@ static bool allocate(HostMemoryBackend *backend, Error **errp)
      * normal section, so do not auto-promote RAM during an alias run. */
     const char *shadow = g_getenv("SINAPIS_TCG_SHADOW");
     if (!mode && shadow && (!strcmp(shadow, "read") || !strcmp(shadow, "verify") ||
-                            !strcmp(shadow, "fastread") || !strcmp(shadow, "fastverify"))) {
+                            !strcmp(shadow, "fastread") || !strcmp(shadow, "fastverify") ||
+                            !strcmp(shadow, "fastrw") || !strcmp(shadow, "fastrwverify"))) {
         mode = "off";
     }
 #endif

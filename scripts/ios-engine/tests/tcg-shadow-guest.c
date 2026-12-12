@@ -17,6 +17,21 @@ static struct worker {
 } workers[max_aps];
 static unsigned start_remap;
 
+#ifdef TEST_RW
+static unsigned request, ack, response;
+static unsigned (*run_code)(void);
+
+static unsigned execute(unsigned aps, unsigned step)
+{
+    if (aps == 1) {
+        return run_code();
+    }
+    __atomic_store_n(&request, step, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&ack, __ATOMIC_ACQUIRE) != step) {}
+    return response;
+}
+#endif
+
 static uint64_t ticks(void)
 {
     uint64_t t;
@@ -136,7 +151,88 @@ void run_secondary(struct worker *top)
         }
     }
     __atomic_store_n(&w->done, valid ? 1 : 2, __ATOMIC_RELEASE);
+#ifdef TEST_RW
+    if (ap == 1) {
+        for (unsigned step = 1; step <= 2; step++) {
+            while (__atomic_load_n(&request, __ATOMIC_ACQUIRE) != step) {}
+            __asm__ volatile("isb" ::: "memory");
+            response = run_code();
+            __atomic_store_n(&ack, step, __ATOMIC_RELEASE);
+        }
+    }
+#endif
 }
+
+#ifdef TEST_RW
+/* Accept only a same-EL write permission fault at the test instruction. */
+extern void vectors(void);
+extern int denied(uintptr_t va, uint64_t value);
+__asm__(".text\n"
+        ".balign 2048\n"
+        "vectors: b abort_check\n"
+        ".space 508\n"
+        "b abort_check\n"
+        ".space 1532\n"
+        "abort_check: mrs x2, elr_el1; adr x3, denied; cmp x2, x3; b.ne .\n"
+        "mrs x2, far_el1; cmp x2, x0; b.ne .\n"
+        "mrs x2, esr_el1; ubfx x3, x2, #26, #6; cmp x3, #0x25; b.ne .\n"
+        "and x2, x2, #127; cmp x2, #0x4f; b.ne .\n"
+        "adr x2, denied_return; msr elr_el1, x2; mov w0, #1; eret\n"
+        "denied: str x1, [x0]; mov w0, #0\n"
+        "denied_return: ret\n");
+
+static void remap(unsigned slot, unsigned physical, unsigned flags)
+{
+    uintptr_t va = base + slot * page;
+    leaves[0][slot] = 0;
+    __asm__ volatile("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
+                     :: "r"(va >> 12) : "memory");
+    leaves[0][slot] = (uintptr_t)data[physical] | normal | flags | 3;
+    __asm__ volatile("dsb ishst; isb" ::: "memory");
+}
+
+static int check_stores(unsigned aps)
+{
+    enum { slot = 96, original = slot + 1, moved = slot + 2, off = 1024 };
+    uintptr_t va = base + slot * page + off;
+    volatile uint64_t *word = (volatile uint64_t *)va;
+    volatile uint64_t *a = &data[original][off / 8], *b = &data[moved][off / 8];
+    __asm__ volatile("msr daifset, #15; msr vbar_el1, %0; isb"
+                     :: "r"(vectors) : "memory");
+    remap(slot, original, 0);
+    int valid = *word == 0;
+    for (uint64_t i = 1; i <= 4096; i++) {
+        __asm__ volatile("str %0, [%1]; strb %w0, [%1, #1]; "
+                         "strh %w0, [%1, #2]; str %w0, [%1, #4]"
+                         :: "r"(i), "r"(va) : "memory");
+        valid &= *a == ((i & 255) * 257 + (i << 16) + (i << 32));
+    }
+    uint64_t last = *a;
+    uintptr_t edge = base + (slot + 1) * page - 4;
+    uint64_t cross = UINT64_C(0xd17af007ae3265bc);
+    __asm__ volatile("str %0, [%1]" :: "r"(cross), "r"(edge) : "memory");
+    valid &= data[original][page / 8 - 1] == (cross << 32);
+    valid &= data[moved][0] == (cross >> 32);
+    remap(slot, original, 1 << 7);
+    valid &= *word == last;
+    valid &= denied(va, 0xdeadbeef) && *a == last;
+    remap(slot, moved, 0);
+    valid &= *word == 0;
+    *word = 0x1234;
+    valid &= *b == 0x1234 && *a == last;
+
+    /* Translate code through the identity alias. Protecting that physical
+     * page must also retire the window's fast store before patching it. */
+    run_code = (void *)b;
+    *word = UINT64_C(0xd65f03c052800020); /* mov w0, #1; ret */
+    __asm__ volatile("dsb ish; isb" ::: "memory");
+    valid &= execute(aps, 1) == 1;
+    *word = UINT64_C(0xd65f03c052800040); /* mov w0, #2; ret */
+    __asm__ volatile("dsb ish; isb" ::: "memory");
+    valid &= execute(aps, 2) == 2;
+    return valid;
+}
+#endif
 
 void test_main(void)
 {
@@ -206,6 +302,11 @@ void test_main(void)
         } while (!done);
         valid &= done == 1;
     }
+#ifdef TEST_RW
+    int stores = check_stores(aps);
+    report("stores=", stores);
+    valid &= stores;
+#endif
     report("aps=", aps);
     report("narrow=", 6 * narrow_rounds);
     report("hz=", hz);

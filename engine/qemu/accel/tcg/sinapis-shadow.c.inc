@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Included by cputlb.c after MMULookupLocals. APs only, VM lifetime RAM.
- * SoftMMU authorizes each alias. The optional JIT path borrows each read
+ * SoftMMU authorizes each alias. The optional JIT path borrows each
  * translation until its owning TLB entry changes or the view is revoked.
  * Translated code never embeds a host address.
  */
@@ -14,6 +14,7 @@
 typedef struct SinapisProbe {
     SinapisShadow window;
     uint64_t offsets[SINAPIS_SHADOW_SLOTS];
+    bool writable[SINAPIS_SHADOW_SLOTS];
     uint64_t base, challenger, samples, selections;
     unsigned votes;
     uint64_t candidates, mapped, replaced, reads, failed;
@@ -25,7 +26,7 @@ typedef struct SinapisShadowConfig {
     intptr_t file;
     uint64_t base, file_start;
     unsigned ap_count;
-    bool observe, verify, fast, automatic;
+    bool observe, verify, fast, automatic, rw;
     SinapisProbe *probes;
 } SinapisShadowConfig;
 
@@ -54,8 +55,9 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
         if (!cfg->observe) {
             HANDLE proc = GetCurrentProcess(), section;
             HANDLE src = (HANDLE)sinapis_memory_section(cfg->ram);
+            DWORD access = SECTION_MAP_READ | (cfg->rw ? SECTION_MAP_WRITE : 0);
             if (!src || !DuplicateHandle(proc, src, proc, &section,
-                                         SECTION_MAP_READ, FALSE, 0)) {
+                                         access, FALSE, 0)) {
                 warn_report("shadow: cannot duplicate RAM section");
                 return;
             }
@@ -77,23 +79,28 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
         }
         SinapisProbe *p = &cfg->probes[ap];
         uint64_t checks = 0, hits = 0;
+        uint64_t st_checks = 0, st_hits = 0;
         if (cfg->fast) {
             sinapis_drop_aliases(cpu);
             for (int i = 0; i < NB_MMU_MODES; i++) {
                 CPUTLBDescFast *f = cpu_tlb_fast(cpu, i);
                 checks += f->shadow_checks;
                 hits += f->shadow_hits;
+                st_checks += f->shadow_st_checks;
+                st_hits += f->shadow_st_hits;
                 f->shadow_checks = f->shadow_hits = 0;
+                f->shadow_st_checks = f->shadow_st_hits = 0;
             }
         }
         info_report("shadow: ap=%u checks=%" PRIu64 " hits=%" PRIu64
                     " candidates=%" PRIu64 " mapped=%" PRIu64
                     " replaced=%" PRIu64 " reads=%" PRIu64 " faults=%" PRIu64
                     " failed=%" PRIu64 " samples=%" PRIu64
-                    " selections=%" PRIu64 " base=%" PRIu64,
+                    " selections=%" PRIu64 " base=%" PRIu64
+                    " st_checks=%" PRIu64 " st_hits=%" PRIu64,
                     ap, checks, hits, p->candidates, p->mapped, p->replaced,
                     p->reads, p->window.faults, p->failed, p->samples,
-                    p->selections, p->base);
+                    p->selections, p->base, st_checks, st_hits);
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -121,7 +128,8 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     if (!mode) {
         return;
     }
-    cfg->fast = !strcmp(mode, "fastread") || !strcmp(mode, "fastverify");
+    cfg->rw = !strcmp(mode, "fastrw") || !strcmp(mode, "fastrwverify");
+    cfg->fast = cfg->rw || !strcmp(mode, "fastread") || !strcmp(mode, "fastverify");
     cfg->observe = !strcmp(mode, "observe");
     cfg->verify = !strcmp(mode, "verify");
     if (!cfg->fast && !cfg->observe && !cfg->verify && strcmp(mode, "read")) {
@@ -207,7 +215,7 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         page->full->lg_page_size < 14 || page->full->tlb_fill_flags ||
         page->full->section->mr != cfg->ram || page->full->section->readonly ||
         cpu->singlestep_enabled || !QTAILQ_EMPTY(&cpu->watchpoints) ||
-        /* TCG always tracks code writes. No store uses this window. */
+        /* Code protection uses TLB_NOTDIRTY and tlb_reset_dirty. */
         (memory_region_get_dirty_log_mask(cfg->ram) & DIRTY_CLIENTS_NOCODE)) {
         return;
     }
@@ -246,10 +254,15 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         }
         memset(p->offsets, 0xff, sizeof(p->offsets));
     }
-    if (p->offsets[slot] != offset) {
+    CPUTLBEntry *entry = tlb_entry(cpu, l->mmu_idx, page->addr);
+    uintptr_t tag = page->addr - within;
+    bool writable = cfg->rw && entry->addr_read == tag &&
+                    tlb_addr_write(entry) == tag &&
+                    entry->addend + page->addr == (uintptr_t)page->haddr;
+    if (p->offsets[slot] != offset || p->writable[slot] != writable) {
         bool replace = p->offsets[slot] != UINT64_MAX;
         if (replace && cfg->fast) {
-            /* This AP's MMU modes share a slot, but not read permissions. */
+            /* This AP's MMU modes share a slot, but not permissions. */
             for (int i = 0; i < NB_MMU_MODES; i++) {
                 sinapis_shadow_forget(cpu_tlb_fast(cpu, i), page->addr);
             }
@@ -268,7 +281,8 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         uint64_t pos = cfg->file_start + offset;
         bool ok = cfg->verify ?
                   sinapis_shadow_map(&p->window, slot, cfg->file, pos) :
-                  sinapis_shadow_map_view(&p->window, slot, cfg->file, pos);
+                  sinapis_shadow_map_view(&p->window, slot, cfg->file, pos,
+                                          writable);
         if (!ok) {
             if (cfg->fast) {
                 sinapis_drop_aliases(cpu);
@@ -277,6 +291,7 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
             return;
         }
         p->offsets[slot] = offset;
+        p->writable[slot] = writable;
         p->mapped++;
         if (replace) {
             p->replaced++;
@@ -286,8 +301,6 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
         }
     }
     if (cfg->fast) {
-        CPUTLBEntry *entry = tlb_entry(cpu, l->mmu_idx, page->addr);
-        uintptr_t tag = page->addr - within;
         /* Never promote a helper-only lookup (MMIO, flags, subpage, etc.).
          * The current direct-mapped entry must authorize this exact read. */
         if (entry->addr_read == tag &&
@@ -296,6 +309,16 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
             f->shadow_base = p->base;
             f->shadow_addend = (uintptr_t)p->window.base - p->base;
             f->shadow_valid[slot / 64] |= UINT64_C(1) << (slot & 63);
+            if (writable) {
+                /* A remote dirty reset can revoke addr_write while the
+                 * host maps the view. Recheck under the resetter's lock. */
+                qemu_spin_lock(&cpu->neg.tlb.c.lock);
+                if (tlb_addr_write(entry) == tag) {
+                    qatomic_or(&f->shadow_write[slot / 64],
+                               UINT64_C(1) << (slot & 63));
+                }
+                qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+            }
         }
     }
     /* Keep QEMU's width, ordering and extension logic on helper reads. */
