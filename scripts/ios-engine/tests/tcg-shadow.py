@@ -154,7 +154,14 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
     if indexed:
         if values.get("indexed_stores") != "128":
             raise RuntimeError(("missing indexed scatter workload", mode, values))
+        if "cold_aliases" in values and values["cold_aliases"] != "2048":
+            raise RuntimeError(("unexpected locality workload", values))
         for row in rows:
+            if automatic and "cold_aliases" in values:
+                transitions = (row.get("enables"), row.get("disables"), row.get("active"))
+                expected = (1, 0, 1) if row["ap"] else (2, 1, 1)
+                if transitions != expected:
+                    raise RuntimeError(("unexpected Fastmem switches", expected, mode, log))
             if (automatic and (row["base"] != 0x60000000 or
                                row["selections"] != (1 if row["ap"] else 3))):
                 raise RuntimeError(("unexpected indexed window changes", mode, log))

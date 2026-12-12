@@ -56,7 +56,8 @@ def probe(args, win):
     for unit in args.units:
         obj = out / (unit.replace("/", "_") + ".o")
         # Match libsystem's target-independent TCG compilation context.
-        common = ("tcg/tcg.c", "tcg/tcg-op.c", "accel/tcg/cpu-exec.c")
+        common = ("tcg/tcg.c", "tcg/tcg-op.c", "accel/tcg/cpu-exec.c",
+                  "accel/tcg/cpu-exec-common.c")
         config = ["-DCONFIG_SOFTMMU"] if unit in common else target
         subprocess.run([*cmd, *config, "-c", src / unit, "-o", obj], env=env, check=True)
         fmt = subprocess.check_output(["file", "-b", obj], text=True)

@@ -49,6 +49,17 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 `candidates/samples` 衡量自动选区对合格访存样本的覆盖率。JIT 命中率另看
 `fastverify` 的 `hits/checks`。
 
+补丁 0052 为自动模式按核选择两种翻译块。初始使用普通 SoftMMU，选定窗口后，
+窗口内合格样本加一分，窗口外扣三分，最低为零。达到 16 分并成功授权页面后，
+该核在退出翻译块时启用带影子检查的代码。此后每 512 个合格样本中若窗口内不足
+64 个，该核切回普通版本并继续采样。评分只使用 SoftMMU 填充，不能直接代替
+JIT 命中率。固定窗口始终使用带检查的版本。
+
+两种代码以不同的翻译块标志区分，直接跳转只链接同一版本。各核可共享同一版本的
+代码，各自核对地址和读写授权。暂停清除标志和授权，恢复后重新采样。
+暂停统计的 `active` 表示该核是否已启用自动加速，`enables` 和 `disables`
+记录本次运行中的切换次数。
+
 独立视图和 `adaptive` 模式在一次合格的读或写填充时建立映射。读写标签均精确匹配无标志页地址，
 且主机偏移与 SoftMMU 结果一致时才建立可写视图。映射后在 TLB 锁内再核对写标签，
 发布独立的 512 位写权限表。未授权的写和需要脏页处理的写沿用 SoftMMU。
@@ -128,6 +139,19 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 其他读写布局前移四页，检查虚拟页索引与视图槽号不同的情况。
 新版 `--rw` 客体输出 `cold_stores=4096`，逆序写入一组四页，
 检查后续 4096 次写命中和降权后拒写。`--auto` 另测按核自动切换。
+输出 `cold_aliases=2048` 的 `--indexed` 客体在主核交错访问四个远端区域，
+随后重新扫描原窗口。`--auto` 下主核应启用两次、停用一次，副核只启用一次。
+
+在同一 Fastmem 引擎内交替关闭和开启自动 `indexed` 布局时，可用以下对照。
+第一条命令测量 8 MiB 热区的读写。后两条测量 16 和 64 MiB 随机读取，
+`--paged` 启用 EL1 的 16 KiB 页表，去掉该参数可测量关闭客体 MMU 的访问。
+计时模式关闭命中计数，使用上面的 `tcg-shadow.py` 单独核对切换和命中。
+
+```sh
+python3 scripts/ios-engine/tests/tcg-compare.py fastmem "$FAST" "$FAST" --apple --no-pmu --shadow --pairs 7
+python3 scripts/ios-engine/tests/tcg-compare.py pages "$FAST" "$FAST" --apple --no-pmu --shadow --paged --mib 16 --pairs 7
+python3 scripts/ios-engine/tests/tcg-compare.py pages "$FAST" "$FAST" --apple --no-pmu --shadow --paged --mib 64 --pairs 7
+```
 
 ### 自动探测视图粒度
 

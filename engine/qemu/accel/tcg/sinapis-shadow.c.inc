@@ -17,6 +17,9 @@ typedef struct SinapisProbe {
     bool writable[SINAPIS_SHADOW_SLOTS];
     uint64_t base, challenger, samples, selections;
     unsigned votes;
+    unsigned locality, recent, inside;
+    unsigned activations, deactivations;
+    bool active, pending;
     uint64_t candidates, mapped, replaced, reads, failed;
     uint64_t direct, bypass, sparse, stores;
     uintptr_t bias, next_bias;
@@ -45,6 +48,51 @@ static void sinapis_drop_aliases(CPUState *cpu)
 {
     for (int i = 0; i < NB_MMU_MODES; i++) {
         sinapis_shadow_invalidate(cpu_tlb_fast(cpu, i));
+    }
+}
+
+/* Change the TB key only after leaving translated code. A queued request
+ * holds no pointer to a window that may be released on VM stop. */
+static void sinapis_shadow_switch(CPUState *cpu, run_on_cpu_data unused)
+{
+    SinapisShadowConfig *cfg = &sinapis_shadow;
+    unsigned ap = cpu->cpu_index;
+    if (!cfg->probes || ap >= cfg->ap_count) {
+        return;
+    }
+    SinapisProbe *p = &cfg->probes[ap];
+    if (!p->pending) {
+        return;
+    }
+    p->pending = false;
+    p->recent = p->inside = p->locality = 0;
+    if (p->active) {
+        qatomic_and(&cpu->tcg_cflags, ~CF_SINAPIS_WINDOW);
+        p->active = false;
+        p->deactivations++;
+    } else if (!p->failed) {
+        qatomic_or(&cpu->tcg_cflags, CF_SINAPIS_WINDOW);
+        p->active = true;
+        p->activations++;
+    }
+}
+
+static void sinapis_shadow_request_switch(CPUState *cpu, SinapisProbe *p)
+{
+    if (!p->pending) {
+        p->pending = true;
+        async_run_on_cpu(cpu, sinapis_shadow_switch, RUN_ON_CPU_NULL);
+    }
+}
+
+static void sinapis_shadow_fail(CPUState *cpu, SinapisProbe *p)
+{
+    p->failed++;
+    if (sinapis_shadow.fast) {
+        sinapis_drop_aliases(cpu);
+        if (p->active) {
+            sinapis_shadow_request_switch(cpu, p);
+        }
     }
 }
 
@@ -103,6 +151,9 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
         uint64_t checks = 0, hits = 0;
         uint64_t st_checks = 0, st_hits = 0;
         if (cfg->fast) {
+            if (p->active) {
+                qatomic_and(&cpu->tcg_cflags, ~CF_SINAPIS_WINDOW);
+            }
             sinapis_drop_aliases(cpu);
             for (int i = 0; i < NB_MMU_MODES; i++) {
                 CPUTLBDescFast *f = cpu_tlb_fast(cpu, i);
@@ -121,11 +172,12 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
                     " selections=%" PRIu64 " base=%" PRIu64
                     " st_checks=%" PRIu64 " st_hits=%" PRIu64
                     " direct=%" PRIu64 " bypass=%" PRIu64 " sparse=%" PRIu64
-                    " stores=%" PRIu64,
+                    " stores=%" PRIu64 " active=%u enables=%u disables=%u",
                     ap, checks, hits, p->candidates, p->mapped, p->replaced,
                     p->reads, p->window.faults, p->failed, p->samples,
                     p->selections, p->base, st_checks, st_hits,
-                    p->direct, p->bypass, p->sparse, p->stores);
+                    p->direct, p->bypass, p->sparse, p->stores, p->active,
+                    p->activations, p->deactivations);
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -238,6 +290,7 @@ static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
         sinapis_drop_aliases(cpu);
     }
     p->base = region;
+    p->locality = 0;
     if (sinapis_shadow.indexed) {
         memset(p->seen, 0, sizeof(p->seen));
         p->covered = 0;
@@ -324,6 +377,31 @@ static bool sinapis_shadow_group_ready(CPUState *cpu, MMULookupLocals *l,
     return true;
 }
 
+enum { SINAPIS_SHADOW_WARM = 16, SINAPIS_SHADOW_SAMPLE_COUNT = 512 };
+
+/* Keep the decision out of the generated memory access. Only eligible
+ * SoftMMU refills vote. Give each active variant a full window of samples
+ * before retiring it, so a short cold scan cannot cause repeated switches. */
+static void sinapis_shadow_locality(CPUState *cpu, SinapisProbe *p, bool inside)
+{
+    if (p->pending) {
+        return;
+    }
+    if (p->active) {
+        p->inside += inside;
+        if (++p->recent == SINAPIS_SHADOW_SAMPLE_COUNT) {
+            if (p->inside < SINAPIS_SHADOW_SAMPLE_COUNT / 8) {
+                sinapis_shadow_request_switch(cpu, p);
+            }
+            p->recent = p->inside = 0;
+        }
+    } else if (inside) {
+        p->locality = MIN(p->locality + 1, SINAPIS_SHADOW_WARM);
+    } else {
+        p->locality -= MIN(p->locality, 3u);
+    }
+}
+
 static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, uintptr_t tag,
                                  uintptr_t addend, bool writable, bool grouped)
 {
@@ -359,6 +437,9 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, uintptr_t tag,
             qatomic_or(&f->shadow_write[index / 64], bits);
         }
         qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+    }
+    if (!p->active && p->locality == SINAPIS_SHADOW_WARM) {
+        sinapis_shadow_request_switch(cpu, p);
     }
 }
 
@@ -401,7 +482,12 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
     }
     if (cfg->automatic) {
         sinapis_shadow_sample(cpu, p, page->addr);
-        if (!p->selections || page->addr - p->base > SINAPIS_SHADOW_SIZE - width) {
+        bool inside = p->selections &&
+                      page->addr - p->base <= SINAPIS_SHADOW_SIZE - width;
+        if (cfg->fast) {
+            sinapis_shadow_locality(cpu, p, inside);
+        }
+        if (!inside) {
             return;
         }
     }
@@ -471,7 +557,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         p->ready = cfg->verify ? sinapis_shadow_init(&p->window) :
                    sinapis_shadow_platform_init(&p->window, false);
         if (!p->ready) {
-            p->failed++;
+            sinapis_shadow_fail(cpu, p);
             return;
         }
         p->window.group64 = cfg->group64;
@@ -492,7 +578,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
             if (!sinapis_shadow_unmap(&p->window, slot) ||
                 sinapis_shadow_read(&p->window, slot, within & ~7u, &ignored) ||
                 p->window.faults != before + 1) {
-                p->failed++;
+                sinapis_shadow_fail(cpu, p);
                 return;
             }
         }
@@ -502,10 +588,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
                   sinapis_shadow_map_view(&p->window, slot, cfg->file, pos,
                                           writable);
         if (!ok) {
-            if (cfg->fast) {
-                sinapis_drop_aliases(cpu);
-            }
-            p->failed++;
+            sinapis_shadow_fail(cpu, p);
             return;
         }
         p->offsets[slot] = offset;

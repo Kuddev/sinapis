@@ -89,6 +89,26 @@ static uint64_t scan(void)
     return sum;
 }
 
+#ifdef TEST_INDEXED
+/* Four distant aliases borrow the same physical leaves. Interleaving
+ * them prevents a new 8 MiB region from winning the selection vote. */
+enum { cold_base = 0x50000000, regions = 4, span = 1 << 25 };
+
+static int check_locality(uint64_t expected)
+{
+    int valid = 1;
+    __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
+    for (unsigned i = 0; i < pages; i++) {
+        for (unsigned j = 0; j < regions; j++) {
+            uintptr_t va = cold_base + j * span + i * page;
+            valid &= load_word(va) == 4 * ((i + shift) % pages) + 1;
+        }
+    }
+    __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
+    return valid && scan() == expected && scan() == expected;
+}
+#endif
+
 /* Keep the far end of the old window live while the first half of the new
  * one fills. The same slot in the two windows must produce different words. */
 static int check_window(uintptr_t start, unsigned rotation)
@@ -133,6 +153,13 @@ static void enable_mmu(unsigned ap)
     root[ram >> 25] = ram | normal | 1;
     root[uart >> 25] = (uart & ~0x1ffffff) | (1 << 10) | (1 << 2) | 1;
     root[base >> 25] = (uintptr_t)leaf | 3;
+#ifdef TEST_INDEXED
+    if (!ap) {
+        for (unsigned i = 0; i < regions; i++) {
+            root[(cold_base >> 25) + i] = (uintptr_t)leaf | 3;
+        }
+    }
+#endif
 #ifdef TEST_RW
     if (!ap) {
         aliases[0] = (uintptr_t)data[77] | normal | 3;
@@ -457,6 +484,10 @@ void test_main(void)
         valid &= done == 1;
     }
 #ifdef TEST_RW
+#ifdef TEST_INDEXED
+    valid &= check_locality(expected);
+    report("cold_aliases=", pages * regions);
+#endif
     int stores = check_stores(aps);
 #ifdef TEST_GROUP64
     report("group64=", 1);
