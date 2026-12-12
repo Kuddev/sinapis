@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
- * Two APs race on both widths. Each old counter value must occur once.
+ * Two APs race on both widths and toggle one shared bit. Half the toggles
+ * must observe a set bit, independent of which CPU won each update.
  */
 #include <stdint.h>
 
@@ -8,7 +9,7 @@ static struct {
     uint64_t count;
     uint32_t narrow, lock;
     uint64_t protected_count;
-    uint64_t start, done;
+    uint64_t start, done, toggle;
 } shared __attribute__((aligned(64)));
 
 extern uint64_t race(void *arg);
@@ -24,9 +25,11 @@ __asm__(".text\n"
         "2: wfi; b 2b\n"
         "race: mov x1, #1; mov x2, #0\n"
         "add x3, x0, #8; add x4, x0, #12; add x5, x0, #16\n"
+        "add x14, x0, #40\n"
         "ldr x6, [x0, #24]\n"
         "3: ldaddal x1, x7, [x0]; ldadd w1, w8, [x3]\n"
         "add x2, x2, x7; add x2, x2, x8\n"
+        "ldeoral x1, x15, [x14]; add x2, x2, x15\n"
         "4: mov w9, wzr; casa w9, w1, [x4]; cbnz w9, 4b\n"
         "ldr x10, [x5]; add x10, x10, #1; str x10, [x5]\n"
         "swpl wzr, w11, [x4]; cmp w11, #1; b.ne .\n"
@@ -62,5 +65,6 @@ int valid(uint64_t result)
 {
     uint64_t n = 2 * rounds;
     return shared.count == n && shared.narrow == n && !shared.lock &&
-           shared.protected_count == n && result == n * (n - 1);
+           shared.protected_count == n && !shared.toggle &&
+           result == n * (n - 1) + n / 2;
 }
