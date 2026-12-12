@@ -20,6 +20,8 @@ def build(args, elf):
         flags += [f"-DTCG_MIB={args.mib}"]
     if args.direct_remap:
         flags += ["-DTCG_DIRECT_REMAP"]
+    if args.return_remap:
+        flags += ["-DTCG_RETURN_REMAP"]
     if args.case == "branch":
         if args.spread:
             flags += ["-DTCG_BRANCH_SPREAD"]
@@ -128,8 +130,11 @@ def main():
         "branch-remap", "ras", "nzcv",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
-    parser.add_argument("--direct-remap", action="store_true",
-                        help="route branch-remap through shared cross-page direct branches")
+    remap = parser.add_mutually_exclusive_group()
+    remap.add_argument("--direct-remap", action="store_true",
+                       help="route branch-remap through shared cross-page direct branches")
+    remap.add_argument("--return-remap", action="store_true",
+                       help="replace the calling page while a return prediction is live")
     layout = parser.add_mutually_exclusive_group()
     layout.add_argument("--spread", action="store_true",
                         help="spread branch destinations over each 16 KiB code page")
@@ -150,8 +155,8 @@ def main():
     parser.add_argument("--before-tb", type=int)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
-    if args.direct_remap and args.case != "branch-remap":
-        parser.error("--direct-remap requires branch-remap")
+    if (args.direct_remap or args.return_remap) and args.case != "branch-remap":
+        parser.error("remapping options require branch-remap")
     if args.spread and (args.case != "branch" or not args.apple):
         parser.error("--spread requires branch --apple")
     if (args.branch_passes or args.branch_pages or args.mono) and args.case != "branch":

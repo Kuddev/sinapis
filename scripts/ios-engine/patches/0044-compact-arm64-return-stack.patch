@@ -1,0 +1,302 @@
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -70,26 +70,25 @@
+  * (BL, BLR, BLRAA, ...) pushes its return address, the TB its call site last
+  * returned to (tb->vphone_ret_tb: the return address is the call's next
+  * instruction, in the same page, so that TB is fixed by the calling TB's
+- * physical code) and 'ras_stamp'. A return (RET, RETAA, RETAB) pops the top
+- * entry and jumps straight to its TB when the target is the pushed address,
+- * the stamp is unchanged and the TB is valid (not CF_INVALID) with the
++ * physical code). A return (RET, RETAA, RETAB) pops the top entry and jumps
++ * straight to its TB when the target is the pushed address and the TB is
++ * valid (not CF_INVALID) with the
+  * returning TB's flags, cs_base and cflags; anything else takes
+- * helper_vphone_ras_miss, which also fills the call site's TB. 'ras_stamp'
+- * changes at every event that changes or might change a mapping of this CPU
+- * (whatever starts a jump cache generation or clears a page, an address
+- * space switch, an emptied cache), so an unchanged stamp means the return
+- * address still maps to the page the call ran from. A stale or mismatched
+- * entry (longjmp, a context switch, an exception) only misses: the stack is
+- * a prediction, checked before use.
++ * helper_vphone_ras_miss, which also fills the call site's TB.
++ *
++ * ras_top is a byte offset into ras. Entry 0 is permanently empty. Any
++ * possible mapping change on the owning CPU, or a global code flush while
++ * stopped, drops the stack with one store. Each push writes a fresh entry
++ * above the live prefix. A full stack restarts at entry 1. No pop wraps
++ * around to older mappings, even on an unmatched or redirected return.
+  */
+-#define VPHONE_RAS_BITS 5
++#define VPHONE_RAS_BITS 7
+ #define VPHONE_RAS_SIZE (1 << VPHONE_RAS_BITS)
+
+-typedef struct VphoneRasEntry {
++typedef struct QEMU_ALIGNED(32) VphoneRasEntry {
+     vaddr pc;
+     TranslationBlock *tb;
+     TranslationBlock **slot;
+-    uint64_t stamp;
+ } VphoneRasEntry;
+
+ typedef struct CPUJumpCache {
+@@ -111,9 +110,8 @@
+     uint32_t inval;
+     uint32_t inval_seen;
+     /* vphone-linux: the return-address stack (above); top = last pushed */
+-    uint32_t ras_top;
+-    uint64_t ras_stamp;
+-    VphoneRasEntry ras[VPHONE_RAS_SIZE];
++    uint64_t ras_top;
++    VphoneRasEntry ras[VPHONE_RAS_SIZE + 1];
+     /* address space (its key + 1, 0 when empty) -> generation, this epoch */
+     struct {
+         uint32_t key;
+@@ -140,7 +138,7 @@
+ /* A mapping of @jc's CPU may have changed: no return-stack entry is good. */
+ static inline void tb_jmp_cache_ras_stale(CPUJumpCache *jc)
+ {
+-    qatomic_set(&jc->ras_stamp, jc->ras_stamp + 1);
++    qatomic_set(&jc->ras_top, 0);
+ }
+
+ /* Fill entry @h of @jc with @tb for @pc, in generation @gen. */
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -651,13 +651,13 @@
+  * vphone-linux diagnostic (VPHONE_RAS_STATS=1): per vCPU thread, how returns
+  * fared on the return-address stack (tb-jmp-cache.h), logged (LOG_GUEST_ERROR)
+  * every 2^24 returns of a thread. hit: straight to the TB; the misses: target
+- * not the pushed address, stamp changed (a mapping may have changed), no TB
++ * not the pushed address, exhausted stack (including mapping changes), no TB
+  * known for the call site (first return, or a call at a page's end), TB keys
+  * differ or TB invalidated. fill: a call site's TB recorded.
+  */
+-enum { RAS_HIT, RAS_PC, RAS_STAMP, RAS_EMPTY, RAS_NOSLOT, RAS_KEYS, RAS_FILL, RAS_N };
++enum { RAS_HIT, RAS_PC, RAS_EXHAUSTED, RAS_EMPTY, RAS_NOSLOT, RAS_KEYS, RAS_FILL, RAS_N };
+ static const char *const vphone_ras_names[RAS_N] = {
+-    "hit", "pc", "stamp", "empty", "noslot", "keys", "fill",
++    "hit", "pc", "exhausted", "empty", "noslot", "keys", "fill",
+ };
+ static __thread uint64_t vphone_ras_counts[RAS_N];
+ static __thread uint64_t vphone_ras_rets;
+@@ -701,7 +701,7 @@
+
+ /*
+  * vphone-linux: a return whose return-stack entry did not pass the inline
+- * check (translate-a64.c vphone_gen_ras_ret; the entry is popped already):
++ * check (translate-a64.c vphone_gen_ras_ret; the entry is still on top):
+  * the ordinary lookup (helper_vphone_lookup_fast), then, when the entry was
+  * pushed for this very return address and no mapping can have changed since
+  * the push, the TB found is recorded as its call site's return TB, which the
+@@ -710,36 +710,42 @@
+  * TB runs, as long as it is valid and its keys match (both checked at each
+  * use).
+  */
+-const void *HELPER(vphone_ras_miss)(CPUArchState *env, uint64_t pc,
+-                                    uint64_t cs_base, uint32_t flags,
+-                                    uint32_t cflags)
++const void *HELPER(vphone_ras_miss)(CPUArchState *env, uint64_t pc, void *opaque)
+ {
+     CPUState *cpu = env_cpu(env);
++    TranslationBlock *src = opaque;
++    uint32_t cflags = tb_cflags(src) & ~CF_INVALID;
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+-    VphoneRasEntry *e = &jc->ras[(jc->ras_top + 1) & (VPHONE_RAS_SIZE - 1)];
+-    bool same = e->pc == pc && e->stamp == jc->ras_stamp;
++    uint64_t top = qatomic_read(&jc->ras_top);
++    VphoneRasEntry *e = &jc->ras[top / sizeof(*e)];
+     const void *tc_ptr;
+
+     if (vphone_ras_stats()) {
+         TranslationBlock *t = e->tb;
+-        int why = e->pc != pc ? RAS_PC :
+-                  e->stamp != jc->ras_stamp ? RAS_STAMP :
++        int why = !top ? RAS_EXHAUSTED : e->pc != pc ? RAS_PC :
+                   !e->slot ? RAS_NOSLOT : !t ? RAS_EMPTY : RAS_KEYS;
+
+         vphone_ras_count(why);
+     }
+
+-    tc_ptr = HELPER(vphone_lookup_fast)(env, pc, cs_base, flags, cflags);
++    tc_ptr = HELPER(vphone_lookup_fast)(env, pc, src->cs_base,
++                                        src->flags, cflags);
+
+-    /* the lookup may itself start a new generation (and so a new stamp) */
+-    if (same && e->slot && tc_ptr != tcg_code_gen_epilogue &&
+-        e->stamp == jc->ras_stamp) {
++    /* A lookup can invalidate the stack. Never resurrect an older prefix. */
++    if (!top || top != qatomic_read(&jc->ras_top)) {
++        return tc_ptr;
++    }
++    qatomic_set(&jc->ras_top, top - sizeof(*e));
++    if (e->pc == pc && e->slot && tc_ptr != tcg_code_gen_epilogue) {
+         uint32_t h = tb_jmp_cache_hash_func(pc);
+         TranslationBlock *t = qatomic_read(&jc->array[h].tb);
++        TranslationBlock *caller = container_of(e->slot, TranslationBlock,
++                                                 vphone_ret_tb);
+
+         if (t && jc->array[h].pc == pc && t->tc.ptr == tc_ptr &&
+-            t->cs_base == cs_base && t->flags == flags &&
+-            t->cflags == cflags) {
++            t->cs_base == src->cs_base && t->flags == src->flags &&
++            tb_cflags(t) == cflags && caller->vphone_host && t->vphone_host &&
++            caller->vphone_host + caller->size == t->vphone_host) {
+             qatomic_set(e->slot, t);
+             if (vphone_ras_stats()) {
+                 vphone_ras_count(RAS_FILL);
+diff --git a/accel/tcg/tcg-runtime.h b/accel/tcg/tcg-runtime.h
+--- a/accel/tcg/tcg-runtime.h
++++ b/accel/tcg/tcg-runtime.h
+@@ -27,8 +27,7 @@
+ DEF_HELPER_FLAGS_1(lookup_tb_ptr, TCG_CALL_NO_WG_SE, cptr, env)
+ DEF_HELPER_FLAGS_5(vphone_lookup_fast, TCG_CALL_NO_WG_SE, cptr,
+                    env, i64, i64, i32, i32)
+-DEF_HELPER_FLAGS_5(vphone_ras_miss, TCG_CALL_NO_WG, cptr,
+-                   env, i64, i64, i32, i32)
++DEF_HELPER_FLAGS_3(vphone_ras_miss, TCG_CALL_NO_WG, cptr, env, i64, ptr)
+ DEF_HELPER_FLAGS_4(vphone_xpage_slow, TCG_CALL_NO_WG, cptr,
+                    env, i64, ptr, i32)
+ DEF_HELPER_FLAGS_6(vphone_ibc_miss, TCG_CALL_NO_WG, cptr,
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -77,8 +77,7 @@
+ void tcg_gen_goto_ptr(TCGv_ptr ptr);
+ void tcg_gen_vphone_lookup_fast(TCGv_i64 pc, uint64_t cs_base,
+                                 uint32_t flags, uint32_t cflags);
+-void tcg_gen_vphone_ras_miss(TCGv_i64 pc, uint64_t cs_base,
+-                             uint32_t flags, uint32_t cflags);
++void tcg_gen_vphone_ras_miss(TCGv_i64 pc, TranslationBlock *src);
+ void tcg_gen_vphone_xpage_slow(TCGv_i64 pc, TranslationBlock *src, unsigned fi);
+ void tcg_gen_vphone_ibc_miss(TCGv_i64 pc, void *slot, uint64_t cs_base,
+                              uint32_t flags, uint32_t cflags);
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -3288,14 +3288,11 @@
+ }
+
+ /* vphone-linux: a return's missed return-stack check (VPHONE_RAS), then goto_ptr. */
+-void tcg_gen_vphone_ras_miss(TCGv_i64 pc, uint64_t cs_base,
+-                             uint32_t flags, uint32_t cflags)
++void tcg_gen_vphone_ras_miss(TCGv_i64 pc, TranslationBlock *src)
+ {
+     TCGv_ptr ptr = tcg_temp_ebb_new_ptr();
+
+-    gen_helper_vphone_ras_miss(ptr, tcg_env, pc, tcg_constant_i64(cs_base),
+-                               tcg_constant_i32(flags),
+-                               tcg_constant_i32(cflags));
++    gen_helper_vphone_ras_miss(ptr, tcg_env, pc, tcg_constant_ptr(src));
+     tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
+     tcg_temp_free_ptr(ptr);
+ }
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -676,26 +676,22 @@
+     return jc;
+ }
+
+-/* jc + (top & mask) * sizeof(entry): the entry's base, minus offsetof(ras) */
+-static TCGv_ptr vphone_gen_ras_entry(TCGv_ptr jc, TCGv_i32 top)
++/* The byte cursor includes the empty sentinel. */
++static TCGv_ptr vphone_gen_ras_entry(TCGv_ptr jc, TCGv_i64 top)
+ {
+-    TCGv_i32 i = tcg_temp_new_i32();
+     TCGv_ptr e = tcg_temp_new_ptr();
+
+     QEMU_BUILD_BUG_ON(sizeof(VphoneRasEntry) != 32);
+-    tcg_gen_andi_i32(i, top, VPHONE_RAS_SIZE - 1);
+-    tcg_gen_shli_i32(i, i, 5);
+-    tcg_gen_ext_i32_ptr(e, i);
++    tcg_gen_trunc_i64_ptr(e, top);
+     tcg_gen_add_ptr(e, e, jc);
+     return e;
+ }
+
+-/* A call: push @lr, the call site's return TB and the stamp. */
++/* A call: push @lr, the call site's return TB and its training slot. */
+ static void vphone_gen_ras_push(DisasContext *s, TCGv_i64 lr)
+ {
+     TCGv_ptr jc, e;
+-    TCGv_i32 top;
+-    TCGv_i64 t;
++    TCGv_i64 t, top;
+     TranslationBlock **slot = NULL;
+
+     if (!vphone_ras(s)) {
+@@ -711,10 +707,10 @@
+         slot = &s->base.tb->vphone_ret_tb;
+     }
+     jc = vphone_gen_jc();
+-    top = tcg_temp_new_i32();
+-    tcg_gen_ld_i32(top, jc, VPHONE_JC(ras_top));
+-    tcg_gen_addi_i32(top, top, 1);
+-    tcg_gen_st_i32(top, jc, VPHONE_JC(ras_top));
++    top = tcg_temp_new_i64();
++    tcg_gen_ld_i64(top, jc, VPHONE_JC(ras_top));
++    tcg_gen_andi_i64(top, top, (VPHONE_RAS_SIZE - 1) * sizeof(VphoneRasEntry));
++    tcg_gen_addi_i64(top, top, sizeof(VphoneRasEntry));
+     e = vphone_gen_ras_entry(jc, top);
+     tcg_gen_st_i64(lr, e, VPHONE_RAS_E(pc));
+     t = tcg_temp_new_i64();
+@@ -725,8 +721,7 @@
+         tcg_gen_st_i64(tcg_constant_i64(0), e, VPHONE_RAS_E(tb));
+     }
+     tcg_gen_st_i64(tcg_constant_i64((uintptr_t)slot), e, VPHONE_RAS_E(slot));
+-    tcg_gen_ld_i64(t, jc, VPHONE_JC(ras_stamp));
+-    tcg_gen_st_i64(t, e, VPHONE_RAS_E(stamp));
++    tcg_gen_st_i64(top, jc, VPHONE_JC(ras_top));
+ }
+
+ /* Test the complete translation context before using a predicted TB. */
+@@ -757,7 +752,7 @@
+ }
+
+ /*
+- * A return: pop the top entry; when it is for this target, in this stamp,
++ * A return: pop the top entry when it is for this target,
+  * with a valid TB of this TB's flags, cs_base and cflags (a return changes
+  * none of them, as for helper_vphone_lookup_fast), go straight to that TB.
+  */
+@@ -768,23 +763,21 @@
+     TCGLabel *miss = gen_new_label();
+     TCGv_ptr jc = vphone_gen_jc();
+     TCGv_ptr e, rtb, code;
+-    TCGv_i32 top = tcg_temp_new_i32();
+-    TCGv_i64 t = tcg_temp_new_i64(), t2 = tcg_temp_new_i64();
++    TCGv_i64 top = tcg_temp_new_i64(), t = tcg_temp_new_i64();
+
+-    tcg_gen_ld_i32(top, jc, VPHONE_JC(ras_top));
++    tcg_gen_ld_i64(top, jc, VPHONE_JC(ras_top));
+     e = vphone_gen_ras_entry(jc, top);
+-    tcg_gen_subi_i32(top, top, 1);
+-    tcg_gen_st_i32(top, jc, VPHONE_JC(ras_top));
+
+     tcg_gen_ld_i64(t, e, VPHONE_RAS_E(pc));
+     tcg_gen_brcond_i64(TCG_COND_NE, t, cpu_pc, miss);
+-    tcg_gen_ld_i64(t, e, VPHONE_RAS_E(stamp));
+-    tcg_gen_ld_i64(t2, jc, VPHONE_JC(ras_stamp));
+-    tcg_gen_brcond_i64(TCG_COND_NE, t, t2, miss);
+     rtb = tcg_temp_new_ptr();
+     tcg_gen_ld_ptr(rtb, e, VPHONE_RAS_E(tb));
+     tcg_gen_brcondi_ptr(TCG_COND_EQ, rtb, 0, miss);
+     vphone_gen_check_keys(tb, rtb, cflags, miss);
++    /* Entry zero has no TB, even for a return to address zero. The
++     * miss helper owns its pop, so no underflow can reach the next TB. */
++    tcg_gen_subi_i64(top, top, sizeof(VphoneRasEntry));
++    tcg_gen_st_i64(top, jc, VPHONE_JC(ras_top));
+     if (vphone_ras_stats_on()) {
+         tcg_gen_vphone_ras_hit();
+     }
+@@ -795,7 +788,7 @@
+     tcg_gen_goto_ptr(code);
+
+     gen_set_label(miss);
+-    tcg_gen_vphone_ras_miss(cpu_pc, tb->cs_base, tb->flags, cflags);
++    tcg_gen_vphone_ras_miss(cpu_pc, tb);
+ }
+
+ /*

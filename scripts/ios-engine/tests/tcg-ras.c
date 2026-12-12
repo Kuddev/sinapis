@@ -34,7 +34,7 @@ static uint64_t expected(unsigned n)
 uint64_t prepare(void)
 {
     warmed = 1;
-    for (unsigned i = 0; i < 96; i++) {
+    for (unsigned i = 0; i < 264; i++) {
         warmed &= descend(i, i % 7 == 0) == expected(i);
         warmed &= unmatched() == 91;
     }
