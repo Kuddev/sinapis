@@ -94,7 +94,7 @@ def main():
     parser.add_argument("case", choices=[
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
-        "contention", "fastmem", "broadcast",
+        "lse-minmax", "contention", "fastmem", "broadcast",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("before")
