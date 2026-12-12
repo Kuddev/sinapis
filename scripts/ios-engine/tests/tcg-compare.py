@@ -93,7 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=[
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
-        "smp", "genter", "asid", "flush", "zva", "lse", "contention", "fastmem",
+        "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "contention", "fastmem",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("before")
