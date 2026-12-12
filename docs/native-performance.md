@@ -96,8 +96,18 @@ python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" 
 检查寄存器、立即数、移位、扩展及条件比较，再计时 2,097,152 次加减及其标志消费者。
 预期校验和为 `4183786653`，可与原生 ARM64 执行结果对照。
 
+补丁 `0053` 将 ADCS、SBCS 降为 x64 ADC、SBB。相邻指令中，若只有下一条
+指令消费进位且无须保存溢出位，直接复用宿主进位。加减方向改变时反转进位。
+遇到访存、分支、助手调用或需要保存标志时，先将标志写回。设置
+`SINAPIS_TCG_ADCS_CV=0` 单独关闭带进位的路径。
+
+`carry` 交替关闭与开启该路径，用两段半宽加法核对结果和 NZCV，覆盖两种初始
+进位、32 位清高位、零寄存器和访存隔开的运算。计时循环混合执行 3,670,016 次
+带进位加减，预期校验和为 `0xd6a6f1bcebe17ede`。
+
 ```sh
 python3 scripts/ios-engine/tests/tcg-compare.py nzcv "$QEMU" "$QEMU" --apple --no-pmu --pairs 7
+python3 scripts/ios-engine/tests/tcg-compare.py carry "$QEMU" "$QEMU" --apple --no-pmu --pairs 7
 ```
 
 ## 可重复的宿主 GPU 核验

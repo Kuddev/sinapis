@@ -89,6 +89,8 @@ def measure(qemu, args, elf, before=False):
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
     elif args.case == "nzcv":
         env = dict(os.environ, SINAPIS_TCG_ADDSUB_CV="0" if before else "1")
+    elif args.case == "carry":
+        env = dict(os.environ, SINAPIS_TCG_ADCS_CV="0" if before else "1")
     elif args.check_victim:
         # Instrumented runs compare mechanism only. Timings use --collide alone.
         log = elf.with_suffix(".ibc")
@@ -164,7 +166,7 @@ def main():
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
-        "branch-remap", "ras", "nzcv",
+        "branch-remap", "ras", "nzcv", "carry",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("--paged", action="store_true",

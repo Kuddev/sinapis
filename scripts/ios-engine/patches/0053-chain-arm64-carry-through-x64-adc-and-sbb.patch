@@ -1,0 +1,372 @@
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -84,10 +84,11 @@
+ void tcg_gen_vphone_ibc_hit(void);
+
+ #ifdef TCG_TARGET_HAS_addsub_cv
+-/* Compute a 32-bit (zero-extended) or 64-bit sum/difference, unsigned
+- * carry (no borrow on subtraction) and signed overflow in bit 31. */
++/* Compute a + b + cin or a - b - (1 - cin) at 32 or 64 bits. Both carry
++ * arguments use 0/1 (one means no borrow). Return overflow in bit 31. */
+ void tcg_gen_addsub_cv(TCGv_i64 dst, TCGv_i32 cf, TCGv_i32 vf,
+-                       TCGv_i64 a, TCGv_i64 b, bool wide, bool sub);
++                       TCGv_i64 a, TCGv_i64 b, TCGv_i32 cin,
++                       bool wide, bool sub);
+ #endif
+
+ /* 32 bit ops */
+diff --git a/include/tcg/tcg-opc.h b/include/tcg/tcg-opc.h
+--- a/include/tcg/tcg-opc.h
++++ b/include/tcg/tcg-opc.h
+@@ -42,7 +42,7 @@
+
+ DEF(add, 1, 2, 0, TCG_OPF_INT)
+ #ifdef TCG_TARGET_HAS_addsub_cv
+-DEF(addsub_cv, 3, 2, 1, TCG_OPF_INT)
++DEF(addsub_cv, 3, 3, 1, TCG_OPF_INT)
+ #endif
+ DEF(and, 1, 2, 0, TCG_OPF_INT)
+ DEF(andc, 1, 2, 0, TCG_OPF_INT)
+diff --git a/tcg/i386/tcg-target-con-set.h b/tcg/i386/tcg-target-con-set.h
+--- a/tcg/i386/tcg-target-con-set.h
++++ b/tcg/i386/tcg-target-con-set.h
+@@ -62,5 +62,5 @@
+ C_O2_I2(r, r, L, L)
+ C_O2_I3(a, d, 0, 1, r)
+ #ifdef TCG_TARGET_HAS_addsub_cv
+-C_O3_I2(r, r, r, 0, re)
++C_O3_I3(r, r, r, 0, re, ri)
+ #endif
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -3122,23 +3122,43 @@
+
+ #ifdef TCG_TARGET_HAS_addsub_cv
+ static const TCGOutOp outop_addsub_cv = {
+-    .static_constraint = C_O3_I2(r, r, r, 0, re),
+-};
++    .static_constraint = C_O3_I3(r, r, r, 0, re, ri),
++};
++
++static void tcg_out_invert_carry(TCGContext *s)
++{
++    tcg_out8(s, 0xf5); /* CMC */
++}
+
+ static void tcg_out_addsub_cv(TCGContext *s, TCGType type, TCGReg dst,
+                               TCGReg cf, TCGReg vf, tcg_target_long rhs,
+-                              bool imm, bool sub, bool need_c, bool need_v)
+-{
+-    int opc = (sub ? ARITH_SUB : ARITH_ADD) |
+-              (type == TCG_TYPE_I64 ? P_REXW : 0);
+-    bool clear = need_c && (imm || rhs != cf);
+-
+-    /* A dead right operand may share its register with either flag. */
++                              bool imm, TCGArg cin, bool cin_imm,
++                              bool sub, bool need_c, bool need_v)
++{
++    bool carry = s->carry_live || !cin_imm || cin != sub;
++    int opc = sub ? (carry ? ARITH_SBB : ARITH_SUB)
++                  : (carry ? ARITH_ADC : ARITH_ADD);
++    bool clear = need_c && !s->carry_live &&
++                 (imm || rhs != cf) && (cin_imm || cin != cf);
++
++    /* A dead input, including the old C flag, can share the new C register. */
+     if (clear) {
+         tgen_arithr(s, ARITH_XOR, cf, cf);
+     }
++    if (!cin_imm) {
++        if (sub) {
++            /* SBB subtracts one when C is clear in the guest. */
++            tgen_arithi(s, ARITH_CMP, cin, 1, true);
++        } else {
++            tcg_out_modrm(s, OPC_GRPBT, OPC_GRPBT_BT, cin);
++            tcg_out8(s, 0);
++        }
++    } else if (carry && !s->carry_live) {
++        tcg_out8(s, OPC_STC);
++    }
++    opc |= type == TCG_TYPE_I64 ? P_REXW : 0;
+     if (imm) {
+-        /* Keep ADD/SUB even for +/-1 and 128: both flags are live here. */
++        /* Preserve carry and overflow even for +/-1 and 128. */
+         tgen_arithi(s, opc, dst, rhs, true);
+     } else {
+         tgen_arithr(s, opc, dst, rhs);
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -864,7 +864,7 @@
+ #define C_O2_I2(O1, O2, I1, I2)         C_PFX4(c_o2_i2_, O1, O2, I1, I2),
+ #define C_O2_I3(O1, O2, I1, I2, I3)     C_PFX5(c_o2_i3_, O1, O2, I1, I2, I3),
+ #define C_O2_I4(O1, O2, I1, I2, I3, I4) C_PFX6(c_o2_i4_, O1, O2, I1, I2, I3, I4),
+-#define C_O3_I2(A, B, C, D, E)          C_PFX5(c_o3_i2_, A, B, C, D, E),
++#define C_O3_I3(A, B, C, D, E, F)       C_PFX6(c_o3_i3_, A, B, C, D, E, F),
+ #define C_N1_O1_I4(O1, O2, I1, I2, I3, I4) C_PFX6(c_n1_o1_i4_, O1, O2, I1, I2, I3, I4),
+
+ typedef enum {
+@@ -890,7 +890,7 @@
+ #undef C_O2_I2
+ #undef C_O2_I3
+ #undef C_O2_I4
+-#undef C_O3_I2
++#undef C_O3_I3
+ #undef C_N1_O1_I4
+
+ /* Put all of the constraint sets into an array, indexed by the enum. */
+@@ -918,7 +918,7 @@
+ #define C_O2_I2(O1, O2, I1, I2)         { 2, 2, { #O1, #O2, #I1, #I2 } },
+ #define C_O2_I3(O1, O2, I1, I2, I3)     { 2, 3, { #O1, #O2, #I1, #I2, #I3 } },
+ #define C_O2_I4(O1, O2, I1, I2, I3, I4) { 2, 4, { #O1, #O2, #I1, #I2, #I3, #I4 } },
+-#define C_O3_I2(A, B, C, D, E)          { 3, 2, { #A, #B, #C, #D, #E } },
++#define C_O3_I3(A, B, C, D, E, F)       { 3, 3, { #A, #B, #C, #D, #E, #F } },
+ #define C_N1_O1_I4(O1, O2, I1, I2, I3, I4) { 2, 4, { "&" #O1, #O2, #I1, #I2, #I3, #I4 } },
+
+ static const TCGConstraintSet constraint_sets[] = {
+@@ -940,7 +940,7 @@
+ #undef C_O2_I2
+ #undef C_O2_I3
+ #undef C_O2_I4
+-#undef C_O3_I2
++#undef C_O3_I3
+ #undef C_N1_O1_I4
+
+ /* Expand the enumerator to be returned from tcg_target_op_def(). */
+@@ -963,7 +963,7 @@
+ #define C_O2_I2(O1, O2, I1, I2)         C_PFX4(c_o2_i2_, O1, O2, I1, I2)
+ #define C_O2_I3(O1, O2, I1, I2, I3)     C_PFX5(c_o2_i3_, O1, O2, I1, I2, I3)
+ #define C_O2_I4(O1, O2, I1, I2, I3, I4) C_PFX6(c_o2_i4_, O1, O2, I1, I2, I3, I4)
+-#define C_O3_I2(A, B, C, D, E)          C_PFX5(c_o3_i2_, A, B, C, D, E)
++#define C_O3_I3(A, B, C, D, E, F)       C_PFX6(c_o3_i3_, A, B, C, D, E, F)
+ #define C_N1_O1_I4(O1, O2, I1, I2, I3, I4) C_PFX6(c_n1_o1_i4_, O1, O2, I1, I2, I3, I4)
+
+ /*
+@@ -5382,6 +5382,14 @@
+         int i1, i2;
+
+         i = args_ct[nb_oargs + k].sort_index;
++#ifdef TCG_TARGET_HAS_addsub_cv
++        if (s->carry_live && op->opc == INDEX_op_addsub_cv && i == 5) {
++            /* The preceding instruction left the input in the host CF. */
++            const_args[i] = 1;
++            new_args[i] = 0;
++            continue;
++        }
++#endif
+         arg = op->args[i];
+         arg_ct = &args_ct[i];
+         ts = arg_temp(arg);
+@@ -5678,6 +5686,7 @@
+         tcg_debug_assert(new_args[0] == new_args[3]);
+         tcg_out_addsub_cv(s, type, new_args[0], new_args[1], new_args[2],
+                           new_args[4], const_args[4], new_args[5],
++                          const_args[5], new_args[6],
+                           !IS_DEAD_ARG(1) || NEED_SYNC_ARG(1),
+                           !IS_DEAD_ARG(2) || NEED_SYNC_ARG(2));
+         break;
+@@ -6952,10 +6961,44 @@
+     tcg_out_helper_load_common_args(s, ldst, parm, info, next_arg);
+ }
+
++#ifdef TCG_TARGET_HAS_addsub_cv
++/* After liveness, a run of flag-setting arithmetic can have just one
++ * consumer of C and no observer of V. Only cross an instruction marker,
++ * never a label, helper, memory op, or any other emitted instruction. */
++static bool tcg_reg_alloc_addsub_cv(TCGContext *s, TCGOp *op, bool chained)
++{
++    const TCGLifeData arg_life = op->life;
++    const TCGOp *next = QTAILQ_NEXT(op, link);
++    if (next && next->opc == INDEX_op_insn_start) {
++        next = QTAILQ_NEXT(next, link);
++    }
++    bool forward = !IS_DEAD_ARG(1) && !NEED_SYNC_ARG(1) &&
++                   IS_DEAD_ARG(2) && !NEED_SYNC_ARG(2) &&
++                   next && next->opc == INDEX_op_addsub_cv &&
++                   next->args[5] == op->args[1] &&
++                   (next->life & (DEAD_ARG << 5));
++    if (forward) {
++        op->life |= DEAD_ARG << 1;
++    }
++    /* Register setup, including zero immediates, must preserve carry. */
++    assert_carry_dead(s);
++    s->carry_live = chained;
++    tcg_reg_alloc_op(s, op);
++    s->carry_live = false;
++    if (forward && op->args[6] != next->args[6]) {
++        tcg_out_invert_carry(s);
++    }
++    return forward;
++}
++#endif
++
+ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+ {
+     int i, num_insns;
+     TCGOp *op;
++#ifdef TCG_TARGET_HAS_addsub_cv
++    bool chained = false;
++#endif
+
+     if (unlikely(qemu_loglevel_mask(CPU_LOG_TB_OP)
+                  && qemu_log_in_addr_range(pc_start))) {
+@@ -7055,6 +7098,11 @@
+         TCGOpcode opc = op->opc;
+
+         switch (opc) {
++#ifdef TCG_TARGET_HAS_addsub_cv
++        case INDEX_op_addsub_cv:
++            chained = tcg_reg_alloc_addsub_cv(s, op, chained);
++            break;
++#endif
+         case INDEX_op_extrl_i64_i32:
+             assert(TCG_TARGET_REG_BITS == 64);
+             /*
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -105,11 +105,18 @@
+
+ #ifdef TCG_TARGET_HAS_addsub_cv
+ void tcg_gen_addsub_cv(TCGv_i64 dst, TCGv_i32 cf, TCGv_i32 vf,
+-                       TCGv_i64 a, TCGv_i64 b, bool wide, bool sub)
+-{
+-    tcg_gen_op6(INDEX_op_addsub_cv, wide ? TCG_TYPE_I64 : TCG_TYPE_I32,
+-                tcgv_i64_arg(dst), tcgv_i32_arg(cf), tcgv_i32_arg(vf),
+-                tcgv_i64_arg(a), tcgv_i64_arg(b), sub);
++                       TCGv_i64 a, TCGv_i64 b, TCGv_i32 cin,
++                       bool wide, bool sub)
++{
++    TCGOp *op = tcg_emit_op(INDEX_op_addsub_cv, 7);
++    TCGOP_TYPE(op) = wide ? TCG_TYPE_I64 : TCG_TYPE_I32;
++    op->args[0] = tcgv_i64_arg(dst);
++    op->args[1] = tcgv_i32_arg(cf);
++    op->args[2] = tcgv_i32_arg(vf);
++    op->args[3] = tcgv_i64_arg(a);
++    op->args[4] = tcgv_i64_arg(b);
++    op->args[5] = tcgv_i32_arg(cin);
++    op->args[6] = sub;
+ }
+ #endif
+
+diff --git a/tcg/optimize.c b/tcg/optimize.c
+--- a/tcg/optimize.c
++++ b/tcg/optimize.c
+@@ -2192,24 +2192,27 @@
+ #ifdef TCG_TARGET_HAS_addsub_cv
+ static bool fold_addsub_cv(OptContext *ctx, TCGOp *op)
+ {
+-    bool sub = op->args[5], wide = ctx->type == TCG_TYPE_I64;
++    bool sub = op->args[6], wide = ctx->type == TCG_TYPE_I64;
+     TCGArg *a = op->args;
+
+     if (!sub) {
+         swap_commutative(a[0], &a[3], &a[4]);
+     }
+     bool cancel = sub && a[3] == a[4];
+-    if (cancel || (arg_is_const(a[3]) && arg_is_const(a[4]))) {
++    if (arg_is_const(a[5]) &&
++        (cancel || (arg_is_const(a[3]) && arg_is_const(a[4])))) {
+         uint64_t mask = wide ? UINT64_MAX : UINT32_MAX;
+         uint64_t x = cancel ? 0 : arg_const_val(a[3]) & mask;
+         uint64_t y = cancel ? 0 : arg_const_val(a[4]) & mask;
+-        uint64_t r = (sub ? x - y : x + y) & mask;
++        bool extra = arg_const_val(a[5]) != sub;
++        uint64_t r = (sub ? x - y - extra : x + y + extra) & mask;
++        bool c = sub ? (extra ? x > y : x >= y) : (extra ? r <= x : r < x);
+         uint64_t v = (x ^ r) & (sub ? x ^ y : ~(x ^ y));
+
+         /* Both flags are i32, even when the arithmetic is 64-bit. */
+         ctx->type = TCG_TYPE_I32;
+         tcg_opt_gen_movi(ctx, opt_insert_before(ctx, op, 0, 2),
+-                         a[1], sub ? x >= y : r < x);
++                         a[1], c);
+         tcg_opt_gen_movi(ctx, opt_insert_before(ctx, op, 0, 2),
+                          a[2], (v >> (wide ? 32 : 0)) & 0x80000000u);
+         TCGOP_TYPE(op) = ctx->type = TCG_TYPE_I64;
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -1531,17 +1531,21 @@
+ }
+
+ static bool gen_addsub_cv(TCGv_i64 dst, TCGv_i64 a, TCGv_i64 b,
+-                          bool wide, bool sub)
++                          bool wide, bool sub, bool with_carry)
+ {
+ #ifdef TCG_TARGET_HAS_addsub_cv
+-    static __thread int enabled = -1;
++    static __thread int enabled = -1, carry_enabled;
+     if (unlikely(enabled < 0)) {
+         const char *v = getenv("SINAPIS_TCG_ADDSUB_CV");
+         enabled = !v || *v != '0';
++        v = getenv("SINAPIS_TCG_ADCS_CV");
++        carry_enabled = !v || *v != '0';
+     }
+     /* Leave compare against zero to constant folding. */
+-    if (enabled && b != tcg_constant_i64(0)) {
+-        tcg_gen_addsub_cv(dst, cpu_CF, cpu_VF, a, b, wide, sub);
++    if (with_carry ? carry_enabled : enabled && b != tcg_constant_i64(0)) {
++        tcg_gen_addsub_cv(dst, cpu_CF, cpu_VF, a, b,
++                          with_carry ? cpu_CF : tcg_constant_i32(sub),
++                          wide, sub);
+         if (wide) {
+             gen_set_NZ64(dst);
+         } else {
+@@ -1557,7 +1561,7 @@
+ /* dest = T0 + T1; compute C, N, V and Z flags */
+ static void gen_add64_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    if (gen_addsub_cv(dest, t0, t1, true, false)) {
++    if (gen_addsub_cv(dest, t0, t1, true, false, false)) {
+         return;
+     }
+     TCGv_i64 result, flag, tmp;
+@@ -1581,7 +1585,7 @@
+
+ static void gen_add32_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    if (gen_addsub_cv(dest, t0, t1, false, false)) {
++    if (gen_addsub_cv(dest, t0, t1, false, false, false)) {
+         return;
+     }
+     TCGv_i32 t0_32 = tcg_temp_new_i32();
+@@ -1611,7 +1615,7 @@
+ /* dest = T0 - T1; compute C, N, V and Z flags */
+ static void gen_sub64_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    if (gen_addsub_cv(dest, t0, t1, true, true)) {
++    if (gen_addsub_cv(dest, t0, t1, true, true, false)) {
+         return;
+     }
+     /* 64 bit arithmetic */
+@@ -1636,7 +1640,7 @@
+
+ static void gen_sub32_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    if (gen_addsub_cv(dest, t0, t1, false, true)) {
++    if (gen_addsub_cv(dest, t0, t1, false, true, false)) {
+         return;
+     }
+     /* 32 bit arithmetic */
+@@ -10802,11 +10806,15 @@
+     tcg_rd = cpu_reg(s, a->rd);
+     tcg_rn = cpu_reg(s, a->rn);
+
++    tcg_y = cpu_reg(s, a->rm);
++    if (setflags &&
++        gen_addsub_cv(tcg_rd, tcg_rn, tcg_y, a->sf, is_sub, true)) {
++        return true;
++    }
+     if (is_sub) {
+-        tcg_y = tcg_temp_new_i64();
+-        tcg_gen_not_i64(tcg_y, cpu_reg(s, a->rm));
+-    } else {
+-        tcg_y = cpu_reg(s, a->rm);
++        TCGv_i64 inv = tcg_temp_new_i64();
++        tcg_gen_not_i64(inv, tcg_y);
++        tcg_y = inv;
+     }
+
+     if (setflags) {
