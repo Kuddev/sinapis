@@ -1,0 +1,23 @@
+diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
+--- a/include/exec/tlb-common.h
++++ b/include/exec/tlb-common.h
+@@ -59,6 +59,7 @@
+     uintptr_t shadow_base, shadow_addend;
+     uint64_t shadow_valid[8], shadow_write[8];
+     uintptr_t shadow_checks, shadow_hits, shadow_st_checks, shadow_st_hits;
++    bool shadow_group64 QEMU_ALIGNED(2 * sizeof(void *));
+ #endif
+ } CPUTLBDescFast QEMU_ALIGNED(2 * sizeof(void *));
+
+@@ -86,7 +87,10 @@
+ #ifdef SINAPIS_SHADOW_INLINE
+     uint64_t slot = (va - fast->shadow_base) >> 14;
+     if (slot < 512) {
+-        uint64_t bit = UINT64_C(1) << (slot & 63);
++        /* A 64 KiB host view is authorized as one unit. Any leaf
++         * invalidation removes all four grants before remapping. */
++        uint64_t bit = fast->shadow_group64 ? UINT64_C(15) << (slot & 60) :
++                       UINT64_C(1) << (slot & 63);
+         fast->shadow_valid[slot / 64] &= ~bit;
+         if (qatomic_read(&fast->shadow_write[slot / 64]) & bit) {
+             qatomic_and(&fast->shadow_write[slot / 64], ~bit);

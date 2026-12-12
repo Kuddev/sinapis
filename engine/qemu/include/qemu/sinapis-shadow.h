@@ -30,6 +30,7 @@ enum {
     SINAPIS_SHADOW_SLOTS = 512,
     SINAPIS_SHADOW_PAGE = 16384,
     SINAPIS_SHADOW_GUARD = 65536,
+    SINAPIS_SHADOW_GROUP = 4,
     SINAPIS_SHADOW_SIZE = SINAPIS_SHADOW_SLOTS * SINAPIS_SHADOW_PAGE,
 };
 
@@ -41,6 +42,9 @@ typedef struct SinapisShadow {
     uint8_t *reservation;
     uint8_t *base;
     uint8_t state[SINAPIS_SHADOW_SLOTS];
+    /* Set once before mapping a private window. Only the first slot of
+     * each aligned group owns a view and can replace or revoke it. */
+    bool group64;
     bool disabled;
     uint64_t faults;
 #ifdef SINAPIS_SHADOW_WINDOWS
@@ -326,7 +330,8 @@ static inline bool sinapis_shadow_init(SinapisShadow *s)
 
 static bool sinapis_shadow_revoke(SinapisShadow *s, unsigned slot)
 {
-    if (s->disabled) {
+    if (s->disabled || slot >= SINAPIS_SHADOW_SLOTS ||
+        (s->group64 && slot % SINAPIS_SHADOW_GROUP)) {
         return false;
     }
     if (s->state[slot] == SINAPIS_SHADOW_LIVE) {
@@ -334,7 +339,8 @@ static bool sinapis_shadow_revoke(SinapisShadow *s, unsigned slot)
 #ifdef SINAPIS_SHADOW_WINDOWS
         bool ok = s->unmap2(GetCurrentProcess(), p, MEM_PRESERVE_PLACEHOLDER);
 #else
-        bool ok = mmap(p, SINAPIS_SHADOW_PAGE, PROT_NONE,
+        size_t size = SINAPIS_SHADOW_PAGE * (s->group64 ? SINAPIS_SHADOW_GROUP : 1);
+        bool ok = mmap(p, size, PROT_NONE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == p;
 #endif
         if (!ok) {
@@ -368,25 +374,26 @@ static inline bool sinapis_shadow_map_view(SinapisShadow *s, unsigned slot,
     }
     /* A failed replacement must not leave the old translation readable. */
     s->state[slot] = SINAPIS_SHADOW_EMPTY;
-    if (offset % SINAPIS_SHADOW_PAGE ||
-        offset > INT64_MAX - SINAPIS_SHADOW_PAGE) {
+    unsigned count = s->group64 ? SINAPIS_SHADOW_GROUP : 1;
+    size_t size = count * SINAPIS_SHADOW_PAGE;
+    if (offset % size || offset > INT64_MAX - size) {
         return false;
     }
     void *p = s->base + slot * SINAPIS_SHADOW_PAGE;
 #ifdef SINAPIS_SHADOW_WINDOWS
     if (file && (HANDLE)file != INVALID_HANDLE_VALUE &&
-        sinapis_shadow_split(s, slot) && sinapis_shadow_split(s, slot + 1)) {
+        sinapis_shadow_split(s, slot) && sinapis_shadow_split(s, slot + count)) {
         ok = s->map3((HANDLE)file, GetCurrentProcess(), p, offset,
-                     SINAPIS_SHADOW_PAGE, MEM_REPLACE_PLACEHOLDER,
+                     size, MEM_REPLACE_PLACEHOLDER,
                      writable ? PAGE_READWRITE : PAGE_READONLY, NULL, 0) == p;
     }
 #else
     struct stat st;
     if (file >= 0 && file <= INT_MAX && !fstat((int)file, &st) &&
         S_ISREG(st.st_mode) && st.st_size >= 0 &&
-        (uint64_t)st.st_size >= offset + SINAPIS_SHADOW_PAGE) {
+        (uint64_t)st.st_size >= offset + size) {
         int prot = PROT_READ | (writable ? PROT_WRITE : 0);
-        ok = mmap(p, SINAPIS_SHADOW_PAGE, prot, MAP_SHARED | MAP_FIXED,
+        ok = mmap(p, size, prot, MAP_SHARED | MAP_FIXED,
                   (int)file, (off_t)offset) == p;
     }
 #endif

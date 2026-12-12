@@ -50,6 +50,14 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 独立视图，直至下一次选区。暂停时 `direct` 统计复用原映射的填充数，`bypass` 统计
 留给 SoftMMU 的候选数，`sparse` 统计转入独立视图的次数。默认布局仍为逐页视图。
 
+补丁 0036 提供 `SINAPIS_TCG_SHADOW_LAYOUT=group64`。该布局面向要求 64 KiB
+对齐的 Windows section，须使用 fast 系列模式和 64 KiB 对齐的窗口基址或 `auto`。
+每核最多建立 128 个视图。每次只检查同一 MMU 模式中已有的四个 16 KiB 直接表项，
+要求 RAM 连续、文件偏移对齐、内存属性和权限一致。缺少任一表项时沿用 SoftMMU，
+不会主动翻译邻页。任一子页失效都撤销整组授权，重新发布写权限前在 TLB 锁内复核四页。
+暂停报告中 `mapped` 和 `replaced` 按 64 KiB 视图计数，`bypass` 按候选访问计数。
+独立探针 `tcg-shadow.exe --group64` 仅检查这一路径，可用于不支持 16 KiB 视图的主机。
+
 可在 x64 主机用以下命令比较两份引擎。测试用的是自编 EL1 负载，不需要系统盘。
 Windows 没有 A64 编译器时使用 `--elf` 传入同一负载。
 
@@ -59,6 +67,7 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 8 --auto --pairs 1
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --pairs 1
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --adaptive --pairs 5
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --group64 --pairs 5
 ```
 
 测试覆盖窄读首次填充、符号扩展、窗口外同槽地址、整表失效、512 页重映射、
@@ -70,6 +79,9 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 换页后的物理内容和代码失效。多核时由副核通过另一地址执行主核修改的代码。
 `--adaptive` 同时运行同一引擎的逐页视图对照。与 `--rw` 配合时使用当前版测试 ELF，
 负载末尾按置换顺序访问 128 个物理页，核验从连续区切换到离散映射。
+`--group64` 自动启用读写测试，预编译 ELF 需同时定义 `TEST_RW` 和 `TEST_GROUP64`。
+该负载反向填充四页，降级其中一页后核对相邻页的 512 次写全部回退，恢复后再次核对写命中。
+支持两种视图粒度的主机可以加上 `--alias-control` 在同一轮中对比 16 KiB 逐页视图。
 
 ## 后续设计约束
 

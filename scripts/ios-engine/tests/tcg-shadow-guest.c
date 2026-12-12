@@ -7,10 +7,15 @@
 enum { page = 16384, pages = 512, base = 0x60000000, ram = 0x70000000,
        uart = 0x20010000, normal = (1 << 10) | (3 << 8), rounds = 1024 };
 enum { max_aps = 8 };
+#ifdef TEST_GROUP64
+enum { stride = 16, shift = 4, data_align = 4 * page };
+#else
+enum { stride = 17, shift = 1, data_align = page };
+#endif
 enum { alternate = base + 2 * pages * page };
 static volatile uint64_t roots[max_aps][2048] __attribute__((aligned(page)));
 static volatile uint64_t leaves[max_aps][2048] __attribute__((aligned(page)));
-static volatile uint64_t data[pages][page / 8] __attribute__((aligned(page)));
+static volatile uint64_t data[pages][page / 8] __attribute__((aligned(data_align)));
 static struct worker {
     unsigned ap, ready, done;
     char stack[8192] __attribute__((aligned(16)));
@@ -117,7 +122,7 @@ static void enable_mmu(unsigned ap)
     root[uart >> 25] = (uart & ~0x1ffffff) | (1 << 10) | (1 << 2) | 1;
     root[base >> 25] = (uintptr_t)leaf | 3;
     for (unsigned i = 0; i < pages; i++) {
-        leaf[i] = (uintptr_t)data[(i + 17 * ap) % pages] | normal | 3;
+        leaf[i] = (uintptr_t)data[(i + stride * ap) % pages] | normal | 3;
         leaf[2 * pages + i] = (uintptr_t)data[(i + 53) % pages] | normal | 3;
     }
     /* Just past the alias window: the low nine page bits match slot 0. */
@@ -140,14 +145,14 @@ void run_secondary(struct worker *top)
     struct worker *w = top - 1;
     unsigned ap = w->ap;
     enable_mmu(ap);
-    int valid = *(volatile uint64_t *)base == 4 * 17 * ap + 1;
+    int valid = *(volatile uint64_t *)base == 4 * stride * ap + 1;
     __atomic_store_n(&w->ready, 1, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&start_remap, __ATOMIC_ACQUIRE)) {}
     /* Check each word: rotating a page table preserves the aggregate sum. */
     for (unsigned r = 0; r < rounds; r++) {
         for (uintptr_t i = 0; i < pages * 4; i++) {
             uint64_t v = *(volatile uint64_t *)(base + i * 4096);
-            valid &= v == (i + 4 * 17 * ap) % (pages * 4) + 1;
+            valid &= v == (i + 4 * stride * ap) % (pages * 4) + 1;
         }
     }
     __atomic_store_n(&w->done, valid ? 1 : 2, __ATOMIC_RELEASE);
@@ -191,9 +196,42 @@ static void remap(unsigned slot, unsigned physical, unsigned flags)
     __asm__ volatile("dsb ishst; isb" ::: "memory");
 }
 
+#ifdef TEST_GROUP64
+static int check_group(void)
+{
+    enum { slot = 320, target = 384, off = 2048 };
+    uintptr_t va = base + (slot + 1) * page + off;
+    volatile uint64_t *word = (volatile uint64_t *)va;
+    volatile uint64_t *alias = &data[target + 1][off / 8];
+    int valid = 1;
+    /* Populate in reverse order. The fourth fill authorizes all leaves. */
+    for (int i = 3; i >= 0; i--) {
+        remap(slot + i, target + i, 0);
+        valid &= *(volatile uint64_t *)(va + (i - 1) * (intptr_t)page) == 0;
+    }
+    for (unsigned i = 1; i <= 4096; i++) {
+        *word = i;
+        valid &= *alias == i;
+    }
+    /* A sibling's downgrade must revoke the whole group, including the
+     * still writable leaf. These stores must all use the SoftMMU path. */
+    remap(slot + 2, target + 2, 1 << 7);
+    valid &= *(volatile uint64_t *)(va + page) == 0;
+    valid &= denied(va + page, 0x1234) && !data[target + 2][off / 8];
+    for (unsigned i = 1; i <= 512; i++) {
+        *word = i;
+        valid &= *alias == i;
+    }
+    remap(slot + 2, target + 2, 0);
+    valid &= *(volatile uint64_t *)(va + page) == 0;
+    *word = 0x12345678;
+    return valid && *alias == 0x12345678;
+}
+#endif
+
 static int check_stores(unsigned aps)
 {
-    enum { slot = 96, original = slot + 1, moved = slot + 2, off = 1024 };
+    enum { slot = 96, original = slot + shift, moved = original + 1, off = 1024 };
     uintptr_t va = base + slot * page + off;
     volatile uint64_t *word = (volatile uint64_t *)va;
     volatile uint64_t *a = &data[original][off / 8], *b = &data[moved][off / 8];
@@ -235,6 +273,9 @@ static int check_stores(unsigned aps)
     *word = UINT64_C(0xd65f03c052800040); /* mov w0, #2; ret */
     __asm__ volatile("dsb ish; isb" ::: "memory");
     valid &= execute(aps, 2) == 2;
+#ifdef TEST_GROUP64
+    valid &= check_group();
+#endif
 
     /* Force a transition from a linear run to private, scattered views.
      * Re-read each VA to exercise both the fill and the inline load. */
@@ -291,7 +332,7 @@ void test_main(void)
     start = ticks();
     for (unsigned i = 0; i < pages; i++) {
         uintptr_t va = base + i * page;
-        unsigned other = (i + 1) % pages;
+        unsigned other = (i + shift) % pages;
         leaf[i] = 0;
         __asm__ volatile("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
                          :: "r"(va >> 12) : "memory");
@@ -303,7 +344,7 @@ void test_main(void)
     uint64_t cross;
     __asm__ volatile("ldr %0, [%1]" : "=r"(cross) :
                      "r"((uintptr_t)base + page - 4) : "memory");
-    valid &= cross == (9ull << 32);
+    valid &= cross == ((4ull * (shift + 1) + 1) << 32);
     valid &= *(volatile uint64_t *)(uintptr_t)(base + pages * page) == 149;
     uint64_t sum = 0;
     start = ticks();
@@ -320,6 +361,9 @@ void test_main(void)
     }
 #ifdef TEST_RW
     int stores = check_stores(aps);
+#ifdef TEST_GROUP64
+    report("group64=", 1);
+#endif
     report("stores=", stores);
     valid &= stores;
 #endif

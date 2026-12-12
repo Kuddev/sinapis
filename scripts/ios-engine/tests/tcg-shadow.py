@@ -15,21 +15,24 @@ import time
 HERE = Path(__file__).resolve().parent
 
 
-def build(cc, directory, rw=False):
+def build(cc, directory, rw=False, group64=False):
     linker = directory / "guest.ld"
     script = (HERE / "guest.ld").read_text(encoding="utf-8")
     linker.write_text(script.replace("0x40080000", "0x70080000"), encoding="utf-8")
     defines = ["-DTEST_RW"] if rw else []
+    if group64:
+        defines.append("-DTEST_GROUP64")
     subprocess.run([cc, *defines, "-O2", "-ffreestanding", "-nostdlib", "-fno-pie", "-no-pie",
                     "-mgeneral-regs-only", "-Wl,--build-id=none", "-Wl,-T," + str(linker),
                     "-Wall", "-Werror", HERE / "guest.S", HERE / "tcg-shadow-guest.c",
                     "-o", directory / "guest.elf"], check=True)
 
 
-def measure(qemu, mode, directory, aps, automatic, rw, adaptive):
+def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False):
+    layout = "group64" if group64 else "adaptive" if adaptive else "alias"
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
                SINAPIS_TCG_SHADOW_BASE="auto" if automatic else "0x60000000",
-               SINAPIS_TCG_SHADOW_LAYOUT="adaptive" if adaptive else "alias",
+               SINAPIS_TCG_SHADOW_LAYOUT=layout,
                SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
     backend = "memory-backend-sinapis" if os.name == "nt" else "memory-backend-memfd"
     cmd = [qemu, "-cpu", "apple-gxf", "-accel", "tcg,thread=multi",
@@ -72,6 +75,26 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive):
         raise RuntimeError(("missing or unexpected AP", mode, log))
     times = {key: int(values[key]) * 1000 / int(values["hz"])
              for key in ("cold", "remap", "hot")}
+    if group64:
+        if values.get("group64") != "1" or values.get("stores") != "1":
+            raise RuntimeError(("missing grouped test load", mode, values))
+        if mode in ("before", "off") and rows:
+            raise RuntimeError(("unexpected shadow activity", mode, log))
+        for row in rows:
+            primary = row["ap"] == 0
+            low, high = (210, 270) if primary else (100, 128)
+            if (row["failed"] or row["faults"] or row["direct"] or
+                    row["reads"] + row["bypass"] != row["candidates"] or
+                    row["bypass"] < 320 or not low <= row["mapped"] <= high):
+                raise RuntimeError(("unexpected grouped views", mode, log))
+            if mode.endswith("verify") and not 1_000_000 < row["hits"] < row["checks"]:
+                raise RuntimeError(("missing grouped reads", mode, log))
+            # Four aligned widths and a second loop on a different group.
+            # Only one more store can hit after the sibling is restored.
+            expected = 5 * 4096 + 1 if primary and mode == "fastrwverify" else 0
+            if row["st_hits"] != expected:
+                raise RuntimeError(("incorrect grouped write grants", expected, log))
+        return times, rows
     if adaptive and mode.startswith("fast"):
         for row in rows:
             primary = row["ap"] == 0
@@ -163,9 +186,17 @@ def main():
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--smp", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--auto", action="store_true", help="exercise per-AP window selection")
-    parser.add_argument("--adaptive", action="store_true", help="reuse linear RAM mappings")
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--adaptive", action="store_true", help="reuse linear RAM mappings")
+    layout.add_argument("--group64", action="store_true",
+                        help="test aligned 64 KiB views and group revocation (implies --rw)")
+    parser.add_argument("--alias-control", action="store_true",
+                        help="also compare 16 KiB views on a host supporting both sizes")
     parser.add_argument("--rw", action="store_true", help="test writes, permissions and code invalidation")
     args = parser.parse_args()
+    if args.alias_control and not args.group64:
+        parser.error("--alias-control requires --group64")
+    args.rw = args.rw or args.group64
     if args.pairs < 1:
         parser.error("--pairs must be positive")
     with tempfile.TemporaryDirectory() as tmp:
@@ -173,7 +204,7 @@ def main():
         if args.elf:
             (d / "guest.elf").write_bytes(args.elf.read_bytes())
         else:
-            build(args.cc, d, args.rw)
+            build(args.cc, d, args.rw, args.group64)
         (d / "boot.rom").write_bytes(struct.pack("<IIQ", 0x58000050, 0xd61f0200, 0x70080000))
         for index in range(2):
             with (d / f"flash{index}").open("wb") as disk:
@@ -183,7 +214,7 @@ def main():
             modes.remove("verify")
         if args.rw:
             modes = ["before", "off", "fastverify", "fastrw", "fastrwverify"]
-        if args.adaptive:
+        if args.adaptive or args.alias_control:
             case = "fastrw" if args.rw else "fastread"
             modes.insert(modes.index(case), case + "-alias")
         results = {mode: [] for mode in modes}
@@ -192,7 +223,8 @@ def main():
                 qemu = args.before if mode == "before" else args.after
                 times, stats = measure(qemu.resolve(), mode.removesuffix("-alias"), d,
                                        args.smp, args.auto, args.rw,
-                                       args.adaptive and not mode.endswith("-alias"))
+                                       args.adaptive and not mode.endswith("-alias"),
+                                       args.group64 and not mode.endswith("-alias"))
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():

@@ -31,13 +31,14 @@ typedef struct SinapisShadowConfig {
     intptr_t file;
     uint64_t base, file_start;
     unsigned ap_count;
-    bool observe, verify, fast, automatic, rw, adaptive;
+    bool observe, verify, fast, automatic, rw, adaptive, group64;
     SinapisProbe *probes;
 } SinapisShadowConfig;
 
 static SinapisShadowConfig sinapis_shadow;
 
 QEMU_BUILD_BUG_ON(SINAPIS_SHADOW_SLOTS != 512 || SINAPIS_SHADOW_PAGE != 16384);
+QEMU_BUILD_BUG_ON(SINAPIS_SHADOW_GROUP != 4);
 
 static void sinapis_drop_aliases(CPUState *cpu)
 {
@@ -139,6 +140,8 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     cfg->fast = cfg->rw || !strcmp(mode, "fastread") || !strcmp(mode, "fastverify");
     cfg->adaptive = cfg->fast && !g_strcmp0(
         g_getenv("SINAPIS_TCG_SHADOW_LAYOUT"), "adaptive");
+    cfg->group64 = cfg->fast && !g_strcmp0(
+        g_getenv("SINAPIS_TCG_SHADOW_LAYOUT"), "group64");
     cfg->observe = !strcmp(mode, "observe");
     cfg->verify = !strcmp(mode, "verify");
     if (!cfg->fast && !cfg->observe && !cfg->verify && strcmp(mode, "read")) {
@@ -150,14 +153,16 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
         return;
     }
     cfg->automatic = addr && !strcmp(addr, "auto");
+    unsigned alignment = SINAPIS_SHADOW_PAGE *
+                         (cfg->group64 ? SINAPIS_SHADOW_GROUP : 1);
     if (!addr || (cfg->automatic ? cfg->verify :
                   qemu_strtou64(addr, NULL, 0, &cfg->base)) ||
-        cfg->base % SINAPIS_SHADOW_PAGE || cfg->base >= (1ULL << 48) ||
+        cfg->base % alignment || cfg->base >= (1ULL << 48) ||
         TARGET_PAGE_BITS != 14 || !rb || !memory_region_is_ram(ram) ||
         memory_region_is_ram_device(ram) || memory_region_has_guest_memfd(ram) ||
         qemu_ram_get_used_length(rb) != qemu_ram_get_max_length(rb)) {
-        warn_report("shadow: require a 16 KiB aligned base (or auto outside "
-                    "verify) and fixed AP RAM");
+        warn_report("shadow: require a %u KiB aligned base (or auto outside "
+                    "verify) and fixed AP RAM", alignment >> 10);
         return;
     }
     if (!cfg->observe) {
@@ -252,21 +257,61 @@ static bool sinapis_shadow_linear(CPUState *cpu, SinapisProbe *p, unsigned slot,
     return true;
 }
 
+/* Never walk a neighbour or update its access flag. Only coalesce four
+ * existing plain translations for the same section, with the exact same
+ * host bias and permissions. The owner alone changes read translations. */
+static bool sinapis_shadow_group_ready(CPUState *cpu, MMULookupLocals *l,
+                                      uintptr_t first, uintptr_t bias,
+                                      bool writable)
+{
+    CPUTLBEntryFull *ref = l->page[0].full;
+    CPUTLBDesc *d = &cpu->neg.tlb.d[l->mmu_idx];
+    /* Exclude device and tagged normal memory. */
+    if (!(ref->extra.arm.pte_attrs & 0xf0) || ref->extra.arm.pte_attrs == 0xf0) {
+        return false;
+    }
+    for (unsigned i = 0; i < SINAPIS_SHADOW_GROUP; i++) {
+        uintptr_t va = first + i * SINAPIS_SHADOW_PAGE;
+        CPUTLBEntry *te = tlb_entry(cpu, l->mmu_idx, va);
+        CPUTLBEntryFull *full = &d->fulltlb[tlb_index(cpu, l->mmu_idx, va)];
+        if (te->addr_read != va || te->addend != bias ||
+            full->section != ref->section || full->tlb_fill_flags ||
+            full->lg_page_size < 14 || full->prot != ref->prot ||
+            memcmp(&full->attrs, &ref->attrs, sizeof(ref->attrs)) ||
+            full->extra.arm.pte_attrs != ref->extra.arm.pte_attrs ||
+            full->extra.arm.shareability != ref->extra.arm.shareability ||
+            full->extra.arm.guarded != ref->extra.arm.guarded ||
+            (sinapis_shadow.rw && (tlb_addr_write(te) == va) != writable)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, unsigned slot,
                                   uintptr_t tag, uintptr_t addend, bool writable)
 {
     CPUTLBDescFast *f = cpu_tlb_fast(cpu, mmu_idx);
     SinapisProbe *p = &sinapis_shadow.probes[cpu->cpu_index];
-    uint64_t bit = UINT64_C(1) << (slot & 63);
+    unsigned count = sinapis_shadow.group64 ? SINAPIS_SHADOW_GROUP : 1;
+    uint64_t bits = ((UINT64_C(1) << count) - 1) << (slot & 63);
     f->shadow_base = p->base;
     f->shadow_addend = addend;
-    f->shadow_valid[slot / 64] |= bit;
+    f->shadow_group64 = sinapis_shadow.group64;
+    f->shadow_valid[slot / 64] |= bits;
     if (writable) {
         /* A remote dirty reset can revoke addr_write while the host maps
          * a view. Recheck under the resetter's lock. */
         qemu_spin_lock(&cpu->neg.tlb.c.lock);
-        if (tlb_addr_write(tlb_entry(cpu, mmu_idx, tag)) == tag) {
-            qatomic_or(&f->shadow_write[slot / 64], bit);
+        for (unsigned i = 0; i < count; i++) {
+            uintptr_t va = tag + i * SINAPIS_SHADOW_PAGE;
+            if (tlb_addr_write(tlb_entry(cpu, mmu_idx, va)) != va) {
+                writable = false;
+                break;
+            }
+        }
+        if (writable) {
+            qatomic_or(&f->shadow_write[slot / 64], bits);
         }
         qemu_spin_unlock(&cpu->neg.tlb.c.lock);
     }
@@ -322,6 +367,21 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
     bool eligible = cfg->fast && entry->addr_read == tag &&
                     entry->addend + page->addr == (uintptr_t)page->haddr;
     bool writable = eligible && cfg->rw && tlb_addr_write(entry) == tag;
+    if (cfg->group64) {
+        unsigned span = SINAPIS_SHADOW_PAGE * SINAPIS_SHADOW_GROUP;
+        unsigned back = (slot % SINAPIS_SHADOW_GROUP) * SINAPIS_SHADOW_PAGE;
+        if (!eligible || offset < back || length < span ||
+            offset - back > length - span ||
+            (cfg->file_start + offset - back) % span ||
+            !sinapis_shadow_group_ready(cpu, l, tag - back, entry->addend,
+                                        writable)) {
+            p->bypass++;
+            return;
+        }
+        offset -= back;
+        tag -= back;
+        slot -= back / SINAPIS_SHADOW_PAGE;
+    }
     if (cfg->adaptive && !p->scattered) {
         if (eligible && sinapis_shadow_linear(cpu, p, slot, entry->addend)) {
             sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, p->bias, writable);
@@ -342,6 +402,7 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
             p->failed++;
             return;
         }
+        p->window.group64 = cfg->group64;
         memset(p->offsets, 0xff, sizeof(p->offsets));
     }
     if (p->offsets[slot] != offset || p->writable[slot] != writable) {
