@@ -7,7 +7,24 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Kuddev/sinapis/internal/uitree"
 )
+
+func TestHiddenTargetNamesRoleOnce(t *testing.T) {
+	for _, node := range []uitree.Node{
+		{Role: "button"}, {Role: "button", ID: "submit"}, {Role: "button", Ref: "@e1"},
+	} {
+		result := checkActionableTarget(&node)
+		if result == nil || !result.IsError || len(result.Content) == 0 {
+			t.Fatal("hidden target accepted", node)
+		}
+		var message struct{ Error string }
+		if err := json.Unmarshal([]byte(result.Content[0].Text), &message); err != nil || strings.Count(message.Error, node.Role) != 1 {
+			t.Fatal(message.Error, err)
+		}
+	}
+}
 
 type domFakeBackend struct {
 	fakeBackend
