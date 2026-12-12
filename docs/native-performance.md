@@ -36,11 +36,28 @@ SCTLR、错误指针及新 PAC 指令语义；不能把这些校验简单删掉�
 整表失效时沿用上游缩容规则。设置 `VPHONE_TLB_LIVE_GROW=0` 可关闭在线增长，
 `VPHONE_TLB_GROW_STATS=1` 会记录每次扩容。
 
+补丁 `0057` 处理少量热点页反复争用同一槽的情况。在同一 MMU 模式内，只有命中
+victim 表且主槽非空的交换才计数。按两个页号最低的差异位，分别累计可由
+2048、4096 或 8192 槽分开的冲突。某档次数达到该档槽数后，所属 vCPU 在退出
+翻译块时复核并直接扩至该档。整表失效和扩容都会清零计数。设置
+`VPHONE_TLB_CONFLICT_GROW=0` 可单独关闭这条路径。
+
 下列命令在同一引擎上依次关闭、开启在线增长，对 80 MiB 工作集执行读写、
 分页重映射和整表失效，核对三次扩容及结果校验和。
 
 ```sh
 python3 scripts/ios-engine/tests/tcg-compare.py tlb-grow "$QEMU" "$QEMU" --apple --no-pmu --cpus 2 --pairs 3
+```
+
+`tlb-conflict` 交替读写两个虚拟页，检查扩容次数、代码改写及换页后的物理内容。
+16、32、48、64 MiB 间隔应分别扩到 2048、4096、2048、8192 槽。8 MiB 间隔
+在起始表中已分开，128 MiB 超过可分离范围，每 256 轮清表的短突发也应保持原容量。
+
+```sh
+for gap in 8 16 32 48 64 128; do
+    python3 scripts/ios-engine/tests/tcg-compare.py tlb-conflict "$QEMU" "$QEMU" --apple --no-pmu --cpus 2 --gap-mib "$gap" --pairs 3
+done
+python3 scripts/ios-engine/tests/tcg-compare.py tlb-conflict "$QEMU" "$QEMU" --apple --no-pmu --cpus 2 --conflict-bursts --pairs 1
 ```
 
 ## AArch64 间接调用

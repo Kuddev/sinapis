@@ -25,6 +25,10 @@ def build(args, elf):
         flags.append("-DTCG_STORES_ONLY")
     if args.carry_tail:
         flags.append("-DTCG_CARRY_TAIL")
+    if args.case == "tlb-conflict":
+        flags.append(f"-DTCG_GAP_MIB={args.gap_mib}")
+        if args.conflict_bursts:
+            flags.append("-DTCG_CONFLICT_BURSTS")
     if args.direct_remap:
         flags += ["-DTCG_DIRECT_REMAP"]
     if args.return_remap:
@@ -82,12 +86,16 @@ def measure(qemu, args, elf, before=False):
             command += ["-drive", f"if=pflash,index={index},format=raw,file={disk}"]
     else:
         command += ["-machine", "virt,gic-version=3", "-kernel", elf]
-    growth = args.case == "tlb-grow"
+    growth = args.case in ("tlb-grow", "tlb-conflict")
     env = None
     if args.shadow:
         env = dict(os.environ, SINAPIS_TCG_SHADOW="off" if before else "fastrw",
                    SINAPIS_TCG_SHADOW_LAYOUT="indexed", SINAPIS_TCG_SHADOW_BASE="auto",
                    SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
+    elif args.case == "tlb-conflict":
+        env = dict(os.environ, VPHONE_TLB_CONFLICT_GROW="0" if before else "1",
+                   VPHONE_TLB_LIVE_GROW="1", VPHONE_TLB_GROW_STATS="1",
+                   VPHONE_TARGET_PAGE_BITS="14", SINAPIS_TCG_SHADOW="off")
     elif growth:
         env = dict(os.environ, VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
@@ -111,6 +119,10 @@ def measure(qemu, args, elf, before=False):
     if growth:
         transitions = [line for line in out.stderr.splitlines() if "TLB live grow" in line]
         expected = [] if before else ["1024->2048", "2048->4096", "4096->8192"]
+        if args.case == "tlb-conflict":
+            target = {16: 2048, 32: 4096, 48: 2048, 64: 8192}.get(args.gap_mib)
+            expected = [] if before or args.conflict_bursts or not target else [
+                f"1024->{target}"]
         if len(transitions) != len(expected) or any(
                 f"entries={step} " not in line for step, line in zip(expected, transitions)):
             raise RuntimeError(("unexpected TLB growth", expected, out.stderr))
@@ -170,7 +182,7 @@ def main():
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
-        "branch-remap", "ras", "nzcv", "carry",
+        "branch-remap", "ras", "nzcv", "carry", "tlb-conflict",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("--paged", action="store_true",
@@ -181,6 +193,10 @@ def main():
                         help="time 4,194,304 stores and verify the backing RAM after timing")
     parser.add_argument("--carry-tail", action="store_true",
                         help="time 2,097,152 ADC/SBC consumers of adjacent ADDS/SUBS")
+    parser.add_argument("--gap-mib", type=int, choices=(8, 16, 32, 48, 64, 128),
+                        help="virtual page separation for tlb-conflict (default 16)")
+    parser.add_argument("--conflict-bursts", action="store_true",
+                        help="flush before conflicts can accumulate across intervals")
     remap = parser.add_mutually_exclusive_group()
     remap.add_argument("--direct-remap", action="store_true",
                        help="route branch-remap through shared cross-page direct branches")
@@ -216,6 +232,9 @@ def main():
         parser.error("--stores-only requires fastmem")
     if args.carry_tail and args.case != "carry":
         parser.error("--carry-tail requires carry")
+    if (args.gap_mib or args.conflict_bursts) and args.case != "tlb-conflict":
+        parser.error("conflict options require tlb-conflict")
+    args.gap_mib = args.gap_mib or 16
     if args.shadow and (args.case not in ("fastmem", "pages") or not args.apple):
         parser.error("--shadow requires --apple with fastmem or pages")
     if (args.direct_remap or args.return_remap) and args.case != "branch-remap":
@@ -232,7 +251,7 @@ def main():
         # The control deliberately takes a slow lookup on nearly every call.
         args.branch_pages = args.branch_pages or 4
         args.branch_passes = args.branch_passes or 128
-    if args.case in ("tlb-grow", "tlb-sparse") and not args.apple:
+    if args.case in ("tlb-grow", "tlb-sparse", "tlb-conflict") and not args.apple:
         parser.error(f"{args.case} needs --apple")
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
         parser.error("contention needs --cpus 2 or more")
