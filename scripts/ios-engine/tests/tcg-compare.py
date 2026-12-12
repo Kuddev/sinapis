@@ -111,7 +111,7 @@ def main():
     parser.add_argument("case", choices=[
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
-        "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow",
+        "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("before")
@@ -125,8 +125,8 @@ def main():
     parser.add_argument("--before-tb", type=int)
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
-    if args.case == "tlb-grow" and not args.apple:
-        parser.error("tlb-grow needs --apple")
+    if args.case in ("tlb-grow", "tlb-sparse") and not args.apple:
+        parser.error(f"{args.case} needs --apple")
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
         parser.error("contention needs --cpus 2 or more")
     if args.case == "broadcast" and (not args.apple or min(args.before_cpus or args.cpus, args.cpus) < 2):
