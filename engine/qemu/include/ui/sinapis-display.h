@@ -6,6 +6,7 @@ typedef void (*SinapisDisplayRequest)(void *opaque);
 int sinapis_display_register(void *opaque, SinapisDisplayRequest request);
 void sinapis_display_unregister(int display);
 void sinapis_display_mode(int display, uint32_t width, uint32_t height);
+void sinapis_display_invalidate(int display);
 bool sinapis_display_watched(int display);
 bool sinapis_display_due(int display);
 /* Begin/finish run under BQL; the existing render worker converts in between.

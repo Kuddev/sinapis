@@ -18,6 +18,7 @@ import (
 )
 
 type process struct {
+	control  sync.Mutex
 	record   vm.Record
 	command  *exec.Cmd
 	done     chan struct{}
@@ -239,6 +240,11 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 		m.mu.Unlock()
 		return vm.Record{}, errors.New("此引擎尚未提供暂停接口")
 	}
+	if !p.control.TryLock() {
+		m.mu.Unlock()
+		return vm.Record{}, errors.New("设备正在处理另一项控制操作")
+	}
+	defer p.control.Unlock()
 	qmp := p.qmp
 	m.mu.Unlock()
 	var state engine.MonitorState
@@ -279,6 +285,11 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 		m.mu.Unlock()
 		return vm.Record{}, errors.New("没有由当前 daemon 管理的活动引擎；未发送信号")
 	}
+	if !p.control.TryLock() {
+		m.mu.Unlock()
+		return vm.Record{}, errors.New("设备正在处理另一项控制操作")
+	}
+	defer p.control.Unlock()
 	spec, done, qmp := p.record.Spec, p.done, p.qmp
 	m.mu.Unlock()
 	grace, cancel := context.WithTimeout(ctx, 10*time.Second)

@@ -161,6 +161,18 @@ void sinapis_display_mode(int id, uint32_t width, uint32_t height)
     qapi_event_send_sinapis_display_mode(id, width, height);
 }
 
+void sinapis_display_invalidate(int id)
+{
+    if (id < 0 || id >= DISPLAY_LIMIT || !displays[id].binding) {
+        return;
+    }
+    SinapisDisplay *display = &displays[id];
+    assert(display->binding->slot < 0);
+    display->binding->previous = -1;
+    display->next_ns = 0;
+    timer_del(display->timer);
+}
+
 bool sinapis_display_watched(int id)
 {
     return id >= 0 && id < DISPLAY_LIMIT && displays[id].binding != NULL &&

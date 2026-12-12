@@ -208,6 +208,7 @@ type Snapshot struct {
 }
 
 type Request struct {
+	SnapshotLive                                                         bool
 	Force                                                                bool
 	CacheDir, Proxy, Mirror                                              string
 	Engine                                                               string

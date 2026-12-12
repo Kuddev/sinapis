@@ -3,6 +3,7 @@ package runtimeui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -120,6 +121,20 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 			event, err = b.snapshotEvent(ctx, "资料库已更新")
 		} else {
 			event.Stage = "资料库刷新失败"
+		}
+	case "snapshot.create", "snapshot.restore", "snapshot.delete", "snapshot.list":
+		snapshots, ok := controller.(interface {
+			Snapshot(context.Context, string, string, string, bool) (any, error)
+		})
+		if !ok {
+			err = ErrUnsupported
+			break
+		}
+		var result any
+		result, err = snapshots.Snapshot(ctx, request.ID, request.Action, request.Name, request.SnapshotLive)
+		if err == nil {
+			event.ResultJSON, err = json.Marshal(result)
+			event.Stage = "快照操作已完成"
 		}
 	case "register":
 		event, err = b.register(ctx, controller, request)

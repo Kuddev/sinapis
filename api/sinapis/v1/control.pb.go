@@ -2015,6 +2015,7 @@ type Operation struct {
 	CacheDir       string                 `protobuf:"bytes,18,opt,name=cache_dir,json=cacheDir,proto3" json:"cache_dir,omitempty"`
 	Proxy          string                 `protobuf:"bytes,19,opt,name=proxy,proto3" json:"proxy,omitempty"`
 	Mirror         string                 `protobuf:"bytes,20,opt,name=mirror,proto3" json:"mirror,omitempty"`
+	SnapshotLive   bool                   `protobuf:"varint,21,opt,name=snapshot_live,json=snapshotLive,proto3" json:"snapshot_live,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -2187,6 +2188,13 @@ func (x *Operation) GetMirror() string {
 		return x.Mirror
 	}
 	return ""
+}
+
+func (x *Operation) GetSnapshotLive() bool {
+	if x != nil {
+		return x.SnapshotLive
+	}
+	return false
 }
 
 type Update struct {
@@ -2833,7 +2841,7 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\venvironment\x18\a \x01(\v2\x17.sinapis.v1.EnvironmentR\venvironment\x12\x1f\n" +
 	"\vcache_bytes\x18\b \x01(\x03R\n" +
 	"cacheBytes\x12!\n" +
-	"\fevent_cursor\x18\t \x01(\x04R\veventCursor\"\xb8\x04\n" +
+	"\fevent_cursor\x18\t \x01(\x04R\veventCursor\"\xdd\x04\n" +
 	"\tOperation\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x16\n" +
@@ -2855,7 +2863,8 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\x06engine\x18\x11 \x01(\tR\x06engine\x12\x1b\n" +
 	"\tcache_dir\x18\x12 \x01(\tR\bcacheDir\x12\x14\n" +
 	"\x05proxy\x18\x13 \x01(\tR\x05proxy\x12\x16\n" +
-	"\x06mirror\x18\x14 \x01(\tR\x06mirror\"\xb3\x03\n" +
+	"\x06mirror\x18\x14 \x01(\tR\x06mirror\x12#\n" +
+	"\rsnapshot_live\x18\x15 \x01(\bR\fsnapshotLive\"\xb3\x03\n" +
 	"\x06Update\x120\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x14.sinapis.v1.SnapshotR\bsnapshot\x12/\n" +
 	"\bversions\x18\x02 \x03(\v2\x13.sinapis.v1.VersionR\bversions\x12$\n" +

@@ -65,47 +65,43 @@ func (b *LocalBackend) vmAction(ctx context.Context, req uiapi.Request) (uiapi.D
 	return uiapi.Device{}, fmt.Errorf("未找到设备 %s", req.ID)
 }
 
-func (b *LocalBackend) findVM(ctx context.Context, vmID string) (uiapi.Device, error) {
-	vms, err := b.ListVMs(ctx)
+func (b *LocalBackend) snapshot(ctx context.Context, id, op, name string, result any) error {
+	c := b.client()
+	defer c.Close()
+	event, err := c.Run(ctx, uiapi.Request{Action: op, ID: id, Name: name}, nil)
 	if err != nil {
-		return uiapi.Device{}, err
+		return err
 	}
-	for _, d := range vms {
-		if d.ID == vmID {
-			return d, nil
-		}
-	}
-	return uiapi.Device{}, fmt.Errorf("未找到设备 %s", vmID)
+	return json.Unmarshal(event.ResultJSON, result)
 }
 
 func (b *LocalBackend) CreateSnapshot(ctx context.Context, vmID, name string) (vm.SnapshotRecord, error) {
-	d, err := b.findVM(ctx, vmID)
-	if err != nil {
-		return vm.SnapshotRecord{}, err
-	}
-	if d.State != "stopped" && d.State != "failed" {
-		return vm.SnapshotRecord{}, fmt.Errorf("设备当前状态为 %s，请先停止后再创建快照", d.State)
-	}
-	return vm.CreateSnapshot(ctx, d.Directory, name, vm.SnapshotOptions{RuntimeDir: d.RuntimePath})
-}
-
-func (b *LocalBackend) ListSnapshots(ctx context.Context, vmID string) ([]vm.SnapshotRecord, error) {
-	d, err := b.findVM(ctx, vmID)
-	if err != nil {
-		return nil, err
-	}
-	return vm.ListSnapshots(d.Directory)
+	var rec vm.SnapshotRecord
+	err := b.snapshot(ctx, vmID, "snapshot.create", name, &rec)
+	return rec, err
 }
 
 func (b *LocalBackend) RestoreSnapshot(ctx context.Context, vmID, name string) (vm.SnapshotRecord, error) {
-	d, err := b.findVM(ctx, vmID)
-	if err != nil {
-		return vm.SnapshotRecord{}, err
+	var rec vm.SnapshotRecord
+	err := b.snapshot(ctx, vmID, "snapshot.restore", name, &rec)
+	return rec, err
+}
+
+func (b *LocalBackend) ListSnapshots(ctx context.Context, vmID string) ([]vm.SnapshotRecord, error) {
+	var records []vm.SnapshotRecord
+	err := b.snapshot(ctx, vmID, "snapshot.list", "", &records)
+	return records, err
+}
+
+func (b *LocalBackend) DeleteSnapshot(ctx context.Context, vmID, name string) error {
+	var result struct{ Deleted string }
+	if err := b.snapshot(ctx, vmID, "snapshot.delete", name, &result); err != nil {
+		return err
 	}
-	if d.State != "stopped" && d.State != "failed" {
-		return vm.SnapshotRecord{}, fmt.Errorf("设备当前状态为 %s，请先停止后再恢复快照", d.State)
+	if result.Deleted != name {
+		return fmt.Errorf("daemon 未确认删除快照 %q", name)
 	}
-	return vm.RestoreSnapshot(ctx, d.Directory, name)
+	return nil
 }
 
 func (b *LocalBackend) guestClient(ctx context.Context, endpoint string) (*guest.Client, error) {

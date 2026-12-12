@@ -20,9 +20,10 @@ import (
 	"github.com/Kuddev/sinapis/internal/filelock"
 )
 
-// SnapshotRecord describes a clean-baseline qcow2 overlay snapshot stored
-// inside a VM bundle's snapshots/<name>/ directory.
+// SnapshotRecord describes a bundle baseline or a QEMU internal snapshot.
 type SnapshotRecord struct {
+	Live          bool      `json:"live,omitempty"`
+	VMStateBytes  int64     `json:"vm_state_bytes,omitempty"`
 	Name          string    `json:"name"`
 	CreatedAt     time.Time `json:"created_at"`
 	BaseDiskBytes int64     `json:"base_disk_bytes"`
@@ -100,11 +101,11 @@ func CreateSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOption
 	if err != nil {
 		return rec, err
 	}
-	lock, err := filelock.Acquire(filepath.Join(absDir, ".snapshot.lock"))
+	lock, err := acquireSnapshotLock(absDir)
 	if err != nil {
 		return rec, fmt.Errorf("获取 VM 快照锁失败：%w", err)
 	}
-	defer lock.Close()
+	defer lock()
 
 	baseDisk := filepath.Join(absDir, "Disk.img")
 	baseInfo, err := os.Stat(baseDisk)
@@ -243,11 +244,11 @@ func RestoreSnapshot(ctx context.Context, vmDir, name string) (SnapshotRecord, e
 	if err != nil {
 		return rec, err
 	}
-	lock, err := filelock.Acquire(filepath.Join(absDir, ".snapshot.lock"))
+	lock, err := acquireSnapshotLock(absDir)
 	if err != nil {
 		return rec, fmt.Errorf("获取 VM 快照锁失败：%w", err)
 	}
-	defer lock.Close()
+	defer lock()
 
 	snapDir := filepath.Join(absDir, snapshotsDirName, name)
 	metaBytes, err := os.ReadFile(filepath.Join(snapDir, snapshotMetaFile))
@@ -304,11 +305,11 @@ func DeleteSnapshot(vmDir, name string) error {
 	if err != nil {
 		return err
 	}
-	lock, err := filelock.Acquire(filepath.Join(absDir, ".snapshot.lock"))
+	lock, err := acquireSnapshotLock(absDir)
 	if err != nil {
 		return fmt.Errorf("获取 VM 快照锁失败：%w", err)
 	}
-	defer lock.Close()
+	defer lock()
 
 	snapDir := filepath.Join(absDir, snapshotsDirName, name)
 	if _, err := os.Stat(snapDir); errors.Is(err, os.ErrNotExist) {
@@ -317,6 +318,21 @@ func DeleteSnapshot(vmDir, name string) error {
 		return err
 	}
 	return os.RemoveAll(snapDir)
+}
+
+// Acquire the same ownership lock as Start, including for direct CLI access to
+// bundles managed by another daemon. Keep the snapshot lock for older clients.
+func acquireSnapshotLock(dir string) (func(), error) {
+	owner, err := filelock.Acquire(filepath.Join(dir, ".sinapis-owner.lock"))
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := filelock.Acquire(filepath.Join(dir, ".snapshot.lock"))
+	if err != nil {
+		owner.Close()
+		return nil, err
+	}
+	return func() { snapshot.Close(); owner.Close() }, nil
 }
 
 func copyOptionalFile(ctx context.Context, src, dst string) (bool, error) {
@@ -414,4 +430,23 @@ func hashFile(ctx context.Context, path string) (int64, string, error) {
 		}
 	}
 	return total, hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// ColdSnapshot runs an operation on an offline bundle. Mutations acquire disk ownership.
+func ColdSnapshot(ctx context.Context, dir, op, name string, opts SnapshotOptions) (any, error) {
+	switch op {
+	case "snapshot.list":
+		return ListSnapshots(dir)
+	case "snapshot.create":
+		return CreateSnapshot(ctx, dir, name, opts)
+	case "snapshot.restore":
+		return RestoreSnapshot(ctx, dir, name)
+	case "snapshot.delete":
+		if err := DeleteSnapshot(dir, name); err != nil {
+			return nil, err
+		}
+		return map[string]string{"directory": dir, "deleted": name}, nil
+	default:
+		return nil, fmt.Errorf("未知快照操作 %q", op)
+	}
 }

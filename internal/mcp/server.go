@@ -35,6 +35,7 @@ type Backend interface {
 	CreateSnapshot(ctx context.Context, vmID, name string) (vm.SnapshotRecord, error)
 	ListSnapshots(ctx context.Context, vmID string) ([]vm.SnapshotRecord, error)
 	RestoreSnapshot(ctx context.Context, vmID, name string) (vm.SnapshotRecord, error)
+	DeleteSnapshot(ctx context.Context, vmID, name string) error
 
 	IOSHealth(ctx context.Context, endpoint string) (json.RawMessage, error)
 	IOSApps(ctx context.Context, endpoint, filter, cursor string, limit int) (guest.AppsPage, error)
@@ -232,9 +233,10 @@ func (s *Server) Tools() []toolDefinition {
 		{Name: "vm_list", Description: "List all Sinapis VMs and their runtime status.", InputSchema: obj(map[string]any{})},
 		{Name: "vm_start", Description: "Start a Sinapis VM by ID.", InputSchema: obj(map[string]any{"id": map[string]any{"type": "string"}, "force": map[string]any{"type": "boolean"}}, "id")},
 		{Name: "vm_stop", Description: "Gracefully stop a Sinapis VM by ID.", InputSchema: obj(map[string]any{"id": map[string]any{"type": "string"}}, "id")},
-		{Name: "vm_snapshot_create", Description: "Create a named clean-baseline qcow2 snapshot of a stopped VM.", InputSchema: obj(map[string]any{"vm_id": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "vm_id", "name")},
-		{Name: "vm_snapshot_list", Description: "List all clean-baseline snapshots for a VM.", InputSchema: obj(map[string]any{"vm_id": map[string]any{"type": "string"}}, "vm_id")},
-		{Name: "vm_snapshot_restore", Description: "Restore a stopped VM to a verified named snapshot.", InputSchema: obj(map[string]any{"vm_id": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "vm_id", "name")},
+		{Name: "vm_snapshot_create", Description: "Create a named snapshot. Running VMs use QMP and stopped VMs use a qcow2 baseline.", InputSchema: obj(map[string]any{"vm_id": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "vm_id", "name")},
+		{Name: "vm_snapshot_list", Description: "List QMP snapshots for a running VM or qcow2 baselines for a stopped VM.", InputSchema: obj(map[string]any{"vm_id": map[string]any{"type": "string"}}, "vm_id")},
+		{Name: "vm_snapshot_restore", Description: "Restore a named QMP snapshot on a running VM or a verified baseline on a stopped VM.", InputSchema: obj(map[string]any{"vm_id": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "vm_id", "name")},
+		{Name: "vm_snapshot_delete", Description: "Delete a named snapshot for the VM's current power state.", InputSchema: obj(map[string]any{"vm_id": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "vm_id", "name")},
 		{Name: "ios_health", Description: "Check iOS guest vphoned health.", InputSchema: obj(map[string]any{"endpoint": epProp})},
 		{Name: "ios_apps", Description: "List installed or running iOS apps.", InputSchema: obj(map[string]any{"endpoint": epProp, "filter": map[string]any{"type": "string"}, "cursor": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}})},
 		{Name: "ios_install", Description: "Upload and install an .ipa on the iOS guest.", InputSchema: obj(map[string]any{"endpoint": epProp, "ipa_path": map[string]any{"type": "string"}, "launch": map[string]any{"type": "boolean"}}, "ipa_path")},
@@ -323,13 +325,19 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return jsonResult(list), nil
 
-	case "vm_snapshot_restore":
+	case "vm_snapshot_restore", "vm_snapshot_delete":
 		var a struct {
 			VMID string `json:"vm_id"`
 			Name string `json:"name"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil || a.VMID == "" || a.Name == "" {
-			return toolResult{}, &rpcError{Code: -32602, Message: "vm_snapshot_restore requires vm_id and name"}
+			return toolResult{}, &rpcError{Code: -32602, Message: "snapshot mutation requires vm_id and name"}
+		}
+		if name == "vm_snapshot_delete" {
+			if err := s.Backend.DeleteSnapshot(ctx, a.VMID, a.Name); err != nil {
+				return errorResult(err.Error()), nil
+			}
+			return jsonResult(map[string]string{"deleted": a.Name}), nil
 		}
 		rec, err := s.Backend.RestoreSnapshot(ctx, a.VMID, a.Name)
 		if err != nil {

@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/Kuddev/sinapis/internal/vm"
 )
 
 // ErrLiveSnapshotUnsupported is returned when the running QEMU engine reports
@@ -14,21 +18,8 @@ import (
 // fall back to cold qcow2 baseline snapshots (`sinapis vm snapshot`).
 var ErrLiveSnapshotUnsupported = errors.New("当前 QEMU 引擎不支持运行中热快照，请停机后使用冷基线快照（sinapis vm snapshot）")
 
-func validLiveSnapshotName(name string) error {
-	if name == "" || len(name) > 64 {
-		return errors.New("热快照名称长度须为 1 到 64 个字符")
-	}
-	for _, r := range name {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			continue
-		}
-		return fmt.Errorf("热快照名称包含不支持的字符：%q", r)
-	}
-	return nil
-}
-
 func runHMCSnapshot(ctx context.Context, endpoint, op, name string) error {
-	if err := validLiveSnapshotName(name); err != nil {
+	if err := vm.ValidateSnapshotName(name); err != nil {
 		return err
 	}
 	snapCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -42,11 +33,15 @@ func runHMCSnapshot(ctx context.Context, endpoint, op, name string) error {
 	if d, ok := snapCtx.Deadline(); ok {
 		_ = m.conn.SetDeadline(d)
 	}
+	return m.hmpSnapshot(snapCtx, op, name)
+}
+
+func (m *monitor) hmpSnapshot(ctx context.Context, op, name string) error {
 	raw, err := m.callWithArgs("human-monitor-command", map[string]any{
 		"command-line": fmt.Sprintf("%s %s", op, name),
 	})
 	if err != nil {
-		return classifySnapshotError(monitorError(snapCtx, err), "")
+		return classifySnapshotError(monitorError(ctx, err), "")
 	}
 	var output string
 	if err := json.Unmarshal(raw, &output); err != nil {
@@ -79,7 +74,7 @@ func classifySnapshotError(err error, output string) error {
 	combined := strings.ToLower(err.Error() + " " + output)
 	for _, needle := range []string{
 		"non-migratable", "unmigratable", "migration blocker", "migration is disabled",
-		"apple-gfx", "sinapis-vsock",
+		"migration state blocked by",
 		"no block device can accept snapshots", "no block device supports snapshots",
 		"does not support snapshots", "doesn't support snapshots", "no writable",
 	} {
@@ -105,4 +100,108 @@ func LoadLiveSnapshot(ctx context.Context, endpoint, name string) error {
 // DeleteLiveSnapshot removes a named live snapshot from the active qcow2 overlay.
 func DeleteLiveSnapshot(ctx context.Context, endpoint, name string) error {
 	return runHMCSnapshot(ctx, endpoint, "delvm", name)
+}
+
+// blockSnapshots reads snapshots from the active writable image of each drive.
+// A full snapshot has VM state on one drive and disk-only entries on the others.
+func (m *monitor) blockSnapshots(ctx context.Context) ([]vm.SnapshotRecord, error) {
+	data, err := m.call("query-block")
+	if err != nil {
+		return nil, monitorError(ctx, err)
+	}
+	var drives []struct {
+		Inserted struct {
+			ReadOnly bool `json:"ro"`
+			Image    struct {
+				Snapshots []struct {
+					Name       string
+					StateBytes int64 `json:"vm-state-size"`
+					Seconds    int64 `json:"date-sec"`
+					Nanos      int64 `json:"date-nsec"`
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &drives); err != nil {
+		return nil, err
+	}
+	records := make([]vm.SnapshotRecord, 0)
+	for _, drive := range drives {
+		if drive.Inserted.ReadOnly {
+			continue
+		}
+		for _, s := range drive.Inserted.Image.Snapshots {
+			records = append(records, vm.SnapshotRecord{Name: s.Name, Live: true, CreatedAt: time.Unix(s.Seconds, s.Nanos).UTC(), VMStateBytes: s.StateBytes})
+		}
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
+	return records, nil
+}
+
+// LiveSnapshot uses QEMU's inventory so a retry cannot overwrite an existing
+// tag, and an absent tag is rejected before loadvm can stop the guest.
+func LiveSnapshot(ctx context.Context, endpoint, op, name string) (any, error) {
+	if op != "snapshot.list" {
+		if err := vm.ValidateSnapshotName(name); err != nil {
+			return nil, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	m, err := openMonitor(ctx, endpoint)
+	if err != nil {
+		return nil, monitorError(ctx, err)
+	}
+	defer m.close()
+	deadline, _ := ctx.Deadline()
+	if err := m.conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	records, err := m.blockSnapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if op == "snapshot.list" {
+		return slices.DeleteFunc(records, func(s vm.SnapshotRecord) bool { return s.VMStateBytes == 0 }), nil
+	}
+	var found *vm.SnapshotRecord
+	for i := range records {
+		s := &records[i]
+		if s.Name != name {
+			continue
+		}
+		if op == "snapshot.create" {
+			return nil, fmt.Errorf("快照 %q 已存在", name)
+		}
+		if s.VMStateBytes > 0 {
+			found = s
+			break
+		}
+	}
+	switch op {
+	case "snapshot.create":
+		if err := m.hmpSnapshot(ctx, "savevm", name); err != nil {
+			return nil, err
+		}
+		records, err = m.blockSnapshots(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("QEMU 已保存快照，读取记录失败：%w", err)
+		}
+		for _, s := range records {
+			if s.Name == name && s.VMStateBytes > 0 {
+				return s, nil
+			}
+		}
+		return nil, errors.New("QEMU 未返回含运行状态的快照记录")
+	case "snapshot.restore", "snapshot.delete":
+		if found == nil {
+			return nil, fmt.Errorf("找不到名为 %q 的热快照", name)
+		}
+		if op == "snapshot.restore" {
+			return *found, m.hmpSnapshot(ctx, "loadvm", name)
+		}
+		return map[string]string{"deleted": name}, m.hmpSnapshot(ctx, "delvm", name)
+	default:
+		return nil, fmt.Errorf("未知快照操作 %q", op)
+	}
 }

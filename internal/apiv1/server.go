@@ -38,9 +38,9 @@ type policy struct {
 
 func route(action string) (policy, bool) {
 	switch action {
-	case "refresh", "logs":
+	case "refresh", "logs", "snapshot.list":
 		return policy{"Vms", "read", false}, true
-	case "start", "stop", "pause", "resume":
+	case "start", "stop", "pause", "resume", "snapshot.create", "snapshot.restore", "snapshot.delete":
 		return policy{"Vms", "operate", true}, true
 	case "register", "provision":
 		return policy{"Vms", "install", true}, true

@@ -453,12 +453,16 @@ int main(int argc, char **argv)
     publish(id, pixels, 20, 5, 3);
     g_assert_cmpuint(last_seq, ==, 3);
     atomic_store(&m.frames->subscribers, 1);
+    sinapis_display_invalidate(id);
+    publish(id, pixels, 20, 5, 3);
+    g_assert_cmpuint(last_seq, ==, 4);
+    now_ns += 10000000;
     SinapisFrameWrite *stale = sinapis_display_begin(id, 5, 3);
     g_assert_nonnull(stale);
     sinapis_display_mode(id, 3, 5);
     sinapis_display_convert(stale, pixels, 20);
     sinapis_display_finish(id, stale, true);
-    g_assert_cmpuint(frame_events, ==, 3);
+    g_assert_cmpuint(frame_events, ==, 4);
     g_assert_cmpuint(mode_events, ==, 2);
     g_assert_false(sinapis_display_watched(id));
     g_assert_cmpuint(published(&m)[0], ==, 6); /* detached leases survive */

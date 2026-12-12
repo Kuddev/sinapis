@@ -40,6 +40,7 @@ func (f *fakeBackend) ListSnapshots(context.Context, string) ([]vm.SnapshotRecor
 func (f *fakeBackend) RestoreSnapshot(_ context.Context, _, name string) (vm.SnapshotRecord, error) {
 	return vm.SnapshotRecord{Name: name, OverlayBytes: 4096}, nil
 }
+func (f *fakeBackend) DeleteSnapshot(context.Context, string, string) error { return nil }
 func (f *fakeBackend) IOSHealth(context.Context, string) (json.RawMessage, error) {
 	return json.RawMessage(`{"ok":true}`), nil
 }
@@ -101,6 +102,7 @@ func TestMCPStdioLifecycleAndAllTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ios_tap","arguments":{"x":120,"y":340}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ios_type","arguments":{"text":"hello sinapis"}}}`,
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"unknown_tool","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"vm_snapshot_delete","arguments":{"vm_id":"vm-1","name":"clean"}}}`,
 	}
 
 	var out bytes.Buffer
@@ -109,12 +111,14 @@ func TestMCPStdioLifecycleAndAllTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	// 8 responses (notification produces no reply).
-	if len(lines) != 8 {
-		t.Fatalf("expected 8 JSON-RPC responses, got %d:\n%s", len(lines), out.String())
+	if len(lines) != 9 {
+		t.Fatalf("expected 9 JSON-RPC responses, got %d:\n%s", len(lines), out.String())
+	}
+	var deleted struct{ Result toolResult }
+	if err := json.Unmarshal([]byte(lines[8]), &deleted); err != nil || len(deleted.Result.Content) != 1 || !strings.Contains(deleted.Result.Content[0].Text, `"clean"`) {
+		t.Fatal(lines[8], err)
 	}
 
-	// Verify tools/list exposes all 18 expected tools.
 	var listResp struct {
 		Result struct {
 			Tools []toolDefinition `json:"tools"`
@@ -123,8 +127,8 @@ func TestMCPStdioLifecycleAndAllTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 25 {
-		t.Fatalf("expected 25 MCP tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 26 {
+		t.Fatalf("expected 26 MCP tools, got %d", len(listResp.Result.Tools))
 	}
 
 	// Verify ios_screenshot returns multimodal base64 image block.

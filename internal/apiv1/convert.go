@@ -127,7 +127,7 @@ func versionUI(v *pb.Version) uiapi.Version {
 	return r
 }
 func operation(v uiapi.Request) *pb.Operation {
-	r := &pb.Operation{Force: v.Force, CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, Id: v.ID, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resources(v.Resources), Launch: v.Launch, GuestCid: v.GuestCID}
+	r := &pb.Operation{SnapshotLive: v.SnapshotLive, Force: v.Force, CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, Id: v.ID, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resources(v.Resources), Launch: v.Launch, GuestCid: v.GuestCID}
 	if v.Action == "input.type" {
 		r.Path = v.Text
 	}
@@ -137,7 +137,7 @@ func operation(v uiapi.Request) *pb.Operation {
 	return r
 }
 func operationUI(v *pb.Operation) uiapi.Request {
-	r := uiapi.Request{Force: v.Force, CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, ID: v.Id, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resourceUI(v.Resources), Launch: v.Launch, GuestCID: v.GuestCid}
+	r := uiapi.Request{SnapshotLive: v.SnapshotLive, Force: v.Force, CacheDir: v.CacheDir, Proxy: v.Proxy, Mirror: v.Mirror, Engine: v.Engine, Action: v.Action, ID: v.Id, System: v.System, Name: v.Name, Version: v.Version, Model: v.Model, Directory: v.Directory, Runtime: v.Runtime, Endpoint: v.Endpoint, Path: v.Path, Resources: resourceUI(v.Resources), Launch: v.Launch, GuestCID: v.GuestCid}
 	if v.Action == "input.type" {
 		r.Text = v.Path
 	}

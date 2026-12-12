@@ -104,6 +104,10 @@ func Serve(ctx context.Context, root string) error {
 
 type controller struct{ manager *daemon.Manager }
 
+func (c controller) Snapshot(ctx context.Context, id, op, name string, live bool) (any, error) {
+	return c.manager.Snapshot(ctx, id, op, name, live)
+}
+
 func (c controller) WaitReady(ctx context.Context, id string) (vm.Record, error) {
 	return c.manager.WaitReady(ctx, id)
 }

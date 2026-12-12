@@ -111,6 +111,7 @@ message Operation {
   uint32 guest_cid = 14; string idempotency_key = 15; bool force = 16;
   string engine = 17;
   string cache_dir = 18; string proxy = 19; string mirror = 20;
+  bool snapshot_live = 21;
 }
 message Update {
   Snapshot snapshot = 1; repeated Version versions = 2; Task task = 3;

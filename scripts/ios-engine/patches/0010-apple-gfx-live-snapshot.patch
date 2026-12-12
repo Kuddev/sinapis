@@ -1,0 +1,285 @@
+diff --git a/hw/display/apple-gfx-mmio.c b/hw/display/apple-gfx-mmio.c
+index 6de10f8..8a58083 100644
+--- a/hw/display/apple-gfx-mmio.c
++++ b/hw/display/apple-gfx-mmio.c
+@@ -19,6 +19,7 @@
+ #include "qemu/main-loop.h"
+ #include "hw/sysbus.h"
+ #include "hw/irq.h"
++#include "migration/vmstate.h"
+ #include "apple-gfx.h"
+ #include "trace.h"
+
+@@ -189,9 +190,25 @@ static void apple_gfx_mmio_reset(Object *obj, ResetType type)
+ {
+     AppleGFXMMIOState *s = APPLE_GFX_MMIO(obj);
+
++    apple_gfx_drain(&s->common);
++    rvg_bytes_free(s->common.suspended);
++    s->common.suspended = (RvgBytes) { 0 };
+     rvg_device_reset(s->common.pgdev);
++    s->common.quiescing = false;
+ }
+
++static const VMStateDescription vmstate_apple_gfx_mmio = {
++    .name = TYPE_APPLE_GFX_MMIO,
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_UINT32_EQUAL(guest_page_shift, AppleGFXMMIOState, NULL),
++        VMSTATE_STRUCT(common, AppleGFXMMIOState, 1, vmstate_apple_gfx,
++                       AppleGFXState),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
+ static const Property apple_gfx_mmio_properties[] = {
+     DEFINE_PROP_ARRAY("display-modes", AppleGFXMMIOState,
+                       common.num_display_modes, common.display_modes,
+@@ -231,6 +248,7 @@ static void apple_gfx_mmio_class_init(ObjectClass *klass, const void *data)
+     rc->phases.hold = apple_gfx_mmio_reset;
+     dc->hotpluggable = false;
+     dc->realize = apple_gfx_mmio_realize;
++    dc->vmsd = &vmstate_apple_gfx_mmio;
+
+     device_class_set_props(dc, apple_gfx_mmio_properties);
+ }
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+index 406ef01..2f6db95 100644
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -23,7 +23,8 @@
+ #include "qapi/error.h"
+ #include "qapi/qapi-commands-ui.h"
+ #include "system/address-spaces.h"
+-#include "migration/blocker.h"
++#include "migration/vmstate.h"
++#include "block/aio-wait.h"
+ #include "system/memory.h"
+ #include "system/ramblock.h"
+ #include "system/runstate.h"
+@@ -44,7 +45,6 @@ static const AppleGFXDisplayMode apple_gfx_default_modes[] = {
+     { 1280, 1024, 60 },
+ };
+
+-static Error *apple_gfx_mig_blocker;
+ static uint32_t next_pgdisplay_serial_num = 1;
+
+ /* ------ Rendering and frame management ------ */
+@@ -144,7 +144,7 @@ static bool apple_gfx_render_new_frame(AppleGFXDisplay *d, bool force)
+     if (d->rendering) {
+         return true;
+     }
+-    if (!d->frame_dirty || d->surface == NULL || d->target == NULL) {
++    if (d->state->quiescing || !d->frame_dirty || !d->surface || !d->target) {
+         return false;
+     }
+     if (!force && !apple_gfx_console_watched(d) &&
+@@ -321,6 +321,138 @@ static void set_mode(AppleGFXDisplay *d, uint32_t width, uint32_t height)
+     sinapis_display_mode(d->sinapis_display, width, height);
+ }
+
++void apple_gfx_drain(AppleGFXState *s)
++{
++    s->quiescing = true;
++    for (unsigned port = 0; port < s->num_displays; port++) {
++        AIO_WAIT_WHILE(qemu_get_aio_context(), s->displays[port].rendering);
++    }
++}
++
++static int apple_gfx_suspend(AppleGFXState *s)
++{
++    if (!s->suspended.data) {
++        apple_gfx_drain(s);
++        rvg_device_will_suspend(s->pgdev);
++        if (rvg_device_finish_suspend(s->pgdev, &s->suspended) != RVG_OK) {
++            return -EIO;
++        }
++    }
++    return 0;
++}
++
++static int apple_gfx_resume(AppleGFXState *s, const uint8_t *data, size_t len)
++{
++    if (rvg_device_will_resume(s->pgdev, data, len, NULL) != RVG_OK) {
++        return -EINVAL;
++    }
++    rvg_device_did_resume(s->pgdev);
++    s->quiescing = false;
++    for (unsigned port = 0; port < s->num_displays; port++) {
++        new_frame_handler_bh(&s->displays[port]);
++    }
++    return 0;
++}
++
++static int apple_gfx_vm_changed(void *opaque, bool running, RunState state)
++{
++    AppleGFXState *s = opaque;
++
++    if (!running && (state == RUN_STATE_SAVE_VM || state == RUN_STATE_PAUSED ||
++                     state == RUN_STATE_FINISH_MIGRATE)) {
++        return apple_gfx_suspend(s);
++    }
++    if (running && s->suspended.data) {
++        int ret = apple_gfx_resume(s, s->suspended.data, s->suspended.length);
++        rvg_bytes_free(s->suspended);
++        s->suspended = (RvgBytes) { 0 };
++        return ret;
++    }
++    return 0;
++}
++
++static int apple_gfx_pre_save(void *opaque)
++{
++    AppleGFXState *s = opaque;
++
++    if (apple_gfx_suspend(s) < 0 || !s->suspended.length ||
++        s->suspended.length > sizeof(s->blob)) {
++        return -EIO;
++    }
++    s->blob_size = s->suspended.length;
++    memcpy(s->blob, s->suspended.data, s->blob_size);
++    memset(s->blob + s->blob_size, 0, sizeof(s->blob) - s->blob_size);
++    for (unsigned port = 0; port < s->num_displays; port++) {
++        AppleGFXDisplay *display = &s->displays[port];
++        DisplaySurface *surface = display->surface;
++        display->saved_width = surface ? surface_width(surface) : 0;
++        display->saved_height = surface ? surface_height(surface) : 0;
++    }
++    return 0;
++}
++
++static int apple_gfx_pre_load(void *opaque)
++{
++    apple_gfx_drain(opaque);
++    return 0;
++}
++
++static int apple_gfx_post_load(void *opaque, int version_id)
++{
++    AppleGFXState *s = opaque;
++
++    if (!s->blob_size || s->blob_size > sizeof(s->blob)) {
++        return -EINVAL;
++    }
++    for (unsigned port = 0; port < s->num_displays; port++) {
++        AppleGFXDisplay *display = &s->displays[port];
++        uint32_t width = display->saved_width, height = display->saved_height;
++
++        if (!!width != !!height || width > 8192 || height > 8192) {
++            return -EINVAL;
++        }
++        if (width) {
++            set_mode(display, width, height);
++        } else if (display->surface) {
++            rvg_frame_target_release(display->target);
++            display->target = NULL;
++            display->surface = NULL;
++            dpy_gfx_replace_surface(display->con, NULL);
++        }
++        sinapis_display_mode(display->sinapis_display, width, height);
++        sinapis_display_invalidate(display->sinapis_display);
++    }
++    return apple_gfx_resume(s, s->blob, s->blob_size);
++}
++
++static const VMStateDescription vmstate_apple_display = {
++    .name = "apple-gfx/display",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_UINT32(saved_width, AppleGFXDisplay),
++        VMSTATE_UINT32(saved_height, AppleGFXDisplay),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++const VMStateDescription vmstate_apple_gfx = {
++    .name = "apple-gfx",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .pre_save = apple_gfx_pre_save,
++    .pre_load = apple_gfx_pre_load,
++    .post_load = apple_gfx_post_load,
++    .fields = (const VMStateField[]) {
++        VMSTATE_UINT32_EQUAL(num_displays, AppleGFXState, NULL),
++        VMSTATE_STRUCT_ARRAY(displays, AppleGFXState, RVG_MAX_DISPLAY_PORTS,
++                             1, vmstate_apple_display, AppleGFXDisplay),
++        VMSTATE_UINT32(blob_size, AppleGFXState),
++        VMSTATE_BUFFER(blob, AppleGFXState),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
+ static void update_cursor(AppleGFXDisplay *d)
+ {
+     RvgDisplayCoord position;
+@@ -1093,14 +1225,6 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
+         return false;
+     }
+
+-    if (apple_gfx_mig_blocker == NULL) {
+-        error_setg(&apple_gfx_mig_blocker,
+-                  "Migration state blocked by apple-gfx display device");
+-        if (migrate_add_blocker(&apple_gfx_mig_blocker, errp) < 0) {
+-            return false;
+-        }
+-    }
+-
+     /* The library copies the ranges, and duplicates the files' descriptors. */
+     memory_ranges = apple_gfx_new_memory_ranges(&memory_files);
+     if (!apple_gfx_memory_files(memory_ranges, memory_files,
+@@ -1194,6 +1318,8 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
+
+     /* App Nap would slow the VM while no window of QEMU's is seen. */
+     apple_gfx_activity_begin();
++    s->state_change = qdev_add_vm_change_state_handler(dev, NULL,
++                                                       apple_gfx_vm_changed, s);
+     s->holds_activity = true;
+     return true;
+
+@@ -1215,6 +1341,11 @@ fail:
+
+ void apple_gfx_common_finalize(AppleGFXState *s)
+ {
++    if (s->state_change) {
++        qemu_del_vm_change_state_handler(s->state_change);
++        apple_gfx_drain(s);
++        rvg_bytes_free(s->suspended);
++    }
+     for (uint32_t i = 0; i < RVG_MAX_DISPLAY_PORTS; i++) {
+         sinapis_display_unregister(s->displays[i].sinapis_display);
+         s->displays[i].sinapis_display = -1;
+diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
+index caa7082..f11e3f6 100644
+--- a/hw/display/apple-gfx.h
++++ b/hw/display/apple-gfx.h
+@@ -42,6 +42,7 @@ typedef struct AppleGFXDisplay {
+     uint8_t *readback; /* reusable worker buffer, idle under BQL */
+     size_t readback_bytes;
+     bool rendering; /* A render into the surface is under way */
++    uint32_t saved_width, saved_height;
+     /*
+      * The guest presented a frame, or the surface changed, since the last
+      * render began
+@@ -67,6 +68,11 @@ struct AppleGFXState {
+      * off the main loop.
+      */
+     ThreadPool *pool;
++    VMChangeStateEntry *state_change;
++    bool quiescing;
++    RvgBytes suspended;
++    uint32_t blob_size;
++    uint8_t blob[65536];
+     AppleGFXDisplayMode *display_modes;
+     uint32_t num_display_modes;
+     uint32_t num_displays; /* 1 to RVG_MAX_DISPLAY_PORTS, on ports 0 up */
+@@ -100,6 +106,8 @@ struct AppleGFXState {
+ };
+
+ void apple_gfx_common_init(Object *obj, AppleGFXState *s, const char *obj_name);
++extern const VMStateDescription vmstate_apple_gfx;
++void apple_gfx_drain(AppleGFXState *s);
+ /*
+  * Makes the device from @config, which the bus variant fills in with its
+  * callbacks and flags, then its displays and their consoles.

@@ -58,9 +58,7 @@ func startMockSnapshotQMP(t *testing.T, handler func(cmdLine string) (string, st
 }
 
 func TestLiveSnapshotSaveLoadDeleteAndBlockerFallback(t *testing.T) {
-	var seen []string
 	ep := startMockSnapshotQMP(t, func(cmdLine string) (string, string) {
-		seen = append(seen, cmdLine)
 		if strings.Contains(cmdLine, "blocked") {
 			return "Error: State blocked by non-migratable device 'apple-sep'", ""
 		}

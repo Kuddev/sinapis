@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ func runVMSnapshot(ctx context.Context, args []string, out, errOut io.Writer) er
 	root := flags.String("data-dir", "", "资料库与 daemon 数据目录")
 	noStart := flags.Bool("no-start", false, "只连接已有 daemon，不自动启动")
 	directory := flags.String("directory", "", "已停止的 iOS VM bundle 目录")
+	live := flags.Bool("live", false, "要求使用正在运行或已暂停设备的 QMP 热快照")
 	runtimeDir := flags.String("runtime", "", "包含 qemu-img 的引擎运行时目录（可选）")
 	name := flags.String("name", "", "快照名称（仅限字母、数字、点、横杠与下划线）")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -50,6 +52,17 @@ func runVMSnapshot(ctx context.Context, args []string, out, errOut io.Writer) er
 		client := apiv1.NewClient(*root)
 		client.NoStart = *noStart
 		defer client.Close()
+		// A local qemu-img override applies only when creating a cold bundle baseline.
+		if resolvedRuntime == "" || sub != "create" || *live {
+			result, err := client.Run(ctx, uiapi.Request{Action: "snapshot." + sub, ID: id, Name: *name, SnapshotLive: *live}, nil)
+			if err != nil {
+				return err
+			}
+			if !json.Valid(result.ResultJSON) {
+				return errors.New("daemon 快照操作缺少有效的结果")
+			}
+			return encode(out, json.RawMessage(result.ResultJSON))
+		}
 		result, err := client.Run(ctx, uiapi.Request{Action: "refresh"}, nil)
 		if err != nil {
 			return err
@@ -66,13 +79,13 @@ func runVMSnapshot(ctx context.Context, args []string, out, errOut io.Writer) er
 		if matched == nil {
 			return errors.New("未找到匹配的设备 ID")
 		}
-		if sub != "list" && matched.State != "stopped" && matched.State != "failed" {
-			return fmt.Errorf("设备当前状态为 %s，为避免损坏磁盘，请先停止虚拟机再执行快照 %s", matched.State, sub)
+		if matched.State != "stopped" && matched.State != "failed" {
+			return errors.New("--runtime 用于停机态创建冷快照，运行中请省略该选项")
 		}
 		targetDir = matched.Directory
-		if resolvedRuntime == "" {
-			resolvedRuntime = matched.RuntimePath
-		}
+
+	} else if *live {
+		return errors.New("--live 需要指定由 daemon 管理的 VM_ID")
 	} else if flags.NArg() != 0 {
 		return errors.New("指定 --directory 时不接受额外位置参数")
 	}
@@ -82,31 +95,9 @@ func runVMSnapshot(ctx context.Context, args []string, out, errOut io.Writer) er
 		return err
 	}
 
-	switch sub {
-	case "create":
-		rec, err := vm.CreateSnapshot(ctx, absDir, *name, vm.SnapshotOptions{RuntimeDir: resolvedRuntime})
-		if err != nil {
-			return err
-		}
-		return encode(out, rec)
-	case "list":
-		list, err := vm.ListSnapshots(absDir)
-		if err != nil {
-			return err
-		}
-		return encode(out, list)
-	case "restore":
-		rec, err := vm.RestoreSnapshot(ctx, absDir, *name)
-		if err != nil {
-			return err
-		}
-		return encode(out, rec)
-	case "delete":
-		if err := vm.DeleteSnapshot(absDir, *name); err != nil {
-			return err
-		}
-		return encode(out, map[string]any{"deleted": *name, "directory": absDir})
-	default:
-		return errors.New("未知快照操作")
+	result, err := vm.ColdSnapshot(ctx, absDir, "snapshot."+sub, *name, vm.SnapshotOptions{RuntimeDir: resolvedRuntime})
+	if err != nil {
+		return err
 	}
+	return encode(out, result)
 }
