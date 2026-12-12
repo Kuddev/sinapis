@@ -74,6 +74,9 @@ typedef struct SinapisShadow {
     uint8_t *reservation;
     uint8_t *base;
     uint8_t state[SINAPIS_SHADOW_SLOTS];
+    /* Maximum access of the original mapping, independent of a temporary
+     * downgrade. A read-only section view can only be upgraded by remap. */
+    uint64_t write_views[SINAPIS_SHADOW_SLOTS / 64];
     /* Set once before mapping a private window. Only the first slot of
      * each aligned group owns a view and can replace or revoke it. */
     bool group64;
@@ -426,8 +429,34 @@ static inline bool sinapis_shadow_map_view(SinapisShadow *s, unsigned slot,
 #endif
     if (ok) {
         s->state[slot] = SINAPIS_SHADOW_LIVE;
+        uint64_t bit = UINT64_C(1) << (slot & 63);
+        uint64_t *word = &s->write_views[slot / 64];
+        *word = (*word & ~bit) | (writable ? bit : 0);
     }
     return ok;
+}
+
+/* The owner has invalidated all grants for this slot and verified that
+ * the backing section and offset are unchanged. On failure the caller
+ * must replace the view or disable the window before publishing a tag. */
+static inline bool sinapis_shadow_protect_view(SinapisShadow *s, unsigned slot,
+                                               bool writable)
+{
+    unsigned count = s->group64 ? SINAPIS_SHADOW_GROUP : 1;
+    if (s->disabled || slot >= SINAPIS_SHADOW_SLOTS || slot % count ||
+        s->state[slot] != SINAPIS_SHADOW_LIVE ||
+        !(s->write_views[slot / 64] & (UINT64_C(1) << (slot & 63)))) {
+        return false;
+    }
+    uint8_t *view = s->base + slot * SINAPIS_SHADOW_PAGE;
+    size_t size = count * SINAPIS_SHADOW_PAGE;
+#ifdef SINAPIS_SHADOW_WINDOWS
+    DWORD previous;
+    return VirtualProtect(view, size, writable ? PAGE_READWRITE : PAGE_READONLY,
+                          &previous) != 0;
+#else
+    return !mprotect(view, size, writable ? PROT_READ | PROT_WRITE : PROT_READ);
+#endif
 }
 
 /* Probe the real backing handle without touching guest data. Test every

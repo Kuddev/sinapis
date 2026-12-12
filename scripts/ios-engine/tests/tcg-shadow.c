@@ -201,6 +201,47 @@ void *__wrap_mmap(void *addr, size_t size, int prot, int flags, int fd, off_t of
 }
 #endif
 
+static int permission_cycle(intptr_t file, uint8_t *base, bool grouped)
+{
+    unsigned count = grouped ? SINAPIS_SHADOW_GROUP : 1;
+    unsigned slot = SINAPIS_SHADOW_SLOTS - count;
+    SinapisShadow s = { .group64 = grouped };
+    CHECK(sinapis_shadow_platform_init(&s, false));
+    uint8_t *view = s.base + slot * PAGE_BYTES;
+    CHECK(!sinapis_shadow_protect_view(&s, slot, true));
+    CHECK(!sinapis_shadow_protect_view(&s, SINAPIS_SHADOW_SLOTS, false));
+    CHECK(sinapis_shadow_map_view(&s, slot, file, GROUP, true));
+    if (grouped) {
+        CHECK(!sinapis_shadow_protect_view(&s, slot + 1, false));
+    }
+    for (unsigned i = 0; i < 8; i++) {
+        bool writable = i & 1;
+        CHECK(sinapis_shadow_protect_view(&s, slot, writable));
+        for (unsigned j = 0; j < count * PAGE_BYTES; j += SECTOR) {
+#ifdef SINAPIS_SHADOW_WINDOWS
+            MEMORY_BASIC_INFORMATION mem;
+            CHECK(VirtualQuery(view + j, &mem, sizeof(mem)) &&
+                  mem.Protect == (writable ? PAGE_READWRITE : PAGE_READONLY));
+#endif
+            volatile uint64_t *alias = (volatile uint64_t *)(view + j);
+            volatile uint64_t *backing = (volatile uint64_t *)(base + GROUP + j);
+            uint64_t value = i * GROUP + j;
+            if (writable) {
+                *alias = value;
+            } else {
+                *backing = value;
+            }
+            CHECK(*alias == value && *backing == value);
+        }
+    }
+    CHECK(sinapis_shadow_map_view(&s, slot, file, 0, false));
+    CHECK(!sinapis_shadow_protect_view(&s, slot, true));
+    CHECK(sinapis_shadow_revoke(&s, slot));
+    CHECK(!sinapis_shadow_protect_view(&s, slot, false));
+    sinapis_shadow_release(&s);
+    return 0;
+}
+
 static int grouped_window(intptr_t file, uint8_t *base)
 {
     static const unsigned slots[] = { 508, 0, 4, 252, 256, 252, 508 };
@@ -344,6 +385,7 @@ int main(int argc, char **argv)
         }
     }
     CHECK(!grouped_window(file, base));
+    CHECK(!permission_cycle(file, base, true));
     puts("tcg-shadow: grouped 64 KiB views, replacement and revocation passed");
     if (groups_only) {
 #ifdef SINAPIS_SHADOW_WINDOWS
@@ -428,6 +470,7 @@ int main(int argc, char **argv)
     CHECK(!sinapis_shadow_read(&s, 1, 0, &value));
     CHECK(value == 42 && s.faults == 512);
     CHECK(!sparse_window(file, base));
+    CHECK(!permission_cycle(file, base, false));
     CHECK(sinapis_shadow_map(&s, 511, file, 0));
 #ifdef SINAPIS_SHADOW_WINDOWS
     uint8_t *last = s.base + 511 * PAGE_BYTES;

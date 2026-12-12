@@ -106,7 +106,16 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
     cold_stores = int(values.get("cold_stores", 0))
     if "cold_stores" in values and cold_stores != 4096:
         raise RuntimeError(("unexpected store-first count", values))
+    changes = int(values.get("view_changes", 0))
+    if "view_changes" in values and (changes != 4 or indexed):
+        raise RuntimeError(("unexpected view permission workload", values))
     for row in rows:
+        if changes and not row["ap"] and mode.startswith("fastrw"):
+            minimum = changes * (1 if grouped_views else 4)
+            if row.get("reprotected", 0) < minimum:
+                raise RuntimeError(("missing in-place protection changes", minimum, log))
+        elif (indexed or not mode.startswith("fastrw")) and row.get("reprotected"):
+            raise RuntimeError(("unexpected view protection changes", mode, log))
         if "deferred" in row:
             minimum = 15 * row["enables"]
             if (not minimum <= row["deferred"] <= row["bypass"] or
@@ -134,8 +143,8 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             if mode.endswith("verify") and not 1_000_000 < row["hits"] < row["checks"]:
                 raise RuntimeError(("missing grouped reads", mode, log))
             # Aligned stores and a second loop on a different group.
-            # Only one more store can hit after the sibling is restored.
-            expected = (5 * 4096 + pair_stores + 1 + cold_stores
+            # One store after sibling restoration, one per RW transition.
+            expected = (5 * 4096 + pair_stores + 1 + cold_stores + changes // 2
                         if primary and mode == "fastrwverify" else 0)
             if row["st_hits"] != expected:
                 raise RuntimeError(("incorrect grouped write grants", expected, log))
@@ -203,7 +212,7 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             if mode == "fastrwverify" and not row["ap"]:
                 # Aligned widths, then two writes after BBM. Neither
                 # the split store nor the write to translated code may hit.
-                expected = 4 * 4096 + pair_stores + 2 + cold_stores
+                expected = 4 * 4096 + pair_stores + 2 + cold_stores + changes // 2
                 if after_scatter or "group64" in values:
                     expected += 4096 + 1 + (0 if grouped_views else 512)
                 if indexed:

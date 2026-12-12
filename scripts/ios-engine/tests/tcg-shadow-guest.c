@@ -343,7 +343,29 @@ static int check_group(void)
     remap(slot + 2, target + 2, 0);
     valid &= *(volatile uint64_t *)(va + page) == 0;
     *word = 0x12345678;
+#ifndef TEST_INDEXED
+    /* Reuse the same section offset. Each host view must cover exactly
+     * one or four independently checked translations on each transition. */
+    for (unsigned round = 0; round < 4; round++) {
+        unsigned ro = !(round & 1);
+        for (unsigned i = 0; i < 4; i++) {
+            remap(slot + i, target + i, ro << 7);
+            valid &= load_word(base + (slot + i) * page + off) ==
+                     data[target + i][off / 8];
+        }
+        if (ro) {
+            for (unsigned i = 0; i < 4; i++) {
+                valid &= denied(base + (slot + i) * page + off, 0x421);
+            }
+        } else {
+            *word = 0x12345678 + round;
+            valid &= *alias == 0x12345678 + round;
+        }
+    }
+    return valid && *alias == 0x1234567b;
+#else
     return valid && *alias == 0x12345678;
+#endif
 }
 
 static int check_stores(unsigned aps)
@@ -583,6 +605,8 @@ void test_main(void)
     report("code_aliases=", 2);
     report("tag_downgrades=", 16);
     report("indexed_stores=", 128);
+#else
+    report("view_changes=", 4);
 #endif
     report("cold_stores=", 4096);
     report("pair_stores=", 4096);

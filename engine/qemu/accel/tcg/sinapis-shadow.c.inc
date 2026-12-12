@@ -22,7 +22,7 @@ typedef struct SinapisProbe {
     unsigned locality, recent, inside;
     unsigned activations, deactivations;
     bool active, pending;
-    uint64_t candidates, mapped, replaced, reads, failed;
+    uint64_t candidates, mapped, replaced, reprotected, reads, failed;
     uint64_t direct, bypass, sparse, stores, deferred;
     /* Addresses only. No pointer or permission survives a refill. */
     uint64_t warm_pages[2 * SINAPIS_SHADOW_WARM], warm_count, seeded;
@@ -177,12 +177,14 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
                     " st_checks=%" PRIu64 " st_hits=%" PRIu64
                     " direct=%" PRIu64 " bypass=%" PRIu64 " sparse=%" PRIu64
                     " stores=%" PRIu64 " active=%u enables=%u disables=%u"
-                    " deferred=%" PRIu64 " seeded=%" PRIu64,
+                    " deferred=%" PRIu64 " seeded=%" PRIu64
+                    " reprotected=%" PRIu64,
                     ap, checks, hits, p->candidates, p->mapped, p->replaced,
                     p->reads, p->window.faults, p->failed, p->samples,
                     p->selections, p->base, st_checks, st_hits,
                     p->direct, p->bypass, p->sparse, p->stores, p->active,
-                    p->activations, p->deactivations, p->deferred, p->seeded);
+                    p->activations, p->deactivations, p->deferred, p->seeded,
+                    p->reprotected);
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -672,23 +674,29 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
                 return;
             }
         }
-        uint64_t pos = cfg->file_start + offset;
-        bool ok = cfg->verify ?
-                  sinapis_shadow_map(&p->window, slot, cfg->file, pos) :
-                  sinapis_shadow_map_view(&p->window, slot, cfg->file, pos,
-                                          writable);
-        if (!ok) {
-            sinapis_shadow_fail(cpu, p);
-            return;
+        /* A permission-only change on a private writable section view
+         * needs no placeholder churn. A failed protection change falls
+         * back to the same revoke-and-replace path as a new offset. */
+        if (cfg->rw && p->offsets[slot] == offset &&
+            sinapis_shadow_protect_view(&p->window, slot, writable)) {
+            p->reprotected++;
+        } else {
+            uint64_t pos = cfg->file_start + offset;
+            bool ok = cfg->verify ?
+                      sinapis_shadow_map(&p->window, slot, cfg->file, pos) :
+                      sinapis_shadow_map_view(&p->window, slot, cfg->file, pos,
+                                              writable);
+            if (!ok) {
+                sinapis_shadow_fail(cpu, p);
+                return;
+            }
+            p->mapped++;
+            p->replaced += replace;
         }
         p->offsets[slot] = offset;
         p->writable[slot] = writable;
-        p->mapped++;
-        if (replace) {
-            p->replaced++;
-            if (cfg->verify) {
-                return;
-            }
+        if (replace && cfg->verify) {
+            return;
         }
     }
     if (eligible) {
