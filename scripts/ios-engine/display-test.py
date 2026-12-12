@@ -35,14 +35,14 @@ while i < len(argv):
         i += 1
 libs = shlex.split(subprocess.check_output(['pkg-config', '--libs', 'glib-2.0'], text=True))
 binary = build / 'sinapis-display-test'
-subprocess.run([argv[0], *flags, str(repo / 'engine/framebus/display_probe.c'),
+subprocess.run([argv[0], '-iquote', str(repo / 'engine/qemu/include'), *flags, str(repo / 'engine/framebus/display_probe.c'),
                 str(repo / 'engine/qemu/ui/sinapis-display.c'), *libs,
                 '-o', str(binary)], cwd=build, check=True)
 if not binary.exists() and binary.with_suffix('.exe').exists():
     binary = binary.with_suffix('.exe')
 subprocess.run([str(binary)], cwd=build, check=True)
 sources = ['engine/framebus/display_probe.c', 'engine/qemu/ui/sinapis-display.c',
-           'engine/qemu/include/ui/sinapis-display.h', 'engine/include/sinapis_frames.h',
+           'engine/qemu/ui/sinapis-pixels.h', 'engine/qemu/include/ui/sinapis-display.h', 'engine/include/sinapis_frames.h',
            'scripts/ios-engine/display-test.py']
 result = {
     'schema': 1,

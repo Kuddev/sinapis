@@ -23,7 +23,7 @@ class DisplayGateTests(unittest.TestCase):
             'schema': 1, 'test': 'synthetic-native-frame-publisher', 'passed': True, 'platform': 'win32',
             'sources': {name: package.digest(ROOT / name) for name in (
                 'engine/framebus/display_probe.c', 'engine/qemu/ui/sinapis-display.c',
-                'engine/qemu/include/ui/sinapis-display.h', 'engine/include/sinapis_frames.h',
+                'engine/qemu/ui/sinapis-pixels.h', 'engine/qemu/include/ui/sinapis-display.h', 'engine/include/sinapis_frames.h',
                 'scripts/ios-engine/display-test.py')},
         }
 

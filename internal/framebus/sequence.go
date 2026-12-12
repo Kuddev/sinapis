@@ -31,25 +31,7 @@ func (b *Buffer) AcquireSequence(sequence uint64) (*Frame, error) {
 				atomic.AddUint32(state, ^uint32(0))
 				continue
 			}
-			count := int(binary.LittleEndian.Uint32(b.data[offset+24:]))
-			if count > 16 {
-				atomic.AddUint32(state, ^uint32(0))
-				return nil, errors.New("too many dirty rectangles")
-			}
-			frame := &Frame{Sequence: sequence, TimestampNS: binary.LittleEndian.Uint64(b.data[offset+16:]), Width: b.width, Height: b.height, Stride: b.stride, buffer: b, slot: slot}
-			for i := 0; i < count; i++ {
-				p := b.data[offset+32+i*16:]
-				r := Rect{binary.LittleEndian.Uint32(p), binary.LittleEndian.Uint32(p[4:]), binary.LittleEndian.Uint32(p[8:]), binary.LittleEndian.Uint32(p[12:])}
-				if r.X > uint32(b.width) || r.Y > uint32(b.height) || r.Width > uint32(b.width)-r.X || r.Height > uint32(b.height)-r.Y {
-					atomic.AddUint32(state, ^uint32(0))
-					return nil, errors.New("dirty rectangle exceeds frame")
-				}
-				frame.Dirty = append(frame.Dirty, r)
-			}
-			begin := HeaderBytes + slot*b.slotBytes
-			frame.Pixels = b.data[begin : begin+b.slotBytes : begin+b.slotBytes]
-			b.leases.Add(1)
-			return frame, nil
+			return b.leaseSlot(slot, sequence)
 		}
 	}
 	return nil, ErrNoFrame
