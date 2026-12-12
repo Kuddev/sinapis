@@ -36,7 +36,10 @@ ASID 切换和暂停撤销相应授权。TB 中不嵌入窗口指针。
 SEP 不参与。Windows 仅在两种读写模式下给副本句柄增加 `SECTION_MAP_WRITE`。
 首次映射一页最多拆分两个
 placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤销授权，再释放窗口和句柄。
-映射模式默认使用普通页；显式启用 `SINAPIS_LARGE_PAGES` 且成功取得大页时使用 SoftMMU。
+映射模式默认使用普通页。Windows 上显式设置 `SINAPIS_LARGE_PAGES=1` 后，
+`indexed` 可复用已通过渲染器一致性检查的大页 RAM。引擎检查宿主大页大小、
+基址和 RAM 长度，仍按 16 KiB 客体页独立授权。其他布局取得大页时使用 SoftMMU。
+若系统未分配大页，Windows 后端自动使用普通页。
 多核要求同步 TLBI，设置 `QEMU_TLB_UNSYNCED=1` 时不建立映射。
 仅单核 `verify` 安装故障处理器；正常模式不接管进程异常。
 
@@ -141,6 +144,8 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 检查后续 4096 次写命中和降权后拒写。`--auto` 另测按核自动切换。
 输出 `cold_aliases=2048` 的 `--indexed` 客体在主核交错访问四个远端区域，
 随后重新扫描原窗口。`--auto` 下主核应启用两次、停用一次，副核只启用一次。
+Windows 上可在 `--indexed` 后加 `--large-pages`。该选项要求每次 Fastmem 运行
+都报告 `indexed_large_kib`，若回退到普通页则测试失败。
 
 在同一 Fastmem 引擎内交替关闭和开启自动 `indexed` 布局时，可用以下对照。
 第一条命令测量 8 MiB 热区的读写。后两条测量 16 和 64 MiB 随机读取，

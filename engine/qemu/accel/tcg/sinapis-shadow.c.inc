@@ -242,9 +242,23 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     }
     if (!cfg->observe) {
 #ifdef CONFIG_WIN32
-        if (ram->align != SINAPIS_SHADOW_GUARD || !sinapis_memory_section(ram)) {
-            warn_report("shadow: require a regular Sinapis RAM section");
+        if (!sinapis_memory_section(ram)) {
+            warn_report("shadow: require a Sinapis RAM section");
             return;
+        }
+        if (ram->align != SINAPIS_SHADOW_GUARD) {
+            /* The Windows backend sets mr.align to the actual large page
+             * size only after mapping RAM and testing renderer coherence.
+             * Indexed grants borrow that view. Never split a large section
+             * into 16 or 64 KiB replacement views. */
+            size_t large = GetLargePageMinimum();
+            if (!cfg->indexed || large <= SINAPIS_SHADOW_GUARD ||
+                ram->align != large || qemu_ram_get_used_length(rb) % large ||
+                (uintptr_t)qemu_ram_get_host_addr(rb) % large) {
+                warn_report("shadow: require regular pages or aligned indexed RAM");
+                return;
+            }
+            info_report("shadow: indexed_large_kib=%zu", large / 1024);
         }
 #else
         int fd = qemu_ram_get_fd(rb);

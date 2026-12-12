@@ -31,7 +31,7 @@ def build(cc, directory, rw=False, group64=False, indexed=False):
 
 
 def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
-            probe_layout=False, indexed=False):
+            probe_layout=False, indexed=False, large_pages=False):
     layout = "group64" if group64 else "adaptive" if adaptive else "alias"
     if indexed:
         layout = "indexed"
@@ -43,7 +43,8 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
                SINAPIS_TCG_SHADOW_BASE="auto" if automatic else fixed,
                SINAPIS_TCG_SHADOW_LAYOUT=layout,
-               SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
+               SINAPIS_LARGE_PAGES="1" if large_pages else "off",
+               VPHONE_TARGET_PAGE_BITS="14")
     backend = "memory-backend-sinapis" if os.name == "nt" else "memory-backend-memfd"
     cmd = [qemu, "-cpu", "apple-gxf", "-accel", "tcg,thread=multi",
            "-smp", f"{aps},maxcpus={aps + 1}",
@@ -75,6 +76,11 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
     replies = [json.loads(line) for line in stream.splitlines()]
     if proc.returncode or sum("return" in msg for msg in replies) != 3:
         raise RuntimeError((proc.returncode, replies, log))
+    if large_pages and mode.startswith("fast"):
+        sizes = re.findall(r"shadow: indexed_large_kib=(\d+)", log)
+        if len(sizes) != 1 or int(sizes[0]) <= 64:
+            raise RuntimeError(("indexed Fastmem did not receive large pages", log))
+        print(mode, "indexed RAM page size", sizes[0], "KiB", flush=True)
     grouped_views = group64
     if (probe_layout or adaptive) and mode.startswith("fast"):
         selected = re.findall(r"shadow: view_kib=(\d+)", log)
@@ -255,6 +261,8 @@ def main():
     layout.add_argument("--adaptive", action="store_true", help="reuse linear RAM mappings")
     layout.add_argument("--indexed", action="store_true",
                         help="reuse scattered RAM pages individually (implies --rw)")
+    parser.add_argument("--large-pages", action="store_true",
+                        help="require a Windows large-page section for --indexed")
     layout.add_argument("--group64", action="store_true",
                         help="test aligned 64 KiB views and group revocation (implies --rw)")
     parser.add_argument("--alias-control", action="store_true",
@@ -269,6 +277,8 @@ def main():
         parser.error("--probe-layout cannot force an alias control")
     if args.indexed and args.probe_layout:
         parser.error("--indexed does not create section views")
+    if args.large_pages and (not args.indexed or os.name != "nt"):
+        parser.error("--large-pages requires --indexed on Windows")
     args.rw = args.rw or args.group64 or args.indexed
     if args.pairs < 1:
         parser.error("--pairs must be positive")
@@ -300,7 +310,7 @@ def main():
                                        args.smp, args.auto, args.rw,
                                        args.adaptive and not mode.endswith("-alias"),
                                        args.group64 and not mode.endswith("-alias"),
-                                       args.probe_layout, args.indexed)
+                                       args.probe_layout, args.indexed, args.large_pages)
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():

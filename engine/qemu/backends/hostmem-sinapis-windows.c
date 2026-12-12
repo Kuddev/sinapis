@@ -58,8 +58,8 @@ static bool allocate(HostMemoryBackend *backend, Error **errp)
      * duplicate its handle while retaining this MemoryRegion's owner. */
     const char *mode = g_getenv("SINAPIS_LARGE_PAGES");
 #ifdef SINAPIS_TCG_SHADOW
-    /* Explicit large pages take precedence. The shadow window requires a
-     * normal section, so do not auto-promote RAM during an alias run. */
+    /* Keep ordinary pages for shadow comparisons by default. Indexed
+     * grants can reuse an explicitly requested large mapping directly. */
     const char *shadow = g_getenv("SINAPIS_TCG_SHADOW");
     if (!mode && shadow && (!strcmp(shadow, "read") || !strcmp(shadow, "verify") ||
                             !strcmp(shadow, "fastread") || !strcmp(shadow, "fastverify") ||
