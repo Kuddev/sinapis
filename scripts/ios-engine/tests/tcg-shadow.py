@@ -96,6 +96,16 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
     pair_stores = 4096 if "pair_stores" in values else 0
     if pair_stores and values["pair_stores"] != str(pair_stores):
         raise RuntimeError(("unexpected STP loop count", values))
+    cold_stores = int(values.get("cold_stores", 0))
+    if "cold_stores" in values and cold_stores != 4096:
+        raise RuntimeError(("unexpected store-first count", values))
+    for row in rows:
+        mapped_stores = row.get("stores", 0)
+        if mapped_stores and (indexed or not mode.startswith("fastrw")):
+            raise RuntimeError(("unexpected section store fill", mode, log))
+        if (cold_stores and not indexed and not row["ap"] and
+                mode.startswith("fastrw") and not mapped_stores):
+            raise RuntimeError(("no section store fills", mode, log))
     after_scatter = values.get("after_scatter") == "1"
     if group64:
         if values.get("group64") != "1" or values.get("stores") != "1":
@@ -106,14 +116,15 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             primary = row["ap"] == 0
             low, high = (210, 270) if primary else (100, 128)
             if (row["failed"] or row["faults"] or row["direct"] or
-                    row["reads"] + row["bypass"] != row["candidates"] or
+                    row["reads"] + row.get("stores", 0) + row["bypass"] != row["candidates"] or
                     row["bypass"] < 320 or not low <= row["mapped"] <= high):
                 raise RuntimeError(("unexpected grouped views", mode, log))
             if mode.endswith("verify") and not 1_000_000 < row["hits"] < row["checks"]:
                 raise RuntimeError(("missing grouped reads", mode, log))
             # Aligned stores and a second loop on a different group.
             # Only one more store can hit after the sibling is restored.
-            expected = 5 * 4096 + pair_stores + 1 if primary and mode == "fastrwverify" else 0
+            expected = (5 * 4096 + pair_stores + 1 + cold_stores
+                        if primary and mode == "fastrwverify" else 0)
             if row["st_hits"] != expected:
                 raise RuntimeError(("incorrect grouped write grants", expected, log))
         return times, rows
@@ -121,12 +132,14 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
         for row in rows:
             primary = row["ap"] == 0
             if (row["failed"] or row["faults"] or row["direct"] < (1300 if primary else 300)
-                    or row["direct"] + row["bypass"] + row["reads"] != row["candidates"]):
+                    or row["direct"] + row["bypass"] + row["reads"] +
+                    row.get("stores", 0) != row["candidates"]):
                 raise RuntimeError(("missing linear translations", mode, log))
             if rw and primary:
                 if grouped_views and not after_scatter:
                     raise RuntimeError("rebuild the --rw ELF to test a group after scatter")
-                low, high = (1, 1) if grouped_views else (100, 134)
+                groups = 2 if cold_stores and mode.startswith("fastrw") else 1
+                low, high = (groups, groups) if grouped_views else (100, 138)
                 if row["sparse"] != 1 or not low <= row["mapped"] <= high:
                     raise RuntimeError(("no transition to private mappings", mode, log))
             elif row["mapped"] or row["sparse"]:
@@ -160,15 +173,11 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             if mode == "fastrwverify" and not row["ap"]:
                 # Aligned widths, then two writes after BBM. Neither
                 # the split store nor the write to translated code may hit.
-                expected = 4 * 4096 + pair_stores + 2
+                expected = 4 * 4096 + pair_stores + 2 + cold_stores
                 if after_scatter or "group64" in values:
                     expected += 4096 + 1 + (0 if grouped_views else 512)
                 if indexed:
                     expected += 128
-                    if "cold_stores" in values:
-                        if values["cold_stores"] != "4096":
-                            raise RuntimeError(("unexpected store-first count", values))
-                        expected += 4096
                 if not expected == row["st_hits"] < row["st_checks"]:
                     raise RuntimeError(("incorrect inline stores", expected, mode, log))
             elif row["st_hits"]:

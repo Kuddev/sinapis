@@ -1,0 +1,13 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -2175,8 +2175,7 @@
+          * code-protected write must not authorize the following stores. */
+         if (!flags && l->page[0].size <= 16 &&
+             (type == MMU_DATA_LOAD ||
+-             (type == MMU_DATA_STORE && sinapis_shadow.indexed &&
+-              sinapis_shadow.rw))) {
++             (type == MMU_DATA_STORE && sinapis_shadow.rw))) {
+             sinapis_shadow_lookup(cpu, l, type);
+         }
+ #endif

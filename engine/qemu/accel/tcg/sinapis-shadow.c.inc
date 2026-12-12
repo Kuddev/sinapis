@@ -18,7 +18,7 @@ typedef struct SinapisProbe {
     uint64_t base, challenger, samples, selections;
     unsigned votes;
     uint64_t candidates, mapped, replaced, reads, failed;
-    uint64_t direct, bypass, sparse;
+    uint64_t direct, bypass, sparse, stores;
     uintptr_t bias, next_bias;
     uint64_t seen[8];
     unsigned consecutive, misses, covered;
@@ -120,11 +120,12 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
                     " failed=%" PRIu64 " samples=%" PRIu64
                     " selections=%" PRIu64 " base=%" PRIu64
                     " st_checks=%" PRIu64 " st_hits=%" PRIu64
-                    " direct=%" PRIu64 " bypass=%" PRIu64 " sparse=%" PRIu64,
+                    " direct=%" PRIu64 " bypass=%" PRIu64 " sparse=%" PRIu64
+                    " stores=%" PRIu64,
                     ap, checks, hits, p->candidates, p->mapped, p->replaced,
                     p->reads, p->window.faults, p->failed, p->samples,
                     p->selections, p->base, st_checks, st_hits,
-                    p->direct, p->bypass, p->sparse);
+                    p->direct, p->bypass, p->sparse, p->stores);
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -416,10 +417,14 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
     bool eligible = cfg->fast && entry->addr_read == tag &&
                     entry->addend + page->addr == (uintptr_t)page->haddr;
     bool writable = eligible && cfg->rw && tlb_addr_write(entry) == tag;
+    if (type == MMU_DATA_STORE && !writable) {
+        p->bypass++;
+        return;
+    }
     if (cfg->indexed) {
         /* Borrow this leaf without a section view. The first access still
          * uses its original SoftMMU pointer, even on a store miss. */
-        if (eligible && (type == MMU_DATA_LOAD || writable)) {
+        if (eligible) {
             sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, entry->addend,
                                  writable, false);
             if (cfg->automatic) {
@@ -431,7 +436,6 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         }
         return;
     }
-    tcg_debug_assert(type == MMU_DATA_LOAD);
     if (cfg->adaptive && !p->scattered) {
         /* Section granularity constrains views only. A direct grant
          * always describes just the leaf checked by this lookup. */
@@ -519,7 +523,12 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
                              (uintptr_t)p->window.base - p->base, writable,
                              cfg->group64);
     }
-    /* Keep QEMU's width, ordering and extension logic on helper reads. */
-    page->haddr = p->window.base + delta;
-    p->reads++;
+    if (type == MMU_DATA_STORE) {
+        /* Only later instructions can use a write grant. Leave the
+         * original pointer and dirty tracking to this SoftMMU store. */
+        p->stores++;
+    } else {
+        page->haddr = p->window.base + delta;
+        p->reads++;
+    }
 }
