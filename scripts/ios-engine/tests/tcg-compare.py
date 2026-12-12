@@ -81,7 +81,7 @@ def compare(args, elf):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["pac", "switches", "impdef", "eret"])
+    parser.add_argument("case", choices=["pac", "switches", "impdef", "eret", "sprr"])
     parser.add_argument("before")
     parser.add_argument("after")
     parser.add_argument("--cpu")
