@@ -135,6 +135,8 @@ type Model struct {
 	snapshotName, snapActive, snapPrevActive, snapEjectName string
 	snapSwitchAt, snapFlashAt, snapEjectAt                 time.Duration
 	mcpCopiedAt                                            time.Duration
+	settingsSectionAt                                      time.Duration
+	settingsShortcutsOpen                                  bool
 	ipaPaths                                               map[string]string
 	ctx                                                    context.Context
 	close                                                  context.CancelFunc

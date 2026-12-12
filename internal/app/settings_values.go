@@ -32,7 +32,7 @@ func normalizeUISettings(s uiapi.Settings) uiapi.Settings {
 		slog.Warn("using default for invalid UI preference", "field", "limit_mbps")
 		s.LimitMBps = 0
 	}
-	if !slices.Contains([]int{0, 4, 8, 16}, s.TranslationThreads) {
+	if !slices.Contains([]int{0, 2, 4, 6, 8, 12, 16}, s.TranslationThreads) {
 		slog.Warn("using default for invalid UI preference", "field", "translation_threads")
 		s.TranslationThreads = 0
 	}

@@ -200,4 +200,19 @@ func TestRenderSinapisPreviews(t *testing.T) {
 	da.state.Devices[0].State = "running"
 	da.state.Devices[0].Endpoint = "vsock://3:1339"
 	renderModel("07-detail-ai-dark.png", da, 1280, 820)
+
+	// 8. Settings page (pure-white light theme + icons/indicator nav + Mujica primitives).
+	st := configured(2)
+	st.settings.Appearance = "light"
+	st.applyTheme()
+	st.page = "settings"
+	st.settingsSection = "网络"
+	st.settings.ProxyMode = "manual"
+	st.settings.ProxyHost = "127.0.0.1"
+	st.settings.ProxyPort = "7897"
+	st.settings.DownloadSource = "auto"
+	st.settings.DownloadConcurrency = 6
+	st.settingsSaved = true
+	st.savedAt = 0
+	renderModel("08-settings-light.png", st, 1280, 820)
 }
