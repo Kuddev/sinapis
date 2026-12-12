@@ -1,0 +1,106 @@
+diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
+--- a/include/exec/tlb-common.h
++++ b/include/exec/tlb-common.h
+@@ -64,6 +64,9 @@
+      * Low bits of a valid tag are zero. All ones can never compare equal
+      * even for a misaligned access or the topmost virtual page. */
+     uint64_t shadow_read_tag[512] QEMU_ALIGNED(2 * sizeof(void *));
++    /* Indexed RAM reuses the original RAMBlock without host views. The
++     * matching read tag or write bit owns the lifetime of each addend. */
++    uintptr_t shadow_page_addend[512];
+ #endif
+ } CPUTLBDescFast QEMU_ALIGNED(2 * sizeof(void *));
+
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2467,6 +2467,20 @@
+ #endif
+
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++static void sinapis_out_page_index(TCGContext *s, TCGReg addr)
++{
++    tcg_out_mov(s, TCG_TYPE_I32, TCG_REG_L0, addr);
++    tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L0, 14);
++    tgen_arithi(s, ARITH_AND, TCG_REG_L0, 511, 0);
++}
++
++static void sinapis_out_page_addend(TCGContext *s, int ofs)
++{
++    tcg_out_modrm_sib_offset(s, OPC_MOVL_GvEv | P_REXW, TCG_REG_L0,
++                             TCG_AREG0, TCG_REG_L0, 3,
++                             ofs + offsetof(CPUTLBDescFast, shadow_page_addend));
++}
++
+ /* Choose once per translation thread. A shared TB does not contain a CPU,
+  * a RAM address or a window base. The descriptor belongs to the running CPU. */
+ static TCGLabel *sinapis_out_shadow_access(TCGContext *s, TCGReg addr, int ofs,
+@@ -2474,8 +2488,10 @@
+ {
+     enum { SH_OFF = 1, SH_READ, SH_RW, SH_COUNT = 4 };
+     static __thread unsigned mode;
++    static __thread bool indexed;
+     if (!mode) {
+         const char *v = g_getenv("SINAPIS_TCG_SHADOW");
++        indexed = !g_strcmp0(g_getenv("SINAPIS_TCG_SHADOW_LAYOUT"), "indexed");
+         mode = !g_strcmp0(v, "fastverify") ? SH_READ | SH_COUNT :
+                !g_strcmp0(v, "fastread") ? SH_READ :
+                !g_strcmp0(v, "fastrwverify") ? SH_RW | SH_COUNT :
+@@ -2498,9 +2514,7 @@
+         /* The low nine page bits bound the index even speculatively.
+          * Compare all page bits and all alignment bits in one operation.
+          * Exactly one tag can match. No VA is embedded in shared code. */
+-        tcg_out_mov(s, TCG_TYPE_I32, TCG_REG_L0, addr);
+-        tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L0, 14);
+-        tgen_arithi(s, ARITH_AND, TCG_REG_L0, 511, 0);
++        sinapis_out_page_index(s, addr);
+         tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_L1, addr);
+         tgen_arithi(s, ARITH_AND | P_REXW, TCG_REG_L1,
+                     -16384 | ((int)width - 1), 0);
+@@ -2512,8 +2526,13 @@
+             tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
+                                  ofs + offsetof(CPUTLBDescFast, shadow_hits));
+         }
+-        tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
+-                   ofs + offsetof(CPUTLBDescFast, shadow_addend));
++        if (indexed) {
++            /* The indexed MOV preserves the tag comparison's flags. */
++            sinapis_out_page_addend(s, ofs);
++        } else {
++            tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
++                       ofs + offsetof(CPUTLBDescFast, shadow_addend));
++        }
+         tcg_out_jxx(s, mode & SH_COUNT ? JCC_JMP : JCC_JE, done, true);
+         tcg_out_label(s, normal);
+         return done;
+@@ -2537,16 +2556,25 @@
+                              TCG_AREG0, TCG_REG_L1, 3, ofs + bitmap);
+     tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L0, 14);
+     tcg_out_modrm(s, 0xa3 | P_EXT | P_REXW, TCG_REG_L0, TCG_REG_L1);
++    if (indexed || (mode & SH_COUNT)) {
++        tcg_out_jxx(s, JCC_JAE, normal, true);
++    }
+     if (mode & SH_COUNT) {
+         int hits = offsetof(CPUTLBDescFast, shadow_st_hits);
+-        tcg_out_jxx(s, JCC_JAE, normal, true);
+         tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
+                              ofs + hits);
+     }
+-    /* MOV preserves the carry bit tested by JB. */
+-    tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
+-               ofs + offsetof(CPUTLBDescFast, shadow_addend));
+-    tcg_out_jxx(s, mode & SH_COUNT ? JCC_JMP : JCC_JB, done, true);
++    if (indexed) {
++        /* Write bits are window relative. The shared load/store addend
++         * table is indexed by VA even for an unaligned window start. */
++        sinapis_out_page_index(s, addr);
++        sinapis_out_page_addend(s, ofs);
++    } else {
++        /* MOV preserves the carry bit tested by JB. */
++        tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
++                   ofs + offsetof(CPUTLBDescFast, shadow_addend));
++    }
++    tcg_out_jxx(s, indexed || (mode & SH_COUNT) ? JCC_JMP : JCC_JB, done, true);
+     tcg_out_label(s, normal);
+     return done;
+ }

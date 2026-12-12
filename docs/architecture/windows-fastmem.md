@@ -32,7 +32,7 @@ ASID 切换和暂停撤销相应授权。TB 中不嵌入窗口指针。
 仅实验构建分配。整表失效时按每 8 项一组记录和清除已填充的标签。
 独立的 512 位写权限表继续由跨核脏页重置路径原子撤销。
 
-每个 AP 首次命中候选页时单独创建窗口，同一 VA 可在各核映射到不同的 RAM 页。
+使用独立视图时，每个 AP 首次命中候选页才创建窗口，同一 VA 可在各核映射到不同的 RAM 页。
 SEP 不参与。Windows 仅在两种读写模式下给副本句柄增加 `SECTION_MAP_WRITE`。
 首次映射一页最多拆分两个
 placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤销授权，再释放窗口和句柄。
@@ -41,7 +41,8 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 仅单核 `verify` 安装故障处理器；正常模式不接管进程异常。
 
 自动模式在 SoftMMU 助手内按 8 MiB 对齐区间采样低 48 位普通 RAM 读。
-来自其他区间的样本抵消一票，首次净得 16 票时选定窗口，切换需净得 128 票。
+来自其他区间的样本抵消一票，首次净得 16 票时选定窗口，切换至少需净得 128 票。
+`indexed` 布局还要求票数达到本次选区以来已授权的不同页数的一半，最高 256 票。
 切换前清除本核所有 MMU 模式的读写授权，允许复用同一物理视图，新地址须重新授权。
 暂停报告中的 `selections` 含首次选定，`base` 是最后的十进制基址。
 `candidates/samples` 衡量自动选区对合格助手读的覆盖率；JIT 命中率另看
@@ -61,6 +62,14 @@ placeholder 边界，邻页共享已拆分的边界。所有 AP 停止后先撤�
 再按探测结果逐页或分组建立视图。暂停时 `direct` 统计复用原映射的填充数，
 `bypass` 统计留给 SoftMMU 的候选数，`sparse` 统计转入独立视图的次数。
 
+补丁 0045 提供 `SINAPIS_TCG_SHADOW_LAYOUT=indexed`。在 fast 系列模式下，
+每个 16 KiB 页单独复用 SoftMMU 核准的 RAM 地址差值。Windows 上即使 section 仅支持
+64 KiB 视图，分散的物理页也可独立授权。该布局使用既有 RAM 映射，无需复制句柄或拆分
+占位区。实验构建每个 MMU 模式增加 4 KiB 差值表，32 种模式合计增加 128 KiB/AP。
+读操作比较完整虚拟地址标签，写操作核对窗口范围、对齐和独立写权限。两者都用虚拟
+页号低 9 位取差值。标签和写权限失效后，旧差值即不可用。暂停时 `direct` 记录授权次数，
+`mapped` 和 `replaced` 应为零。
+
 补丁 0036 提供 `SINAPIS_TCG_SHADOW_LAYOUT=group64`。该布局面向要求 64 KiB
 对齐的 Windows section，须使用 fast 系列模式和 64 KiB 对齐的窗口基址或 `auto`。
 每核最多建立 128 个视图。每次只检查同一 MMU 模式中已有的四个 16 KiB 直接表项，
@@ -79,6 +88,8 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --pairs 1
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --rw --adaptive --probe-layout --pairs 5
 python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --group64 --pairs 5
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --indexed --pairs 1
+python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --smp 2 --auto --indexed --pairs 1
 ```
 
 测试覆盖窄读首次填充、符号扩展、窗口外同槽地址、整表失效、512 页重映射、
@@ -99,6 +110,9 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 `--group64` 自动启用读写测试，预编译 ELF 需同时定义 `TEST_RW` 和 `TEST_GROUP64`。
 该负载反向填充四页，降级其中一页后核对相邻页的 512 次写全部回退，恢复后再次核对写命中。
 支持两种视图粒度的主机可以加上 `--alias-control` 在同一轮中对比 16 KiB 逐页视图。
+`--indexed` 使用同时定义 `TEST_RW` 和 `TEST_INDEXED` 的客体，按另一种顺序写回
+128 个分散页，并检查高位不同的同槽地址。固定模式把窗口基址前移一页，以区分写权限
+位图和地址差值表的索引。`--auto` 另测按核自动切换。
 
 ### 自动探测视图粒度
 

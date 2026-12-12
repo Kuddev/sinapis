@@ -335,6 +335,25 @@ static int check_stores(unsigned aps)
         valid &= *p == 4 * physical + 1;
         valid &= *p == 4 * physical + 1;
     }
+#ifdef TEST_INDEXED
+    /* Revisit the whole permutation without loading through the window
+     * first. Each store must reach its own physical leaf. */
+    for (unsigned j = 0; j < 128; j++) {
+        unsigned i = (61 * j + 3) % 128;
+        unsigned physical = 256 + ((37 * i + 7) % 128);
+        volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)
+                               (base + (128 + i) * page);
+        p[1] = 0x10000 + j;
+        valid &= data[physical][1] == 0x10000 + j;
+        valid &= p[1] == 0x10000 + j;
+    }
+    /* Same low address bits as slot zero, different physical page. */
+    remap(0, 42, 0);
+    valid &= load_word(base) == 4 * 42 + 1;
+    *(volatile uint64_t *)(HIGH_ALIAS + 8) = 0x1234;
+    valid &= data[77][1] == 0x1234 && data[42][1] == 0;
+    valid &= load_word(base + 8) == 0;
+#endif
     /* Exercise an aligned run after adaptive has left direct RAM. */
     return valid && check_group();
 }
@@ -424,6 +443,9 @@ void test_main(void)
 #endif
     report("stores=", stores);
     report("after_scatter=", 1);
+#ifdef TEST_INDEXED
+    report("indexed_stores=", 128);
+#endif
     report("pair_stores=", 4096);
     valid &= stores;
 #endif

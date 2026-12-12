@@ -32,6 +32,7 @@ typedef struct SinapisShadowConfig {
     uint64_t base, file_start;
     unsigned ap_count;
     bool observe, verify, fast, automatic, rw, adaptive, group64, probe_layout;
+    bool indexed;
     SinapisProbe *probes;
 } SinapisShadowConfig;
 
@@ -58,7 +59,7 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
     }
     if (running) {
 #ifdef CONFIG_WIN32
-        if (!cfg->observe) {
+        if (!cfg->observe && !cfg->indexed) {
             HANDLE proc = GetCurrentProcess(), section;
             HANDLE src = (HANDLE)sinapis_memory_section(cfg->ram);
             DWORD access = SECTION_MAP_READ | (cfg->rw ? SECTION_MAP_WRITE : 0);
@@ -134,7 +135,7 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
     }
     g_clear_pointer(&cfg->probes, g_free);
 #ifdef CONFIG_WIN32
-    if (!cfg->observe) {
+    if (!cfg->observe && !cfg->indexed) {
         CloseHandle((HANDLE)cfg->file);
     }
 #endif
@@ -160,6 +161,7 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     }
 #endif
     cfg->adaptive = cfg->fast && !g_strcmp0(layout, "adaptive");
+    cfg->indexed = cfg->fast && !g_strcmp0(layout, "indexed");
     cfg->group64 = cfg->fast && !g_strcmp0(layout, "group64");
     cfg->probe_layout = cfg->adaptive || (cfg->fast && !g_strcmp0(layout, "auto"));
     cfg->observe = !strcmp(mode, "observe");
@@ -221,7 +223,13 @@ static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
         return;
     }
     p->challenger = region;
-    if (++p->votes < (p->selections ? 128 : 16)) {
+    unsigned threshold = p->selections ? 128 : 16;
+    /* JIT hits do not vote. A cold scan of an alias should not evict
+     * a densely populated indexed window after just one quarter of it. */
+    if (sinapis_shadow.indexed) {
+        threshold = MAX(threshold, p->covered / 2);
+    }
+    if (++p->votes < threshold) {
         return;
     }
     /* Physical views can survive a move. No virtual permission can. */
@@ -229,10 +237,24 @@ static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
         sinapis_drop_aliases(cpu);
     }
     p->base = region;
+    if (sinapis_shadow.indexed) {
+        memset(p->seen, 0, sizeof(p->seen));
+        p->covered = 0;
+    }
     p->anchored = p->scattered = false;
     p->misses = p->consecutive = 0;
     p->selections++;
     p->votes = 0;
+}
+
+static void sinapis_shadow_note_slot(SinapisProbe *p, unsigned slot)
+{
+    uint64_t bit = UINT64_C(1) << (slot & 63);
+    uint64_t *word = &p->seen[slot / 64];
+    if (!(*word & bit)) {
+        *word |= bit;
+        p->covered++;
+    }
 }
 
 /* Only the TLB grants access. The seen set survives TLBI so a
@@ -270,10 +292,7 @@ static bool sinapis_shadow_linear(CPUState *cpu, SinapisProbe *p, unsigned slot,
     if (p->misses) {
         p->misses--;
     }
-    if (!(*word & bit)) {
-        *word |= bit;
-        p->covered++;
-    }
+    sinapis_shadow_note_slot(p, slot);
     return true;
 }
 
@@ -317,6 +336,9 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, unsigned slot,
     f->shadow_group64 = grouped;
     /* A four-page grant starts at an aligned index and fits one line. */
     unsigned index = (tag >> 14) & (SINAPIS_SHADOW_SLOTS - 1);
+    if (sinapis_shadow.indexed) {
+        f->shadow_page_addend[index] = addend;
+    }
     f->shadow_lines |= UINT64_C(1) << (index >> 3);
     for (unsigned i = 0; i < count; i++) {
         f->shadow_read_tag[index + i] = tag + i * SINAPIS_SHADOW_PAGE;
@@ -393,6 +415,21 @@ static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
     bool eligible = cfg->fast && entry->addr_read == tag &&
                     entry->addend + page->addr == (uintptr_t)page->haddr;
     bool writable = eligible && cfg->rw && tlb_addr_write(entry) == tag;
+    if (cfg->indexed) {
+        /* Each leaf borrows exactly the address checked by SoftMMU. No
+         * neighbour, placeholder or section view is needed on Windows. */
+        if (eligible) {
+            sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, entry->addend,
+                                 writable, false);
+            if (cfg->automatic) {
+                sinapis_shadow_note_slot(p, slot);
+            }
+            p->direct++;
+        } else {
+            p->bypass++;
+        }
+        return;
+    }
     if (cfg->adaptive && !p->scattered) {
         /* Section granularity constrains views only. A direct grant
          * always describes just the leaf checked by this lookup. */

@@ -15,13 +15,15 @@ import time
 HERE = Path(__file__).resolve().parent
 
 
-def build(cc, directory, rw=False, group64=False):
+def build(cc, directory, rw=False, group64=False, indexed=False):
     linker = directory / "guest.ld"
     script = (HERE / "guest.ld").read_text(encoding="utf-8")
     linker.write_text(script.replace("0x40080000", "0x70080000"), encoding="utf-8")
     defines = ["-DTEST_RW"] if rw else []
     if group64:
         defines.append("-DTEST_GROUP64")
+    if indexed:
+        defines.append("-DTEST_INDEXED")
     subprocess.run([cc, *defines, "-O2", "-ffreestanding", "-nostdlib", "-fno-pie", "-no-pie",
                     "-mgeneral-regs-only", "-Wl,--build-id=none", "-Wl,-T," + str(linker),
                     "-Wall", "-Werror", HERE / "guest.S", HERE / "tcg-shadow-guest.c",
@@ -29,12 +31,16 @@ def build(cc, directory, rw=False, group64=False):
 
 
 def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
-            probe_layout=False):
+            probe_layout=False, indexed=False):
     layout = "group64" if group64 else "adaptive" if adaptive else "alias"
+    if indexed:
+        layout = "indexed"
     if probe_layout and not adaptive:
         layout = "auto"
+    # Shift the fixed base by one leaf so read indices and write bits differ.
+    fixed = "0x5fffc000" if indexed else "0x60000000"
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
-               SINAPIS_TCG_SHADOW_BASE="auto" if automatic else "0x60000000",
+               SINAPIS_TCG_SHADOW_BASE="auto" if automatic else fixed,
                SINAPIS_TCG_SHADOW_LAYOUT=layout,
                SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
     backend = "memory-backend-sinapis" if os.name == "nt" else "memory-backend-memfd"
@@ -131,11 +137,25 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
                     raise RuntimeError(("missing adaptive hits", mode, log))
         if not rw:
             return times, rows
+    if indexed:
+        if values.get("indexed_stores") != "128":
+            raise RuntimeError(("missing indexed scatter workload", mode, values))
+        for row in rows:
+            if (automatic and (row["base"] != 0x60000000 or
+                               row["selections"] != (1 if row["ap"] else 3))):
+                raise RuntimeError(("unexpected indexed window changes", mode, log))
+            if (row["mapped"] or row["reads"] or row["replaced"] or row["sparse"] or
+                    row["direct"] < (1500 if not row["ap"] else 300) or
+                    row["direct"] + row["bypass"] != row["candidates"]):
+                raise RuntimeError(("unexpected indexed RAM grants", mode, log))
+            if mode.endswith("verify") and not 1_000_000 < row["hits"] < row["checks"]:
+                raise RuntimeError(("missing indexed hits", mode, log))
     if rw:
         if values.get("stores") != "1":
             raise RuntimeError(("missing --rw test load", mode, values))
         for row in rows:
-            if row["failed"] or row["faults"] or (not adaptive and row["mapped"] < 480):
+            if (row["failed"] or row["faults"] or
+                    (not adaptive and not indexed and row["mapped"] < 480)):
                 raise RuntimeError(("unexpected mapping failure", mode, log))
             if mode == "fastrwverify" and not row["ap"]:
                 # Aligned widths, then two writes after BBM. Neither
@@ -143,6 +163,8 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
                 expected = 4 * 4096 + pair_stores + 2
                 if after_scatter or "group64" in values:
                     expected += 4096 + 1 + (0 if grouped_views else 512)
+                if indexed:
+                    expected += 128
                 if not expected == row["st_hits"] < row["st_checks"]:
                     raise RuntimeError(("incorrect inline stores", expected, mode, log))
             elif row["st_hits"]:
@@ -210,6 +232,8 @@ def main():
     parser.add_argument("--auto", action="store_true", help="exercise per-AP window selection")
     layout = parser.add_mutually_exclusive_group()
     layout.add_argument("--adaptive", action="store_true", help="reuse linear RAM mappings")
+    layout.add_argument("--indexed", action="store_true",
+                        help="reuse scattered RAM pages individually (implies --rw)")
     layout.add_argument("--group64", action="store_true",
                         help="test aligned 64 KiB views and group revocation (implies --rw)")
     parser.add_argument("--alias-control", action="store_true",
@@ -222,7 +246,9 @@ def main():
         parser.error("--alias-control requires --group64")
     if args.probe_layout and args.alias_control:
         parser.error("--probe-layout cannot force an alias control")
-    args.rw = args.rw or args.group64
+    if args.indexed and args.probe_layout:
+        parser.error("--indexed does not create section views")
+    args.rw = args.rw or args.group64 or args.indexed
     if args.pairs < 1:
         parser.error("--pairs must be positive")
     with tempfile.TemporaryDirectory() as tmp:
@@ -230,7 +256,7 @@ def main():
         if args.elf:
             (d / "guest.elf").write_bytes(args.elf.read_bytes())
         else:
-            build(args.cc, d, args.rw, args.group64)
+            build(args.cc, d, args.rw, args.group64, args.indexed)
         (d / "boot.rom").write_bytes(struct.pack("<IIQ", 0x58000050, 0xd61f0200, 0x70080000))
         for index in range(2):
             with (d / f"flash{index}").open("wb") as disk:
@@ -253,7 +279,7 @@ def main():
                                        args.smp, args.auto, args.rw,
                                        args.adaptive and not mode.endswith("-alias"),
                                        args.group64 and not mode.endswith("-alias"),
-                                       args.probe_layout)
+                                       args.probe_layout, args.indexed)
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():
