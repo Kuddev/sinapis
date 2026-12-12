@@ -56,6 +56,28 @@ static uint64_t scan(void)
     return sum;
 }
 
+enum { narrow_rounds = 4096 };
+
+static int check_narrow(void)
+{
+    /* Each width must populate a different page without a preceding LDR X. */
+    const uintptr_t start = base + page - 16;
+    int valid = 1;
+    for (unsigned r = 0; r < narrow_rounds; r++) {
+        valid &= *(volatile uint8_t *)start == 0x81;
+        valid &= *(volatile int8_t *)start == -127;
+        valid &= *(volatile uint16_t *)(start + page) == 0x8082;
+        valid &= *(volatile int16_t *)(start + page) == -32638;
+        valid &= *(volatile uint32_t *)(start + 2 * page) == 0x80008083u;
+        valid &= *(volatile int32_t *)(start + 2 * page) == -2147450749;
+    }
+    uint32_t half, word;
+    __asm__ volatile("ldrh %w0, [%2]; ldur %w1, [%2, #-1]"
+                     : "=&r"(half), "=r"(word)
+                     : "r"((uintptr_t)base + page - 1) : "memory");
+    return valid && half == 0x500 && word == 0x50000;
+}
+
 static void enable_mmu(unsigned ap)
 {
     uint64_t ctl;
@@ -106,6 +128,7 @@ void test_main(void)
     volatile uint64_t *leaf = leaves[0];
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
     for (unsigned i = 0; i < pages; i++) {
+        data[i][page / 8 - 2] = 0x80008081u + i;
         for (unsigned j = 0; j < 4; j++) {
             data[i][j * 512] = 4 * i + j + 1;
         }
@@ -126,8 +149,10 @@ void test_main(void)
         while (!__atomic_load_n(&workers[aps].ready, __ATOMIC_ACQUIRE)) {}
     }
     const uint64_t expected = (pages * 4ull) * (pages * 4 + 1) / 2;
+    int valid = check_narrow();
+    __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
     uint64_t start = ticks(), initial = scan(), cold = ticks() - start;
-    int valid = initial == expected;
+    valid &= initial == expected;
     valid &= *(volatile uint64_t *)(uintptr_t)(base + pages * page) == 149;
     /* A global invalidation must retire every derived read translation. */
     __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
@@ -164,6 +189,7 @@ void test_main(void)
         valid &= done == 1;
     }
     report("aps=", aps);
+    report("narrow=", 6 * narrow_rounds);
     report("hz=", hz);
     report("cold=", cold);
     report("remap=", remap);

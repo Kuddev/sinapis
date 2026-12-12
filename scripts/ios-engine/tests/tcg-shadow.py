@@ -85,6 +85,9 @@ def measure(qemu, mode, directory, aps):
             raise RuntimeError(("missing inline hits or misses", mode, stats, log))
         if mode == "fastverify" and stats["candidates"] < 3 * 512:
             raise RuntimeError(("missing refill after TLBI", mode, stats, log))
+        narrow = int(values.get("narrow", 0))
+        if mode == "fastverify" and narrow and stats["hits"] < 2**21 + narrow - 3:
+            raise RuntimeError(("missing narrow inline reads", mode, stats, log))
     elif mode == "observe":
         if stats.get("candidates", 0) < 1024 or stats.get("mapped") != 0:
             raise RuntimeError((mode, stats, log))

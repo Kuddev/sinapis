@@ -154,7 +154,7 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     qemu_add_vm_change_state_handler(sinapis_shadow_vm_changed, cfg);
 }
 
-static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
+static void sinapis_shadow_redirect_load(CPUState *cpu, MMULookupLocals *l)
 {
     SinapisShadowConfig *cfg = &sinapis_shadow;
     unsigned ap = cpu->cpu_index;
@@ -162,22 +162,22 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
     uint64_t delta = page->addr - cfg->base;
     unsigned slot = delta / SINAPIS_SHADOW_PAGE;
     unsigned within = delta % SINAPIS_SHADOW_PAGE;
+    unsigned width = page->size;
 
     if (!cfg->probes || ap >= cfg->ap_count || current_cpu != cpu ||
-        !qemu_cpu_is_self(cpu) ||
-        delta > SINAPIS_SHADOW_SIZE - 8 || (within & 7) || page->flags ||
-        (l->memop & (MO_BSWAP | MO_SIZE)) != MO_LEUQ ||
+        !qemu_cpu_is_self(cpu) || delta > SINAPIS_SHADOW_SIZE - width ||
+        (within & (width - 1)) || (l->memop & MO_BSWAP) ||
         page->full->lg_page_size < 14 || page->full->tlb_fill_flags ||
         page->full->section->mr != cfg->ram || page->full->section->readonly ||
         cpu->singlestep_enabled || !QTAILQ_EMPTY(&cpu->watchpoints) ||
         /* TCG always tracks code writes. No store uses this window. */
         (memory_region_get_dirty_log_mask(cfg->ram) & DIRTY_CLIENTS_NOCODE)) {
-        return false;
+        return;
     }
     SinapisProbe *p = &cfg->probes[ap];
     p->candidates++;
     if (cfg->observe || p->failed) {
-        return false;
+        return;
     }
     RAMBlock *rb = cfg->ram->ram_block;
     uint64_t length = qemu_ram_get_used_length(rb);
@@ -185,7 +185,7 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
                       (uintptr_t)qemu_ram_get_host_addr(rb) - within;
     if (length < SINAPIS_SHADOW_PAGE || offset > length - SINAPIS_SHADOW_PAGE ||
         offset % SINAPIS_SHADOW_PAGE || offset > UINT64_MAX - cfg->file_start) {
-        return false;
+        return;
     }
     if (!p->ready) {
         /* Cold APs do not allocate placeholders. Only the single-AP fault
@@ -194,7 +194,7 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
                    sinapis_shadow_platform_init(&p->window, false);
         if (!p->ready) {
             p->failed++;
-            return false;
+            return;
         }
         memset(p->offsets, 0xff, sizeof(p->offsets));
     }
@@ -211,10 +211,10 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
             uint64_t ignored;
             uint64_t before = p->window.faults;
             if (!sinapis_shadow_unmap(&p->window, slot) ||
-                sinapis_shadow_read(&p->window, slot, within, &ignored) ||
+                sinapis_shadow_read(&p->window, slot, within & ~7u, &ignored) ||
                 p->window.faults != before + 1) {
                 p->failed++;
-                return false;
+                return;
             }
         }
         uint64_t pos = cfg->file_start + offset;
@@ -226,20 +226,16 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
                 sinapis_drop_aliases(cpu);
             }
             p->failed++;
-            return false;
+            return;
         }
         p->offsets[slot] = offset;
         p->mapped++;
         if (replace) {
             p->replaced++;
             if (cfg->verify) {
-                return false;
+                return;
             }
         }
-    }
-    if (!sinapis_shadow_load64(p->window.base + delta, out)) {
-        p->failed++;
-        return false;
     }
     if (cfg->fast) {
         CPUTLBEntry *entry = tlb_entry(cpu, l->mmu_idx, page->addr);
@@ -254,6 +250,7 @@ static bool sinapis_probe_ld8(CPUState *cpu, MMULookupLocals *l, uint64_t *out)
             f->shadow_valid[slot / 64] |= UINT64_C(1) << (slot & 63);
         }
     }
+    /* Keep QEMU's width, ordering and extension logic on helper reads. */
+    page->haddr = p->window.base + delta;
     p->reads++;
-    return true;
 }
