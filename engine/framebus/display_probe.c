@@ -183,6 +183,7 @@ static void verify_sparse_updates(void)
     enum { WIDTH = 17, HEIGHT = 11, STRIDE = WIDTH * 4 + 3 };
     uint8_t pixels[HEIGHT * STRIDE] = {0};
     const unsigned rows[] = { 0, 8, 5, 1, 10, 3 };
+    const unsigned columns[] = { 0, 3, 7, 8, 15, 16 };
     for (unsigned scale = 1; scale <= 4; scale *= 2) {
         int id = sinapis_display_register(NULL, request);
         sinapis_display_mode(id, WIDTH, HEIGHT);
@@ -194,7 +195,7 @@ static void verify_sparse_updates(void)
         publish(id, pixels, STRIDE, WIDTH, HEIGHT);
         for (unsigned i = 0; i < G_N_ELEMENTS(rows); i++) {
             unsigned y = rows[i];
-            uint8_t *p = pixels + y * STRIDE + (i + 1) * 4;
+            uint8_t *p = pixels + y * STRIDE + columns[i] * 4;
             p[0] ^= 255;
             p[1] ^= 127;
             now_ns += 10000000;

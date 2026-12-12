@@ -109,7 +109,33 @@ static inline void box_row(uint8_t *dst, const uint8_t *row, size_t stride,
 
 static inline bool same_rgb(const uint8_t *src, const uint8_t *last, unsigned width)
 {
-    for (unsigned x = 0; x < width; x++) {
+    unsigned x = 0;
+#if !defined(SINAPIS_SCALAR) && defined(__AVX2__)
+    const __m256i rgb = _mm256_set1_epi32(0xffffffu);
+    for (; x + 8 <= width; x += 8) {
+        __m256i a = _mm256_loadu_si256((const __m256i *)(src + 4 * x));
+        __m256i b = _mm256_loadu_si256((const __m256i *)(last + 4 * x));
+        if (!_mm256_testz_si256(_mm256_xor_si256(a, b), rgb)) {
+            return false;
+        }
+    }
+#elif !defined(SINAPIS_SCALAR) && defined(__SSE2__)
+    for (; x + 4 <= width; x += 4) {
+        __m128i a = _mm_loadu_si128((const __m128i *)(src + 4 * x));
+        __m128i b = _mm_loadu_si128((const __m128i *)(last + 4 * x));
+        if ((_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) & 0x7777) != 0x7777) {
+            return false;
+        }
+    }
+#elif !defined(SINAPIS_SCALAR) && defined(__aarch64__) && defined(__ARM_NEON)
+    for (; x + 4 <= width; x += 4) {
+        uint8x16_t different = veorq_u8(vld1q_u8(src + 4 * x), vld1q_u8(last + 4 * x));
+        if (vmaxvq_u32(vandq_u32(vreinterpretq_u32_u8(different), vdupq_n_u32(0xffffffu)))) {
+            return false;
+        }
+    }
+#endif
+    for (; x < width; x++) {
         if ((load_pixel(src + x * 4) ^ load_pixel(last + x * 4)) & 0xffffffu) {
             return false;
         }
