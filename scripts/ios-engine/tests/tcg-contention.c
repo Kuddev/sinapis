@@ -6,12 +6,21 @@
 #include <stdint.h>
 
 enum { rounds = 250000 };
+#ifdef TCG_PAIR_RACE
+/* A separate data page avoids code protection on the shared counter.
+ * Keep start and done at the same offsets in both PSCI workloads. */
+static struct {
+    uint64_t count, complement, pad;
+    uint64_t start, done;
+} shared __attribute__((aligned(16384))) = { .complement = UINT64_MAX };
+#else
 static struct {
     uint64_t count;
     uint32_t narrow, lock;
     uint64_t protected_count;
     uint64_t start, done, toggle, maximum;
 } shared __attribute__((aligned(64)));
+#endif
 
 extern uint64_t race(void *arg);
 extern void other_ap(void);
@@ -24,6 +33,19 @@ __asm__(".text\n"
         "mov x13, x0; bl race\n"
         "add x13, x13, #32; stlr x0, [x13]\n"
         "2: wfi; b 2b\n"
+#ifdef TCG_PAIR_RACE
+        /* Check both halves after every CASPAL, including failed attempts.
+         * Each sum starts at one because zero denotes an unfinished AP. */
+        "race: mov x2, #1; mov x8, #0; mov x9, #-1\n"
+        "ldr x6, [x0, #24]\n"
+        "3: mov x7, x8; add x10, x8, #1; mvn x11, x10\n"
+        "caspal x8, x9, x10, x11, [x0]\n"
+        "mvn x12, x9; cmp x12, x8; b.ne 4f\n"
+        "cmp x8, x7; b.ne 3b\n"
+        "add x2, x2, x8; mov x8, x10; mov x9, x11\n"
+        "subs x6, x6, #1; b.ne 3b; mov x0, x2; ret\n"
+        "4: mov x0, #-1; ret\n");
+#else
         "race: mov x1, #1; mov x2, #0\n"
         "add x3, x0, #8; add x4, x0, #12; add x5, x0, #16\n"
         "add x14, x0, #40; add x16, x0, #48\n"
@@ -38,6 +60,7 @@ __asm__(".text\n"
         "swpl wzr, w11, [x4]; cmp w11, #1; b.ne .\n"
         "subs x6, x6, #1; b.ne 3b\n"
         "mov x0, x2; ret\n");
+#endif
 
 uint64_t prepare(void)
 {
@@ -67,7 +90,12 @@ uint64_t workload(void)
 int valid(uint64_t result)
 {
     uint64_t n = 2 * rounds;
+#ifdef TCG_PAIR_RACE
+    return shared.count == n && shared.complement == ~n &&
+           result == n * (n - 1) / 2 + 2;
+#else
     return shared.count == n && shared.narrow == n && !shared.lock &&
            shared.protected_count == n && !shared.toggle &&
            shared.maximum == n && result == n * n + n / 2;
+#endif
 }

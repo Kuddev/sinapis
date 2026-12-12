@@ -125,10 +125,13 @@ python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" 
 
 `lse-pair` 先在 TLBI 后检查首次访问，再检查 LDAXP/STLXP。计时部分执行
 1,572,864 次 CASPAL，分别验证更新成功、仅低位不匹配和仅高位不匹配，预期校验和
-为 `524286`。用 `tcg-cross.py --cx16` 可在两个 ABI 的编译探针中启用这段代码。
+为 `524286`。`contention --pair-race` 让两个核用 CASPAL 更新独立数据页上的计数器
+及其按位取反值，每次尝试后都核对两半数据。共完成 500,000 次更新，预期校验和
+为 `124999750002`。用 `tcg-cross.py --cx16` 可在两个 ABI 的编译探针中启用这段代码。
 
 ```sh
 python3 scripts/ios-engine/tests/tcg-compare.py lse-pair "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2 --pairs 5
+python3 scripts/ios-engine/tests/tcg-compare.py contention "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2 --pair-race --pairs 5
 ```
 
 ## AArch64 加减与比较

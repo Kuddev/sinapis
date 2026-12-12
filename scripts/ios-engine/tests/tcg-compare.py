@@ -25,6 +25,8 @@ def build(args, elf):
         flags.append("-DTCG_STORES_ONLY")
     if args.alternate:
         flags.append("-DTCG_ALTERNATE")
+    if args.pair_race:
+        flags.append("-DTCG_PAIR_RACE")
     if args.carry_tail:
         flags.append("-DTCG_CARRY_TAIL")
     if args.case == "tlb-conflict":
@@ -207,6 +209,8 @@ def main():
                          help="alternate alias and identity-mapped read/write pairs")
     parser.add_argument("--carry-tail", action="store_true",
                         help="time 2,097,152 ADC/SBC consumers of adjacent ADDS/SUBS")
+    parser.add_argument("--pair-race", action="store_true",
+                        help="race two CPUs using CASPAL on a dedicated 16 KiB page")
     parser.add_argument("--gap-mib", type=int, choices=(8, 16, 32, 48, 64, 128),
                         help="virtual page separation for tlb-conflict (default 16)")
     parser.add_argument("--conflict-bursts", action="store_true",
@@ -248,6 +252,8 @@ def main():
         parser.error("--stores-only and --alternate require fastmem")
     if args.carry_tail and args.case != "carry":
         parser.error("--carry-tail requires carry")
+    if args.pair_race and args.case != "contention":
+        parser.error("--pair-race requires contention")
     if (args.gap_mib or args.conflict_bursts or args.conflict_policy) and args.case != "tlb-conflict":
         parser.error("conflict options require tlb-conflict")
     args.gap_mib = args.gap_mib or 16
