@@ -115,6 +115,22 @@ python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" 
 python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2 --return-remap
 ```
 
+## AArch64 成对原子比较交换
+
+补丁 `0060` 在支持 CX16 和 128 位原子助手的 x64 构建中，将多线程 TCG 的小端
+128 位比较交换降为 `LOCK CMPXCHG16B`。CASP 和成对独占写都能使用这条路径。
+客体地址和宿主地址须同时满足 16 字节对齐，且 SoftMMU 的读写标签均须匹配裸页地址。
+未命中、写保护及带处理标志的页沿用原助手。Win64 通过引用接收两对输入，用 XMM0
+返回旧值，要求 AVX 可用。SysV 通过通用寄存器传递和返回两半数据。
+
+`lse-pair` 先在 TLBI 后检查首次访问，再检查 LDAXP/STLXP。计时部分执行
+1,572,864 次 CASPAL，分别验证更新成功、仅低位不匹配和仅高位不匹配，预期校验和
+为 `524286`。用 `tcg-cross.py --cx16` 可在两个 ABI 的编译探针中启用这段代码。
+
+```sh
+python3 scripts/ios-engine/tests/tcg-compare.py lse-pair "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2 --pairs 5
+```
+
 ## AArch64 加减与比较
 
 补丁 `0043` 在 x86-64 TCG 后端合并 ADDS、SUBS 和比较指令的结果、进位和溢出计算。

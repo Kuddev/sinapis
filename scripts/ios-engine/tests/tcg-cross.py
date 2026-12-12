@@ -27,6 +27,8 @@ def probe(args, win):
                "CONFIG_ATOMIC64"]
     if args.shadow:
         defines.append("SINAPIS_TCG_SHADOW")
+    if args.cx16:
+        defines.append("CONFIG_CMPXCHG128")
     if win:
         defines.append("CONFIG_WIN32")
         cmd = [tools / "x86_64-w64-mingw32-gcc-posix",
@@ -45,6 +47,8 @@ def probe(args, win):
     cmd += ["-I", out, "-O2", "-march=x86-64", "-std=gnu11", "-Wall",
             "-Werror=implicit-function-declaration", "-fno-strict-aliasing",
             "-D_FILE_OFFSET_BITS=64"]
+    if args.cx16:
+        cmd.append("-mcx16")
     target = ["-DCOMPILING_PER_TARGET", '-DCONFIG_TARGET="aarch64-softmmu-config-target.h"',
               '-DCONFIG_DEVICES="aarch64-softmmu-config-devices.h"']
     for directory in (out, build, src, build / "target/arm", src / "target/arm",
@@ -69,6 +73,8 @@ def probe(args, win):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shadow", action="store_true")
+    parser.add_argument("--cx16", action="store_true",
+                        help="compile the x64 CMPXCHG16B path for both host ABIs")
     parser.add_argument("--zlib", type=Path, default=Path("/usr/include"))
     for name in ("source", "build", "linux", "mingw", "output"):
         parser.add_argument("--" + name, required=True, type=Path)

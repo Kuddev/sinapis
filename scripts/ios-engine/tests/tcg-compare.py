@@ -191,7 +191,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=[
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
-        "smp", "genter", "asid", "flush", "zva", "lse", "lse-narrow", "lse-bits",
+        "smp", "genter", "asid", "flush", "zva", "lse", "lse-pair", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
         "branch-remap", "ras", "nzcv", "carry", "tlb-conflict",
     ])
