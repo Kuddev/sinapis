@@ -37,8 +37,9 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
         layout = "indexed"
     if probe_layout and not adaptive:
         layout = "auto"
-    # Shift the fixed base by one leaf so read indices and write bits differ.
-    fixed = "0x5fffc000" if indexed else "0x60000000"
+    # Separate the section slot from the VA index, including on a host
+    # where groups must start on 64 KiB boundaries.
+    fixed = "0x5fffc000" if indexed else "0x5fff0000" if rw else "0x60000000"
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
                SINAPIS_TCG_SHADOW_BASE="auto" if automatic else fixed,
                SINAPIS_TCG_SHADOW_LAYOUT=layout,

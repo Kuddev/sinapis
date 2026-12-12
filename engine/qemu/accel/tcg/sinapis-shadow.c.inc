@@ -324,19 +324,19 @@ static bool sinapis_shadow_group_ready(CPUState *cpu, MMULookupLocals *l,
     return true;
 }
 
-static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, unsigned slot,
-                                  uintptr_t tag, uintptr_t addend, bool writable,
-                                  bool grouped)
+static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, uintptr_t tag,
+                                 uintptr_t addend, bool writable, bool grouped)
 {
     CPUTLBDescFast *f = cpu_tlb_fast(cpu, mmu_idx);
     SinapisProbe *p = &sinapis_shadow.probes[cpu->cpu_index];
     unsigned count = grouped ? SINAPIS_SHADOW_GROUP : 1;
-    uint64_t bits = ((UINT64_C(1) << count) - 1) << (slot & 63);
+    /* Read tags, write bits and per-page addends share the VA index. */
+    unsigned index = (tag >> 14) & (SINAPIS_SHADOW_SLOTS - 1);
+    uint64_t bits = ((UINT64_C(1) << count) - 1) << (index & 63);
     f->shadow_base = p->base;
     f->shadow_addend = addend;
     f->shadow_group64 = grouped;
     /* A four-page grant starts at an aligned index and fits one line. */
-    unsigned index = (tag >> 14) & (SINAPIS_SHADOW_SLOTS - 1);
     if (sinapis_shadow.indexed) {
         f->shadow_page_addend[index] = addend;
     }
@@ -356,7 +356,7 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, unsigned slot,
             }
         }
         if (writable) {
-            qatomic_or(&f->shadow_write[slot / 64], bits);
+            qatomic_or(&f->shadow_write[index / 64], bits);
         }
         qemu_spin_unlock(&cpu->neg.tlb.c.lock);
     }
@@ -425,7 +425,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         /* Borrow this leaf without a section view. The first access still
          * uses its original SoftMMU pointer, even on a store miss. */
         if (eligible) {
-            sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, entry->addend,
+            sinapis_shadow_grant(cpu, l->mmu_idx, tag, entry->addend,
                                  writable, false);
             if (cfg->automatic) {
                 sinapis_shadow_note_slot(p, slot);
@@ -440,7 +440,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         /* Section granularity constrains views only. A direct grant
          * always describes just the leaf checked by this lookup. */
         if (eligible && sinapis_shadow_linear(cpu, p, slot, entry->addend)) {
-            sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag, p->bias,
+            sinapis_shadow_grant(cpu, l->mmu_idx, tag, p->bias,
                                  writable, false);
             p->direct++;
             return;
@@ -519,7 +519,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         }
     }
     if (eligible) {
-        sinapis_shadow_grant(cpu, l->mmu_idx, slot, tag,
+        sinapis_shadow_grant(cpu, l->mmu_idx, tag,
                              (uintptr_t)p->window.base - p->base, writable,
                              cfg->group64);
     }
