@@ -82,7 +82,7 @@ func (d Driver) BindInstall(ctx context.Context, r provision.Record, inputPath s
 	}
 	wasBound := inputs.GuestInstall != nil
 	inputs.GuestInstall = &candidate
-	_, pin, _, _, err := inspectInstall(ctx, inputs)
+	_, pin, _, _, err := inspectInstall(ctx, work, inputs)
 	if err != nil {
 		return err
 	}

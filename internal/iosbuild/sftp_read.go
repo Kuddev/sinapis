@@ -35,12 +35,16 @@ func (s *SFTP) ReadFile(ctx context.Context, name string, out io.Writer, limit i
 		defer cancel()
 		err = errors.Join(err, s.closeHandle(cleanup, handle))
 	}()
+	// Replies borrow packets in arrival order until the whole window is
+	// consumed. A short-read retry must not overwrite a later reply.
+	var packets [sftpReadWindow][]byte
+	var retry [1][]byte
 	for {
 		size := min(int64(sftpReadWindow*sftpReadChunk), limit-total)
 		if size < sftpReadWindow*sftpReadChunk {
 			size++
 		}
-		replies, err := s.readWindow(ctx, handle, total, size)
+		replies, err := s.readWindow(ctx, handle, total, size, packets[:])
 		if err != nil {
 			return total, err
 		}
@@ -79,7 +83,7 @@ func (s *SFTP) ReadFile(ctx context.Context, name string, out io.Writer, limit i
 				}
 				// SFTP permits a short DATA packet before EOF; fill that gap before
 				// publishing already received bytes at the next scheduled offset.
-				fill, err := s.readWindow(ctx, handle, total, int64(remaining))
+				fill, err := s.readWindow(ctx, handle, total, int64(remaining), retry[:])
 				if err != nil {
 					return total, err
 				}
@@ -89,8 +93,8 @@ func (s *SFTP) ReadFile(ctx context.Context, name string, out io.Writer, limit i
 	}
 }
 
-func (s *SFTP) readWindow(ctx context.Context, handle []byte, offset, size int64) (replies []sftpReadReply, err error) {
-	if offset < 0 || size <= 0 || size > sftpReadWindow*sftpReadChunk {
+func (s *SFTP) readWindow(ctx context.Context, handle []byte, offset, size int64, packets [][]byte) (replies []sftpReadReply, err error) {
+	if offset < 0 || size <= 0 || len(packets) > sftpReadWindow || size > int64(len(packets))*sftpReadChunk {
 		return nil, errors.New("invalid SFTP read window")
 	}
 	s.mu.Lock()
@@ -134,8 +138,8 @@ func (s *SFTP) readWindow(ctx context.Context, handle []byte, offset, size int64
 		}
 		err = errors.Join(err, <-written, ctx.Err())
 	}()
-	for range requests {
-		response, err := s.readPacket()
+	for slot := range requests {
+		response, err := s.readPacket(packets[slot])
 		if err != nil {
 			return nil, err
 		}
@@ -158,6 +162,7 @@ func (s *SFTP) readWindow(ctx context.Context, handle []byte, offset, size int64
 			if len(data) == 0 {
 				return nil, io.ErrNoProgress
 			}
+			packets[slot] = response
 			replies[index].data = data
 		case sftpStatus:
 			code, message := reader.u32(), reader.text()

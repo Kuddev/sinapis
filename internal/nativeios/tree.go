@@ -24,31 +24,41 @@ func inspectTree(directory, product, board string) (iosbuild.FirmwareInfo, error
 }
 
 func inspectTreeManifest(directory, name, product, board string) (iosbuild.FirmwareInfo, error) {
-	var info iosbuild.FirmwareInfo
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return info, err
+		return iosbuild.FirmwareInfo{}, err
 	}
 	defer root.Close()
-	stat, err := root.Lstat(name)
+	manifest, err := readTreeManifest(root, name)
 	if err != nil {
-		return info, err
+		return iosbuild.FirmwareInfo{}, err
 	}
-	if !stat.Mode().IsRegular() || stat.Size() > 16<<20 {
-		return info, errors.New("extracted BuildManifest is not a bounded regular file")
+	return manifest.firmwareInfo(product, board)
+}
+
+type treeManifest struct {
+	ProductVersion, ProductBuildVersion string
+	SupportedProductTypes               []string
+	BuildIdentities                     []struct {
+		Info     struct{ DeviceClass string }
+		Manifest struct {
+			RestoreRamDisk struct{ Info struct{ Path string } }
+		}
 	}
-	data, err := root.ReadFile(name)
+}
+
+func readTreeManifest(root *os.Root, name string) (treeManifest, error) {
+	var manifest treeManifest
+	data, err := readGuestOriginal(root, name, 16<<20)
 	if err != nil {
-		return info, err
+		return manifest, err
 	}
-	var manifest struct {
-		ProductVersion, ProductBuildVersion string
-		SupportedProductTypes               []string
-		BuildIdentities                     []struct{ Info struct{ DeviceClass string } }
-	}
-	if _, err = plist.Unmarshal(data, &manifest); err != nil {
-		return info, err
-	}
+	_, err = plist.Unmarshal(data, &manifest)
+	return manifest, err
+}
+
+func (manifest treeManifest) firmwareInfo(product, board string) (iosbuild.FirmwareInfo, error) {
+	var info iosbuild.FirmwareInfo
 	info.Version, info.Build, info.Products = manifest.ProductVersion, manifest.ProductBuildVersion, manifest.SupportedProductTypes
 	for _, identity := range manifest.BuildIdentities {
 		info.Boards = append(info.Boards, identity.Info.DeviceClass)

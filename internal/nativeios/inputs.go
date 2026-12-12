@@ -203,12 +203,16 @@ func digestFile(ctx context.Context, path string) (int64, string, error) {
 		return 0, "", err
 	}
 	defer f.Close()
+	return digestOpenFile(ctx, f)
+}
+
+func digestOpenFile(ctx context.Context, f *os.File) (int64, string, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return 0, "", err
 	}
 	if !info.Mode().IsRegular() {
-		return 0, "", fmt.Errorf("not a regular file: %s", path)
+		return 0, "", fmt.Errorf("not a regular file: %s", f.Name())
 	}
 	h := sha256.New()
 	buf := make([]byte, 64<<10)

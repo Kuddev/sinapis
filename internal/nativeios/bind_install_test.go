@@ -51,6 +51,54 @@ func readBindingFile(t *testing.T, name string) []byte {
 	return data
 }
 
+func TestBindInstallRejectsUnmatchedFirmwareBeforePinning(t *testing.T) {
+	for _, scenario := range []string{"other payload build", "system restore directory", "copied system ramdisk"} {
+		t.Run(scenario, func(t *testing.T) {
+			d, store, r, name := bindInstallFixture(t)
+			work := filepath.Join(d.Root, "preparation", r.Task.ID)
+			before := readBindingFile(t, filepath.Join(work, "inputs.json"))
+			var candidate InstallInputs
+			if err := readJSON(name, &candidate); err != nil {
+				t.Fatal(err)
+			}
+			system := filepath.Join(work, "firmware", "iPhone_Restore")
+			switch scenario {
+			case "other payload build":
+				var payload InstallPayload
+				if err := readJSON(candidate.PayloadManifest, &payload); err != nil {
+					t.Fatal(err)
+				}
+				payload.Build = "23G91"
+				if err := writeJSON(candidate.PayloadManifest, payload); err != nil {
+					t.Fatal(err)
+				}
+			case "system restore directory":
+				candidate.RestoreDirectory = system
+			case "copied system ramdisk":
+				candidate.RestoreDirectory = filepath.Join(t.TempDir(), "SSH_Restore")
+				if err := os.CopyFS(candidate.RestoreDirectory, os.DirFS(system)); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(candidate.RestoreDirectory, "unrelated"), []byte("different tree digest"))
+			}
+			if err := writeJSON(name, candidate); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.BindInputs(t.Context(), r.Task.ID, name, installBinder{d}); err == nil {
+				t.Fatal("unmatched firmware was permanently bound")
+			}
+			if !bytes.Equal(before, readBindingFile(t, filepath.Join(work, "inputs.json"))) {
+				t.Fatal("failed binding changed the task inputs")
+			}
+			for _, file := range []string{"inputs.before-guest-install.json", "install-inputs.json", "install.json"} {
+				if _, err := os.Stat(filepath.Join(work, file)); !os.IsNotExist(err) {
+					t.Fatalf("unexpected %s: %v", file, err)
+				}
+			}
+		})
+	}
+}
+
 func TestBindInstallPreservesRestoreAndResumesAtInstallation(t *testing.T) {
 	d, store, r, inputPath := bindInstallFixture(t)
 	work := filepath.Join(d.Root, "preparation", r.Task.ID)

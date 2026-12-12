@@ -13,6 +13,7 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"golang.org/x/crypto/ssh"
+	"howett.net/plist"
 )
 
 func installFixture(t *testing.T) (string, Inputs, InstallPayload) {
@@ -53,10 +54,72 @@ func installFixture(t *testing.T) (string, Inputs, InstallPayload) {
 	publicPath, passwordPath := filepath.Join(d.Root, "host.pub"), filepath.Join(d.Root, "ramdisk-password")
 	os.WriteFile(publicPath, ssh.MarshalAuthorizedKey(key.PublicKey()), 0600)
 	os.WriteFile(passwordPath, []byte("test-password-only\n"), 0600)
-	inputs.GuestInstall = &InstallInputs{RestoreDirectory: inputs.PreparedRestore, HostKeyFile: publicPath, PasswordFile: passwordPath, PayloadManifest: manifest}
 	work := filepath.Join(d.Root, "preparation", r.Task.ID)
-	os.MkdirAll(work, 0700)
+	system := filepath.Join(work, "firmware", "iPhone_Restore")
+	if err := os.CopyFS(system, os.DirFS(inputs.PreparedRestore)); err != nil {
+		t.Fatal(err)
+	}
+	sshTree := filepath.Join(d.Root, "SSH_Restore")
+	if err := os.Rename(inputs.PreparedRestore, sshTree); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(sshTree, fixtureRamdisk), []byte("test SSH ramdisk"))
+	inputs.GuestInstall = &InstallInputs{RestoreDirectory: sshTree, HostKeyFile: publicPath, PasswordFile: passwordPath, PayloadManifest: manifest}
 	return work, inputs, payload
+}
+
+const fixtureRamdisk = "Firmware/all_flash/vresearch101ap-production-RestoreRamDisk.im4p"
+
+func TestInstallRecoveryMustMatchTaskBeforeCheckpoint(t *testing.T) {
+	work, inputs, payload := installFixture(t)
+	dir := inputs.GuestInstall.RestoreDirectory
+	name := filepath.Join(dir, "BuildManifest.plist")
+	original := readBindingFile(t, name)
+	for _, scenario := range []string{"wrong build", "missing", "outside", "ambiguous"} {
+		t.Run(scenario, func(t *testing.T) {
+			var manifest treeManifest
+			if _, err := plist.Unmarshal(original, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			entry := &manifest.BuildIdentities[0].Manifest.RestoreRamDisk.Info
+			switch scenario {
+			case "wrong build":
+				manifest.ProductBuildVersion = payload.Build
+			case "missing":
+				entry.Path = "missing.dmg"
+			case "outside":
+				entry.Path = "../other.dmg"
+			case "ambiguous":
+				wrong := manifest.BuildIdentities[0]
+				wrong.Manifest.RestoreRamDisk.Info.Path = "other.dmg"
+				manifest.BuildIdentities = append(manifest.BuildIdentities, wrong)
+			}
+			data, err := plist.Marshal(manifest, plist.BinaryFormat)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, name, data)
+			if _, _, _, _, err := loadInstall(t.Context(), work, inputs); err == nil {
+				t.Fatal("unmatched recovery accepted")
+			}
+			if _, err := os.Stat(filepath.Join(work, "install-inputs.json")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected install checkpoint: %v", err)
+			}
+		})
+	}
+	write(t, name, original)
+	system := readBindingFile(t, filepath.Join(work, "firmware", "iPhone_Restore", fixtureRamdisk))
+	system[len(system)-1] ^= 1
+	write(t, filepath.Join(dir, fixtureRamdisk), system)
+	if _, _, _, _, err := loadInstall(t.Context(), work, inputs); err != nil {
+		t.Fatalf("distinct same-length ramdisk refused: %v", err)
+	}
+	// The same path can be replaced between binding and a resume.
+	system[len(system)-1] ^= 1
+	write(t, filepath.Join(dir, fixtureRamdisk), system)
+	if _, _, _, _, err := loadInstall(t.Context(), work, inputs); err == nil || !strings.Contains(err.Error(), "恢复盘相同") {
+		t.Fatalf("system ramdisk accepted on retry: %v", err)
+	}
 }
 
 func TestInstallInputsPinRamdiskPayloadAndHostKeyWithoutSavingPassword(t *testing.T) {
@@ -69,7 +132,7 @@ func TestInstallInputsPinRamdiskPayloadAndHostKeyWithoutSavingPassword(t *testin
 	if err != nil || strings.Contains(string(record), secret) {
 		t.Fatal("password persisted", err)
 	}
-	payload.Build = "other-build"
+	payload.Files[0].Mode = 0750
 	if err := writeJSON(inputs.GuestInstall.PayloadManifest, payload); err != nil {
 		t.Fatal(err)
 	}

@@ -128,6 +128,11 @@ cloudOS 26.4 (23E5207q) 组合，设备分区预留 20 GiB，包含系统恢复�
 restore kernel 和 TXM 补丁，且与完整恢复目录分开保存。SSH 公钥必须来自该 ramdisk
 制备过程；密码文件放在工作区外，任务记录只保存路径和公钥指纹。
 
+绑定和续装分别核对两套版本：安装清单须匹配任务的 `iPhone-BuildManifest.plist`
+（本组合为 26.6.2 / 23G90），SSH 恢复环境须匹配任务的混合 `BuildManifest.plist`
+（26.4 / 23E5207q）。恢复清单须为目标板指定唯一的 `RestoreRamDisk` 文件。
+直接指定普通系统恢复目录或复制同一份 ramdisk 都会被拒绝；SSH 可用性在启动后验证。
+
 ```json
 "guest_install": {
   "restore_directory": "E:\\Sinapis\\staging\\SSH_Restore",

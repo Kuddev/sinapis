@@ -96,7 +96,7 @@ func readSmall(path string, limit int64) ([]byte, error) {
 	return data, err
 }
 
-func inspectInstall(ctx context.Context, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
+func inspectInstall(ctx context.Context, work string, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
 	var payload InstallPayload
 	var pin installPin
 	p := inputs.GuestInstall
@@ -109,10 +109,10 @@ func inspectInstall(ctx context.Context, inputs Inputs) (InstallPayload, install
 	if err := readJSONLimit(p.PayloadManifest, &payload, 32<<20); err != nil {
 		return payload, pin, nil, "", err
 	}
-	if err := CheckInstallPayload(ctx, filepath.Dir(p.PayloadManifest), payload, inputs.Model, inputs.Version, inputs.APFSHelper); err != nil {
+	if err := checkInstallFirmware(ctx, work, p.RestoreDirectory, payload); err != nil {
 		return payload, pin, nil, "", err
 	}
-	if _, err := inspectTree(p.RestoreDirectory, "iPhone99,11", "vresearch101ap"); err != nil {
+	if err := CheckInstallPayload(ctx, filepath.Dir(p.PayloadManifest), payload, inputs.Model, inputs.Version, inputs.APFSHelper); err != nil {
 		return payload, pin, nil, "", err
 	}
 	var err error
@@ -148,7 +148,7 @@ func inspectInstall(ctx context.Context, inputs Inputs) (InstallPayload, install
 }
 
 func loadInstall(ctx context.Context, work string, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
-	payload, pin, key, secret, err := inspectInstall(ctx, inputs)
+	payload, pin, key, secret, err := inspectInstall(ctx, work, inputs)
 	if err != nil {
 		return payload, pin, key, secret, err
 	}
