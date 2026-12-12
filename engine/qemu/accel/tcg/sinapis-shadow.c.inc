@@ -430,7 +430,7 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, uintptr_t tag,
     uint64_t bits = ((UINT64_C(1) << count) - 1) << (index & 63);
     f->shadow_base = p->base;
     f->shadow_addend = addend;
-    f->shadow_group64 = grouped;
+    qatomic_set(&f->shadow_group64, grouped);
     /* A four-page grant starts at an aligned index and fits one line. */
     if (sinapis_shadow.indexed) {
         f->shadow_page_addend[index] = addend;

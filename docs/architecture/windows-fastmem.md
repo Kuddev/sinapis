@@ -72,8 +72,10 @@ JIT 命中率。固定窗口始终使用带检查的版本。
 独立视图和 `adaptive` 模式在一次合格的读或写填充时建立映射。读写标签均精确匹配无标志页地址，
 且主机偏移与 SoftMMU 结果一致时才建立可写视图。映射后在 TLB 锁内再核对写标签，
 发布独立的写标签。未授权的写和需要脏页处理的写沿用 SoftMMU。
-跨核 `tlb_reset_dirty` 在同一把锁下先清空目标核写权限，再修改原 TLB；
-只读授权仍可复用。用 `fastrwverify` 的 `st_hits/st_checks` 查看写命中率。
+补丁 0055 让跨核 `tlb_reset_dirty` 在同一把锁下遍历直接表和 victim 表。
+对落入目标物理范围的每个别名，先按完整虚拟页地址撤销写标签，再设置
+`TLB_NOTDIRTY`。64 KiB 视图整组撤销。其他页的写标签和原有读授权仍可复用。
+全局失效仍撤销全部授权。用 `fastrwverify` 的 `st_hits/st_checks` 查看写命中率。
 
 在 fast 系列模式下可另设 `SINAPIS_TCG_SHADOW_LAYOUT=adaptive`。若各页经 SoftMMU
 核准的地址差值相同，JIT 复用 RAM 原有映射。每页独立检查权限，变更差值前撤销本核
@@ -153,6 +155,9 @@ python3 scripts/ios-engine/tests/tcg-shadow.py DEFAULT_QEMU EXPERIMENTAL_QEMU --
 输出 `cold_remaps=2` 的负载在回填之前替换两个页并降为只读，仅重新读取第一个页。
 窗口重新启用后，两页均须拒绝写入、返回新的内容并保留原物理页的数据。
 输出 `tag_downgrades=16` 的客体检查每个 64 位追踪字两端的页被降权后均拒绝写入。
+输出 `code_aliases=2` 的客体通过两个窗口别名轮流改写同一物理页，执行核经恒等映射
+依次读到返回值 1、2、3。保护代码后，另一数据页的一次写仍须命中，两个代码别名的
+改写均须进入 SoftMMU。此版本主核的 `fastrwverify` 应记录 29,316 次写命中。
 Windows 上可在 `--indexed` 后加 `--large-pages`。该选项要求每次 Fastmem 运行
 都报告 `indexed_large_kib`，若回退到普通页则测试失败。
 

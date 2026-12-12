@@ -171,6 +171,8 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             raise RuntimeError(("unexpected cold remaps", values))
         if "tag_downgrades" in values and values["tag_downgrades"] != "16":
             raise RuntimeError(("unexpected write tag downgrades", values))
+        if "code_aliases" in values and values["code_aliases"] != "2":
+            raise RuntimeError(("unexpected code aliases", values))
         for row in rows:
             if "seeded" in row:
                 if automatic and not row["enables"] <= row["seeded"] <= 31 * row["enables"]:
@@ -206,6 +208,10 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
                     expected += 4096 + 1 + (0 if grouped_views else 512)
                 if indexed:
                     expected += 128
+                    # Protecting code retires both aliases but leaves
+                    # the unrelated data page's store on the fast path.
+                    if "code_aliases" in values:
+                        expected += 1
                 if not expected == row["st_hits"] < row["st_checks"]:
                     raise RuntimeError(("incorrect inline stores", expected, mode, log))
             elif row["st_hits"]:

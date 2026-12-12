@@ -37,6 +37,11 @@ static uint64_t load_word(uintptr_t va)
 
 static unsigned request, ack, response;
 static unsigned (*run_code)(void);
+#ifdef TEST_INDEXED
+enum { code_steps = 3 };
+#else
+enum { code_steps = 2 };
+#endif
 
 static unsigned execute(unsigned aps, unsigned step)
 {
@@ -205,7 +210,7 @@ void run_secondary(struct worker *top)
     __atomic_store_n(&w->done, valid ? 1 : 2, __ATOMIC_RELEASE);
 #ifdef TEST_RW
     if (ap == 1) {
-        for (unsigned step = 1; step <= 2; step++) {
+        for (unsigned step = 1; step <= code_steps; step++) {
             while (__atomic_load_n(&request, __ATOMIC_ACQUIRE) != step) {}
             __asm__ volatile("isb" ::: "memory");
             response = run_code();
@@ -398,11 +403,32 @@ static int check_stores(unsigned aps)
      * page must also retire the window's fast store before patching it. */
     run_code = (void *)b;
     *word = UINT64_C(0xd65f03c052800020); /* mov w0, #1; ret */
+    volatile uint64_t *patch = word;
+#ifdef TEST_INDEXED
+    /* Prime another writable alias and an independent page. No TLBI
+     * between fetching the code and checking the surviving grant. */
+    enum { neighbor = 344, alias = 345, offset = 3072 };
+    uintptr_t other = base + neighbor * page + offset;
+    remap(neighbor, neighbor, 0);
+    remap(alias, moved, 0);
+    patch = (volatile uint64_t *)(uintptr_t)(base + alias * page + off);
+    valid &= load_word(other) == 0;
+    valid &= load_word((uintptr_t)patch) == UINT64_C(0xd65f03c052800020);
+#endif
     __asm__ volatile("dsb ish; isb" ::: "memory");
     valid &= execute(aps, 1) == 1;
-    *word = UINT64_C(0xd65f03c052800040); /* mov w0, #2; ret */
+#ifdef TEST_INDEXED
+    *(volatile uint64_t *)other = 0x5566;
+    valid &= data[neighbor][offset / 8] == 0x5566;
+#endif
+    *patch = UINT64_C(0xd65f03c052800040); /* mov w0, #2; ret */
     __asm__ volatile("dsb ish; isb" ::: "memory");
     valid &= execute(aps, 2) == 2;
+#ifdef TEST_INDEXED
+    *word = UINT64_C(0xd65f03c052800060); /* mov w0, #3; ret */
+    __asm__ volatile("dsb ish; isb" ::: "memory");
+    valid &= execute(aps, code_steps) == 3;
+#endif
 
     /* Force a transition from a linear run to private, scattered views.
      * Re-read each VA to exercise both the fill and the inline load. */
@@ -554,6 +580,7 @@ void test_main(void)
     report("after_scatter=", 1);
 #ifdef TEST_INDEXED
     valid &= check_write_tags();
+    report("code_aliases=", 2);
     report("tag_downgrades=", 16);
     report("indexed_stores=", 128);
 #endif
