@@ -42,6 +42,11 @@ uint64_t prepare(void)
     }
     *leaf(first) = phys | normal | 3;
     *leaf(second) = (phys + page) | normal | 3;
+#ifdef TCG_VICTIM_GUARDS
+    /* A split access must not continue into either adjacent host page. */
+    *leaf(first + page) = (phys + 4 * page) | normal | 3;
+    *leaf(second + page) = (phys + 6 * page) | normal | 3;
+#endif
     *word(phys) = 7;
     *word(phys + page) = 13;
     __asm__ volatile("mrs %0, sctlr_el1" : "=r"(ctl));
@@ -72,10 +77,35 @@ uint64_t workload(void)
     return sum;
 }
 
+#ifdef TCG_VICTIM_GUARDS
+static void check_edges(void)
+{
+    for (unsigned i = 0; i < 128; i++) {
+        unsigned va = (i & 1) ? first : second;
+        unsigned pa = (i & 1) ? phys : phys + page;
+        unsigned next = phys + ((i & 1) ? 4 : 6) * page;
+        uint64_t edge = va + page - 4;
+        uint64_t value = UINT64_C(0xa1020304b5060708) + i;
+        uint64_t loaded;
+        __asm__ volatile("str %1, [%2]; ldr %0, [%2]"
+                         : "=r"(loaded) : "r"(value), "r"(edge) : "memory");
+        errors |= loaded ^ value;
+        errors |= *word(pa + page - 8) ^ (value << 32);
+        errors |= *word(next) ^ (value >> 32);
+        uint64_t old = __atomic_fetch_add(word(va + 64), 1, __ATOMIC_SEQ_CST);
+        errors |= old ^ (i / 2);
+        errors |= *word(pa + 64) ^ (old + 1);
+    }
+}
+#endif
+
 int valid(uint64_t result)
 {
     errors |= *word(phys) ^ (7 + rounds);
     errors |= *word(phys + page) ^ (13 + 3 * rounds);
+#ifdef TCG_VICTIM_GUARDS
+    check_edges();
+#endif
     /* A sparse rehash must retain both dirty tracking and code aliases. */
     unsigned (*run)(void) = (void *)(uintptr_t)(phys + 256);
     for (unsigned i = 1; i <= 3; i++) {
