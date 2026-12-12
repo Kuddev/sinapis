@@ -1,13 +1,19 @@
 /* SPDX-License-Identifier: MIT
- * Two APs share an indirect call site but use different mappings of the
+ * Two APs share a call site but use different mappings of the
  * same code VA. Each remaps its page and rewrites a live function via an
  * alias. They must never use each other's TB or an obsolete translation.
  */
 #include <stdint.h>
 
 enum { page = 16384, base = 0x60000000, ram = 0x70000000, uart = 0x20000000,
-       phys = 0x72000000, normal = (1 << 10) | (3 << 8),
-       rounds = 128, targets = 16, sweeps = 16 };
+       phys = 0x72000000, normal = (1 << 10) | (3 << 8), targets = 16 };
+#ifdef TCG_DIRECT_REMAP
+/* Exercise all 16 rewritten targets and leave each mapping hot long
+ * enough to distinguish repeated direct exits from the cost of TLBI. */
+enum { rounds = 32, sweeps = 1024 };
+#else
+enum { rounds = 128, sweeps = 16 };
+#endif
 static volatile uint64_t root[2][2048] __attribute__((aligned(page)));
 static volatile uint64_t leaf[2][2048] __attribute__((aligned(page)));
 static unsigned stage[2];
@@ -45,6 +51,11 @@ static void enable_mmu(unsigned ap)
     root[ap][phys >> 25] = phys | normal | 1;
     root[ap][uart >> 25] = uart | (1 << 10) | (1 << 2) | 1;
     root[ap][base >> 25] = (uintptr_t)leaf[ap] | 3;
+#ifdef TCG_DIRECT_REMAP
+    /* One shared page of branch stubs. Each jumps to a different offset
+     * of the preceding page, whose physical mapping differs on each AP. */
+    leaf[ap][1] = (phys + 4 * page) | normal | 3;
+#endif
     __asm__ volatile("mrs %0, sctlr_el1" : "=r"(ctl));
     __asm__ volatile(
         "dsb sy; msr mair_el1, %0; msr tcr_el1, %1\n"
@@ -57,6 +68,13 @@ static void enable_mmu(unsigned ap)
 uint64_t prepare(void)
 {
     enable_mmu(0);
+#ifdef TCG_DIRECT_REMAP
+    for (unsigned i = 0; i < targets; i++) {
+        uintptr_t stub = phys + 4 * page + i * 1024;
+        *(volatile uint32_t *)stub = 0x14000000 | ((-(page / 4)) & 0x03ffffff);
+        __asm__ volatile("dc cvau, %0; dsb ish" :: "r"(stub) : "memory");
+    }
+#endif
     for (unsigned bank = 0; bank < 4; bank++) {
         for (unsigned i = 0; i < targets; i++) {
             emit(bank, i, 1 + bank * targets + i);
@@ -89,7 +107,11 @@ static __attribute__((noinline)) uint64_t dispatch(unsigned ap)
                                  :: "r"((uintptr_t)base + changed * 1024) : "memory");
             }
             for (unsigned i = 0; i < targets; i++) {
-                uint64_t (*fn)(void) = (void *)(uintptr_t)(base + i * 1024);
+                uintptr_t pc = base + i * 1024;
+#ifdef TCG_DIRECT_REMAP
+                pc += page;
+#endif
+                uint64_t (*fn)(void) = (void *)pc;
                 uint64_t v = fn();
                 unsigned want = s >= sweeps / 2 && i == changed ?
                                 replacement : 1 + bank * targets + i;

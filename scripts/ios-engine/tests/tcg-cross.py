@@ -55,8 +55,9 @@ def probe(args, win):
         cmd += ["-iquote", directory]
     for unit in args.units:
         obj = out / (unit.replace("/", "_") + ".o")
-        # libsystem builds the TCG backend without a guest target header.
-        config = ["-DCONFIG_SOFTMMU"] if unit == "tcg/tcg.c" else target
+        # Match libsystem's target-independent TCG compilation context.
+        common = ("tcg/tcg.c", "tcg/tcg-op.c", "accel/tcg/cpu-exec.c")
+        config = ["-DCONFIG_SOFTMMU"] if unit in common else target
         subprocess.run([*cmd, *config, "-c", src / unit, "-o", obj], env=env, check=True)
         fmt = subprocess.check_output(["file", "-b", obj], text=True)
         if ("amd64 COFF" if win else "ELF 64-bit LSB relocatable, x86-64") not in fmt:
