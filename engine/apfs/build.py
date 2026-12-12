@@ -74,6 +74,7 @@ def main():
     output.mkdir(exist_ok=True)
     cross = 'x86_64-w64-mingw32-' if args.target == 'windows' else ''
     run(['make', '-C', kernel/'tools/lkl', 'O='+str(output), 'CROSS_COMPILE='+cross,
+         'LKL_HOST_CONFIG_VIRTIO_NET_SLIRP=n',
          '-j2', str(output)+'//tools/lkl/liblkl.a'])
     destination = work / ('sinapis-apfs.exe' if args.target == 'windows' else 'sinapis-apfs')
     run([cross+'gcc', '-O2', '-Wall', '-Wextra', '-Werror',

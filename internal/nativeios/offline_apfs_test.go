@@ -30,6 +30,59 @@ type memAPFSVolume struct {
 	onClose  func()
 }
 
+func BenchmarkOfflineAPFSWrite(b *testing.B) {
+	helper, fixture := os.Getenv("SINAPIS_TEST_APFS_HELPER"), os.Getenv("SINAPIS_TEST_APFS_IMAGE")
+	if helper == "" || fixture == "" {
+		b.Skip("requires SINAPIS_TEST_APFS_HELPER and a blank SINAPIS_TEST_APFS_IMAGE")
+	}
+	image := filepath.Join(b.TempDir(), "offline.apfs")
+	source, err := os.Open(fixture)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer source.Close()
+	copyFile, err := os.OpenFile(image, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_, err = io.Copy(copyFile, source)
+	if closeErr := copyFile.Close(); err != nil || closeErr != nil {
+		b.Fatal(err, closeErr)
+	}
+	ctx := b.Context()
+	volume, err := iosbuild.OpenAPFSImage(ctx, helper, image, true)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer volume.Abort()
+	payload := bytes.Repeat([]byte("sinapis-offline!"), 1<<16)
+	size := int64(len(payload))
+	const name = "/offline-payload"
+	b.SetBytes(size)
+	b.ReportAllocs()
+	for b.Loop() {
+		payload[0]++
+		if err := volume.WriteFile(ctx, name, bytes.NewReader(payload), size, 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := volume.Close(); err != nil {
+		b.Fatal(err)
+	}
+	check, err := iosbuild.OpenAPFSImage(ctx, helper, image, false)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer check.Abort()
+	var recovered bytes.Buffer
+	if count, err := check.ReadFile(ctx, name, &recovered, size); err != nil || count != size || !bytes.Equal(payload, recovered.Bytes()) {
+		b.Fatalf("reopened payload: size=%d, error=%v", count, err)
+	}
+	if err := check.Close(); err != nil {
+		b.Fatal(err)
+	}
+}
+
 func newMemAPFSVolume() *memAPFSVolume {
 	return &memAPFSVolume{
 		files:    map[string][]byte{},
