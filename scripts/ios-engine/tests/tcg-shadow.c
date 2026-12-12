@@ -1,0 +1,306 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Standalone synthetic probe. Exit 77 if the platform lacks 16 KiB aliases.
+ */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "../../../engine/qemu/include/qemu/sinapis-shadow.h"
+#include <stdio.h>
+
+#if defined(__x86_64__) && !defined(__ILP32__) && \
+    (defined(__linux__) || defined(_WIN32))
+#ifndef SINAPIS_SHADOW_WINDOWS
+#include <pthread.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#endif
+
+enum { PAGE_BYTES = SINAPIS_SHADOW_PAGE, SECTOR = 4096, BYTES = 4 * PAGE_BYTES };
+
+#define CHECK(expr) do {                                                    \
+    if (!(expr)) {                                                          \
+        fprintf(stderr, "tcg-shadow:%d: %s\n", __LINE__, #expr);             \
+        return 1;                                                           \
+    }                                                                       \
+} while (0)
+
+#ifdef SINAPIS_SHADOW_WINDOWS
+static LONG seen;
+
+static BOOL WINAPI fail_revoke(HANDLE process, void *address, ULONG flags)
+{
+    (void)process;
+    (void)address;
+    (void)flags;
+    return FALSE;
+}
+
+static LONG CALLBACK earlier_handler(EXCEPTION_POINTERS *ep)
+{
+    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        ep->ContextRecord->Rip == sinapis_shadow_load_pc()) {
+        InterlockedIncrement(&seen);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static DWORD WINAPI other_thread(void *p)
+#else
+static void earlier_handler(int sig)
+{
+    (void)sig;
+}
+
+static void *other_thread(void *p)
+#endif
+{
+    uintptr_t addr = (uintptr_t)p;
+    sinapis_shadow_claim(sinapis_shadow_load_pc(), addr, addr);
+    return 0;
+}
+
+/* Manufacture only negative contexts. A positive result is tested with an
+ * actual revoked mapping, not by invoking the handler directly. */
+static int reject_unrelated(SinapisShadow *s)
+{
+    uintptr_t addr = (uintptr_t)s->base;
+    uintptr_t pc = sinapis_shadow_load_pc();
+    CHECK(!sinapis_shadow_claim(pc, addr, addr));
+    CHECK(sinapis_shadow_enter(s, false));
+    uint64_t value = 42;
+    CHECK(!sinapis_shadow_read(s, 0, 0, &value) && value == 42);
+    CHECK(!sinapis_shadow_unmap(s, 0));
+    sinapis_shadow_destroy(s);
+    CHECK(sinapis_shadow_instance == s);
+    __atomic_store_n(&sinapis_shadow_reader, sinapis_shadow_thread(),
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&sinapis_shadow_armed, addr, __ATOMIC_RELEASE);
+    CHECK(!sinapis_shadow_claim(pc + 1, addr, addr));
+    CHECK(!sinapis_shadow_claim(pc, addr + 8, addr));
+    CHECK(!sinapis_shadow_claim(pc, addr, addr + 8));
+    CHECK(!sinapis_shadow_claim(pc, addr + 8, addr + 8));
+#ifdef SINAPIS_SHADOW_WINDOWS
+    EXCEPTION_RECORD record = {
+        .ExceptionCode = EXCEPTION_ACCESS_VIOLATION,
+        .ExceptionAddress = (void *)pc,
+        .NumberParameters = 2,
+        .ExceptionInformation = { 1, addr },
+    };
+    CONTEXT context = { .Rip = pc, .Rcx = addr };
+    EXCEPTION_POINTERS ep = { &record, &context };
+    CHECK(sinapis_shadow_exception(&ep) == EXCEPTION_CONTINUE_SEARCH);
+    record.ExceptionInformation[0] = 8;
+    CHECK(sinapis_shadow_exception(&ep) == EXCEPTION_CONTINUE_SEARCH);
+    record.ExceptionInformation[0] = 0;
+    record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    CHECK(sinapis_shadow_exception(&ep) == EXCEPTION_CONTINUE_SEARCH);
+    record.ExceptionFlags = 0;
+    record.ExceptionCode = EXCEPTION_IN_PAGE_ERROR;
+    CHECK(sinapis_shadow_exception(&ep) == EXCEPTION_CONTINUE_SEARCH);
+    CHECK(context.Rip == pc);
+    HANDLE thread = CreateThread(NULL, 0, other_thread, s->base, 0, NULL);
+    CHECK(thread && WaitForSingleObject(thread, 10000) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(thread));
+#else
+    ucontext_t context = { 0 };
+    greg_t *reg = context.uc_mcontext.gregs;
+    siginfo_t info = { .si_code = SEGV_ACCERR, .si_addr = (void *)addr };
+    reg[REG_RIP] = pc;
+    reg[REG_RCX] = addr;
+    reg[REG_TRAPNO] = 14;
+    reg[REG_ERR] = 4 | 2;
+    CHECK(!sinapis_shadow_redirect(SIGSEGV, &info, &context));
+    reg[REG_ERR] = 4 | 16;
+    CHECK(!sinapis_shadow_redirect(SIGSEGV, &info, &context));
+    reg[REG_ERR] = 4;
+    reg[REG_TRAPNO] = 13;
+    CHECK(!sinapis_shadow_redirect(SIGSEGV, &info, &context));
+    reg[REG_TRAPNO] = 14;
+    CHECK(!sinapis_shadow_redirect(SIGBUS, &info, &context));
+    info.si_code = SEGV_MAPERR;
+    CHECK(!sinapis_shadow_redirect(SIGSEGV, &info, &context));
+    CHECK(reg[REG_RIP] == (greg_t)pc);
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, other_thread, s->base));
+    CHECK(!pthread_join(thread, NULL));
+#endif
+    CHECK(__atomic_load_n(&sinapis_shadow_armed, __ATOMIC_ACQUIRE) == addr);
+    __atomic_store_n(&sinapis_shadow_armed, 0, __ATOMIC_RELEASE);
+    sinapis_shadow_leave();
+    return 0;
+}
+
+#ifndef SINAPIS_SHADOW_WINDOWS
+static int expect_segv(SinapisShadow *s, bool write_access)
+{
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        struct rlimit no_core = { 0, 0 };
+        uint64_t value;
+        if (setrlimit(RLIMIT_CORE, &no_core)) {
+            _exit(2);
+        }
+        if (write_access) {
+            *(volatile uint64_t *)s->base = 7;
+        } else {
+            /* Same load site, but a live slot must not be armed. */
+            if (mprotect(s->base, PAGE_BYTES, PROT_NONE)) {
+                _exit(2);
+            }
+            sinapis_shadow_read(s, 0, 0, &value);
+        }
+        _exit(3);
+    }
+    int status;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+    return 0;
+}
+#endif
+
+int main(void)
+{
+    SinapisShadow s = { 0 }, other = { 0 };
+    uint64_t value = 42;
+    CHECK(!sinapis_shadow_read(&s, 0, 0, &value));
+#ifdef SINAPIS_SHADOW_WINDOWS
+    void *first = AddVectoredExceptionHandler(1, earlier_handler);
+    CHECK(first);
+    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL,
+                                        PAGE_READWRITE, 0, BYTES, NULL);
+    CHECK(section);
+    intptr_t file = (intptr_t)section;
+    uint8_t *base = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, BYTES);
+    CHECK(base);
+#else
+    struct sigaction old, current, action = { .sa_handler = earlier_handler };
+    sigemptyset(&action.sa_mask);
+    CHECK(!sigaction(SIGSEGV, &action, &old));
+    CHECK(!sinapis_shadow_init(&s));
+    CHECK(!sigaction(SIGSEGV, NULL, &current));
+    CHECK(current.sa_handler == earlier_handler);
+    CHECK(!sigaction(SIGSEGV, &old, NULL));
+    int file = memfd_create("tcg-shadow", MFD_CLOEXEC);
+    CHECK(file >= 0 && !ftruncate(file, BYTES));
+    uint8_t *base = mmap(NULL, BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+    CHECK(base != MAP_FAILED);
+#endif
+    if (!sinapis_shadow_init(&s)) {
+        fprintf(stderr, "tcg-shadow: unsupported window or existing handler\n");
+        return 77;
+    }
+    CHECK(!sinapis_shadow_init(&s) && !sinapis_shadow_init(&other));
+    CHECK(!sinapis_shadow_read(&other, 0, 0, &value));
+    CHECK(!sinapis_shadow_map(&s, 512, file, 0));
+    CHECK(!sinapis_shadow_unmap(&s, 512));
+    CHECK(!sinapis_shadow_read(&s, 512, 0, &value));
+    CHECK(!sinapis_shadow_read(&s, 0, 0, &value) && !s.faults && value == 42);
+    CHECK(!reject_unrelated(&s));
+    for (unsigned slot = 0; slot < 512; slot++) {
+        unsigned off = (slot / 4 % 4) * PAGE_BYTES;
+        if (!sinapis_shadow_map(&s, slot, file, off)) {
+#ifdef SINAPIS_SHADOW_WINDOWS
+            DWORD error = GetLastError();
+            fprintf(stderr, "slot %u offset %u: %lu\n", slot, off, error);
+            sinapis_shadow_destroy(&s);
+            if (slot < 16 && (error == ERROR_MAPPED_ALIGNMENT ||
+                              error == ERROR_INVALID_PARAMETER)) {
+                return 77;
+            }
+#endif
+            return 1;
+        }
+        for (unsigned i = 0; i < PAGE_BYTES; i += SECTOR) {
+            for (unsigned tail = 0; tail <= 1; tail++) {
+                unsigned pos = i + tail * (SECTOR - 8);
+                uint64_t stamp = UINT64_C(0xdeadbeef00000000) + off + pos + slot;
+                *(uint64_t *)(base + off + pos) = stamp;
+                CHECK(sinapis_shadow_read(&s, slot, pos, &value));
+                CHECK(value == stamp);
+            }
+        }
+    }
+    value = 42;
+    CHECK(!sinapis_shadow_read(&s, 0, 1, &value));
+    CHECK(!sinapis_shadow_read(&s, 0, PAGE_BYTES - 4, &value));
+    CHECK(!sinapis_shadow_read(&s, 0, PAGE_BYTES, &value));
+    CHECK(!sinapis_shadow_read(&s, 0, UINT32_MAX - 7, &value));
+    CHECK(!sinapis_shadow_read(&s, 0, 0, NULL) && value == 42);
+#ifdef SINAPIS_SHADOW_WINDOWS
+    MEMORY_BASIC_INFORMATION mem;
+    CHECK(VirtualQuery(s.base, &mem, sizeof(mem)) && mem.Protect == PAGE_READONLY);
+#else
+    fprintf(stderr, "tcg-shadow: expecting SIGSEGV from two isolated children\n");
+    CHECK(!expect_segv(&s, true));
+    CHECK(!expect_segv(&s, false));
+#endif
+    for (unsigned slot = 0; slot < 512; slot++) {
+        CHECK(sinapis_shadow_unmap(&s, slot));
+        CHECK(!sinapis_shadow_read(&s, slot, PAGE_BYTES - 8, &value));
+        CHECK(value == 42 && s.faults == slot + 1 && !s.disabled);
+        CHECK(sinapis_shadow_unmap(&s, slot));
+        CHECK(!sinapis_shadow_read(&s, slot, 0, &value));
+        CHECK(value == 42 && s.faults == slot + 1);
+    }
+#ifdef SINAPIS_SHADOW_WINDOWS
+    CHECK(seen == 512);
+#endif
+    for (unsigned i = 0; i < 4; i++) {
+        CHECK(sinapis_shadow_map(&s, 1, file, i * PAGE_BYTES));
+        CHECK(sinapis_shadow_read(&s, 1, 0, &value));
+        CHECK(value == *(uint64_t *)(base + i * PAGE_BYTES));
+    }
+    CHECK(!sinapis_shadow_map(&s, 1, file, SECTOR));
+    value = 42;
+    CHECK(!sinapis_shadow_read(&s, 1, 0, &value));
+    CHECK(!sinapis_shadow_map(&s, 1, -1, 0));
+    CHECK(!sinapis_shadow_map(&s, 1, file, BYTES));
+    CHECK(!sinapis_shadow_map(&s, 1, file, UINT64_MAX - PAGE_BYTES + 1));
+    CHECK(!sinapis_shadow_read(&s, 1, 0, &value));
+    CHECK(value == 42 && s.faults == 512);
+    CHECK(sinapis_shadow_map(&s, 511, file, 0));
+#ifdef SINAPIS_SHADOW_WINDOWS
+    uint8_t *last = s.base + 511 * PAGE_BYTES;
+    s.unmap2 = fail_revoke;
+    CHECK(!sinapis_shadow_unmap(&s, 511) && s.disabled);
+    CHECK(!sinapis_shadow_read(&s, 511, 0, &value) && value == 42);
+    CHECK(!sinapis_shadow_map(&s, 0, file, 0));
+#endif
+    sinapis_shadow_destroy(&s);
+    sinapis_shadow_destroy(&s);
+    CHECK(!sinapis_shadow_read(&s, 511, 0, &value));
+#ifdef SINAPIS_SHADOW_WINDOWS
+    CHECK(VirtualQuery(last, &mem, sizeof(mem)) && mem.State == MEM_FREE);
+#else
+    CHECK(!sigaction(SIGSEGV, NULL, &current));
+    CHECK(current.sa_handler == old.sa_handler);
+#endif
+    CHECK(sinapis_shadow_init(&other));
+    CHECK(sinapis_shadow_map(&other, 0, file, 0));
+#ifndef SINAPIS_SHADOW_WINDOWS
+    /* A later owner of SIGSEGV must survive both a miss and destruction. */
+    CHECK(sinapis_shadow_unmap(&other, 0));
+    CHECK(!sigaction(SIGSEGV, &action, NULL));
+    CHECK(!sinapis_shadow_read(&other, 0, 0, &value));
+    CHECK(other.disabled && !other.faults && value == 42);
+#endif
+    sinapis_shadow_destroy(&other);
+#ifdef SINAPIS_SHADOW_WINDOWS
+    CHECK(RemoveVectoredExceptionHandler(first));
+    CHECK(UnmapViewOfFile(base) && CloseHandle(section));
+#else
+    CHECK(!sigaction(SIGSEGV, NULL, &current));
+    CHECK(current.sa_handler == earlier_handler);
+    CHECK(!sigaction(SIGSEGV, &old, NULL));
+    CHECK(!munmap(base, BYTES) && !close(file));
+#endif
+    puts("tcg-shadow: 512 slots, 4096 edge loads, 512 precise read faults");
+    return 0;
+}
+#else
+int main(void)
+{
+    return 77;
+}
+#endif

@@ -147,10 +147,37 @@ static uint8_t *published(Mapping *m)
     return sinapis_frame_pixels(m->frames, atomic_load(&m->frames->published));
 }
 
+static void verify_damage(Mapping *m, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+    unsigned slot = atomic_load(&m->frames->published);
+    struct sinapis_dirty_rect r = m->frames->slots[slot].dirty[0];
+    g_assert_cmpuint(m->frames->slots[slot].dirty_count, ==, 1);
+    g_assert_cmpuint(r.x, ==, x);
+    g_assert_cmpuint(r.y, ==, y);
+    g_assert_cmpuint(r.width, ==, width);
+    g_assert_cmpuint(r.height, ==, height);
+}
+
 static void publish(int id, const uint8_t *pixels, unsigned stride, unsigned width, unsigned height)
 {
     SinapisFrameWrite *write = sinapis_display_begin(id, width, height);
     sinapis_display_convert(write, pixels, stride);
+    sinapis_display_finish(id, write, true);
+}
+
+/* Emulate the renderer's pitched readback, including the intermediate buffer
+ * on the old path. Only pixel bytes are written; padding is not image data. */
+static void readback(int id, const uint8_t *src, size_t pitch, unsigned width,
+                     unsigned height, uint8_t *staging)
+{
+    SinapisFrameWrite *write = sinapis_display_begin(id, width, height);
+    size_t stride = width * 4;
+    uint8_t *dst = staging ? staging : sinapis_display_readback(write, &stride);
+    g_assert_nonnull(dst);
+    for (unsigned y = 0; y < height; y++) {
+        memcpy(dst + y * stride, src + y * pitch, width * 4);
+    }
+    sinapis_display_convert(write, dst, stride);
     sinapis_display_finish(id, write, true);
 }
 
@@ -177,6 +204,150 @@ static void verify_pixels(Mapping *m, const uint8_t *src, unsigned stride,
     }
 }
 
+static void verify_box_edges(void)
+{
+    unsigned seed = 7;
+    for (unsigned scale = 1; scale <= 4; scale *= 2) {
+        for (unsigned width = 7; width <= 33; width++) {
+            unsigned height = 8 + width % scale, stride = width * 4 + 3;
+            size_t len = (height - 1) * stride + width * 4;
+            /* Odd address, padded rows, no accessible padding on the last row. */
+            uint8_t *pixels = g_new(uint8_t, len + 1) + 1;
+            int id = sinapis_display_register(NULL, request);
+            sinapis_display_mode(id, width, height);
+            Mapping m = create_mapping(DIV_ROUND_UP(width, scale), DIV_ROUND_UP(height, scale));
+            Error *err = NULL;
+            qmp_x_sinapis_display_bind(id, m.path, 120, scale, &err);
+            g_assert_null(err);
+            for (unsigned y = 0; y < height; y++) {
+                for (unsigned x = 0; x < width; x++) {
+                    uint8_t *p = pixels + y * stride + x * 4;
+                    seed = seed * 1664525u + 1013904223u;
+                    p[0] = seed >> 24;
+                    p[1] = 255;
+                    p[2] = x % 2;
+                    p[3] = seed >> 16;
+                }
+            }
+            now_ns += 10000000;
+            publish(id, pixels, stride, width, height);
+            verify_pixels(&m, pixels, stride, width, height, scale);
+            if (scale == 1) {
+                /* The last row ends at the allocation boundary. Exercise
+                 * both the SIMD groups and the unaligned RGB tail. */
+                unsigned before = frame_events;
+                pixels[len - 1] ^= 255;
+                now_ns += 10000000;
+                publish(id, pixels, stride, width, height);
+                g_assert_cmpuint(frame_events, ==, before);
+                pixels[len - 2] ^= 1;
+                now_ns += 10000000;
+                publish(id, pixels, stride, width, height);
+                g_assert_cmpuint(frame_events, ==, before + 1);
+                verify_damage(&m, width - 1, height - 1, 1, 1);
+                verify_pixels(&m, pixels, stride, width, height, scale);
+            }
+            sinapis_display_unregister(id);
+            drop_mapping(&m);
+            g_free(pixels - 1);
+        }
+    }
+}
+
+static void verify_direct_readback(void)
+{
+    enum { WIDTH = 35, HEIGHT = 7, STRIDE = WIDTH * 4 + 3 };
+    uint8_t pixels[HEIGHT * STRIDE] = {0};
+    int id = sinapis_display_register(NULL, request);
+    sinapis_display_mode(id, WIDTH, HEIGHT);
+    Mapping m = create_mapping(WIDTH, HEIGHT);
+    Error *err = NULL;
+    qmp_x_sinapis_display_bind(id, m.path, 120, 1, &err);
+    g_assert_null(err);
+    now_ns += 10000000;
+    readback(id, pixels, STRIDE, WIDTH, HEIGHT, NULL);
+    verify_damage(&m, 0, 0, WIDTH, HEIGHT);
+    unsigned before = frame_events;
+    for (unsigned i = 0; i < WIDTH * 3; i++) {
+        pixels[STRIDE + 4 * (i / 3) + i % 3]++;
+        pixels[4 * (i / 3) + 3] ^= 255;
+        now_ns += 10000000;
+        readback(id, pixels, STRIDE, WIDTH, HEIGHT, NULL);
+        verify_pixels(&m, pixels, STRIDE, WIDTH, HEIGHT, 1);
+        verify_damage(&m, i / 3, 1, 1, 1);
+    }
+    pixels[3] ^= 255;
+    now_ns += 10000000;
+    readback(id, pixels, STRIDE, WIDTH, HEIGHT, NULL);
+    g_assert_cmpuint(frame_events - before, ==, WIDTH * 3);
+
+    /* Interrupt an overwrite of a previously unchanged row. A later staged
+     * conversion must not trust the cached row version in this slot. */
+    now_ns += 10000000;
+    SinapisFrameWrite *write = sinapis_display_begin(id, WIDTH, HEIGHT);
+    size_t stride = 0;
+    m.frames->stride = UINT32_MAX;
+    m.frames->slot_bytes = UINT64_MAX;
+    uint8_t *dst = sinapis_display_readback(write, &stride);
+    g_assert_nonnull(dst);
+    g_assert_cmpuint(stride, ==, QEMU_ALIGN_UP(WIDTH * 4, 64));
+    dst[0] = 99;
+    sinapis_display_finish(id, write, false);
+    m.frames->stride = stride;
+    m.frames->slot_bytes = stride * HEIGHT;
+    g_assert_cmpuint(published(&m)[0], ==, 0);
+    now_ns += 10000000;
+    pixels[STRIDE]++;
+    publish(id, pixels, STRIDE, WIDTH, HEIGHT);
+    verify_pixels(&m, pixels, STRIDE, WIDTH, HEIGHT, 1);
+    verify_damage(&m, 0, 1, 1, 1);
+
+    /* The outer columns change on interior rows, separated by unchanged rows.
+     * Alpha at either side is not damage. */
+    pixels[STRIDE + 4 * 19]++;
+    pixels[2 * STRIDE + 4 * 2]++;
+    pixels[4 * STRIDE + 4 * 32]++;
+    pixels[6 * STRIDE + 4 * 18]++;
+    pixels[3 * STRIDE + 3]++;
+    pixels[3 * STRIDE + 4 * (WIDTH - 1) + 3]++;
+    now_ns += 10000000;
+    readback(id, pixels, STRIDE, WIDTH, HEIGHT, NULL);
+    verify_damage(&m, 2, 1, 31, 6);
+    verify_pixels(&m, pixels, STRIDE, WIDTH, HEIGHT, 1);
+
+    /* Opaque outer rows, with optional alpha-only changes on either side
+     * of a single changed pixel. Neither changes the published rectangle. */
+    for (unsigned y = 0; y < HEIGHT; y++) {
+        for (unsigned x = 0; x < WIDTH; x++) {
+            pixels[y * STRIDE + 4 * x + 3] = 255;
+        }
+    }
+    for (unsigned mask = 0; mask < 4; mask++) {
+        pixels[STRIDE + 4 * (WIDTH - 1) + 3] = (mask & 1) ? 0 : 255;
+        pixels[5 * STRIDE + 3] = (mask & 2) ? 1 : 255;
+        pixels[3 * STRIDE + 4 * 7]++;
+        now_ns += 10000000;
+        readback(id, pixels, STRIDE, WIDTH, HEIGHT, NULL);
+        verify_damage(&m, 7, 3, 1, 1);
+        verify_pixels(&m, pixels, STRIDE, WIDTH, HEIGHT, 1);
+    }
+    g_assert_cmpuint(frame_events - before, ==, WIDTH * 3 + 6);
+    before = frame_events;
+    now_ns += 10000000;
+    write = sinapis_display_begin(id, WIDTH, HEIGHT);
+    dst = sinapis_display_readback(write, &stride);
+    g_assert_nonnull(dst);
+    qmp_x_sinapis_display_unbind(id, &err);
+    g_assert_null(err);
+    memset(dst, 42, stride * HEIGHT);
+    sinapis_display_convert(write, dst, stride);
+    sinapis_display_finish(id, write, true);
+    g_assert_cmpuint(frame_events, ==, before);
+    verify_pixels(&m, pixels, STRIDE, WIDTH, HEIGHT, 1);
+    sinapis_display_unregister(id);
+    drop_mapping(&m);
+}
+
 /* Sparse edits rotate through slots with different row histories. */
 static void verify_sparse_updates(void)
 {
@@ -191,6 +362,14 @@ static void verify_sparse_updates(void)
         Error *err = NULL;
         qmp_x_sinapis_display_bind(id, m.path, 120, scale, &err);
         g_assert_null(err);
+        if (scale > 1) {
+            SinapisFrameWrite *w = sinapis_display_begin(id, WIDTH, HEIGHT);
+            size_t stride = STRIDE;
+            g_assert_nonnull(w);
+            g_assert_null(sinapis_display_readback(w, &stride));
+            g_assert_cmpuint(stride, ==, STRIDE);
+            sinapis_display_finish(id, w, false);
+        }
         now_ns += 10000000;
         publish(id, pixels, STRIDE, WIDTH, HEIGHT);
         for (unsigned i = 0; i < G_N_ELEMENTS(rows); i++) {
@@ -200,10 +379,7 @@ static void verify_sparse_updates(void)
             p[1] ^= 127;
             now_ns += 10000000;
             publish(id, pixels, STRIDE, WIDTH, HEIGHT);
-            unsigned slot = atomic_load(&m.frames->published);
-            struct sinapis_dirty_rect dirty = m.frames->slots[slot].dirty[0];
-            g_assert_cmpuint(dirty.y, ==, y / scale);
-            g_assert_cmpuint(dirty.height, ==, 1);
+            verify_damage(&m, columns[i] / scale, y / scale, 1, 1);
             verify_pixels(&m, pixels, STRIDE, WIDTH, HEIGHT, scale);
             unsigned before = frame_events;
             p[3] ^= 255;
@@ -309,6 +485,56 @@ static void benchmark_deadlines(void)
 }
 #endif
 
+static void benchmark_readback(int id, Mapping *m, uint8_t *src[2], unsigned pitch)
+{
+    unsigned width = m->frames->width, height = m->frames->height;
+    uint8_t *scratch = g_malloc((size_t)width * height * 4);
+    for (unsigned moving = 0; moving < 2; moving++) {
+        for (unsigned direct = 0; direct < 2; direct++) {
+            unsigned before = frame_events;
+            gint64 start = g_get_monotonic_time();
+            for (unsigned i = 0; i < 60; i++) {
+                now_ns += 17000000;
+                readback(id, src[moving ? i % 2 : 1], pitch, width, height,
+                         direct ? NULL : scratch);
+            }
+            double ms = (g_get_monotonic_time() - start) / 60000.;
+            printf("%ux%u readback=%s %s %.3f ms/frame; %u/60 publications\n",
+                   width, height, direct ? "direct" : "staged",
+                   moving ? "changing" : "static", ms, frame_events - before);
+            g_assert_cmpuint(frame_events - before, ==, moving ? 60 : 0);
+            verify_pixels(m, src[1], pitch, width, height, 1);
+        }
+    }
+    g_free(scratch);
+}
+
+static void benchmark_local_update(int id, Mapping *m, uint8_t *src, unsigned pitch,
+                                   const char *alpha)
+{
+    unsigned width = m->frames->width, height = m->frames->height;
+    unsigned before = frame_events;
+    uint64_t bytes = 0;
+    gint64 start = g_get_monotonic_time();
+    for (unsigned i = 0; i < 60; i++) {
+        for (unsigned y = height / 2; y < height / 2 + 32; y++) {
+            for (unsigned x = width / 2; x < width / 2 + 32; x++) {
+                src[y * pitch + x * 4] ^= 255;
+            }
+        }
+        now_ns += 17000000;
+        readback(id, src, pitch, width, height, NULL);
+        unsigned slot = atomic_load(&m->frames->published);
+        struct sinapis_dirty_rect r = m->frames->slots[slot].dirty[0];
+        bytes += (uint64_t)r.width * r.height * 4;
+    }
+    double ms = (g_get_monotonic_time() - start) / 60000.;
+    printf("%ux%u readback=direct 32x32 alpha=%s %.3f ms/frame; %" PRIu64
+           " dirty BGRA bytes/frame\n", width, height, alpha, ms, bytes / 60);
+    g_assert_cmpuint(frame_events - before, ==, 60);
+    verify_pixels(m, src, pitch, width, height, 1);
+}
+
 static void benchmark(void)
 {
     const unsigned width = 1179, height = 2556, stride = width * 4 + 12;
@@ -333,6 +559,17 @@ static void benchmark(void)
             publish(id, src[i % 2], stride, width, height);
             verify_pixels(&m, src[i % 2], stride, width, height, scale);
         }
+        if (scale == 1) {
+            benchmark_readback(id, &m, src, stride);
+            benchmark_local_update(id, &m, src[1], stride, "mixed");
+            uint8_t *opaque = g_malloc(bytes);
+            memcpy(opaque, src[1], bytes);
+            for (size_t j = 3; j < bytes; j += 4) {
+                opaque[j] = 255;
+            }
+            benchmark_local_update(id, &m, opaque, stride, "opaque");
+            g_free(opaque);
+        }
         for (unsigned moving = 0; moving < 2; moving++) {
             unsigned before = frame_events;
             gint64 start = g_get_monotonic_time();
@@ -343,9 +580,8 @@ static void benchmark(void)
             double ms = (g_get_monotonic_time() - start) / 60000.;
             printf("1179x2556 scale=%u %s %.3f ms/frame %.1f equivalent FPS; %u/60 publications\n",
                    scale, moving ? "changing" : "static", ms, 1000. / ms, frame_events - before);
-            if (moving) {
-                g_assert_cmpuint(frame_events - before, ==, 60);
-            }
+            g_assert_cmpuint(frame_events - before, ==, moving ? 60 : 0);
+            verify_pixels(&m, src[1], stride, width, height, scale);
         }
         qmp_x_sinapis_display_unbind(id, &err);
         g_assert_null(err);
@@ -456,6 +692,7 @@ int main(int argc, char **argv)
     sinapis_display_invalidate(id);
     publish(id, pixels, 20, 5, 3);
     g_assert_cmpuint(last_seq, ==, 4);
+    verify_damage(&m, 0, 0, 3, 2);
     now_ns += 10000000;
     SinapisFrameWrite *stale = sinapis_display_begin(id, 5, 3);
     g_assert_nonnull(stale);
@@ -478,6 +715,8 @@ int main(int argc, char **argv)
         sinapis_display_unregister(i);
     }
     drop_mapping(&m);
+    verify_direct_readback();
+    verify_box_edges();
     verify_sparse_updates();
     verify_cadence();
     puts("Native frame publisher: mapping, scale, alpha, leases, 30/60/120 Hz phase, idle and mode tests passed");

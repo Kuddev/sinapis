@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -22,12 +23,45 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 	}
 	m.mu.Lock()
 	p := m.active[spec.ID]
-	if p == nil || p.record.State == "stopped" || p.record.State == "failed" {
+	profile := spec.NativeGuestID()
+	if spec.Engine == "vphone-linux" {
+		profile = vm.IOSARM64
+	}
+	stopped := p == nil || p.record.State == "stopped" || p.record.State == "failed"
+	if stopped && p != nil && request.Action != "snapshot.list" {
+		if err := m.interruptReclaim(ctx, p); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
+	}
+	if request.Action == "vm.compact" {
+		m.mu.Unlock()
+		if !stopped || request.SnapshotLive {
+			return nil, errors.New("磁盘瘦身需要先停止设备")
+		}
+		if request.Directory != "" || request.Path != "" {
+			return nil, errors.New("磁盘瘦身只接受已登记的设备 ID")
+		}
+		policy, err := vm.ParseCompactPolicy(request.Name)
+		if err != nil {
+			return nil, err
+		}
+		runtimeDir := spec.Runtime
+		if request.Runtime != "" {
+			if !filepath.IsAbs(request.Runtime) {
+				return nil, errors.New("运行时目录必须使用绝对路径")
+			}
+			runtimeDir = request.Runtime
+		}
+		// The device owner lock arbitrates concurrent starts and estimates.
+		return vm.CompactDiskWithPolicy(ctx, spec.Directory, policy, vm.SnapshotOptions{Profile: profile, RuntimeDir: runtimeDir})
+	}
+	if stopped {
 		m.mu.Unlock()
 		if request.SnapshotLive {
 			return nil, errors.New("热快照需要正在运行或已暂停的设备")
 		}
-		return vm.ColdSnapshot(ctx, spec.Directory, request.Action, request.Name, vm.SnapshotOptions{RuntimeDir: spec.Runtime})
+		return vm.ColdSnapshot(ctx, spec.Directory, request.Action, request.Name, vm.SnapshotOptions{Profile: profile, RuntimeDir: spec.Runtime})
 	}
 	if request.SnapshotCold {
 		m.mu.Unlock()
@@ -35,10 +69,24 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 	}
 	if !p.control.TryLock() {
 		m.mu.Unlock()
-		return nil, errors.New("设备正在处理另一项控制操作")
+		return nil, engine.ErrSnapshotBusy
 	}
 	defer p.control.Unlock()
 	state, endpoint := p.record.State, p.qmp
+	if request.Action == "snapshot.restore" && p.channels != nil && (state == "paused" || state == "running") && endpoint != "" {
+		if p.readiness != nil {
+			m.mu.Unlock()
+			return nil, engine.ErrSnapshotBusy
+		}
+		p.restoring = true
+		p.record.GuestReady = false
+		p.record.Detail = "正在恢复客体，等待重新确认就绪"
+		if m.OnState != nil {
+			m.OnState(p.record)
+		}
+		// A lost QMP response may still mean that the guest rolled back.
+		defer m.finishRestore(p)
+	}
 	m.mu.Unlock()
 	if state != "running" && state != "paused" {
 		return nil, fmt.Errorf("设备状态 %s 不支持热快照", state)
@@ -46,5 +94,15 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 	if endpoint == "" || (spec.Engine != "sinapis-ios" && spec.Engine != "vphone-linux") {
 		return nil, engine.ErrLiveSnapshotUnsupported
 	}
-	return engine.LiveSnapshot(ctx, endpoint, request.Action, request.Name)
+	return engine.GuestLiveSnapshot(ctx, endpoint, request.Action, request.Name, profile)
+}
+
+func (m *Manager) finishRestore(p *process) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p.restoring = false
+	if m.canProbe(p) && p.record.State == "running" {
+		p.record.State = "starting"
+		go m.awaitNativeReady(p)
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/engine"
+	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/store"
@@ -62,7 +63,7 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 			return uiapi.Snapshot{}, fmt.Errorf("读取本地资料库：%w", err)
 		}
 		for _, spec := range specs {
-			records = append(records, vm.Record{Spec: spec, State: "unknown", Detail: "尚未向后台确认状态；刷新资料库后可操作。", Log: filepath.Join(root, "vms", spec.ID, "logs", "engine.log")})
+			records = append(records, vm.Record{Spec: spec, DiskUsage: vm.MeasureDiskUsage(spec.Directory), State: "unknown", Detail: "尚未向后台确认状态；刷新资料库后可操作。", Log: filepath.Join(root, "vms", spec.ID, "logs", "engine.log")})
 		}
 	}
 	cache, err := store.New(cacheDir, proxy)
@@ -97,6 +98,7 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 	for _, record := range records {
 		item := device(record, confirmed)
 		if confirmed && snapshots != nil && (record.Engine == uiapi.NativeIOSEngine || record.Engine == "vphone-linux") {
+			item.Capabilities["vm.compact"] = compactCapability(record)
 			loadSnapshotInfo(inventoryCtx, snapshots, &item)
 		}
 		snapshot.Devices = append(snapshot.Devices, item)
@@ -191,7 +193,9 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 		capabilities[action] = capability
 	}
 	capabilities["logs"] = uiapi.Capability{Available: confirmed, Reason: "刷新资料库后读取后台日志。"}
-	capabilities["app.install"] = uiapi.Capability{Available: confirmed && record.Engine == "sinapis-ios" && record.GuestReady && state == "running", Reason: "客体代理就绪后可以安装 IPA"}
+	ready := confirmed && record.GuestReady && state == "running"
+	capabilities[uiapi.GuestReady] = uiapi.Capability{Available: ready}
+	capabilities["app.install"] = uiapi.Capability{Available: ready && record.NativeGuestID() == vm.IOSARM64, Reason: "iOS 客体代理就绪后可以安装 IPA"}
 	capabilities["console"] = capabilities["console.embed"]
 	capabilities["snapshot"] = uiapi.Capability{Reason: "刷新资料库后读取快照。"}
 
@@ -201,11 +205,28 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 	}
 	d.Version, d.Model = record.Version, record.Model
 	d.Resources = uiapi.Resources{CPUs: record.CPUs, MemoryGiB: record.MemoryGiB, DiskGiB: record.DiskGiB}
+	d.SetDiskUsage(record.SharedBaseBytes, record.PrivateLayerBytes)
+	switch state {
+	case "starting", "running", "paused", "stopping":
+		d.MemoryBudget = record.MemoryBudget
+	}
 	if record.Engine == "sinapis-ios" {
 		d.Accelerator = "ARM64 → x86-64 转译"
+		if runtime.GOARCH == "arm64" {
+			d.Accelerator = "ARM64 · TCG"
+		}
+		if confirmed && record.Accelerator == "whpx" {
+			d.Accelerator = "Windows ARM64 · WHPX"
+		}
 		d.Network = "NAT (virtio-net)"
 		d.DisplayHz = engine.DisplayHz(record.DisplayHz)
-		d.Display, d.DisplayScale = nativeDisplaySummary(record.Directory, d.DisplayHz)
+		if record.NativeGuestID() == vm.IOSARM64 {
+			d.Display, d.DisplayScale = nativeDisplaySummary(record.Directory, d.DisplayHz)
+		} else {
+			// Endpoint is a legacy vphoned URL. Native v1 stays inside the daemon.
+			d.Endpoint = ""
+			return d
+		}
 	}
 	if d.Endpoint == "" && runtime.GOOS == "linux" && record.Engine == "vphone-linux" {
 		d.Endpoint = fmt.Sprintf("vsock://%d:1339", record.CID)
@@ -352,7 +373,24 @@ func loadSnapshotInfo(ctx context.Context, controller snapshotController, device
 			return
 		}
 	}
-	result, err := controller.Snapshot(ctx, uiapi.Request{ID: device.ID, Action: "snapshot.list", SnapshotLive: live, SnapshotCold: !live})
+	request := uiapi.Request{ID: device.ID, Action: "snapshot.list", SnapshotLive: live, SnapshotCold: !live}
+	result, err := controller.Snapshot(ctx, request)
+	// Only retry the read. A simultaneous refresh or mutation may own the
+	// monitor; a busy monitor does not revoke verified engine support.
+	for delay := 5 * time.Millisecond; errors.Is(err, engine.ErrSnapshotBusy) || errors.Is(err, filelock.ErrBusy); delay *= 2 {
+		if device.Capabilities[kind].Available {
+			device.Capabilities["snapshot"] = device.Capabilities[kind]
+		}
+		if delay > 20*time.Millisecond {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		result, err = controller.Snapshot(ctx, request)
+	}
 	if err != nil {
 		device.Capabilities["snapshot"] = uiapi.Capability{Reason: err.Error()}
 		device.Capabilities[kind] = device.Capabilities["snapshot"]

@@ -1,7 +1,7 @@
 # al.essio.dev/pkg/shellescape v1.5.1
 ## explicit; go 1.18
 al.essio.dev/pkg/shellescape
-# github.com/Kuddev/mujica-ui v0.0.0-20261212024041-a51206ac6791
+# github.com/Kuddev/mujica-ui v0.0.0-20261212063150-a9b334709e1c
 ## explicit; go 1.26.0
 github.com/Kuddev/mujica-ui
 github.com/Kuddev/mujica-ui/app
@@ -62,6 +62,17 @@ github.com/ebitengine/purego/internal/strings
 # github.com/godbus/dbus/v5 v5.1.0
 ## explicit; go 1.12
 github.com/godbus/dbus/v5
+# github.com/klauspost/compress v1.20.5
+## explicit; go 1.25
+github.com/klauspost/compress
+github.com/klauspost/compress/fse
+github.com/klauspost/compress/huff0
+github.com/klauspost/compress/internal/cpuinfo
+github.com/klauspost/compress/internal/le
+github.com/klauspost/compress/internal/regmask
+github.com/klauspost/compress/internal/snapref
+github.com/klauspost/compress/zstd
+github.com/klauspost/compress/zstd/internal/xxhash
 # github.com/pelletier/go-toml/v2 v2.4.3
 ## explicit; go 1.21.0
 github.com/pelletier/go-toml/v2

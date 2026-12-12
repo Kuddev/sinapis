@@ -8,9 +8,6 @@ import (
 )
 
 func nativeRAM(memoryGiB int, _ string) (*os.File, string, error) {
-	if memoryGiB == 0 {
-		memoryGiB = 6
-	}
 	if memoryGiB < 1 || memoryGiB > 128 {
 		return nil, "", fmt.Errorf("invalid native guest memory: %d GiB", memoryGiB)
 	}

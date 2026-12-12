@@ -51,6 +51,16 @@ type remoteDisplay struct {
 
 var _ uiapi.DisplayBackend = (*Client)(nil)
 
+func sendDisplayOpen(stream grpc.BidiStreamingClient[pb.DisplayClientMessage, pb.DisplayServerMessage], open *pb.DisplayOpen) error {
+	err := stream.Send(&pb.DisplayClientMessage{Message: &pb.DisplayClientMessage_Open{Open: open}})
+	// An interceptor may reject the stream before Send. The caller must
+	// still Recv to retrieve the actual RPC status instead of a bare EOF.
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
 func (c *Client) OpenDisplay(ctx context.Context, request uiapi.DisplayRequest) (uiapi.DisplaySession, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -68,7 +78,7 @@ func (c *Client) OpenDisplay(ctx context.Context, request uiapi.DisplayRequest) 
 	stopOpen := context.AfterFunc(ctx, cancel)
 	stream, err := pb.NewDevicesClient(conn).Display(bearer(wireCtx, token))
 	if err == nil {
-		err = stream.Send(&pb.DisplayClientMessage{Message: &pb.DisplayClientMessage_Open{Open: &pb.DisplayOpen{Id: request.ID, Display: request.Display, Fps: request.FPS, Scale: request.Scale}}})
+		err = sendDisplayOpen(stream, &pb.DisplayOpen{Id: request.ID, Display: request.Display, Fps: request.FPS, Scale: request.Scale})
 	}
 	var ready *pb.DisplayServerMessage
 	if err == nil {
@@ -229,7 +239,8 @@ func (s *remoteDisplay) publish(update uiapi.DisplayUpdate) {
 	case previous := <-s.updates:
 		if update.Frame == nil {
 			update.Frame = previous.Frame
-		} else {
+		} else if previous.Frame != nil {
+			update.Frame.Dirty = nil
 			releaseFrame(previous.Frame)
 		}
 		if !update.HealthKnown {
@@ -385,7 +396,11 @@ func (s *remoteDisplay) mapFrame(id uint64, descriptor *uiapi.FrameDescriptor) (
 		s.mappings[d.Generation] = mapping
 		s.mapMu.Unlock()
 	}
-	frame, err := mapping.buffer.AcquireSequence(d.Sequence)
+	var after uint64
+	if p := s.lastFrame; p != nil && p.Generation == d.Generation && p.Revision+1 == d.Revision {
+		after = p.Sequence
+	}
+	frame, err := mapping.buffer.AcquireSequenceAfter(d.Sequence, after)
 	if err != nil {
 		return nil, status.Error(codes.DataLoss, "leased display sequence is unavailable")
 	}
@@ -399,7 +414,7 @@ func (s *remoteDisplay) mapFrame(id uint64, descriptor *uiapi.FrameDescriptor) (
 	s.lastFrame = &d
 	s.retireBefore(d.Generation)
 	var released atomic.Bool
-	return &uiapi.DisplayFrame{Descriptor: &d, Dirty: frame.Dirty, Frame: &uiapi.Frame{Revision: d.Revision, Width: frame.Width, Height: frame.Height, Stride: frame.Stride, BGRA: frame.Pixels}, Release: func() {
+	return &uiapi.DisplayFrame{Descriptor: &d, Dirty: frame.Dirty, Texture: frame.SharedTexture(), Frame: &uiapi.Frame{Revision: d.Revision, Width: frame.Width, Height: frame.Height, Stride: frame.Stride, BGRA: frame.Pixels}, Release: func() {
 		if released.Swap(true) {
 			return
 		}

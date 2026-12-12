@@ -17,3 +17,17 @@ One daemon-owned process per VM retains package and disk ownership. Windows
 native guest RAM uses the section-backed memory object; Linux uses an explicit
 shared file mapping. The existing QMP request/reply interface drives lifecycle.
 Version negotiation for future engine extensions must precede invoking them.
+
+## Windows ARM64 acceleration
+
+The daemon defaults to TCG. Set `SINAPIS_ACCELERATOR=whpx` in its environment
+before starting it to request WHPX for native iOS launches. An unavailable
+request returns the reason instead of silently switching accelerators.
+
+The host probe requires a native Windows ARM64 process, a running hypervisor
+and `WHV_CAPABILITY_FEATURES.Arm64Support`. The `cpu.whpx` capability also
+requires an ARM64 PE executable and a schema-1 `windows-arm64` runtime manifest
+that declares `board=vresearch101`, `cpu=apple-gxf` and `accelerator=whpx`.
+The running device's accelerator comes from the command used for its process.
+The pinned QEMU revision only provides WHPX for x86 guests; a compatible ARM64
+engine is required to exercise this launch path.

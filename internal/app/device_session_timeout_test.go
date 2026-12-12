@@ -39,9 +39,11 @@ func (b *recoveringInputFixture) Send(ctx context.Context, _ uiapi.DisplayInput)
 
 func TestDisplayStreamAllowsRecoveryOnlyOnFirstInput(t *testing.T) {
 	b := &recoveringInputFixture{displayFixture: newDisplayFixture(), results: make(chan error, 2)}
-	s := newDisplayStream(context.Background(), b, "phone", 60, func() {})
+	s := new(deviceView).newDisplayStream(context.Background(), b, "phone", 60, func() {})
 	t.Cleanup(func() { s.stop(); <-s.done })
-	s.input <- uiapi.DisplayInput{}
+	if !s.input.push(uiapi.DisplayInput{}) {
+		t.Fatal("first input rejected")
+	}
 	select {
 	case err := <-b.results:
 		if err != nil {
@@ -50,7 +52,9 @@ func TestDisplayStreamAllowsRecoveryOnlyOnFirstInput(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first input did not complete")
 	}
-	s.input <- uiapi.DisplayInput{}
+	if !s.input.push(uiapi.DisplayInput{}) {
+		t.Fatal("second input rejected")
+	}
 	select {
 	case err := <-b.results:
 		if !errors.Is(err, context.DeadlineExceeded) {

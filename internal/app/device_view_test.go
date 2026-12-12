@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -362,11 +363,35 @@ func TestDeviceViewAutoOpensOnlyAfterFirstValidFrame(t *testing.T) {
 	if m.nextPage != "" {
 		t.Fatal("health response mistaken for a frame")
 	}
-	b.updates <- uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{Frame: displayTestFrame(1)}}
-	pumpDisplay(t, d, func() bool { return m.deviceView.frame != nil })
-	if m.nextPage != "device" && m.page != "device" {
-		t.Fatal("first frame did not open view")
+	frame := displayTestFrame(1)
+	start := d.Now()
+	b.updates <- uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{Frame: frame}}
+	deadline := time.After(2 * time.Second)
+	for m.deviceView.frame == nil {
+		select {
+		case <-d.Wakes():
+			if err := d.Pump(); err != nil {
+				t.Fatal(err)
+			}
+		case <-deadline:
+			t.Fatal("first frame did not wake the window")
+		}
 	}
+	if runtime.GOOS != "windows" {
+		if m.nextPage != "device" || !m.deviceView.readyToPresent(m.selected) {
+			t.Fatal("first frame did not start the page transition")
+		}
+		return
+	}
+	if m.page != "device" || d.Now() != start {
+		t.Fatal("first frame waited for the outgoing page")
+	}
+	for _, img := range m.canvas.Images() {
+		if len(img.Bitmap.Pix) != 0 && &img.Bitmap.Pix[0] == &frame.BGRA[0] {
+			return
+		}
+	}
+	t.Fatal("first paint did not use the delivered pixels")
 }
 
 func TestDeviceViewRejectsMalformedFramesAndInputQueueOverflow(t *testing.T) {
@@ -388,7 +413,7 @@ func TestDeviceViewRejectsMalformedFramesAndInputQueueOverflow(t *testing.T) {
 	}
 	m.deviceView.err = ""
 	_, cancel := context.WithCancel(context.Background())
-	queue := &displayStream{cancel: cancel, input: make(chan uiapi.DisplayInput, 1)}
+	queue := &displayStream{cancel: cancel, input: newDisplayInputs(1)}
 	m.deviceView.stream = queue
 	m.enqueueDeviceInput(uiapi.DisplayInput{Button: "home"})
 	m.enqueueDeviceInput(uiapi.DisplayInput{Button: "lock"})

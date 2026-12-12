@@ -118,6 +118,11 @@ func TestEngineHelper(t *testing.T) {
 }
 
 func TestManagedEngineExclusiveAndGracefulStop(t *testing.T) {
+	t.Run("cold", func(t *testing.T) { managedEngineLifecycle(t, false) })
+	t.Run("warm", func(t *testing.T) { managedEngineLifecycle(t, true) })
+}
+
+func managedEngineLifecycle(t *testing.T, warm bool) {
 	t.Setenv("SINAPIS_TEST_ENGINE", "1")
 	root := shortRoot(t)
 	bundle, runtimeDir := filepath.Join(root, "bundle"), filepath.Join(root, "runtime")
@@ -145,7 +150,15 @@ func TestManagedEngineExclusiveAndGracefulStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := m.Start(spec.ID)
+	if _, err := m.StartWarm(t.Context(), spec.ID, "1,other"); err == nil {
+		t.Fatal("invalid slot accepted")
+	}
+	var record vm.Record
+	if warm {
+		record, err = m.StartWarm(t.Context(), spec.ID, "2")
+	} else {
+		record, err = m.Start(spec.ID)
+	}
 	if err != nil || record.State != "starting" {
 		t.Fatalf("start: %+v %v", record, err)
 	}
@@ -160,6 +173,12 @@ func TestManagedEngineExclusiveAndGracefulStop(t *testing.T) {
 			<-p.done
 		}
 	})
+	m.mu.Lock()
+	args := m.active[spec.ID].command.Args
+	m.mu.Unlock()
+	if (args[len(args)-2] == "-loadvm" && args[len(args)-1] == "sinapis-warm-2") != warm {
+		t.Fatal(args)
+	}
 	if _, err := m.Start(spec.ID); err == nil {
 		t.Fatal("duplicate start accepted")
 	}

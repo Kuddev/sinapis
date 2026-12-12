@@ -1,0 +1,493 @@
+diff --git a/crates/reims-vgpu-core/src/display/guest_display/present.rs b/crates/reims-vgpu-core/src/display/guest_display/present.rs
+index e28570a..82b57da 100644
+--- a/crates/reims-vgpu-core/src/display/guest_display/present.rs
++++ b/crates/reims-vgpu-core/src/display/guest_display/present.rs
+@@ -254,7 +254,7 @@ impl<P: Platform> GuestDisplay<P> {
+             Some(r) => match &r.kind {
+                 ResourceKind::Backing(b) => {
+                     let io = b.io_surface();
+-                    let Some(t) = b.textures().into_iter().next() else {
++                    let Some(t) = b.first_texture() else {
+                         // Unreachable: a backing has at least one texture.
+                         crate::raise!(
+                             RaiseKind::BackingWithoutTexture,
+@@ -312,7 +312,7 @@ impl<P: Platform> GuestDisplay<P> {
+             );
+         }
+         // No texture gives none.
+-        let view = match texture.as_ref() {
++        let view = match texture {
+             Some(t) => t.new_texture_view(mtl_format)?,
+             None => None,
+         };
+diff --git a/crates/reims-vgpu-core/src/display/render.rs b/crates/reims-vgpu-core/src/display/render.rs
+index f83aa02..0b49b52 100644
+--- a/crates/reims-vgpu-core/src/display/render.rs
++++ b/crates/reims-vgpu-core/src/display/render.rs
+@@ -4,6 +4,8 @@
+
+ use std::sync::atomic::Ordering;
+
++use zerocopy::IntoBytes;
++
+ use crate::display::pipeline::{OverlayDraw, PipelineKey, WindowDraw};
+ use crate::display::{DeathKind, Display, DisplayCore, DisplayLocked};
+ use crate::guest::GuestPtr;
+@@ -91,11 +93,6 @@ impl ColorMatrix for [[f32; 4]; 3] {
+     }
+ }
+
+-/// The native-endian bytes of `floats`.
+-pub(crate) fn f32_bytes(floats: &[f32]) -> Vec<u8> {
+-    floats.iter().flat_map(|f| f.to_ne_bytes()).collect()
+-}
+-
+ /// The commands that draw `overlay` in the display's pass, after the frame's draw: its pipeline,
+ /// viewport and scissor, the strip's two buffers bound again (a pass with no frame bound none),
+ /// its texture, and the strip's draw.
+@@ -191,14 +188,14 @@ impl<P: Platform> Display<P> {
+         let Some(pos) = pos else {
+             crate::fatal!(DeathKind::PositionBufferRefused)
+         };
+-        GuestPtr::new(pos.contents()).copy_from(0, &f32_bytes(&POS_DATA), DeathKind::NullContents);
++        GuestPtr::new(pos.contents()).copy_from(0, POS_DATA.as_bytes(), DeathKind::NullContents);
+         g.pos_buf = Some(pos);
+         g.vtx_count = 4;
+         let tex = mtl_device.new_buffer_of_length(OnFault::Die, 32, 0)?;
+         let Some(tex) = tex else {
+             crate::fatal!(DeathKind::TexCoordBufferRefused)
+         };
+-        GuestPtr::new(tex.contents()).copy_from(0, &f32_bytes(&TEX_DATA), DeathKind::NullContents);
++        GuestPtr::new(tex.contents()).copy_from(0, TEX_DATA.as_bytes(), DeathKind::NullContents);
+         g.tex_buf = Some(tex);
+         let frag = mtl_device.new_buffer_of_length(
+             OnFault::Die,
+@@ -563,11 +560,7 @@ impl<P: Platform> DisplayCore<P> {
+                 }
+             }
+         }
+-        GuestPtr::new(contents).copy_from(
+-            0,
+-            &f32_bytes(columns.as_flattened()),
+-            DeathKind::NullContents,
+-        );
++        GuestPtr::new(contents).copy_from(0, columns.as_bytes(), DeathKind::NullContents);
+         Ok(crate::nil_send!(
+             g.frag_shader_property_buf,
+             did_modify_range(on, NsRange::new(0, FRAG_SHADER_PROPERTIES_SIZE))
+@@ -599,7 +592,7 @@ impl<P: Platform> DisplayCore<P> {
+         let [or, og, ob] = at_one;
+         GuestPtr::new(contents).copy_from(
+             SLOPE_AT_ZERO_OFFSET,
+-            &f32_bytes(&[zr, zg, zb, or, og, ob]),
++            [zr, zg, zb, or, og, ob].as_bytes(),
+             DeathKind::NullContents,
+         );
+         Ok(crate::nil_send!(
+diff --git a/crates/reims-vgpu-core/src/fifo/ring.rs b/crates/reims-vgpu-core/src/fifo/ring.rs
+index 5196ead..eb057e9 100644
+--- a/crates/reims-vgpu-core/src/fifo/ring.rs
++++ b/crates/reims-vgpu-core/src/fifo/ring.rs
+@@ -12,14 +12,16 @@
+
+ #![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
+
+-use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+-use parking_lot::{Mutex, MutexGuard};
++use parking_lot::MutexGuard;
+
+ use crate::fifo::{DeathKind, Fifo, NO_FAULT_OFFSET};
+ use crate::guest::GuestPtr;
+ use crate::guest::records::GuestPages;
+ use crate::host::PhysRange;
++use crate::memory::mapping::Mapping;
+ use crate::num::{self, ToU64, ToUsize, Truncate};
+ use crate::platform::Platform;
+
+@@ -75,8 +77,8 @@ pub(crate) struct ChildRing {
+     pub(super) node: GuestPtr,
+     /// The stamp slot, read from the node at init.
+     stamp_index: u32,
+-    /// The mapped ring; NULL while unmapped.
+-    pub(super) base: Mutex<GuestPtr>,
++    /// Invalidates an active reader's span if a second start replaces the mapping.
++    generation: AtomicU64,
+     /// Where the next byte is read.
+     pub(super) read_offset: AtomicU32,
+     /// The read offset at the last advance.
+@@ -132,7 +134,7 @@ impl ChildRing {
+         ChildRing {
+             node,
+             stamp_index,
+-            base: Mutex::new(GuestPtr::default()),
++            generation: AtomicU64::new(0),
+             read_offset: AtomicU32::new(0),
+             last_read_offset: AtomicU32::new(0),
+             read_count: AtomicU32::new(0),
+@@ -201,6 +203,16 @@ fn copy_count(available: u32, wanted: usize, until_wrap: u32) -> u32 {
+     available.min(inner.low_u32())
+ }
+
++/// One contiguous, already published run on a child FIFO. Pin the mapping once, not once
++/// per header, barrier list and payload. Read each field only when due: a command can wait,
++/// fault or stop the FIFO without having touched the next command's bytes.
++pub(super) struct ReadBatch<P: Platform> {
++    mapping: Arc<Mapping<P>>,
++    generation: u64,
++    next: u32,
++    remaining: u32,
++}
++
+ impl<P: Platform> Fifo<P> {
+     /// Latches the current read offset as the command's: what a fault of it reports.
+     pub(super) fn latch_offset(&self) {
+@@ -223,13 +235,18 @@ impl<P: Platform> Fifo<P> {
+
+     /// Fills `dst` from the ring, waiting for bytes; `false` once the FIFO is quiesced, even
+     /// after the last byte was copied.
+-    pub(super) fn read_bytes(&self, dst: &mut [u8]) -> bool {
++    pub(super) fn read_batch(&self, batch: &mut Option<ReadBatch<P>>, dst: &mut [u8]) -> bool {
+         match &self.ring {
+             Ring::Root(r) => self.read_root(r, dst),
+-            Ring::Child(c) => self.read_child(c, dst),
++            Ring::Child(c) => self.read_child(c, batch, dst),
+         }
+     }
+
++    #[cfg(test)]
++    pub(super) fn read_bytes(&self, dst: &mut [u8]) -> bool {
++        self.read_batch(&mut None, dst)
++    }
++
+     fn read_root(&self, r: &RootRing, destination: &mut [u8]) -> bool {
+         let mut dst = destination;
+         while !self.quiesced.load(Ordering::SeqCst) {
+@@ -278,7 +295,12 @@ impl<P: Platform> Fifo<P> {
+         false
+     }
+
+-    fn read_child(&self, c: &ChildRing, destination: &mut [u8]) -> bool {
++    fn read_child(
++        &self,
++        c: &ChildRing,
++        batch: &mut Option<ReadBatch<P>>,
++        destination: &mut [u8],
++    ) -> bool {
+         let mut dst = destination;
+         // What the node says is written past the read count; the node is reloaded only when the
+         // cached value falls short of the request
+@@ -296,10 +318,12 @@ impl<P: Platform> Fifo<P> {
+             count
+         };
+         while !self.quiesced.load(Ordering::SeqCst) {
++            let generation = c.generation.load(Ordering::Acquire);
++            let offset = c.read_offset.load(Ordering::Relaxed);
+             let until_wrap = self
+                 .ring_length
+                 .load(Ordering::Relaxed)
+-                .wrapping_sub(c.read_offset.load(Ordering::Relaxed));
++                .wrapping_sub(offset);
+             if until_wrap == 0 {
+                 c.read_offset.store(0, Ordering::Relaxed);
+                 continue;
+@@ -307,27 +331,56 @@ impl<P: Platform> Fifo<P> {
+             if dst.is_empty() {
+                 return true;
+             }
+-            // The cache is reloaded only when too small; a lowered `written` wraps.
+-            let count = available(dst.len());
+-            if count == 0 {
+-                let mut g = self.lock.lock();
+-                if !self.quiesced.load(Ordering::SeqCst) && available(dst.len()) == 0 {
+-                    self.wait_for_bytes(&mut g);
++            let read = c.read_count.load(Ordering::Relaxed);
++            if !batch.as_ref().is_some_and(|b| {
++                b.next == read && b.remaining.to_usize() >= dst.len() && b.generation == generation
++            }) {
++                // Reload written only if the cache falls short. Never wait to fill a batch.
++                let count = available(dst.len());
++                if count == 0 {
++                    *batch = None;
++                    let mut g = self.lock.lock();
++                    if !self.quiesced.load(Ordering::SeqCst) && available(dst.len()) == 0 {
++                        self.wait_for_bytes(&mut g);
++                    }
++                    continue;
++                }
++                let remaining = count.min(until_wrap);
++                if let Some(b) = batch.as_mut()
++                    && b.generation == generation
++                {
++                    b.remaining = remaining;
++                } else {
++                    *batch = None;
++                    let mapping = self.mapping.lock();
++                    if c.generation.load(Ordering::Relaxed) != generation {
++                        continue;
++                    }
++                    *batch = mapping.as_ref().map(|m| ReadBatch {
++                        mapping: Arc::clone(m),
++                        generation,
++                        next: read,
++                        remaining,
++                    });
+                 }
+-                continue;
+             }
+-            let count = copy_count(count, dst.len(), until_wrap);
+-            let offset = c.read_offset.load(Ordering::Relaxed);
++            let Some(b) = batch.as_mut() else {
++                crate::fatal!(DeathKind::RingNull)
++            };
++            let count = copy_count(b.remaining, dst.len(), until_wrap);
++            crate::fatal_unless!(
++                u64::from(offset).wrapping_add(u64::from(count)) <= b.mapping.length(),
++                DeathKind::RingNull
++            );
+             let (head, tail) = std::mem::take(&mut dst).split_at_mut(count.to_usize());
+-            let base = *c.base.lock();
++            let base = GuestPtr::new(b.mapping.virtual_address());
+             base.copy_to(u64::from(offset), head, DeathKind::RingNull);
+             dst = tail;
++            b.next = read.wrapping_add(count);
++            b.remaining = b.remaining.wrapping_sub(count);
+             c.read_offset
+                 .store(offset.wrapping_add(count), Ordering::Relaxed);
+-            c.read_count.store(
+-                c.read_count.load(Ordering::Relaxed).wrapping_add(count),
+-                Ordering::Relaxed,
+-            );
++            c.read_count.store(b.next, Ordering::Relaxed);
+         }
+         false
+     }
+@@ -424,33 +477,33 @@ impl<P: Platform> Fifo<P> {
+         let length = u64::from(page_count).wrapping_mul(pages.size()).low_u32();
+         let mapping = device.new_range_mapping(&ranges, u64::from(length), false);
+         drop(ranges);
+-        let base = mapping
+-            .as_ref()
+-            .map_or_else(GuestPtr::default, |m| GuestPtr::new(m.virtual_address()));
+         let mapped = mapping.is_some();
+         // A mapping already here (a second thread's start) is kept for good: the first ring's
+         // unmap never comes.
+-        if let Some(old) = std::mem::replace(&mut *self.mapping.lock(), mapping) {
++        let mut slot = self.mapping.lock();
++        if let Some(old) = std::mem::replace(&mut *slot, mapping) {
+             crate::raise::keep_forever(old, crate::raise::Kept::UnmapNeverComes);
+         }
+         // The length is set even when the pages could not be mapped
+         self.ring_length.store(length, Ordering::Relaxed);
+-        *c.base.lock() = base;
+         // From the node's read count, not the FIFO's
+         let node_read_count = c.node.load_seqcst_u32(NODE_READ_COUNT, DeathKind::NodeNull);
+         let read_offset = num::rem0(node_read_count, length);
+         c.read_offset.store(read_offset, Ordering::Relaxed);
+         c.last_read_offset.store(read_offset, Ordering::Relaxed);
++        c.generation.fetch_add(1, Ordering::Release);
+         mapped
+     }
+
+     /// Unmaps a child's ring at its thread's exit (the root's is the device's).
+     pub(super) fn unmap_ring(&self) {
+         if let Ring::Child(c) = &self.ring {
+-            let old = self.mapping.lock().take();
+-            drop(old);
++            let mut slot = self.mapping.lock();
++            let old = slot.take();
+             self.ring_length.store(0, Ordering::Relaxed);
+-            *c.base.lock() = GuestPtr::default();
++            c.generation.fetch_add(1, Ordering::Release);
++            drop(slot);
++            drop(old);
+         }
+     }
+ }
+diff --git a/crates/reims-vgpu-core/src/fifo/tests.rs b/crates/reims-vgpu-core/src/fifo/tests.rs
+index ca1666a..66d2d58 100644
+--- a/crates/reims-vgpu-core/src/fifo/tests.rs
++++ b/crates/reims-vgpu-core/src/fifo/tests.rs
+@@ -466,6 +466,59 @@ fn mapped_child(kit: &Kit, pages: u32) -> (Arc<Fifo<P>>, ChildMem) {
+ mod child_read_bytes {
+     use super::*;
+
++    #[test]
++    fn batch_wrap_and_rewind() {
++        let kit = Kit::new();
++        let (f, m) = mapped_child(&kit, 1);
++        let Ring::Child(c) = &f.ring else { panic!() };
++        let last = crate::guest::records::APV_PAGE_SIZE - 8;
++        c.read_offset.store(last as u32, Ordering::Relaxed);
++        c.read_count.store(u32::MAX - 7, Ordering::Relaxed);
++        c.cache_written.store(u32::MAX - 7, Ordering::Relaxed);
++        m.ring.write(last, &[1; 8]);
++        m.ring.write(0, &[2; 8]);
++        m.node.write_u32(0, 8);
++        let mut batch = None;
++        let mut bytes = [0; 4];
++        assert!(f.read_batch(&mut batch, &mut bytes));
++        assert_eq!(bytes, [1; 4]);
++        // Publication grants access, but the reader must not fetch the next field early.
++        m.ring.write(last + 4, &[3; 4]);
++        assert!(f.read_batch(&mut batch, &mut bytes));
++        assert_eq!(bytes, [3; 4]);
++        f.advance();
++        assert_eq!(m.node.read_u32(4), Some(0));
++        assert!(f.read_batch(&mut batch, &mut bytes));
++        assert_eq!(bytes, [2; 4]);
++        f.rewind();
++        assert!(f.read_batch(&mut batch, &mut [0; 8]));
++        f.advance();
++        assert_eq!(m.node.read_u32(4), Some(8));
++        f.quiesce();
++        assert!(!f.read_batch(&mut batch, &mut []));
++    }
++
++    #[test]
++    fn batch_replaced_mapping() {
++        let kit = Kit::new();
++        let (f, m) = mapped_child(&kit, 1);
++        m.ring.write(0, &[1; 8]);
++        m.node.write_u32(0, 8);
++        let mut batch = None;
++        let mut bytes = [0; 4];
++        assert!(f.read_batch(&mut batch, &mut bytes));
++        assert_eq!(bytes, [1; 4]);
++        f.advance();
++        // The same cursors and published count now refer to another page.
++        kit.guest_pages(7).write_u32(0, 0x21);
++        kit.guest_pages(0x21).write(4, &[2; 4]);
++        assert!(f.map_ring());
++        assert!(f.read_batch(&mut batch, &mut bytes));
++        assert_eq!(bytes, [2; 4]);
++        f.advance();
++        assert_eq!(m.node.read_u32(4), Some(8));
++    }
++
+     /// Counts locally; waits for the rest of a partial command
+     #[test]
+     fn waits_for_the_rest() {
+@@ -769,6 +822,53 @@ mod process {
+         assert_eq!(kit.signals(), vec![(2, 5)]);
+     }
+
++    #[test]
++    fn batch_keeps_barriers_fault_offsets_and_partial_headers() {
++        let kit = Kit::new();
++        let mut bytes = cmd(30, &[], 4, &[], None, None);
++        let first = bytes.len() as u32;
++        bytes.extend(cmd(
++            30,
++            &[StampWait { index: 1, value: 3 }],
++            5,
++            &[],
++            None,
++            None,
++        ));
++        let fault = bytes.len() as u32;
++        bytes.extend(cmd(
++            30,
++            &[StampWait {
++                index: 99,
++                value: 1,
++            }],
++            6,
++            &[],
++            None,
++            None,
++        ));
++        let end = bytes.len() as u32;
++        let last = cmd(30, &[], 7, &[], None, None);
++        bytes.extend_from_slice(&last[..5]);
++        let (f, m) = run_child(&kit, &bytes);
++        let Ring::Child(c) = &f.ring else { panic!() };
++        assert!(wait_for(|| c.read_count.load(Ordering::Relaxed) == fault));
++        assert_eq!(m.node.read_u32(4), Some(first));
++        assert_eq!(kit.last_pending.load(Ordering::Relaxed), 4);
++        kit.host.signal_stamp(1, 3);
++        assert!(wait_for(|| kit.faults() == 1));
++        assert_eq!(m.node.read_u32(4), Some(end));
++        assert_eq!(m.node.read_u32(8), Some(fault));
++        assert!(wait_for(|| f.waiting_for_bytes.load(Ordering::SeqCst) == 1));
++        f.resume();
++        m.ring.write(bytes.len() as u64, &last[5..]);
++        m.node.write_u32(0, end + 12);
++        f.poke();
++        assert!(wait_for(|| kit.signals().contains(&(2, 7))));
++        assert_eq!(m.node.read_u32(4), Some(end + 12));
++        shut(&f);
++    }
++
+     /// A barrier raise advances, pushes and faults
+     #[test]
+     fn barrier_raise_consumes_and_faults() {
+diff --git a/crates/reims-vgpu-core/src/fifo/thread.rs b/crates/reims-vgpu-core/src/fifo/thread.rs
+index 1f521db..8a8dda1 100644
+--- a/crates/reims-vgpu-core/src/fifo/thread.rs
++++ b/crates/reims-vgpu-core/src/fifo/thread.rs
+@@ -176,10 +176,11 @@ impl<P: Platform> Fifo<P> {
+         let mut payload: Vec<u8> = vec![0u8; ring_length.to_usize()];
+         let ring_length = u64::from(ring_length);
+         let mut barriers = [0u8; BARRIER_BYTES_MAX];
++        let mut batch = None;
+         while !self.quiesced.load(Ordering::SeqCst) {
+             self.latch_offset();
+             let mut header = [0u8; COMMAND_HEADER_SIZE];
+-            if !self.read_bytes(&mut header) {
++            if !self.read_batch(&mut batch, &mut header) {
+                 continue;
+             }
+             let command: FifoCommand = zerocopy::transmute!(header);
+@@ -202,7 +203,7 @@ impl<P: Platform> Fifo<P> {
+                 let Some(dst) = barriers.get_mut(..barrier_len) else {
+                     break;
+                 };
+-                if !self.read_bytes(dst) {
++                if !self.read_batch(&mut batch, dst) {
+                     break;
+                 }
+             }
+@@ -210,7 +211,7 @@ impl<P: Platform> Fifo<P> {
+             let Some(body) = payload.get_mut(..payload_len) else {
+                 continue;
+             };
+-            if !self.read_bytes(body) {
++            if !self.read_batch(&mut batch, body) {
+                 continue;
+             }
+             if crate::trace::on() {
+@@ -291,6 +292,7 @@ impl<P: Platform> Fifo<P> {
+                 ],
+             );
+         }
++        drop(batch);
+         drop(payload);
+         // Outside the lock
+         self.rewind();
+diff --git a/crates/reims-vgpu-core/src/resources/texture/backing.rs b/crates/reims-vgpu-core/src/resources/texture/backing.rs
+index b470a3c..5a1e0e1 100644
+--- a/crates/reims-vgpu-core/src/resources/texture/backing.rs
++++ b/crates/reims-vgpu-core/src/resources/texture/backing.rs
+@@ -296,6 +296,11 @@ impl<P: Platform> BackingResource<P> {
+         self.io_surface.as_ref().map(Handle::clone_ref)
+     }
+
++    /// Borrow just the displayed plane while the present holds its backing.
++    pub(crate) fn first_texture(&self) -> Option<&P::Texture> {
++        self.textures.first()
++    }
++
+     /// The plane textures (the first is what a display presents).
+     pub fn textures(&self) -> Vec<P::Texture> {
+         self.textures.iter().map(Handle::clone_ref).collect()
+@@ -688,6 +693,7 @@ mod tests {
+         assert_eq!(tex[0].args[1], Arg::Obj(Some(s.id())));
+         assert_eq!(tex[1].args[2], Arg::U64(1));
+         assert_eq!(b.textures().len(), 2);
++        assert!(std::ptr::eq(b.first_texture().unwrap(), &b.textures[0]));
+         let made: Vec<_> = b
+             .textures()
+             .iter()

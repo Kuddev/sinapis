@@ -53,6 +53,7 @@ func scenery(snapshot app.Snapshot) ([]render.Rectangle, []platform.TextLabel, *
 			BitmapStride: label.BitmapStride, BitmapID: label.BitmapID, BitmapVersion: label.BitmapVersion,
 			BitmapStream: label.BitmapStream, BitmapOrigin: label.BitmapOrigin,
 			BitmapDirty: label.BitmapDirty, BitmapBaseVersion: label.BitmapBaseVersion,
+			BitmapNative: label.BitmapNative,
 			BitmapUpload: len(label.Bitmap) > 0,
 			Quad:         label.Quad, HasQuad: label.HasQuad,
 			Color: platform.Color{Red: float64(label.Color.Red), Green: float64(label.Color.Green), Blue: float64(label.Color.Blue), Alpha: float64(label.Color.Alpha)},

@@ -64,6 +64,7 @@ func TestMachOChecksEveryFatArchitectureAndBounds(t *testing.T) {
 			binary.BigEndian.PutUint32(data[4:], 2)
 			for i, offset := range []int{firstOffset, firstOffset + len(first)} {
 				entry := data[8+i*entrySize:]
+				binary.BigEndian.PutUint32(entry, cpuTypeARM64)
 				if wide {
 					binary.BigEndian.PutUint64(entry[8:], uint64(offset))
 					binary.BigEndian.PutUint64(entry[16:], uint64(len(first)))
@@ -86,6 +87,31 @@ func TestMachOChecksEveryFatArchitectureAndBounds(t *testing.T) {
 			if _, err := inspectMachO(bytes.NewReader(data), uint64(len(data))); err == nil {
 				t.Fatal("overlapping architecture accepted")
 			}
+		}
+	}
+}
+
+func TestMixedFatSelectsDeviceAndChecksTable(t *testing.T) {
+	device := testfixture.MachO(false)
+	binary.LittleEndian.PutUint32(device[8:], 0x80000002)
+	for _, other := range [][]byte{testfixture.X86MachO(), testfixture.SimulatorMachO()} {
+		data := make([]byte, 48)
+		binary.LittleEndian.PutUint32(data, 0xcafebabe)
+		binary.LittleEndian.PutUint32(data[4:], 2)
+		for i, thin := range [][]byte{other, device} {
+			entry := data[8+20*i:]
+			copy(entry, thin[4:12])
+			binary.LittleEndian.PutUint32(entry[8:], uint32(len(data)))
+			binary.LittleEndian.PutUint32(entry[12:], uint32(len(thin)))
+			data = append(data, thin...)
+		}
+		got, err := inspectMachO(bytes.NewReader(data), uint64(len(data)))
+		if err != nil || got.arch != "arm64e" || !got.codeSigned || len(got.slices) != 2 {
+			t.Fatal(got, err)
+		}
+		data[32] ^= 1
+		if _, err := inspectMachO(bytes.NewReader(data), uint64(len(data))); err == nil {
+			t.Fatal("accepted forged subtype")
 		}
 	}
 }

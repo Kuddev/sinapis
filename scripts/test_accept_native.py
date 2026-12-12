@@ -60,8 +60,52 @@ class AcceptanceTests(unittest.TestCase):
         recorder = FakeRecorder(self.root, {"resume": self.resume_replies()["resume"]})
         acceptance.resume_install(args, recorder)
         self.assertEqual([call[0] for call in recorder.calls], ["resume"])
+        self.assertIn("--wait", recorder.calls[0][1])
         self.assertEqual(recorder.report["task"]["state"], "completed")
         self.assertFalse((self.root / "install-inputs.json").exists())
+
+    def test_cold_requires_clean_directories_and_remote_sources(self):
+        evidence = self.root / "evidence"
+        inputs = self.root / "inputs.json"
+        control = self.root / "control"
+        vm = self.root / "VM"
+        argv = ["cold", "--cli", sys.executable, "--control-dir", str(control), "--version", "26.6.2",
+                "--vm-directory", str(vm), "--evidence", str(evidence)]
+        for bad in ({"iphone": {"path": "existing.ipsw"}}, {"prepared_restore": "existing"},
+                    {"iphone": {"url": "https://example.com"}, "cloudos": {"directory": "existing"}}):
+            inputs.write_text(json.dumps(bad), encoding="utf-8")
+            with self.assertRaises(acceptance.AcceptanceError):
+                acceptance.main(argv + ["--inputs", str(inputs)])
+        for path in (control, vm):
+            path.mkdir()
+            with self.assertRaises(acceptance.AcceptanceError):
+                acceptance.main(argv)
+            path.rmdir()
+        self.assertFalse(evidence.exists())
+
+    def test_cold_waits_for_setup_unlock_and_independent_home_confirmation(self):
+        for verified in (True, False):
+            with self.subTest(verified=verified), tempfile.TemporaryDirectory(dir=self.root) as evidence:
+                args = self.verify_args()
+                args.control_dir = Path(evidence) / "control"
+                args.version, args.inputs = "26.6.2", None
+                replies = self.verify_replies()
+                replies["provision"] = self.resume_replies()["resume"]
+                replies["provision"]["task"]["steps"][1]["seconds"] = 7.25
+                replies["home-foreground"] = {"verified": verified, "bundle_id": "com.apple.springboard", "pid": 1}
+                recorder = FakeRecorder(Path(evidence), replies)
+                if verified:
+                    acceptance.cold_start(args, recorder)
+                    self.assertGreaterEqual(recorder.report["to_confirmed_home_seconds"], recorder.report["to_unlock_seconds"])
+                else:
+                    with self.assertRaises(acceptance.AcceptanceError):
+                        acceptance.cold_start(args, recorder)
+                    self.assertNotIn("to_confirmed_home_seconds", recorder.report)
+                self.assertIn("--wait", recorder.calls[0][1])
+                self.assertEqual(recorder.report["task"]["steps"][1]["seconds"], 7.25)
+                self.assertTrue((Path(evidence) / "home.jpg").exists())
+                self.assertEqual([call[0] for call in recorder.calls],
+                                 ["provision", "vm-list", "health", "unlock", "screenshot", "home-foreground"])
 
     def test_resume_argument_validation_precedes_evidence_creation(self):
         evidence = self.root / "evidence"
@@ -90,7 +134,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def verify_args(self):
         return argparse.Namespace(control_dir=self.root / "control", vm_directory=self.root / "VM",
-                                  ipa=self.root / "Hello.ipa", bundle_id="dev.sinapis.hello", timeout=10)
+                                  ipa=self.root / "Hello.ipa", bundle_id="dev.sinapis.hello", timeout=10, sample_seconds=0)
 
     def verify_replies(self):
         return {"vm-list": [{"id": "vm-id", "directory": str(self.root / "VM"), "state": "running", "engine": "sinapis-ios", "endpoint": "http://127.0.0.1:31339"}],
@@ -108,6 +152,51 @@ class AcceptanceTests(unittest.TestCase):
         self.assertLess(recorder.report["screenshot"]["bytes"], 1_048_576)
         self.assertEqual(len(recorder.report["screenshot"]["sha256"]), 64)
         self.assertTrue(recorder.report["manual_checks"])
+
+    def sampling_fixture(self):
+        args = self.verify_args()
+        args.bundle_id = "com.example.game"
+        args.sample_seconds = 30
+        replies = self.verify_replies()
+        for key in ("ipa-inspect", "ipa-install", "foreground"):
+            replies[key]["bundle_id"] = args.bundle_id
+        replies["ipa-inspect"].update(executable="GameBinary", name="Game Title", version="1.2")
+        replies["foreground-after"] = dict(replies["foreground"])
+        replies["display-stats"] = {"vm_id": "vm-id", "frames": 1801, "sample_seconds": 30, "delivered_fps": 60}
+        for phase in ("before", "after"):
+            replies["crashes-" + phase] = {"count": 1, "truncated": False, "crashes": [{"path": "/old.ips"}]}
+        return args, FakeRecorder(self.root, replies)
+
+    def test_sampling_logs_selected_executable_and_ignores_existing_crashes(self):
+        args, recorder = self.sampling_fixture()
+        acceptance.verify_guest(args, recorder)
+        self.assertIn("--process=GameBinary", recorder.calls[-1][1])
+        self.assertEqual(recorder.report["screenshot"]["path"], "application.jpg")
+        self.assertEqual(recorder.report["display"]["delivered_fps"], 60)
+        self.assertEqual(recorder.report["stability"], {"pid_before": 21, "pid_after": 21, "new_crashes": 0})
+        self.assertGreaterEqual(recorder.report["ipa"]["install_to_foreground_seconds"], 0)
+        names = [call[0] for call in recorder.calls]
+        self.assertLess(names.index("crashes-before"), names.index("ipa-install"))
+        self.assertLess(names.index("display-stats"), names.index("foreground-after"))
+        self.assertNotIn("Hello", str(recorder.report["manual_checks"]))
+
+    def test_sampling_rejects_missing_or_contradictory_evidence(self):
+        for mode in ("pid", "restarted", "not frontmost", "new crash", "truncated", "wrong vm", "no frame", "bad fps", "no executable"):
+            with self.subTest(mode=mode):
+                args, recorder = self.sampling_fixture()
+                replies = recorder.replies
+                if mode == "pid": replies["foreground"]["pid"] = 0
+                elif mode == "restarted": replies["foreground-after"]["pid"] = 22
+                elif mode == "not frontmost": replies["foreground-after"]["verified"] = False
+                elif mode == "new crash": replies["crashes-after"]["crashes"][0]["path"] = "/new.ips"
+                elif mode == "truncated": replies["crashes-before"]["truncated"] = True
+                elif mode == "wrong vm": replies["display-stats"]["vm_id"] = "another-vm"
+                elif mode == "no frame": replies["display-stats"]["frames"] = 0
+                elif mode == "bad fps": replies["display-stats"]["delivered_fps"] = 120
+                elif mode == "no executable": del replies["ipa-inspect"]["executable"]
+                with self.assertRaises(acceptance.AcceptanceError):
+                    acceptance.verify_guest(args, recorder)
+                self.assertNotIn("screenshot", [call[0] for call in recorder.calls])
 
     def test_verify_stops_on_partial_success_wrong_guest_or_wrong_application(self):
         for mode in ("missing VM", "wrong engine", "starting", "locked", "missing lock state", "installed", "launched", "frontmost", "IPA identity", "foreground identity"):

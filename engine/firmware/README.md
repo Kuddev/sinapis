@@ -60,6 +60,13 @@ Build on Linux with Swift 6.4.1 and the dependencies from the dedicated workflow
 SINAPIS_FIRMWARE_BUILD=/absolute/build/path bash engine/firmware/build-linux.sh
 ```
 
-The Linux build also compiles the portable component helper and runs the same
-compression, TXM patch and malformed-input checks as Windows. Its
-`portable-checks.json` report identifies the tested executable and platform.
+The Linux archive contains two executables sharing the adjacent `lib` directory.
+Use `sinapis-firmware` for firmware preparation and
+`sinapis-firmware-components` for `ios prepare-guest --firmware-helper`.
+Keep the directory together when moving either program.
+
+Before setting relative library paths, packaging checks the component binary
+against `portable-checks.json`. It then runs the same synthetic suite from the
+moved directory without build-time library paths. The runtime includes
+`build-checks.json` and `relocated-checks.json`; only the relocated report
+identifies the shipped component binary. Real guest boot is tested separately.

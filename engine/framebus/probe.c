@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && (argc != 3 || strcmp(argv[2], "--two-textures"))) return 2;
     int fd = open(argv[1], O_RDWR);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) || st.st_size < SINAPIS_FRAME_HEADER_BYTES) return 3;
@@ -22,7 +22,8 @@ int main(int argc, char **argv) {
         (uint64_t)st.st_size != SINAPIS_FRAME_HEADER_BYTES + 3 * frames->slot_bytes) return 5;
     unsigned value;
     while (scanf("%u", &value) == 1) {
-        int slot = sinapis_frame_begin(frames);
+        int slot = argc == 3 ? sinapis_frame_begin_preferred(frames, 2)
+                             : sinapis_frame_begin(frames);
         if (slot >= 0) {
             memset(sinapis_frame_pixels(frames, slot), value & 255, frames->slot_bytes);
             frames->slots[slot].dirty_count = 1;

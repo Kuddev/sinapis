@@ -200,6 +200,7 @@ func TestActiveSnapshotDeleteEjectsAndHoldsWhileBusy(t *testing.T) {
 
 func TestRunningVMHardwarePanelDisablesResolutionPresets(t *testing.T) {
 	m := configured(1)
+	m.state.Devices[0].Engine = uiapi.NativeIOSEngine
 	m.page = "detail"
 	m.selected = m.state.Devices[0].ID
 	m.detailTab = "hardware"
@@ -225,6 +226,62 @@ func TestSidebarCompactAndExpandedSettingsIndicator(t *testing.T) {
 		d := driver(t, m, 1280, 800)
 		if err := d.Paint(); err != nil {
 			t.Fatalf("paint settings sidebar (collapsed=%v): %v", collapsed, err)
+		}
+	}
+}
+
+func TestHardwareFollowsGuestAndEngine(t *testing.T) {
+	for _, system := range []string{"ios", "macos"} {
+		m := configured(1)
+		v := &m.state.Devices[0]
+		v.System, v.Engine = system, uiapi.NativeIOSEngine
+		v.Accelerator = "ARM64 · TCG"
+		m.page, m.detailTab, m.selected = "detail", "hardware", v.ID
+		if got := m.engineLabel(v); got != map[string]string{"ios": "iOS", "macos": "macOS"}[system]+" 引擎 · ARM64 · TCG" {
+			t.Fatal(got)
+		}
+		d := driver(t, m, 1280, 1200)
+		if err := d.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range []string{"应用分辨率", "393 × 852", "1179 × 2556"} {
+			if hit, ok := a11yHighestHit(d.Snapshot(), label); ok != (system == "ios") || ok && hit.Disabled {
+				t.Fatalf("%s %s found=%t disabled=%t", system, label, ok, hit.Disabled)
+			}
+		}
+		for _, label := range []string{"2 GB", "3 GB", "4 GB", "120 Hz", "保存硬件配置"} {
+			if hit, ok := a11yHighestHit(d.Snapshot(), label); !ok || hit.Disabled {
+				t.Fatalf("%s %s missing or disabled", system, label)
+			}
+		}
+		click(t, d, "2 GB")
+		click(t, d, "120 Hz")
+		if m.hwMemGiB != 2 || m.hwHz != 120 {
+			t.Fatalf("%s draft %d GiB %d Hz", system, m.hwMemGiB, m.hwHz)
+		}
+	}
+}
+
+func TestMacDoesNotInheritIOSDetailTab(t *testing.T) {
+	for _, tab := range []string{"apps", "ai"} {
+		m := configured(2)
+		v := &m.state.Devices[1]
+		v.State, v.Engine, v.Endpoint = "running", uiapi.NativeIOSEngine, ""
+		m.selected, m.page, m.detailTab = v.ID, "detail", tab
+		if got := m.engineLabel(v); got != "macOS 引擎" {
+			t.Fatal(got)
+		}
+		d := driver(t, m, 1280, 820)
+		if err := d.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		if m.detailTab != "overview" {
+			t.Fatalf("retained %s", m.detailTab)
+		}
+		for _, label := range []string{"应用", "AI 通信", "读取元素树", "安装应用"} {
+			if _, ok := a11yHighestHit(d.Snapshot(), label); ok {
+				t.Errorf("unexpected iOS control %s", label)
+			}
 		}
 	}
 }

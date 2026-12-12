@@ -180,6 +180,8 @@ func taskUI(v *pb.Task) uiapi.Task {
 func device(v uiapi.Device) *pb.VM {
 	r := &pb.VM{RuntimePath: v.RuntimePath, GuestCid: v.GuestCID, Id: v.ID, Name: v.Name, Engine: v.Engine, Os: &pb.OS{Family: v.System, Version: v.Version}, Model: v.Model, Resources: resources(v.Resources), State: v.State, Directory: v.Directory, Endpoint: v.Endpoint, Accelerator: v.Accelerator, Detail: v.Detail, Progress: v.Progress, StartedUnixNs: nanos(v.Started), LastUsedUnixNs: nanos(v.LastUsed), Display: v.Display, Network: v.Network, DiskUsedBytes: v.DiskUsedBytes, LogPath: v.LogPath, Capabilities: make(map[string]*pb.Capability)}
 	r.DisplayScale, r.DisplayHz = int32(v.DisplayScale), int32(v.DisplayHz)
+	r.AutoCompact, r.MemoryBudget = v.AutoCompact, memoryBudget(v.MemoryBudget)
+	r.LastIpaSigningFallback = signingFallback(v.LastIPASigningFallback)
 	for _, snap := range v.Snapshots {
 		r.Snapshots = append(r.Snapshots, &pb.SnapshotInfo{Name: snap.Name, CreatedUnixNs: nanos(snap.CreatedAt), SizeBytes: snap.SizeBytes, Sha256: snap.SHA256, Live: snap.Live})
 	}
@@ -197,6 +199,8 @@ func device(v uiapi.Device) *pb.VM {
 func deviceUI(v *pb.VM) uiapi.Device {
 	r := uiapi.Device{RuntimePath: v.RuntimePath, GuestCID: v.GuestCid, ID: v.Id, Name: v.Name, Engine: v.Engine, System: v.GetOs().GetFamily(), Version: v.GetOs().GetVersion(), Model: v.Model, Resources: resourceUI(v.Resources), State: v.State, Directory: v.Directory, Endpoint: v.Endpoint, Accelerator: v.Accelerator, Detail: v.Detail, Progress: v.Progress, Started: instant(v.StartedUnixNs), LastUsed: instant(v.LastUsedUnixNs), Display: v.Display, Network: v.Network, DiskUsedBytes: v.DiskUsedBytes, LogPath: v.LogPath, Capabilities: make(map[string]uiapi.Capability)}
 	r.DisplayScale, r.DisplayHz = int(v.DisplayScale), int(v.DisplayHz)
+	r.AutoCompact, r.MemoryBudget = v.AutoCompact, memoryBudgetUI(v.MemoryBudget)
+	r.LastIPASigningFallback = signingFallbackUI(v.LastIpaSigningFallback)
 	for _, snap := range v.Snapshots {
 		r.Snapshots = append(r.Snapshots, uiapi.SnapshotInfo{Name: snap.Name, CreatedAt: instant(snap.CreatedUnixNs), SizeBytes: snap.SizeBytes, SHA256: snap.Sha256, Live: snap.Live})
 	}
@@ -213,6 +217,10 @@ func deviceUI(v *pb.VM) uiapi.Device {
 }
 func snapshot(v uiapi.Snapshot) *pb.Snapshot {
 	r := &pb.Snapshot{Revision: v.Revision, Settings: preferences(v.Settings), CacheBytes: v.CacheBytes}
+	r.AutoCompact, r.IpaSigningFallbackConfigured = v.AutoCompact, v.IPASigningFallbackConfigured
+	for _, a := range v.RecentIPASigningFallbacks {
+		r.RecentIpaSigningFallbacks = append(r.RecentIpaSigningFallbacks, signingFallback(a))
+	}
 	for _, x := range v.Devices {
 		r.Vms = append(r.Vms, device(x))
 	}
@@ -234,6 +242,10 @@ func snapshot(v uiapi.Snapshot) *pb.Snapshot {
 }
 func snapshotUI(v *pb.Snapshot) uiapi.Snapshot {
 	r := uiapi.Snapshot{Revision: v.Revision, Settings: preferencesUI(v.Settings), CacheBytes: v.CacheBytes}
+	r.AutoCompact, r.IPASigningFallbackConfigured = v.AutoCompact, v.IpaSigningFallbackConfigured
+	for _, a := range v.RecentIpaSigningFallbacks {
+		r.RecentIPASigningFallbacks = append(r.RecentIPASigningFallbacks, signingFallbackUI(a))
+	}
 	for _, x := range v.Vms {
 		r.Devices = append(r.Devices, deviceUI(x))
 	}
@@ -256,6 +268,7 @@ func snapshotUI(v *pb.Snapshot) uiapi.Snapshot {
 }
 func update(v uiapi.Event) *pb.Update {
 	r := &pb.Update{ResultJson: append([]byte(nil), v.ResultJSON...), Stage: v.Stage, Detail: v.Detail, Bytes: v.Bytes, Total: v.Total, Installed: v.Installed, Launched: v.Launched, Frontmost: v.Frontmost, BundleId: v.BundleID, Finished: v.Finished}
+	r.IpaSigningFallback = signingFallback(v.IPASigningFallback)
 	if v.Err != nil {
 		r.Error = v.Err.Error()
 	}
@@ -280,6 +293,7 @@ func MarshalTaskProgress(task uiapi.Task) ([]byte, error) {
 
 func updateUI(v *pb.Update) uiapi.Event {
 	r := uiapi.Event{ResultJSON: append([]byte(nil), v.ResultJson...), Stage: v.Stage, Detail: v.Detail, Bytes: v.Bytes, Total: v.Total, Installed: v.Installed, Launched: v.Launched, Frontmost: v.Frontmost, BundleID: v.BundleId, Finished: v.Finished}
+	r.IPASigningFallback = signingFallbackUI(v.IpaSigningFallback)
 	if v.Error != "" {
 		r.Err = errors.New(v.Error)
 	}

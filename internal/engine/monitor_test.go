@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -99,6 +100,29 @@ func TestPauseFailureAndCancellation(t *testing.T) {
 	defer cancel()
 	if _, err := Pause(ctx, endpoint); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lost cancellation: %v", err)
+	}
+}
+
+// Model the interval after a socket deadline but before the context timer runs.
+type pendingMonitorDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (c pendingMonitorDeadline) Deadline() (time.Time, bool) { return c.at, true }
+
+func TestMonitorSocketDeadlineBeforeContextTimer(t *testing.T) {
+	ctx := pendingMonitorDeadline{context.Background(), time.Now().Add(-time.Second)}
+	timeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	if err := monitorError(ctx, timeout); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lost deadline: %v", err)
+	}
+	if err := monitorError(ctx, net.ErrClosed); err != net.ErrClosed {
+		t.Fatalf("masked connection failure: %v", err)
+	}
+	ctx.at = time.Now().Add(time.Hour)
+	if err := monitorError(ctx, timeout); err != timeout {
+		t.Fatalf("classified an earlier transport timeout as context expiry: %v", err)
 	}
 }
 

@@ -42,7 +42,7 @@ func TestNativeRAMIsInheritedAnonymousAndSealed(t *testing.T) {
 	if _, err := file.ReadAt(data, 0); err != nil || !bytes.Equal(data, []byte("same-ram")) {
 		t.Fatal("child did not share the parent's memory", data, err)
 	}
-	for _, size := range []int{-1, 129} {
+	for _, size := range []int{-1, 0, 129} {
 		if file, _, err := nativeRAM(size, "unused"); err == nil || file != nil {
 			t.Fatal("invalid memory size accepted", size, err)
 		}

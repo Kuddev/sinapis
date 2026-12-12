@@ -40,10 +40,12 @@ func route(action string) (policy, bool) {
 	switch action {
 	case "refresh", "logs", "snapshot.list":
 		return policy{"Vms", "read", false}, true
-	case "start", "stop", "pause", "resume", "snapshot.create", "snapshot.restore", "snapshot.delete", "vm.display-scale", "vm.configure":
+	case "start", "start.warm", "stop", "pause", "resume", "snapshot.create", "snapshot.restore", "snapshot.delete", "vm.display-scale", "vm.configure", "vm.compact":
 		return policy{"Vms", "operate", true}, true
-	case "register", "provision":
+	case "register", "provision", "provision.template":
 		return policy{"Vms", "install", true}, true
+	case "provision.plan":
+		return policy{"Vms", "install", false}, true
 	case "task.resume", "task.retry", "task.pause", "task.cancel":
 		return policy{"Tasks", "operate", true}, true
 	case "task.attach-install":
@@ -52,13 +54,16 @@ func route(action string) (policy, bool) {
 		return policy{"Engines", "install", true}, true
 	case "recipe.list", "catalog", "notices", "update.check":
 		return policy{"Engines", "read", false}, true
-	case "guest.health", "connect", "apps.list", "ai.ui_snapshot":
+	case "vm.guest.health", "vm.guest.version", "vm.guest.resolution", "guest.health", "connect", "apps.list", "ai.ui_snapshot":
 		return policy{"Devices", "read", false}, true
-	case "input.type":
+	case "vm.guest.launch", "vm.guest.shutdown", "input.type":
 		return policy{"Devices", "operate", true}, true
+	// Guest transfers can read or create arbitrary paths on the daemon host.
+	case "vm.guest.upload", "vm.guest.download", "vm.guest.screenshot":
+		return policy{"Devices", "admin", true}, true
 	case "device.screenshot":
 		return policy{"Devices", "files", true}, true
-	case "ipa.inspect", "inspect":
+	case "ipa.inspect", "inspect", "vm.guest.crash":
 		return policy{"Devices", "files", false}, true
 	case "ipa.install", "install":
 		return policy{"Devices", "install", true}, true
@@ -172,6 +177,12 @@ func (s *Server) run(service string, r *pb.Operation, stream grpc.ServerStreamin
 	}
 	if err := require(ctx, p.scope); err != nil {
 		return err
+	}
+	// A runtime override selects an executable on the daemon host.
+	if r.Action == "vm.compact" && r.Runtime != "" {
+		if err := require(ctx, "admin"); err != nil {
+			return err
+		}
 	}
 	if r.Launch {
 		if err := require(ctx, "operate"); err != nil {

@@ -127,6 +127,16 @@ func (l Library) lock() (*filelock.Lock, error) {
 
 // Create registers an external bundle without moving or rewriting its disks.
 func (l Library) Create(spec Spec) (Spec, error) {
+	return l.CreatePrepared(spec, nil)
+}
+
+// PublishBundle publishes a fully verified private stage without replacing
+// an existing directory. Undo may only move that same stage back.
+type PublishBundle func() (undo func() error, err error)
+
+// CreatePrepared serializes publication and registration with all other
+// library writers. A metadata sync failure after rename must keep both.
+func (l Library) CreatePrepared(spec Spec, publish PublishBundle) (result Spec, err error) {
 	if spec.CID == 0 {
 		spec.CID = 3
 	}
@@ -140,6 +150,24 @@ func (l Library) Create(spec Spec) (Spec, error) {
 	defer lock.Close()
 	if err = l.migrateLocked(); err != nil {
 		return spec, err
+	}
+	if publish != nil {
+		undo, e := publish()
+		if e != nil {
+			return Spec{}, e
+		}
+		defer func() {
+			if err == nil {
+				return
+			}
+			if ValidID(spec.ID) {
+				_, check := os.Lstat(filepath.Join(l.Root, "vms", spec.ID))
+				if !errors.Is(check, os.ErrNotExist) {
+					return
+				}
+			}
+			err = errors.Join(err, undo())
+		}()
 	}
 	for _, field := range []*string{&spec.Directory, &spec.Runtime} {
 		canonical, err := filepath.EvalSymlinks(*field)

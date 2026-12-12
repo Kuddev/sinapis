@@ -389,8 +389,12 @@ type VM struct {
 	DisplayScale   int32                  `protobuf:"varint,24,opt,name=display_scale,json=displayScale,proto3" json:"display_scale,omitempty"`
 	DisplayHz      int32                  `protobuf:"varint,25,opt,name=display_hz,json=displayHz,proto3" json:"display_hz,omitempty"`
 	Snapshots      []*SnapshotInfo        `protobuf:"bytes,26,rep,name=snapshots,proto3" json:"snapshots,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Effective post-stop policy for this VM. Budgets require a live engine.
+	AutoCompact            bool                `protobuf:"varint,27,opt,name=auto_compact,json=autoCompact,proto3" json:"auto_compact,omitempty"`
+	MemoryBudget           *MemoryBudget       `protobuf:"bytes,28,opt,name=memory_budget,json=memoryBudget,proto3" json:"memory_budget,omitempty"`
+	LastIpaSigningFallback *IPASigningFallback `protobuf:"bytes,29,opt,name=last_ipa_signing_fallback,json=lastIpaSigningFallback,proto3" json:"last_ipa_signing_fallback,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *VM) Reset() {
@@ -601,6 +605,27 @@ func (x *VM) GetDisplayHz() int32 {
 func (x *VM) GetSnapshots() []*SnapshotInfo {
 	if x != nil {
 		return x.Snapshots
+	}
+	return nil
+}
+
+func (x *VM) GetAutoCompact() bool {
+	if x != nil {
+		return x.AutoCompact
+	}
+	return false
+}
+
+func (x *VM) GetMemoryBudget() *MemoryBudget {
+	if x != nil {
+		return x.MemoryBudget
+	}
+	return nil
+}
+
+func (x *VM) GetLastIpaSigningFallback() *IPASigningFallback {
+	if x != nil {
+		return x.LastIpaSigningFallback
 	}
 	return nil
 }
@@ -1986,18 +2011,23 @@ func (x *Version) GetRecommended() bool {
 }
 
 type Snapshot struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Revision      uint64                 `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	Settings      *Preferences           `protobuf:"bytes,2,opt,name=settings,proto3" json:"settings,omitempty"`
-	Systems       []*System              `protobuf:"bytes,3,rep,name=systems,proto3" json:"systems,omitempty"`
-	Vms           []*VM                  `protobuf:"bytes,4,rep,name=vms,proto3" json:"vms,omitempty"`
-	Tasks         []*Task                `protobuf:"bytes,5,rep,name=tasks,proto3" json:"tasks,omitempty"`
-	Engines       []*Engine              `protobuf:"bytes,6,rep,name=engines,proto3" json:"engines,omitempty"`
-	Environment   *Environment           `protobuf:"bytes,7,opt,name=environment,proto3" json:"environment,omitempty"`
-	CacheBytes    int64                  `protobuf:"varint,8,opt,name=cache_bytes,json=cacheBytes,proto3" json:"cache_bytes,omitempty"`
-	EventCursor   uint64                 `protobuf:"varint,9,opt,name=event_cursor,json=eventCursor,proto3" json:"event_cursor,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Revision    uint64                 `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	Settings    *Preferences           `protobuf:"bytes,2,opt,name=settings,proto3" json:"settings,omitempty"`
+	Systems     []*System              `protobuf:"bytes,3,rep,name=systems,proto3" json:"systems,omitempty"`
+	Vms         []*VM                  `protobuf:"bytes,4,rep,name=vms,proto3" json:"vms,omitempty"`
+	Tasks       []*Task                `protobuf:"bytes,5,rep,name=tasks,proto3" json:"tasks,omitempty"`
+	Engines     []*Engine              `protobuf:"bytes,6,rep,name=engines,proto3" json:"engines,omitempty"`
+	Environment *Environment           `protobuf:"bytes,7,opt,name=environment,proto3" json:"environment,omitempty"`
+	CacheBytes  int64                  `protobuf:"varint,8,opt,name=cache_bytes,json=cacheBytes,proto3" json:"cache_bytes,omitempty"`
+	EventCursor uint64                 `protobuf:"varint,9,opt,name=event_cursor,json=eventCursor,proto3" json:"event_cursor,omitempty"`
+	// Daemon-owned policy and recent attempts, newest first.
+	AutoCompact                  bool `protobuf:"varint,10,opt,name=auto_compact,json=autoCompact,proto3" json:"auto_compact,omitempty"`
+	IpaSigningFallbackConfigured bool `protobuf:"varint,11,opt,name=ipa_signing_fallback_configured,json=ipaSigningFallbackConfigured,proto3" json:"ipa_signing_fallback_configured,omitempty"`
+	// Last 16 attempts in this daemon session, including preparation failures.
+	RecentIpaSigningFallbacks []*IPASigningFallback `protobuf:"bytes,12,rep,name=recent_ipa_signing_fallbacks,json=recentIpaSigningFallbacks,proto3" json:"recent_ipa_signing_fallbacks,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *Snapshot) Reset() {
@@ -2091,6 +2121,27 @@ func (x *Snapshot) GetEventCursor() uint64 {
 		return x.EventCursor
 	}
 	return 0
+}
+
+func (x *Snapshot) GetAutoCompact() bool {
+	if x != nil {
+		return x.AutoCompact
+	}
+	return false
+}
+
+func (x *Snapshot) GetIpaSigningFallbackConfigured() bool {
+	if x != nil {
+		return x.IpaSigningFallbackConfigured
+	}
+	return false
+}
+
+func (x *Snapshot) GetRecentIpaSigningFallbacks() []*IPASigningFallback {
+	if x != nil {
+		return x.RecentIpaSigningFallbacks
+	}
+	return nil
 }
 
 type Operation struct {
@@ -2323,23 +2374,24 @@ func (x *Operation) GetSnapshotCold() bool {
 }
 
 type Update struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Snapshot      *Snapshot              `protobuf:"bytes,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
-	Versions      []*Version             `protobuf:"bytes,2,rep,name=versions,proto3" json:"versions,omitempty"`
-	Task          *Task                  `protobuf:"bytes,3,opt,name=task,proto3" json:"task,omitempty"`
-	Stage         string                 `protobuf:"bytes,4,opt,name=stage,proto3" json:"stage,omitempty"`
-	Detail        string                 `protobuf:"bytes,5,opt,name=detail,proto3" json:"detail,omitempty"`
-	Bytes         int64                  `protobuf:"varint,6,opt,name=bytes,proto3" json:"bytes,omitempty"`
-	Total         int64                  `protobuf:"varint,7,opt,name=total,proto3" json:"total,omitempty"`
-	Installed     bool                   `protobuf:"varint,8,opt,name=installed,proto3" json:"installed,omitempty"`
-	Launched      bool                   `protobuf:"varint,9,opt,name=launched,proto3" json:"launched,omitempty"`
-	Frontmost     bool                   `protobuf:"varint,10,opt,name=frontmost,proto3" json:"frontmost,omitempty"`
-	BundleId      string                 `protobuf:"bytes,11,opt,name=bundle_id,json=bundleId,proto3" json:"bundle_id,omitempty"`
-	Finished      bool                   `protobuf:"varint,12,opt,name=finished,proto3" json:"finished,omitempty"`
-	Error         string                 `protobuf:"bytes,13,opt,name=error,proto3" json:"error,omitempty"`
-	ResultJson    []byte                 `protobuf:"bytes,14,opt,name=result_json,json=resultJson,proto3" json:"result_json,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Snapshot           *Snapshot              `protobuf:"bytes,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	Versions           []*Version             `protobuf:"bytes,2,rep,name=versions,proto3" json:"versions,omitempty"`
+	Task               *Task                  `protobuf:"bytes,3,opt,name=task,proto3" json:"task,omitempty"`
+	Stage              string                 `protobuf:"bytes,4,opt,name=stage,proto3" json:"stage,omitempty"`
+	Detail             string                 `protobuf:"bytes,5,opt,name=detail,proto3" json:"detail,omitempty"`
+	Bytes              int64                  `protobuf:"varint,6,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	Total              int64                  `protobuf:"varint,7,opt,name=total,proto3" json:"total,omitempty"`
+	Installed          bool                   `protobuf:"varint,8,opt,name=installed,proto3" json:"installed,omitempty"`
+	Launched           bool                   `protobuf:"varint,9,opt,name=launched,proto3" json:"launched,omitempty"`
+	Frontmost          bool                   `protobuf:"varint,10,opt,name=frontmost,proto3" json:"frontmost,omitempty"`
+	BundleId           string                 `protobuf:"bytes,11,opt,name=bundle_id,json=bundleId,proto3" json:"bundle_id,omitempty"`
+	Finished           bool                   `protobuf:"varint,12,opt,name=finished,proto3" json:"finished,omitempty"`
+	Error              string                 `protobuf:"bytes,13,opt,name=error,proto3" json:"error,omitempty"`
+	ResultJson         []byte                 `protobuf:"bytes,14,opt,name=result_json,json=resultJson,proto3" json:"result_json,omitempty"`
+	IpaSigningFallback *IPASigningFallback    `protobuf:"bytes,15,opt,name=ipa_signing_fallback,json=ipaSigningFallback,proto3" json:"ipa_signing_fallback,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *Update) Reset() {
@@ -2466,6 +2518,13 @@ func (x *Update) GetError() string {
 func (x *Update) GetResultJson() []byte {
 	if x != nil {
 		return x.ResultJson
+	}
+	return nil
+}
+
+func (x *Update) GetIpaSigningFallback() *IPASigningFallback {
+	if x != nil {
+		return x.IpaSigningFallback
 	}
 	return nil
 }
@@ -2762,6 +2821,271 @@ func (x *ReturnRequest) GetId() string {
 	return ""
 }
 
+// Observed at launch. Zero means no budget observed for the component.
+type MemoryBudget struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	GuestGib        uint32                 `protobuf:"varint,1,opt,name=guest_gib,json=guestGib,proto3" json:"guest_gib,omitempty"`
+	TcgTbSizeMib    uint32                 `protobuf:"varint,2,opt,name=tcg_tb_size_mib,json=tcgTbSizeMib,proto3" json:"tcg_tb_size_mib,omitempty"`
+	Qcow2L2CacheMib uint32                 `protobuf:"varint,3,opt,name=qcow2_l2_cache_mib,json=qcow2L2CacheMib,proto3" json:"qcow2_l2_cache_mib,omitempty"`
+	F7TextureSlots  uint32                 `protobuf:"varint,4,opt,name=f7_texture_slots,json=f7TextureSlots,proto3" json:"f7_texture_slots,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *MemoryBudget) Reset() {
+	*x = MemoryBudget{}
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MemoryBudget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MemoryBudget) ProtoMessage() {}
+
+func (x *MemoryBudget) ProtoReflect() protoreflect.Message {
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MemoryBudget.ProtoReflect.Descriptor instead.
+func (*MemoryBudget) Descriptor() ([]byte, []int) {
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *MemoryBudget) GetGuestGib() uint32 {
+	if x != nil {
+		return x.GuestGib
+	}
+	return 0
+}
+
+func (x *MemoryBudget) GetTcgTbSizeMib() uint32 {
+	if x != nil {
+		return x.TcgTbSizeMib
+	}
+	return 0
+}
+
+func (x *MemoryBudget) GetQcow2L2CacheMib() uint32 {
+	if x != nil {
+		return x.Qcow2L2CacheMib
+	}
+	return 0
+}
+
+func (x *MemoryBudget) GetF7TextureSlots() uint32 {
+	if x != nil {
+		return x.F7TextureSlots
+	}
+	return 0
+}
+
+// Only archive-relative executable names and removed keys, never values.
+type EntitlementChange struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Executable    string                 `protobuf:"bytes,1,opt,name=executable,proto3" json:"executable,omitempty"`
+	Arch          string                 `protobuf:"bytes,2,opt,name=arch,proto3" json:"arch,omitempty"`
+	Removed       []string               `protobuf:"bytes,3,rep,name=removed,proto3" json:"removed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EntitlementChange) Reset() {
+	*x = EntitlementChange{}
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EntitlementChange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EntitlementChange) ProtoMessage() {}
+
+func (x *EntitlementChange) ProtoReflect() protoreflect.Message {
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EntitlementChange.ProtoReflect.Descriptor instead.
+func (*EntitlementChange) Descriptor() ([]byte, []int) {
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *EntitlementChange) GetExecutable() string {
+	if x != nil {
+		return x.Executable
+	}
+	return ""
+}
+
+func (x *EntitlementChange) GetArch() string {
+	if x != nil {
+		return x.Arch
+	}
+	return ""
+}
+
+func (x *EntitlementChange) GetRemoved() []string {
+	if x != nil {
+		return x.Removed
+	}
+	return nil
+}
+
+type IPASigningFallback struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	TimeUnixNs int64                  `protobuf:"varint,1,opt,name=time_unix_ns,json=timeUnixNs,proto3" json:"time_unix_ns,omitempty"`
+	// Empty when the endpoint cannot be attributed to one known VM.
+	VmId     string `protobuf:"bytes,2,opt,name=vm_id,json=vmId,proto3" json:"vm_id,omitempty"`
+	BundleId string `protobuf:"bytes,3,opt,name=bundle_id,json=bundleId,proto3" json:"bundle_id,omitempty"`
+	Reason   string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	// completed, failed or cancelled. A launch failure can follow installation.
+	Outcome            string               `protobuf:"bytes,5,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	AdHocSigned        bool                 `protobuf:"varint,6,opt,name=ad_hoc_signed,json=adHocSigned,proto3" json:"ad_hoc_signed,omitempty"`
+	Installed          bool                 `protobuf:"varint,7,opt,name=installed,proto3" json:"installed,omitempty"`
+	Launched           bool                 `protobuf:"varint,8,opt,name=launched,proto3" json:"launched,omitempty"`
+	FrontmostVerified  bool                 `protobuf:"varint,9,opt,name=frontmost_verified,json=frontmostVerified,proto3" json:"frontmost_verified,omitempty"`
+	EntitlementChanges []*EntitlementChange `protobuf:"bytes,10,rep,name=entitlement_changes,json=entitlementChanges,proto3" json:"entitlement_changes,omitempty"`
+	// Counts removed keys across all slices, including names beyond 16 KiB.
+	RemovedEntitlementCount uint32 `protobuf:"varint,11,opt,name=removed_entitlement_count,json=removedEntitlementCount,proto3" json:"removed_entitlement_count,omitempty"`
+	Truncated               bool   `protobuf:"varint,12,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *IPASigningFallback) Reset() {
+	*x = IPASigningFallback{}
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IPASigningFallback) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IPASigningFallback) ProtoMessage() {}
+
+func (x *IPASigningFallback) ProtoReflect() protoreflect.Message {
+	mi := &file_api_sinapis_v1_control_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IPASigningFallback.ProtoReflect.Descriptor instead.
+func (*IPASigningFallback) Descriptor() ([]byte, []int) {
+	return file_api_sinapis_v1_control_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *IPASigningFallback) GetTimeUnixNs() int64 {
+	if x != nil {
+		return x.TimeUnixNs
+	}
+	return 0
+}
+
+func (x *IPASigningFallback) GetVmId() string {
+	if x != nil {
+		return x.VmId
+	}
+	return ""
+}
+
+func (x *IPASigningFallback) GetBundleId() string {
+	if x != nil {
+		return x.BundleId
+	}
+	return ""
+}
+
+func (x *IPASigningFallback) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *IPASigningFallback) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+func (x *IPASigningFallback) GetAdHocSigned() bool {
+	if x != nil {
+		return x.AdHocSigned
+	}
+	return false
+}
+
+func (x *IPASigningFallback) GetInstalled() bool {
+	if x != nil {
+		return x.Installed
+	}
+	return false
+}
+
+func (x *IPASigningFallback) GetLaunched() bool {
+	if x != nil {
+		return x.Launched
+	}
+	return false
+}
+
+func (x *IPASigningFallback) GetFrontmostVerified() bool {
+	if x != nil {
+		return x.FrontmostVerified
+	}
+	return false
+}
+
+func (x *IPASigningFallback) GetEntitlementChanges() []*EntitlementChange {
+	if x != nil {
+		return x.EntitlementChanges
+	}
+	return nil
+}
+
+func (x *IPASigningFallback) GetRemovedEntitlementCount() uint32 {
+	if x != nil {
+		return x.RemovedEntitlementCount
+	}
+	return 0
+}
+
+func (x *IPASigningFallback) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 var File_api_sinapis_v1_control_proto protoreflect.FileDescriptor
 
 const file_api_sinapis_v1_control_proto_rawDesc = "" +
@@ -2786,7 +3110,7 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\x02OS\x12\x16\n" +
 	"\x06family\x18\x01 \x01(\tR\x06family\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x14\n" +
-	"\x05build\x18\x03 \x01(\tR\x05build\"\xd1\a\n" +
+	"\x05build\x18\x03 \x01(\tR\x05build\"\x8e\t\n" +
 	"\x02VM\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x16\n" +
@@ -2815,7 +3139,10 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\rdisplay_scale\x18\x18 \x01(\x05R\fdisplayScale\x12\x1d\n" +
 	"\n" +
 	"display_hz\x18\x19 \x01(\x05R\tdisplayHz\x126\n" +
-	"\tsnapshots\x18\x1a \x03(\v2\x18.sinapis.v1.SnapshotInfoR\tsnapshots\x1aW\n" +
+	"\tsnapshots\x18\x1a \x03(\v2\x18.sinapis.v1.SnapshotInfoR\tsnapshots\x12!\n" +
+	"\fauto_compact\x18\x1b \x01(\bR\vautoCompact\x12=\n" +
+	"\rmemory_budget\x18\x1c \x01(\v2\x18.sinapis.v1.MemoryBudgetR\fmemoryBudget\x12Y\n" +
+	"\x19last_ipa_signing_fallback\x18\x1d \x01(\v2\x1e.sinapis.v1.IPASigningFallbackR\x16lastIpaSigningFallback\x1aW\n" +
 	"\x11CapabilitiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12,\n" +
 	"\x05value\x18\x02 \x01(\v2\x16.sinapis.v1.CapabilityR\x05value:\x028\x01\"\x95\x01\n" +
@@ -2966,7 +3293,7 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\x03url\x18\x04 \x01(\tR\x03url\x12\x16\n" +
 	"\x06sha256\x18\x05 \x01(\tR\x06sha256\x12\x14\n" +
 	"\x05bytes\x18\x06 \x01(\x03R\x05bytes\x12 \n" +
-	"\vrecommended\x18\a \x01(\bR\vrecommended\"\x80\x03\n" +
+	"\vrecommended\x18\a \x01(\bR\vrecommended\"\xcb\x04\n" +
 	"\bSnapshot\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x123\n" +
 	"\bsettings\x18\x02 \x01(\v2\x17.sinapis.v1.PreferencesR\bsettings\x12,\n" +
@@ -2977,7 +3304,11 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\venvironment\x18\a \x01(\v2\x17.sinapis.v1.EnvironmentR\venvironment\x12\x1f\n" +
 	"\vcache_bytes\x18\b \x01(\x03R\n" +
 	"cacheBytes\x12!\n" +
-	"\fevent_cursor\x18\t \x01(\x04R\veventCursor\"\xc6\x05\n" +
+	"\fevent_cursor\x18\t \x01(\x04R\veventCursor\x12!\n" +
+	"\fauto_compact\x18\n" +
+	" \x01(\bR\vautoCompact\x12E\n" +
+	"\x1fipa_signing_fallback_configured\x18\v \x01(\bR\x1cipaSigningFallbackConfigured\x12_\n" +
+	"\x1crecent_ipa_signing_fallbacks\x18\f \x03(\v2\x1e.sinapis.v1.IPASigningFallbackR\x19recentIpaSigningFallbacks\"\xc6\x05\n" +
 	"\tOperation\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x16\n" +
@@ -3004,7 +3335,7 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\rdisplay_scale\x18\x16 \x01(\x05R\fdisplayScale\x12\x1d\n" +
 	"\n" +
 	"display_hz\x18\x17 \x01(\x05R\tdisplayHz\x12#\n" +
-	"\rsnapshot_cold\x18\x18 \x01(\bR\fsnapshotCold\"\xb3\x03\n" +
+	"\rsnapshot_cold\x18\x18 \x01(\bR\fsnapshotCold\"\x85\x04\n" +
 	"\x06Update\x120\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x14.sinapis.v1.SnapshotR\bsnapshot\x12/\n" +
 	"\bversions\x18\x02 \x03(\v2\x13.sinapis.v1.VersionR\bversions\x12$\n" +
@@ -3021,7 +3352,8 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\bfinished\x18\f \x01(\bR\bfinished\x12\x14\n" +
 	"\x05error\x18\r \x01(\tR\x05error\x12\x1f\n" +
 	"\vresult_json\x18\x0e \x01(\fR\n" +
-	"resultJson\"\x97\x01\n" +
+	"resultJson\x12P\n" +
+	"\x14ipa_signing_fallback\x18\x0f \x01(\v2\x1e.sinapis.v1.IPASigningFallbackR\x12ipaSigningFallback\"\x97\x01\n" +
 	"\x05Event\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12 \n" +
 	"\ftime_unix_ns\x18\x02 \x01(\x03R\n" +
@@ -3042,7 +3374,33 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"LeaseReply\x12 \n" +
 	"\x03vms\x18\x01 \x03(\v2\x0e.sinapis.v1.VMR\x03vms\"\x1f\n" +
 	"\rReturnRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id2j\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xa9\x01\n" +
+	"\fMemoryBudget\x12\x1b\n" +
+	"\tguest_gib\x18\x01 \x01(\rR\bguestGib\x12%\n" +
+	"\x0ftcg_tb_size_mib\x18\x02 \x01(\rR\ftcgTbSizeMib\x12+\n" +
+	"\x12qcow2_l2_cache_mib\x18\x03 \x01(\rR\x0fqcow2L2CacheMib\x12(\n" +
+	"\x10f7_texture_slots\x18\x04 \x01(\rR\x0ef7TextureSlots\"a\n" +
+	"\x11EntitlementChange\x12\x1e\n" +
+	"\n" +
+	"executable\x18\x01 \x01(\tR\n" +
+	"executable\x12\x12\n" +
+	"\x04arch\x18\x02 \x01(\tR\x04arch\x12\x18\n" +
+	"\aremoved\x18\x03 \x03(\tR\aremoved\"\xd1\x03\n" +
+	"\x12IPASigningFallback\x12 \n" +
+	"\ftime_unix_ns\x18\x01 \x01(\x03R\n" +
+	"timeUnixNs\x12\x13\n" +
+	"\x05vm_id\x18\x02 \x01(\tR\x04vmId\x12\x1b\n" +
+	"\tbundle_id\x18\x03 \x01(\tR\bbundleId\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x18\n" +
+	"\aoutcome\x18\x05 \x01(\tR\aoutcome\x12\"\n" +
+	"\rad_hoc_signed\x18\x06 \x01(\bR\vadHocSigned\x12\x1c\n" +
+	"\tinstalled\x18\a \x01(\bR\tinstalled\x12\x1a\n" +
+	"\blaunched\x18\b \x01(\bR\blaunched\x12-\n" +
+	"\x12frontmost_verified\x18\t \x01(\bR\x11frontmostVerified\x12N\n" +
+	"\x13entitlement_changes\x18\n" +
+	" \x03(\v2\x1d.sinapis.v1.EntitlementChangeR\x12entitlementChanges\x12:\n" +
+	"\x19removed_entitlement_count\x18\v \x01(\rR\x17removedEntitlementCount\x12\x1c\n" +
+	"\ttruncated\x18\f \x01(\bR\ttruncated2j\n" +
 	"\x03Vms\x12/\n" +
 	"\x04List\x12\x11.sinapis.v1.Query\x1a\x14.sinapis.v1.Snapshot\x122\n" +
 	"\x03Run\x12\x15.sinapis.v1.Operation\x1a\x12.sinapis.v1.Update0\x012;\n" +
@@ -3079,7 +3437,7 @@ func file_api_sinapis_v1_control_proto_rawDescGZIP() []byte {
 	return file_api_sinapis_v1_control_proto_rawDescData
 }
 
-var file_api_sinapis_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
+var file_api_sinapis_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
 var file_api_sinapis_v1_control_proto_goTypes = []any{
 	(*Session)(nil),              // 0: sinapis.v1.Session
 	(*GrantRequest)(nil),         // 1: sinapis.v1.GrantRequest
@@ -3110,71 +3468,79 @@ var file_api_sinapis_v1_control_proto_goTypes = []any{
 	(*LeaseRequest)(nil),         // 26: sinapis.v1.LeaseRequest
 	(*LeaseReply)(nil),           // 27: sinapis.v1.LeaseReply
 	(*ReturnRequest)(nil),        // 28: sinapis.v1.ReturnRequest
-	nil,                          // 29: sinapis.v1.VM.CapabilitiesEntry
-	nil,                          // 30: sinapis.v1.Engine.CapabilitiesEntry
-	(*DisplayClientMessage)(nil), // 31: sinapis.v1.DisplayClientMessage
-	(*DisplayServerMessage)(nil), // 32: sinapis.v1.DisplayServerMessage
+	(*MemoryBudget)(nil),         // 29: sinapis.v1.MemoryBudget
+	(*EntitlementChange)(nil),    // 30: sinapis.v1.EntitlementChange
+	(*IPASigningFallback)(nil),   // 31: sinapis.v1.IPASigningFallback
+	nil,                          // 32: sinapis.v1.VM.CapabilitiesEntry
+	nil,                          // 33: sinapis.v1.Engine.CapabilitiesEntry
+	(*DisplayClientMessage)(nil), // 34: sinapis.v1.DisplayClientMessage
+	(*DisplayServerMessage)(nil), // 35: sinapis.v1.DisplayServerMessage
 }
 var file_api_sinapis_v1_control_proto_depIdxs = []int32{
 	6,  // 0: sinapis.v1.VM.os:type_name -> sinapis.v1.OS
 	5,  // 1: sinapis.v1.VM.resources:type_name -> sinapis.v1.Resources
-	29, // 2: sinapis.v1.VM.capabilities:type_name -> sinapis.v1.VM.CapabilitiesEntry
+	32, // 2: sinapis.v1.VM.capabilities:type_name -> sinapis.v1.VM.CapabilitiesEntry
 	9,  // 3: sinapis.v1.VM.metrics:type_name -> sinapis.v1.Metric
 	10, // 4: sinapis.v1.VM.apps:type_name -> sinapis.v1.Application
 	8,  // 5: sinapis.v1.VM.snapshots:type_name -> sinapis.v1.SnapshotInfo
-	11, // 6: sinapis.v1.Task.action_required:type_name -> sinapis.v1.Guide
-	12, // 7: sinapis.v1.Task.steps:type_name -> sinapis.v1.Step
-	13, // 8: sinapis.v1.Task.logs:type_name -> sinapis.v1.Log
-	30, // 9: sinapis.v1.Engine.capabilities:type_name -> sinapis.v1.Engine.CapabilitiesEntry
-	16, // 10: sinapis.v1.Environment.checks:type_name -> sinapis.v1.Check
-	5,  // 11: sinapis.v1.System.resources:type_name -> sinapis.v1.Resources
-	18, // 12: sinapis.v1.Snapshot.settings:type_name -> sinapis.v1.Preferences
-	19, // 13: sinapis.v1.Snapshot.systems:type_name -> sinapis.v1.System
-	7,  // 14: sinapis.v1.Snapshot.vms:type_name -> sinapis.v1.VM
-	14, // 15: sinapis.v1.Snapshot.tasks:type_name -> sinapis.v1.Task
-	15, // 16: sinapis.v1.Snapshot.engines:type_name -> sinapis.v1.Engine
-	17, // 17: sinapis.v1.Snapshot.environment:type_name -> sinapis.v1.Environment
-	5,  // 18: sinapis.v1.Operation.resources:type_name -> sinapis.v1.Resources
-	18, // 19: sinapis.v1.Operation.settings:type_name -> sinapis.v1.Preferences
-	21, // 20: sinapis.v1.Update.snapshot:type_name -> sinapis.v1.Snapshot
-	20, // 21: sinapis.v1.Update.versions:type_name -> sinapis.v1.Version
-	14, // 22: sinapis.v1.Update.task:type_name -> sinapis.v1.Task
-	7,  // 23: sinapis.v1.LeaseReply.vms:type_name -> sinapis.v1.VM
-	4,  // 24: sinapis.v1.VM.CapabilitiesEntry.value:type_name -> sinapis.v1.Capability
-	4,  // 25: sinapis.v1.Engine.CapabilitiesEntry.value:type_name -> sinapis.v1.Capability
-	3,  // 26: sinapis.v1.Vms.List:input_type -> sinapis.v1.Query
-	22, // 27: sinapis.v1.Vms.Run:input_type -> sinapis.v1.Operation
-	22, // 28: sinapis.v1.Tasks.Run:input_type -> sinapis.v1.Operation
-	22, // 29: sinapis.v1.Engines.Run:input_type -> sinapis.v1.Operation
-	22, // 30: sinapis.v1.Devices.Run:input_type -> sinapis.v1.Operation
-	31, // 31: sinapis.v1.Devices.Display:input_type -> sinapis.v1.DisplayClientMessage
-	22, // 32: sinapis.v1.Store.Run:input_type -> sinapis.v1.Operation
-	22, // 33: sinapis.v1.Settings.Run:input_type -> sinapis.v1.Operation
-	25, // 34: sinapis.v1.Events.Subscribe:input_type -> sinapis.v1.Subscription
-	2,  // 35: sinapis.v1.Access.LocalSession:input_type -> sinapis.v1.Empty
-	1,  // 36: sinapis.v1.Access.Grant:input_type -> sinapis.v1.GrantRequest
-	0,  // 37: sinapis.v1.Access.Revoke:input_type -> sinapis.v1.Session
-	26, // 38: sinapis.v1.Pool.Lease:input_type -> sinapis.v1.LeaseRequest
-	28, // 39: sinapis.v1.Pool.Return:input_type -> sinapis.v1.ReturnRequest
-	21, // 40: sinapis.v1.Vms.List:output_type -> sinapis.v1.Snapshot
-	23, // 41: sinapis.v1.Vms.Run:output_type -> sinapis.v1.Update
-	23, // 42: sinapis.v1.Tasks.Run:output_type -> sinapis.v1.Update
-	23, // 43: sinapis.v1.Engines.Run:output_type -> sinapis.v1.Update
-	23, // 44: sinapis.v1.Devices.Run:output_type -> sinapis.v1.Update
-	32, // 45: sinapis.v1.Devices.Display:output_type -> sinapis.v1.DisplayServerMessage
-	23, // 46: sinapis.v1.Store.Run:output_type -> sinapis.v1.Update
-	23, // 47: sinapis.v1.Settings.Run:output_type -> sinapis.v1.Update
-	24, // 48: sinapis.v1.Events.Subscribe:output_type -> sinapis.v1.Event
-	0,  // 49: sinapis.v1.Access.LocalSession:output_type -> sinapis.v1.Session
-	0,  // 50: sinapis.v1.Access.Grant:output_type -> sinapis.v1.Session
-	2,  // 51: sinapis.v1.Access.Revoke:output_type -> sinapis.v1.Empty
-	27, // 52: sinapis.v1.Pool.Lease:output_type -> sinapis.v1.LeaseReply
-	2,  // 53: sinapis.v1.Pool.Return:output_type -> sinapis.v1.Empty
-	40, // [40:54] is the sub-list for method output_type
-	26, // [26:40] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	29, // 6: sinapis.v1.VM.memory_budget:type_name -> sinapis.v1.MemoryBudget
+	31, // 7: sinapis.v1.VM.last_ipa_signing_fallback:type_name -> sinapis.v1.IPASigningFallback
+	11, // 8: sinapis.v1.Task.action_required:type_name -> sinapis.v1.Guide
+	12, // 9: sinapis.v1.Task.steps:type_name -> sinapis.v1.Step
+	13, // 10: sinapis.v1.Task.logs:type_name -> sinapis.v1.Log
+	33, // 11: sinapis.v1.Engine.capabilities:type_name -> sinapis.v1.Engine.CapabilitiesEntry
+	16, // 12: sinapis.v1.Environment.checks:type_name -> sinapis.v1.Check
+	5,  // 13: sinapis.v1.System.resources:type_name -> sinapis.v1.Resources
+	18, // 14: sinapis.v1.Snapshot.settings:type_name -> sinapis.v1.Preferences
+	19, // 15: sinapis.v1.Snapshot.systems:type_name -> sinapis.v1.System
+	7,  // 16: sinapis.v1.Snapshot.vms:type_name -> sinapis.v1.VM
+	14, // 17: sinapis.v1.Snapshot.tasks:type_name -> sinapis.v1.Task
+	15, // 18: sinapis.v1.Snapshot.engines:type_name -> sinapis.v1.Engine
+	17, // 19: sinapis.v1.Snapshot.environment:type_name -> sinapis.v1.Environment
+	31, // 20: sinapis.v1.Snapshot.recent_ipa_signing_fallbacks:type_name -> sinapis.v1.IPASigningFallback
+	5,  // 21: sinapis.v1.Operation.resources:type_name -> sinapis.v1.Resources
+	18, // 22: sinapis.v1.Operation.settings:type_name -> sinapis.v1.Preferences
+	21, // 23: sinapis.v1.Update.snapshot:type_name -> sinapis.v1.Snapshot
+	20, // 24: sinapis.v1.Update.versions:type_name -> sinapis.v1.Version
+	14, // 25: sinapis.v1.Update.task:type_name -> sinapis.v1.Task
+	31, // 26: sinapis.v1.Update.ipa_signing_fallback:type_name -> sinapis.v1.IPASigningFallback
+	7,  // 27: sinapis.v1.LeaseReply.vms:type_name -> sinapis.v1.VM
+	30, // 28: sinapis.v1.IPASigningFallback.entitlement_changes:type_name -> sinapis.v1.EntitlementChange
+	4,  // 29: sinapis.v1.VM.CapabilitiesEntry.value:type_name -> sinapis.v1.Capability
+	4,  // 30: sinapis.v1.Engine.CapabilitiesEntry.value:type_name -> sinapis.v1.Capability
+	3,  // 31: sinapis.v1.Vms.List:input_type -> sinapis.v1.Query
+	22, // 32: sinapis.v1.Vms.Run:input_type -> sinapis.v1.Operation
+	22, // 33: sinapis.v1.Tasks.Run:input_type -> sinapis.v1.Operation
+	22, // 34: sinapis.v1.Engines.Run:input_type -> sinapis.v1.Operation
+	22, // 35: sinapis.v1.Devices.Run:input_type -> sinapis.v1.Operation
+	34, // 36: sinapis.v1.Devices.Display:input_type -> sinapis.v1.DisplayClientMessage
+	22, // 37: sinapis.v1.Store.Run:input_type -> sinapis.v1.Operation
+	22, // 38: sinapis.v1.Settings.Run:input_type -> sinapis.v1.Operation
+	25, // 39: sinapis.v1.Events.Subscribe:input_type -> sinapis.v1.Subscription
+	2,  // 40: sinapis.v1.Access.LocalSession:input_type -> sinapis.v1.Empty
+	1,  // 41: sinapis.v1.Access.Grant:input_type -> sinapis.v1.GrantRequest
+	0,  // 42: sinapis.v1.Access.Revoke:input_type -> sinapis.v1.Session
+	26, // 43: sinapis.v1.Pool.Lease:input_type -> sinapis.v1.LeaseRequest
+	28, // 44: sinapis.v1.Pool.Return:input_type -> sinapis.v1.ReturnRequest
+	21, // 45: sinapis.v1.Vms.List:output_type -> sinapis.v1.Snapshot
+	23, // 46: sinapis.v1.Vms.Run:output_type -> sinapis.v1.Update
+	23, // 47: sinapis.v1.Tasks.Run:output_type -> sinapis.v1.Update
+	23, // 48: sinapis.v1.Engines.Run:output_type -> sinapis.v1.Update
+	23, // 49: sinapis.v1.Devices.Run:output_type -> sinapis.v1.Update
+	35, // 50: sinapis.v1.Devices.Display:output_type -> sinapis.v1.DisplayServerMessage
+	23, // 51: sinapis.v1.Store.Run:output_type -> sinapis.v1.Update
+	23, // 52: sinapis.v1.Settings.Run:output_type -> sinapis.v1.Update
+	24, // 53: sinapis.v1.Events.Subscribe:output_type -> sinapis.v1.Event
+	0,  // 54: sinapis.v1.Access.LocalSession:output_type -> sinapis.v1.Session
+	0,  // 55: sinapis.v1.Access.Grant:output_type -> sinapis.v1.Session
+	2,  // 56: sinapis.v1.Access.Revoke:output_type -> sinapis.v1.Empty
+	27, // 57: sinapis.v1.Pool.Lease:output_type -> sinapis.v1.LeaseReply
+	2,  // 58: sinapis.v1.Pool.Return:output_type -> sinapis.v1.Empty
+	45, // [45:59] is the sub-list for method output_type
+	31, // [31:45] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_api_sinapis_v1_control_proto_init() }
@@ -3189,7 +3555,7 @@ func file_api_sinapis_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_sinapis_v1_control_proto_rawDesc), len(file_api_sinapis_v1_control_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   31,
+			NumMessages:   34,
 			NumExtensions: 0,
 			NumServices:   9,
 		},

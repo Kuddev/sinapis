@@ -104,12 +104,24 @@ func Serve(ctx context.Context, root string) error {
 
 type controller struct{ manager *daemon.Manager }
 
+func (c controller) StartWarm(ctx context.Context, id, slot string) (vm.Record, error) {
+	return c.manager.StartWarm(ctx, id, slot)
+}
+
+func (c controller) GuestControl(ctx context.Context, request uiapi.Request) (uiapi.Event, error) {
+	return c.manager.GuestControl(ctx, request)
+}
+
 func (c controller) ConfigureVM(ctx context.Context, request uiapi.Request) (vm.Record, error) {
 	return c.manager.ConfigureVM(ctx, request)
 }
 
 func (c controller) Snapshot(ctx context.Context, request uiapi.Request) (any, error) {
 	return c.manager.Snapshot(ctx, request)
+}
+
+func (c controller) FirstBoot(ctx context.Context, id string, start bool) (daemon.BootWatch, error) {
+	return c.manager.FirstBoot(ctx, id, start)
 }
 
 func (c controller) WaitReady(ctx context.Context, id string) (vm.Record, error) {
@@ -131,6 +143,14 @@ func (c controller) Create(ctx context.Context, s vm.Spec) (vm.Spec, error) {
 		return vm.Spec{}, err
 	}
 	return c.manager.Create(s)
+}
+func (c controller) CreatePrepared(ctx context.Context, s vm.Spec, publish vm.PublishBundle) (vm.Spec, error) {
+	return c.manager.CreatePrepared(s, func() (func() error, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return publish()
+	})
 }
 func (c controller) Action(ctx context.Context, action, id string) (vm.Record, error) {
 	if err := ctx.Err(); err != nil {

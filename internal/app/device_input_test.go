@@ -149,3 +149,26 @@ func TestDeviceHIDUSKeyboard(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopTablet(t *testing.T) {
+	m, _ := displayModel()
+	defer m.Close()
+	device := &m.state.Devices[0]
+	device.System = "macos"
+	if !m.canDisplay(device) {
+		t.Fatal("macOS console disabled")
+	}
+	i, events := inputRecorder(t)
+	screen := gfx.Rect{Width: 1440, Height: 900}
+	for _, kind := range []gfx.PointerEventKind{gfx.PointerMove, gfx.PointerDown, gfx.PointerMove} {
+		if !i.tablet(gfx.PointerEvent{Kind: kind, Button: gfx.PointerButtonSecondary, X: 720, Y: 450}, screen) {
+			t.Fatal(kind)
+		}
+	}
+	i.reset()
+	i.tabletScroll(gfx.ScrollEvent{X: 100, Y: 100, DeltaY: -design.DeviceWheelNotch}, screen)
+	got := *events
+	if len(got) != 6 || got[0].GetPointer().X != .5 || got[1].GetPointer().Buttons != 2 || got[3].GetPointer().Buttons != 0 || got[5].GetScroll().Dy != -1 {
+		t.Fatal(got)
+	}
+}

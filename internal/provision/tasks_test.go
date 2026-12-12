@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Kuddev/sinapis/internal/filelock"
@@ -27,6 +28,32 @@ func testTask(t *testing.T) (Store, Record) {
 		t.Fatal(err)
 	}
 	return s, r
+}
+
+func TestCheckpointReplacementDuringRead(t *testing.T) {
+	s, record := testTask(t)
+	id := record.Task.ID
+	path, err := s.path(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := openCheckpoint(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	time.AfterFunc(10*time.Millisecond, func() { closed <- reader.Close() })
+	defer func() {
+		if err := <-closed; err != nil {
+			t.Error(err)
+		}
+	}()
+	if _, err := s.Cancel(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := s.Read(id); err != nil || next.Task.State != "cancelled" {
+		t.Fatal("new reader missed replacement", next.Task.State, err)
+	}
 }
 
 func TestResumeRetainsCompletedCheckpointsAfterRestart(t *testing.T) {

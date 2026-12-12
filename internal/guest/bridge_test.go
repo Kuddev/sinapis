@@ -5,11 +5,37 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestBridgeReleasesCancelledGuestDials(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var pending atomic.Int32
+		client := NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			pending.Add(1)
+			defer pending.Add(-1)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		defer client.Close()
+		bridge := client.BridgeHandler()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, "GET", "/v1/health", nil)
+		rec := httptest.NewRecorder()
+		bridge.ServeHTTP(rec, req)
+		synctest.Wait()
+		if rec.Code != http.StatusBadGateway || pending.Load() != 0 {
+			t.Fatalf("cancelled bridge: status %d, outstanding dials %d", rec.Code, pending.Load())
+		}
+	})
+}
 
 func TestBridgePreservesUploadAndRPC(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

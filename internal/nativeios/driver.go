@@ -31,7 +31,7 @@ import (
 type Driver struct {
 	Root, CacheDir, Proxy string
 	DownloadOptions       *store.Options
-	InstallComponents     func(context.Context, func(store.Progress)) (nativecomponents.WindowsBase, error)
+	InstallComponents     func(context.Context, func(store.Progress)) (nativecomponents.Base, error)
 	HTTPClient            *http.Client
 	CheckSpace            func(string, uint64) error
 	Patch                 func(context.Context, iosbuild.FirmwareOptions, func(iosbuild.FirmwareProgress)) error
@@ -77,9 +77,23 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 	if err := os.MkdirAll(work, 0700); err != nil {
 		return err
 	}
-	inputs, err := d.inputs(r, work)
-	if err != nil {
-		return err
+	var inputs Inputs
+	if r.Recipe != nil && r.Recipe.ID == provision.TemplateRecipe {
+		if !absolute(r.Request.Runtime) || !absolute(r.Request.Path) || !absolute(r.Request.Directory) || r.Request.Model != "iPhone17,3" {
+			return errors.New("模板任务的路径或客体机型无效")
+		}
+		inputs = Inputs{Runtime: r.Request.Runtime, Version: r.Request.Version, Model: r.Request.Model}
+		if step != "template.clone" && step != "boot" && step != "setup" {
+			return errors.New("模板任务不能执行完整恢复步骤")
+		}
+	} else {
+		if step == "template.clone" {
+			return errors.New("完整恢复任务不能切换到模板")
+		}
+		inputs, err = d.inputs(r, work)
+		if err != nil {
+			return err
+		}
 	}
 	var previousTime time.Time
 	var previousBytes int64
@@ -108,16 +122,17 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 		}
 	}
 	switch step {
+	case "template.clone":
+		progress("校验已停机的压缩模板和私有写层空间", 0, 0)
+		return d.cloneTemplate(ctx, r)
 	case "engine":
-		if err := d.checkSpace(r); err != nil {
+		if err := d.checkSpace(r, inputs); err != nil {
 			return err
 		}
 		if inputs.CatalogID != "" {
-			if runtime.GOOS == "windows" || d.InstallComponents != nil {
-				inputs, err = d.installWindowsComponents(ctx, work, inputs, progress)
-				if err != nil {
-					return err
-				}
+			inputs, err = d.installHostComponents(ctx, work, inputs, progress)
+			if err != nil {
+				return err
 			}
 			if err := checkEngine(inputs.Runtime); err != nil {
 				return err
@@ -184,8 +199,8 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 		progress("已验证两份 IPSW 的字节和机型；恢复票据由恢复引擎验证", phone.Bytes+cloud.Bytes, phone.Bytes+cloud.Bytes)
 		return nil
 	case "firmware.build":
-		if inputs.CatalogID != "" && (runtime.GOOS == "windows" || d.InstallComponents != nil) {
-			inputs, err = d.installWindowsComponents(ctx, work, inputs, progress)
+		if inputs.CatalogID != "" {
+			inputs, err = d.installHostComponents(ctx, work, inputs, progress)
 			if err != nil {
 				return err
 			}
@@ -359,15 +374,11 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 			}
 			return appleRedirect(req, via)
 		}
-		// When the caller has not pinned a whole-archive IPSW SHA-256, try pure-Go
-		// HTTP Range ZIP64 selective extraction directly to a tree directory first.
-		// For CloudOS (~8-10 GiB), this skips multi-gigabyte unused rootfs blobs and
-		// avoids writing a duplicate intermediate .ipsw archive on Windows and Linux.
-		if source.SHA256 == "" && strings.HasSuffix(destination, ".ipsw") {
-			if receipt, ok, rangeErr := d.tryObtainRemoteZIP(ctx, cache.Client, source.URL, mirrorURL, destination, progress); ok {
-				return receipt, nil
-			} else if rangeErr != nil && ctx.Err() != nil {
-				return imageReceipt{}, ctx.Err()
+		// Whole-archive verification, throttling and any existing download
+		// checkpoint stay with the store that owns them.
+		if source.SHA256 == "" && cache.LimitBytesPerSecond == 0 && !hasArchiveDownload(destination) {
+			if receipt, handled, err := tryObtainRemoteZIP(ctx, cache, source.URL, mirrorURL, destination, progress); handled {
+				return receipt, err
 			}
 		}
 		update := func(p store.Progress) {
@@ -415,54 +426,83 @@ func (d Driver) obtain(ctx context.Context, source Image, destination string, pr
 	return imageReceipt{Path: source.Path, Bytes: n, ObservedSHA256: hash, ChecksumVerified: source.SHA256 != ""}, nil
 }
 
-func (d Driver) tryObtainRemoteZIP(ctx context.Context, client *http.Client, originURL, mirrorURL, destination string, progress func(string, int64, int64)) (imageReceipt, bool, error) {
+func hasArchiveDownload(destination string) bool {
+	for _, base := range []string{destination, destination + ".mirror"} {
+		for _, suffix := range []string{"", ".part", ".json", ".chunks"} {
+			if _, err := os.Lstat(base + suffix); !errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func tryObtainRemoteZIP(ctx context.Context, cache *store.Cache, originURL, mirrorURL, destination string, progress func(string, int64, int64)) (imageReceipt, bool, error) {
+	var product, board string
+	var match func(string) bool
+	switch filepath.Base(destination) {
+	case "cloudos.ipsw":
+		board, match = "vphone600ap", iosbuild.CloudOSMergeMatcher
+	case "iphone.ipsw":
+		// Keep the complete restore source, including separate Cryptex images.
+		product, match = "iPhone17,3", func(string) bool { return true }
+	default:
+		return imageReceipt{}, false, nil
+	}
 	urls := []string{originURL}
 	if mirrorURL != "" {
 		urls = []string{mirrorURL, originURL}
 	}
-	var match func(string) bool
-	if strings.EqualFold(filepath.Base(destination), "cloudos.ipsw") {
-		match = iosbuild.CloudOSMergeMatcher
-	}
-	treeDir := strings.TrimSuffix(destination, ".ipsw") + ".tree"
-	var lastErr error
 	for _, rawURL := range urls {
-		rz, err := iosbuild.OpenRemoteZIP(ctx, client, rawURL)
-		if err != nil {
-			lastErr = err
-			if ctx.Err() != nil {
-				return imageReceipt{}, false, ctx.Err()
-			}
+		rz, err := iosbuild.OpenRemoteZIP(ctx, cache.Client, rawURL)
+		if ctx.Err() != nil {
+			return imageReceipt{}, true, ctx.Err()
+		}
+		if err != nil || product != "" && !rz.CanResume() {
 			continue
 		}
-		if err := os.RemoveAll(treeDir); err != nil {
-			lastErr = err
-			continue
+		if _, err := rz.Inspect(product, board); err != nil {
+			if rawURL != originURL && ctx.Err() == nil {
+				continue
+			}
+			return imageReceipt{}, true, err
+		}
+		dir := filepath.Dir(destination)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return imageReceipt{}, true, err
+		}
+		tree, err := os.MkdirTemp(dir, filepath.Base(destination)+".tree-")
+		if err != nil {
+			return imageReceipt{}, true, err
 		}
 		opts := iosbuild.RemoteExtractOptions{
+			Concurrency: cache.Connections,
 			Progress: func(_ string, done, total int64) {
 				progress("按需分片拉取固件", done, total)
 			},
 		}
-		_, err = rz.ExtractSelected(ctx, treeDir, match, opts)
+		if product != "" {
+			opts.ResumeDir = destination + ".ranges"
+		}
+		files, err := rz.ExtractSelected(ctx, tree, match, opts)
 		if err != nil {
-			_ = os.RemoveAll(treeDir)
-			lastErr = err
+			_ = os.RemoveAll(tree)
 			if ctx.Err() != nil {
-				return imageReceipt{}, false, ctx.Err()
+				return imageReceipt{}, true, ctx.Err()
 			}
-			continue
+			if rawURL != originURL {
+				continue
+			}
+			// Never start a second full transfer after a failed resumable one.
+			return imageReceipt{}, !errors.Is(err, iosbuild.ErrRangeUnsupported), err
 		}
-		n, hash, err := treeDigest(ctx, treeDir)
-		if err != nil {
-			_ = os.RemoveAll(treeDir)
-			lastErr = err
-			continue
-		}
+		// This private tree contains only the files just hashed by the
+		// extractor. Verify and build independently re-read the checkpoint.
+		n, hash := digestTreeFiles(files)
 		progress("固件按需拉取并校验完成", n, n)
-		return imageReceipt{Directory: true, Path: treeDir, Bytes: n, ObservedSHA256: hash}, true, nil
+		return imageReceipt{Directory: true, Path: tree, Bytes: n, ObservedSHA256: hash}, true, nil
 	}
-	return imageReceipt{}, false, lastErr
+	return imageReceipt{}, false, nil
 }
 
 func (d Driver) firmwareMirror(source string) (string, string) {
@@ -581,7 +621,13 @@ func (d Driver) buildFirmware(ctx context.Context, r provision.Record, work stri
 				if err := os.RemoveAll(destination); err != nil {
 					return err
 				}
-				extracted, err := iosbuild.ExtractIPSW(ctx, item.image.Path, destination, item.product, item.board, "", func(n, total int64) { progress("解包 "+item.name, n, total) })
+				update := func(n, total int64) { progress("解包 "+item.name, n, total) }
+				var extracted iosbuild.ExtractResult
+				if item.name == "CloudOS" {
+					extracted, err = iosbuild.ExtractCloudOSForMerge(ctx, item.image.Path, destination, "", update)
+				} else {
+					extracted, err = iosbuild.ExtractIPSW(ctx, item.image.Path, destination, item.product, item.board, "", update)
+				}
 				if err != nil {
 					return err
 				}

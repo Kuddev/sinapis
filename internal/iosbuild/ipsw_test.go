@@ -80,6 +80,9 @@ func TestIPSWRejectsCrossPlatformPathEscapes(t *testing.T) {
 			if _, err := InspectIPSW(file, "", ""); err == nil {
 				t.Fatal("invalid archive path accepted")
 			}
+			if _, err := ExtractCloudOSForMerge(t.Context(), file, filepath.Join(t.TempDir(), "cloud"), "", nil); err == nil {
+				t.Fatal("invalid path bypassed checks on unselected entry")
+			}
 		})
 	}
 }

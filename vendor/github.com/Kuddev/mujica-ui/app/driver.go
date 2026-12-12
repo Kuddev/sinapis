@@ -1077,6 +1077,7 @@ type Label struct {
 	BitmapOrigin      image.Point
 	BitmapDirty       image.Rectangle
 	BitmapBaseVersion uint32
+	BitmapNative      gfx.NativeBitmap
 	BitmapUpload      bool
 	// Quad, while HasQuad, is where the label's picture lands: four corners in
 	// logical pixels with the colour multiplied into each, as gfx.Canvas.LabelQuad
@@ -1170,6 +1171,16 @@ func (snapshot Snapshot) TextRuns(text gfx.Text) []gfx.TextRun {
 // Snapshot captures the current frame. The result is independent of later
 // driver calls.
 func (driver *Driver) Snapshot() Snapshot {
+	return driver.snapshot(false)
+}
+
+// BorrowFrame includes live bitmap sources for immediate rendering on the
+// driver thread. The frame must not outlive the next driver call.
+func (driver *Driver) BorrowFrame() Snapshot {
+	return driver.snapshot(true)
+}
+
+func (driver *Driver) snapshot(borrow bool) Snapshot {
 	painter := driver.painter
 	hits := painter.canvas.Hits()
 	hitTexts := make([]gfx.HitText, len(hits))
@@ -1250,7 +1261,12 @@ func (driver *Driver) Snapshot() Snapshot {
 				Blue: float32(tint.Blue), Alpha: float32(tint.Alpha),
 			}
 		}
-		captured.Bitmap = append([]byte(nil), label.Bitmap...)
+		if borrow {
+			captured.Bitmap = label.Bitmap
+			captured.BitmapNative = label.BitmapNative
+		} else {
+			captured.Bitmap = append([]byte(nil), label.Bitmap...)
+		}
 		snapshot.Labels = append(snapshot.Labels, captured)
 	}
 	if driver.editing() {

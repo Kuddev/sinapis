@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +19,64 @@ func snapshotFixtureBlock() []byte {
 	}
 	binary.LittleEndian.PutUint64(data, apfsChecksum(data))
 	return data
+}
+
+func TestQEMUOverlayRootSnapshotReplay(t *testing.T) {
+	img, qio := os.Getenv("SINAPIS_TEST_QEMU_IMG"), os.Getenv("SINAPIS_TEST_QEMU_IO")
+	if img == "" || qio == "" {
+		t.Skip("requires qemu-img and qemu-io")
+	}
+	dir := t.TempDir()
+	run := func(tool string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), tool, args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(args, err, string(out))
+		}
+	}
+	disk := filepath.Join(dir, "Disk.img")
+	layer, journal := filepath.Join(dir, "Disk.qcow2"), filepath.Join(dir, "journal.json")
+	block := snapshotFixtureBlock()
+	raw := make([]byte, 8<<20)
+	copy(raw, block)
+	copy(raw[65536:], block)
+	if err := os.WriteFile(disk, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "page"), block, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(img, "create", "-f", "qcow2", "-F", "raw", "-b", "Disk.img", "Disk.qcow2")
+	run(qio, "-f", "qcow2", "-c", "write -z 64k 64k", "-c", "write -s page 4M 4k", "Disk.qcow2")
+	if _, err := FlipRootSnapshots(t.Context(), disk, journal); err == nil {
+		t.Fatal("backing disk accepted")
+	}
+	flip := func() (SnapshotFlip, error) {
+		return FlipRootSnapshotsWithRuntime(t.Context(), layer, journal, filepath.Dir(img))
+	}
+	for range 2 {
+		got, err := flip()
+		if err != nil || got.Blocks != 2 || got.Records != 4 {
+			t.Fatal(got, err)
+		}
+		run(img, "check", "-f", "qcow2", "Disk.qcow2")
+		run(img, "convert", "-O", "raw", "Disk.qcow2", "view")
+		view, err := os.ReadFile(filepath.Join(dir, "view"))
+		want, _, _ := rewriteSnapshotBlock(block)
+		if err != nil || !bytes.Equal(view[:4096], want) || !bytes.Equal(view[4<<20:(4<<20)+4096], want) ||
+			!bytes.Equal(view[65536:65536+4096], make([]byte, 4096)) {
+			t.Fatal("merged view or zero override changed", err)
+		}
+		run(qio, "-f", "qcow2", "-c", "write -s page 4M 4k", "Disk.qcow2")
+	}
+	run(qio, "-f", "qcow2", "-c", "write -P 0x11 0 4k", "Disk.qcow2")
+	if _, err := flip(); err == nil {
+		t.Fatal("changed metadata accepted on replay")
+	}
+	if got, err := os.ReadFile(disk); err != nil || !bytes.Equal(got, raw) {
+		t.Fatal("base changed", err)
+	}
 }
 
 func TestSnapshotFlipReplaysInterruptedJournalAndRejectsOtherChanges(t *testing.T) {

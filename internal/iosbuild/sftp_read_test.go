@@ -11,28 +11,30 @@ import (
 )
 
 func TestSFTPReadPipelinesAndReordersData(t *testing.T) {
-	content := make([]byte, 16*32<<10)
+	content := make([]byte, 2*sftpReadWindow*sftpReadChunk)
 	for i := range content {
-		content[i] = byte(i/32768 + i%251)
+		content[i] = byte(i/sftpReadChunk + i%251)
 	}
 	s := sftpFixture(t, func(c net.Conn) {
 		_, id, _ := readSFTP(t, c)
 		sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("read-handle")))
-		var ids []uint32
-		for i := 0; i < 16; i++ {
-			kind, id, body := readSFTP(t, c)
-			if kind == 0 {
-				return
+		for base := 0; base < len(content); base += sftpReadWindow * sftpReadChunk {
+			var ids [sftpReadWindow]uint32
+			for i := range ids {
+				kind, id, body := readSFTP(t, c)
+				p := packetReader{data: body}
+				if kind != sftpRead || p.text() != "read-handle" || p.u64() != uint64(base+i*sftpReadChunk) ||
+					p.u32() != sftpReadChunk || p.err != nil || len(p.data) != 0 {
+					t.Error("invalid read request", base, i)
+					c.Close()
+					return
+				}
+				ids[i] = id
 			}
-			p := packetReader{data: body}
-			if kind != sftpRead || p.text() != "read-handle" || p.u64() != uint64(i*32768) || p.u32() != 32768 || p.err != nil || len(p.data) != 0 {
-				t.Error("invalid read request", i)
-				return
+			for i := len(ids) - 1; i >= 0; i-- {
+				start := base + i*sftpReadChunk
+				sendSFTP(t, c, sftpData, ids[i], putString(nil, content[start:start+sftpReadChunk]))
 			}
-			ids = append(ids, id)
-		}
-		for i := len(ids) - 1; i >= 0; i-- {
-			sendSFTP(t, c, sftpData, ids[i], putString(nil, content[i*32768:(i+1)*32768]))
 		}
 		_, id, body := readSFTP(t, c)
 		p := packetReader{data: body}
@@ -54,15 +56,18 @@ func TestSFTPReadPipelinesAndReordersData(t *testing.T) {
 }
 
 func TestSFTPReadFillsShortResponsesAndDrainsEOF(t *testing.T) {
-	content := bytes.Repeat([]byte("a"), 40000)
+	content := make([]byte, 40000)
+	for i := range content {
+		content[i] = byte(i % 251)
+	}
 	s := sftpFixture(t, func(c net.Conn) {
 		_, id, _ := readSFTP(t, c)
 		sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("h")))
 		_, first, _ := readSFTP(t, c)
 		_, second, _ := readSFTP(t, c)
 		_, eof, _ := readSFTP(t, c)
-		sendStatus(t, c, eof, sftpEOF)
 		sendSFTP(t, c, sftpData, second, putString(nil, content[32768:]))
+		sendStatus(t, c, eof, sftpEOF)
 		sendSFTP(t, c, sftpData, first, putString(nil, content[:100]))
 		_, id, body := readSFTP(t, c)
 		p := packetReader{data: body}
@@ -70,7 +75,14 @@ func TestSFTPReadFillsShortResponsesAndDrainsEOF(t *testing.T) {
 		if p.u64() != 100 || p.u32() != 32668 {
 			t.Error("short read was not filled")
 		}
-		sendSFTP(t, c, sftpData, id, putString(nil, content[100:32768]))
+		sendSFTP(t, c, sftpData, id, putString(nil, content[100:24000]))
+		_, id, body = readSFTP(t, c)
+		p = packetReader{data: body}
+		_ = p.text()
+		if p.u64() != 24000 || p.u32() != 8768 {
+			t.Error("second short read was not filled")
+		}
+		sendSFTP(t, c, sftpData, id, putString(nil, content[24000:32768]))
 		_, id, body = readSFTP(t, c)
 		p = packetReader{data: body}
 		_ = p.text()

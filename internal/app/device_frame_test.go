@@ -270,3 +270,37 @@ func BenchmarkDeviceFrame(b *testing.B) {
 		})
 	}
 }
+
+func TestDeviceFrameRotateRetiresAfterPaint(t *testing.T) {
+	m, _ := displayModel()
+	defer m.Close()
+	d := frameCanvas(m)
+	v := &m.deviceView
+	var releases [4]int
+	show := func(gen, rev uint64, w, h int) {
+		v.stream.pending = &uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{
+			Frame:      &uiapi.Frame{Width: w, Height: h, Stride: 4 * w, BGRA: make([]byte, w*h*4), Revision: rev},
+			Descriptor: &uiapi.FrameDescriptor{Path: "display", Generation: gen, Sequence: 1, Revision: rev},
+			Dirty:      []framebus.Rect{{Width: 1, Height: 1}}, Release: func() { releases[rev]++ },
+		}}
+		m.drainDisplay()
+	}
+	show(1, 1, 393, 852)
+	v.paint(d)
+	v.input.send = nil
+	v.input.touch = true
+	show(2, 2, 852, 393)
+	if v.input.touch || v.input.sequence != 1 || releases[1] != 0 || len(v.frame.Dirty) != 0 {
+		t.Fatal(releases, v.input.touch)
+	}
+	show(1, 3, 393, 852)
+	if releases[3] != 1 || v.frame.Descriptor.Generation != 2 {
+		t.Fatal("stale lease admitted")
+	}
+	d.Canvas.Reset()
+	v.paint(d)
+	v.releaseRetired()
+	if v.bitmap.BaseVersion != 0 || v.bitmap.Width != 852 || releases[1] != 1 || releases[2] != 0 {
+		t.Fatal(releases, v.bitmap.Width)
+	}
+}

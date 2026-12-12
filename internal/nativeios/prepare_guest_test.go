@@ -113,7 +113,8 @@ func guestPreparationFixture(t *testing.T) (GuestPreparationOptions, string, Inp
 	}
 	write(t, filepath.Join(o.Originals, "mnt1/System/Library/CoreServices/SystemVersion.plist"), data)
 	write(t, o.Donor, []byte("synthetic donor"))
-	payload.Files = append(payload.Files[:4:4], payload.Files[5])
+	bulk := append(payload.Files[:4:4], payload.Files[5])
+	payload.Files = append(bulk, payload.Files[9:]...)
 	if err := writeJSON(o.BaseManifest, payload); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestPrepareGuestPublishesPinnedFilesAcceptedByInstaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Manifest != o.Output || result.PrebootTarget != "/mnt6/restored-volume/usr/standalone/firmware/devicetree.img4" || result.Files != 9 || result.Bytes == 0 || len(log) != 4 {
+	if result.Manifest != o.Output || result.PrebootTarget != "/mnt6/restored-volume/usr/standalone/firmware/devicetree.img4" || result.Files != 14 || result.Bytes == 0 || len(log) != 4 {
 		t.Fatalf("unexpected result: %+v, logs=%v", result, log)
 	}
 	inputs.GuestInstall.PayloadManifest = result.Manifest
@@ -159,7 +160,7 @@ func TestPrepareGuestPublishesPinnedFilesAcceptedByInstaller(t *testing.T) {
 			t.Fatal("replacement hash is not bound to its original", file)
 		}
 	}
-	for _, file := range payload.Files[:5] {
+	for _, file := range payload.Files[:10] {
 		if strings.HasPrefix(file.Source, "guest-prepared-") {
 			t.Fatal("base payload file was copied into preparation", file)
 		}
@@ -177,6 +178,60 @@ func TestPrepareGuestPublishesPinnedFilesAcceptedByInstaller(t *testing.T) {
 	if after, err := os.ReadFile(o.Output); err != nil || !bytes.Equal(manifest, after) {
 		t.Fatal("completed payload changed", err)
 	}
+}
+
+func TestPrepareGuestStreamedAppOS(t *testing.T) {
+	helper, image := os.Getenv("SINAPIS_TEST_APFS_HELPER"), os.Getenv("SINAPIS_TEST_APPOS")
+	if helper == "" || image == "" {
+		t.Skip("requires SINAPIS_TEST_APFS_HELPER and SINAPIS_TEST_APPOS")
+	}
+	o, work, inputs := guestPreparationFixture(t)
+	dir := filepath.Dir(o.BaseManifest)
+	data, err := os.ReadFile(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "original.dmg")
+	write(t, src, data)
+	merged, err := ExtractCryptex(t.Context(), CryptexExtractionOptions{
+		Kind: "app", Image: src, Helper: helper, Stream: true,
+		BaseManifest: o.BaseManifest, Output: filepath.Join(dir, "merged.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.APFSHelper, o.BaseManifest = helper, merged.Manifest
+	result, err := PrepareGuest(t.Context(), o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs.GuestInstall.PayloadManifest = result.Manifest
+	inputs.APFSHelper = helper
+	payload, _, _, _, err := loadInstall(t.Context(), work, inputs)
+	if err != nil || len(payload.Files) != 1111 || payload.Files[10].APFSPath == "" {
+		t.Fatal("streamed payload lost during preparation", len(payload.Files), err)
+	}
+	inputs.APFSHelper = ""
+	if _, _, _, _, err := loadInstall(t.Context(), work, inputs); err == nil {
+		t.Fatal("accepted streamed manifest without trusted helper")
+	}
+}
+
+func TestPrepareGuestChecksRequiredComponentsBeforeReadingFiles(t *testing.T) {
+	o, _, _ := guestPreparationFixture(t)
+	var base InstallPayload
+	if err := readJSON(o.BaseManifest, &base); err != nil {
+		t.Fatal(err)
+	}
+	base.Files = base.Files[1:]
+	base.Files[0].Source = "does-not-exist"
+	if err := writeJSON(o.BaseManifest, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareGuest(t.Context(), o, nil); err == nil || !strings.Contains(err.Error(), "prepared CFW payload is missing") {
+		t.Fatal("expected missing component before source I/O", err)
+	}
+	assertNoPreparedGuest(t, o)
 }
 
 func TestPrepareGuestRejectsInvalidInputsBeforeStartingHelper(t *testing.T) {

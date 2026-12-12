@@ -226,6 +226,7 @@ func (s *Service) remember(snapshot uiapi.Snapshot) uiapi.Snapshot {
 		(snapshot.Environment.Arch == "" || snapshot.Environment.Arch == previous.Arch) {
 		snapshot.Environment = previous.Clone()
 	}
+	s.applyStatus(&snapshot)
 	snapshot.Revision = s.revision.Add(1)
 	s.last = cloneSnapshot(snapshot)
 	return snapshot
@@ -235,9 +236,11 @@ func cloneSnapshot(s uiapi.Snapshot) uiapi.Snapshot {
 	s.Systems = append([]uiapi.System(nil), s.Systems...)
 	s.Runtimes = append([]uiapi.Runtime(nil), s.Runtimes...)
 	s.Environment = s.Environment.Clone()
+	s.RecentIPASigningFallbacks = cloneFallbacks(s.RecentIPASigningFallbacks)
 	s.Devices = append([]uiapi.Device(nil), s.Devices...)
 	for i := range s.Devices {
 		d := &s.Devices[i]
+		d.LastIPASigningFallback = d.LastIPASigningFallback.Clone()
 		d.Thumbnail = d.Thumbnail.Clone()
 		d.Snapshots = append([]uiapi.SnapshotInfo(nil), d.Snapshots...)
 		d.Apps = append([]uiapi.App(nil), d.Apps...)

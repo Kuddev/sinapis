@@ -4,10 +4,25 @@ package host
 
 import (
 	"fmt"
+	"os"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+func volumeID(directory string) (uint64, error) {
+	f, err := os.Open(directory)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return 0, err
+	}
+	return uint64(info.VolumeSerialNumber), nil
+}
 
 type memoryStatus struct {
 	Length, Load                                                                                         uint32
@@ -25,7 +40,7 @@ func platformChecks(directory string) []Check {
 		if path, err := windows.UTF16PtrFromString(directory); err == nil {
 			var free, total, allFree uint64
 			if err := windows.GetDiskFreeSpaceEx(path, &free, &total, &allFree); err == nil {
-				checks = append(checks, Check{Name: "可用磁盘", Resource: "disk", Bytes: free, Available: free >= 100<<30, Detail: fmt.Sprintf("数据位置所在分区可用 %.1f GiB；完整置备至少需要 60 GiB，建议预留 100 GiB", float64(free)/(1<<30))})
+				checks = append(checks, preparationDisk(free))
 			}
 		}
 	}
@@ -34,5 +49,8 @@ func platformChecks(directory string) []Check {
 		windows.FreeLibrary(loader)
 	}
 	checks = append(checks, vulkanLoaderCheck(err == nil))
+	if runtime.GOARCH == "arm64" {
+		checks = append(checks, ARM64WHPX())
+	}
 	return checks
 }

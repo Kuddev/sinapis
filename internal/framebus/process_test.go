@@ -17,13 +17,23 @@ func TestNativeProducerAndZeroCopyReaderAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Skip("native C compiler unavailable")
 	}
-	path, b := mapping(t)
 	binary := filepath.Join(t.TempDir(), "producer")
 	build := exec.Command(cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I../../engine/include", "../../engine/framebus/probe.c", "-o", binary)
 	if data, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("C frame ABI build: %v\n%s", err, data)
 	}
-	cmd := exec.Command(binary, path)
+	for _, mode := range []string{"default", "two-textures"} {
+		t.Run(mode, func(t *testing.T) {
+			path, b := mapping(t)
+			cmd := exec.Command(binary, path)
+			if mode == "two-textures" {
+				cmd.Args = append(cmd.Args, "--two-textures")
+			}
+			runProducer(t, cmd, b, mode == "two-textures")
+		})
+	}
+}
+func runProducer(t *testing.T, cmd *exec.Cmd, b *Buffer, lowMemory bool) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +87,9 @@ func TestNativeProducerAndZeroCopyReaderAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if lowMemory && (first.slot >= 2 || second.slot >= 2 || third.slot != 2) {
+		t.Fatal("unexpected CPU spill order", first.slot, second.slot, third.slot)
+	}
 	if seq := produce(24); seq != 3 {
 		t.Fatal("overwrote pinned frame")
 	}
@@ -108,8 +121,20 @@ func TestNativeProducerAndZeroCopyReaderAcrossProcesses(t *testing.T) {
 	}
 	second.Release()
 	third.Release()
+	if lowMemory {
+		for i := uint64(5); i <= 36; i++ {
+			if seq := produce(i); seq != i {
+				t.Fatal(seq, i)
+			}
+			frame, err := b.Acquire(i - 1)
+			if err != nil || frame.slot >= 2 || frame.Pixels[0] != byte(i) {
+				t.Fatal("did not return to two-texture rotation", frame, err)
+			}
+			frame.Release()
+		}
+	}
 	b.SetSubscribers(0)
-	if seq := produce(26); seq != 4 {
+	if seq := produce(26); (!lowMemory && seq != 4) || (lowMemory && seq != 36) {
 		t.Fatal("unsubscribed producer advanced")
 	}
 	in.Close()

@@ -40,6 +40,9 @@ func (m *Model) acceptInstall(event uiapi.Event) {
 	i.detail = event.Detail
 	if event.Err != nil {
 		i.detail = event.Err.Error()
+		if event.Detail != "" && event.Detail != i.detail {
+			i.detail += "\n" + event.Detail
+		}
 	}
 	switch {
 	case i.frontmost:
@@ -61,7 +64,7 @@ func (m *Model) acceptInstall(event uiapi.Event) {
 
 func (m *Model) installVisible() bool {
 	i := &m.installation
-	return !i.dismissed && i.deviceID == m.selected && i.deviceID != "" && (i.active || i.failed || i.details || m.now-i.finishedAt < design.DeviceInstallHold)
+	return !i.dismissed && i.deviceID == m.selected && i.deviceID != "" && (i.active || i.failed || i.detail != "" || i.details || m.now-i.finishedAt < design.DeviceInstallHold)
 }
 
 func (m *Model) deviceDropOverlay(c ui.C) {
@@ -102,7 +105,7 @@ func (m *Model) deviceInstallCard(c ui.C) {
 			ui.Text(c, label).FillWidth().Ellipsis().FontSize(design.FontCaption).Color(design.White)
 		})
 		switch {
-		case i.failed:
+		case !i.active && (i.failed || i.detail != ""):
 			if ui.Button(c, m.tr("查看详情")).Ghost().Small().Color(design.White).Clicked() {
 				c.After(func() { i.details = true })
 			}
@@ -120,14 +123,16 @@ func (m *Model) deviceInstallCard(c ui.C) {
 			ui.Icon(c, lucide.Check).Size(design.Icon24, design.Icon24).Color(design.White)
 		}
 	})
-	if !i.active && !i.failed && !i.details {
+	if !i.active && !i.failed && i.detail == "" && !i.details {
 		c.Canvas().RequestFrameIn(design.DeviceInstallHold - (m.now - i.finishedAt))
 	}
 	ui.ModalWith(c, &i.details, m.tr("安装详情"), ui.ModalSpec{Width: design.SheetWidth}, func() {
 		ui.Wrap(c, i.name).FillWidth().FontSize(design.FontH3).Bold()
 		ui.Text(c, m.tr(i.stage)).FontSize(design.FontBody)
 		if i.detail != "" {
-			ui.Wrap(c, i.detail).FillWidth().FontSize(design.FontSmall)
+			ui.Scroll(c).FillWidth().MaxHeight(design.DropHeight).Children(func() {
+				ui.Wrap(c, i.detail).FillWidth().FontSize(design.FontSmall)
+			})
 		}
 	}, func() {
 		if i.failed && ui.Button(c, m.tr("重试")).Solid().Disabled(m.busy).Clicked() {

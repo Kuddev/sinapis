@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -114,38 +113,48 @@ func DiscoverOfflineVolumes(
 	}
 	prebootProbes := prebootProbePaths(payload)
 	for vol := uint32(0); vol < maxVols; vol++ {
+		if err := ctx.Err(); err != nil {
+			return OfflineVolumeMap{}, err
+		}
 		img, err := opener(ctx, diskPath, false, part, vol)
 		if err != nil {
 			continue
 		}
-		// Identify /mnt1 (System) by SystemVersion.plist matching payload.
+		// Never guess which installed system or Preboot to use on a multi-boot disk.
+		mount := ""
 		var buf bytes.Buffer
 		if _, err := img.ReadFile(ctx, "/System/Library/CoreServices/SystemVersion.plist", &buf, 1<<20); err == nil {
 			var version struct{ ProductVersion, ProductBuildVersion string }
 			if _, err := plist.Unmarshal(buf.Bytes(), &version); err == nil &&
 				version.ProductVersion == payload.Version && version.ProductBuildVersion == payload.Build {
-				found.Volumes["/mnt1"] = vol
+				mount = "/mnt1"
 			}
 		} else {
-			matchedPreboot := false
 			for _, probe := range prebootProbes {
 				if _, err := img.Stat(ctx, probe); err == nil {
-					if _, taken := found.Volumes["/mnt6"]; !taken {
-						found.Volumes["/mnt6"] = vol
-					}
-					matchedPreboot = true
+					mount = "/mnt6"
 					break
 				}
 			}
-			if !matchedPreboot {
+			if mount == "" {
 				if _, err := img.Stat(ctx, "/mobile"); err == nil {
-					if _, taken := found.Volumes["/mnt2"]; !taken {
-						found.Volumes["/mnt2"] = vol
-					}
+					mount = "/mnt2"
 				}
 			}
 		}
-		_ = img.Close()
+		closeErr := img.Close()
+		if mount != "" {
+			if closeErr != nil {
+				return OfflineVolumeMap{}, fmt.Errorf("close APFS probe for %s: %w", mount, closeErr)
+			}
+			if _, taken := found.Volumes[mount]; taken {
+				return OfflineVolumeMap{}, fmt.Errorf("%w: ambiguous APFS volume for %s", errOfflineAPFSUnavailable, mount)
+			}
+			found.Volumes[mount] = vol
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return OfflineVolumeMap{}, err
 	}
 	// Every mount prefix referenced by payload must be discovered.
 	needed := requiredMounts(payload)
@@ -177,17 +186,23 @@ func requiredMounts(payload InstallPayload) map[string]struct{} {
 	return needed
 }
 
-func ensureOfflineDir(ctx context.Context, vol OfflineAPFSVolume, dir string) error {
+func ensureOfflineDir(ctx context.Context, vol OfflineAPFSVolume, dir string, verified map[string]bool) error {
 	dir = path.Clean(dir)
-	if dir == "/" || dir == "." {
+	if dir == "/" || dir == "." || verified[dir] {
 		return nil
 	}
 	parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
 	cur := ""
 	for _, p := range parts {
 		cur += "/" + p
+		if verified[cur] {
+			continue
+		}
 		if err := vol.Mkdir(ctx, cur, 0o755); err != nil {
 			return err
+		}
+		if len(verified) < 16384 {
+			verified[cur] = true
 		}
 	}
 	return nil
@@ -206,12 +221,21 @@ type volumeWork struct {
 func InstallPayloadOffline(
 	ctx context.Context,
 	diskPath string,
-	payloadDir string,
+	payloadDir, apfsHelper string,
 	payload InstallPayload,
 	volumes OfflineVolumeMap,
 	opener OfflineAPFSOpener,
 	progress func(string, int64, int64),
-) (int64, error) {
+) (written int64, resultErr error) {
+	groups, err := payloadVolumes(payload, apfsHelper)
+	if err != nil {
+		return 0, err
+	}
+	sources, err := iosbuild.OpenGuestSources(payloadDir)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, sources.Close()) }()
 	byMount := map[string]*volumeWork{}
 	ensureWork := func(mount string) *volumeWork {
 		if w, ok := byMount[mount]; ok {
@@ -249,22 +273,29 @@ func InstallPayloadOffline(
 	// Deterministic mount order; strictly one writable LKL APFS session at a time.
 	mounts := make([]string, 0, len(byMount))
 	for mount := range byMount {
+		if _, ok := volumes.Volumes[mount]; !ok {
+			return 0, fmt.Errorf("offline APFS volume not mapped for %s", mount)
+		}
 		mounts = append(mounts, mount)
 	}
 	sort.Strings(mounts)
 
 	var writtenBytes int64
-	for _, mount := range mounts {
-		idx, ok := volumes.Volumes[mount]
-		if !ok {
-			return writtenBytes, fmt.Errorf("offline APFS volume not mapped for %s", mount)
-		}
-		v, err := opener(ctx, diskPath, true, volumes.Partition, idx)
+	for i, mount := range mounts {
+		v, err := opener(ctx, diskPath, true, volumes.Partition, volumes.Volumes[mount])
 		if err != nil {
 			return writtenBytes, err
 		}
+		// A sealed System volume opens read-only during discovery but rejects
+		// this mount. Hash the source volumes only after it succeeds, before
+		// issuing any directory or file operations.
+		if i == 0 {
+			if err := attachVolumes(ctx, sources, groups, payloadDir, apfsHelper); err != nil {
+				return 0, errors.Join(err, v.Close())
+			}
+		}
 		work := byMount[mount]
-		mountBytes, workErr := applyOfflineVolumeWork(ctx, v, payloadDir, work, writtenBytes, totalBytes, progress)
+		mountBytes, workErr := applyOfflineVolumeWork(ctx, v, sources, work, writtenBytes, totalBytes, progress)
 		writtenBytes = mountBytes
 		if workErr != nil {
 			_ = v.Close()
@@ -284,13 +315,19 @@ func InstallPayloadOffline(
 func applyOfflineVolumeWork(
 	ctx context.Context,
 	v OfflineAPFSVolume,
-	payloadDir string,
+	sources *iosbuild.GuestSources,
 	work *volumeWork,
 	writtenBytes, totalBytes int64,
 	progress func(string, int64, int64),
 ) (int64, error) {
+	// A single worker holds the volume exclusively. Mkdir also checks that
+	// existing paths are directories, never symlinks. Forget them on close.
+	verified := make(map[string]bool)
 	for _, d := range work.dirs {
 		_, rel, _ := splitMountPrefix(d.Path)
+		if err := ensureOfflineDir(ctx, v, path.Dir(rel), verified); err != nil {
+			return writtenBytes, err
+		}
 		if info, err := v.Stat(ctx, rel); err == nil && info.Mode&0o170000 == 0o120000 {
 			if d.ReplaceSymlinkTarget == "" {
 				return writtenBytes, fmt.Errorf("unexpected symlink at %s", d.Path)
@@ -306,13 +343,16 @@ func applyOfflineVolumeWork(
 				return writtenBytes, err
 			}
 		}
-		if err := ensureOfflineDir(ctx, v, rel); err != nil {
+		if err := ensureOfflineDir(ctx, v, rel, verified); err != nil {
 			return writtenBytes, err
 		}
 	}
 
 	for _, f := range work.files {
 		_, rel, _ := splitMountPrefix(f.Target)
+		if err := ensureOfflineDir(ctx, v, path.Dir(rel), verified); err != nil {
+			return writtenBytes, err
+		}
 		skipWrite, err := checkOfflineExistingFile(ctx, v, rel, f)
 		if err != nil {
 			return writtenBytes, err
@@ -323,14 +363,6 @@ func applyOfflineVolumeWork(
 				progress("离线 APFS 直写客体文件", writtenBytes, totalBytes)
 			}
 			continue
-		}
-		if err := ensureOfflineDir(ctx, v, path.Dir(rel)); err != nil {
-			return writtenBytes, err
-		}
-		srcPath := filepath.Join(payloadDir, filepath.FromSlash(f.Source))
-		src, err := os.Open(srcPath)
-		if err != nil {
-			return writtenBytes, err
 		}
 		mode := f.Mode
 		if mode == 0 {
@@ -346,8 +378,9 @@ func applyOfflineVolumeWork(
 			tag = "tmp"
 		}
 		stage := path.Join(path.Dir(rel), fmt.Sprintf(".sinapis-%s.partial", tag))
-		writeErr := v.WriteFile(ctx, stage, src, f.Bytes, mode)
-		_ = src.Close()
+		writeErr := sources.Read(ctx, f, func(src io.Reader) error {
+			return v.WriteFile(ctx, stage, src, f.Bytes, mode)
+		})
 		if writeErr != nil {
 			_ = v.Remove(ctx, stage)
 			return writtenBytes, fmt.Errorf("offline APFS write %s: %w", f.Target, writeErr)
@@ -376,6 +409,9 @@ func applyOfflineVolumeWork(
 
 	for _, alias := range work.aliases {
 		_, rel, _ := splitMountPrefix(alias.Path)
+		if err := ensureOfflineDir(ctx, v, path.Dir(rel), verified); err != nil {
+			return writtenBytes, err
+		}
 		if info, err := v.Stat(ctx, rel); err == nil {
 			if info.Mode&0o170000 != 0o120000 {
 				return writtenBytes, fmt.Errorf("offline APFS alias target %s is not a symlink", alias.Path)
@@ -392,9 +428,6 @@ func applyOfflineVolumeWork(
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return writtenBytes, fmt.Errorf("offline APFS stat alias %s: %w", alias.Path, err)
-		}
-		if err := ensureOfflineDir(ctx, v, path.Dir(rel)); err != nil {
-			return writtenBytes, err
 		}
 		if err := v.Symlink(ctx, rel, alias.Target); err != nil {
 			return writtenBytes, fmt.Errorf("offline APFS symlink %s: %w", alias.Path, err)

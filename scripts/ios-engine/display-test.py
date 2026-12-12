@@ -34,16 +34,23 @@ while i < len(argv):
         flags.append(arg)
         i += 1
 libs = shlex.split(subprocess.check_output(['pkg-config', '--libs', 'glib-2.0'], text=True))
-binary = build / 'sinapis-display-test'
-subprocess.run([argv[0], '-iquote', str(repo / 'engine/qemu/include'), *flags, str(repo / 'engine/framebus/display_probe.c'),
-                str(repo / 'engine/qemu/ui/sinapis-display.c'), *libs,
-                '-o', str(binary)], cwd=build, check=True)
-if not binary.exists() and binary.with_suffix('.exe').exists():
-    binary = binary.with_suffix('.exe')
-subprocess.run([str(binary)], cwd=build, check=True)
+
+
+def run_probe(name, files, *options):
+    binary = build / (name + ('.exe' if sys.platform == 'win32' else ''))
+    subprocess.run([argv[0], '-iquote', str(repo / 'engine/qemu/include'), *flags,
+                    *(str(repo / file) for file in files), *libs, '-o', str(binary)],
+                   cwd=build, check=True)
+    subprocess.run([str(binary), *options], cwd=build, check=True)
+
+
+run_probe('sinapis-display-test', ['engine/framebus/display_probe.c', 'engine/qemu/ui/sinapis-display.c'])
+# The two-device round trip needs a real Windows adapter; CI checks the contract on every host.
+run_probe('sinapis-shared-test', ['scripts/ios-engine/tests/d3d11-shared.c'], '--contract')
 sources = ['engine/framebus/display_probe.c', 'engine/qemu/ui/sinapis-display.c',
+           'engine/qemu/ui/sinapis-d3d11.h',
            'engine/qemu/ui/sinapis-pixels.h', 'engine/qemu/include/ui/sinapis-display.h', 'engine/include/sinapis_frames.h',
-           'scripts/ios-engine/display-test.py']
+           'scripts/ios-engine/display-test.py', 'scripts/ios-engine/tests/d3d11-shared.c']
 result = {
     'schema': 1,
     'test': 'synthetic-native-frame-publisher',

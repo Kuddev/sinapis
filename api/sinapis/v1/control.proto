@@ -49,6 +49,10 @@ message VM {
   string runtime_path = 22; uint32 guest_cid = 23;
   int32 display_scale = 24; int32 display_hz = 25;
   repeated SnapshotInfo snapshots = 26;
+  // Effective post-stop policy for this VM. Budgets require a live engine.
+  bool auto_compact = 27;
+  MemoryBudget memory_budget = 28;
+  IPASigningFallback last_ipa_signing_fallback = 29;
 }
 message SnapshotInfo {
   string name = 1; int64 created_unix_ns = 2; int64 size_bytes = 3;
@@ -108,6 +112,11 @@ message Snapshot {
   repeated VM vms = 4; repeated Task tasks = 5; repeated Engine engines = 6;
   Environment environment = 7; int64 cache_bytes = 8;
   uint64 event_cursor = 9;
+  // Daemon-owned policy and recent attempts, newest first.
+  bool auto_compact = 10;
+  bool ipa_signing_fallback_configured = 11;
+  // Last 16 attempts in this daemon session, including preparation failures.
+  repeated IPASigningFallback recent_ipa_signing_fallbacks = 12;
 }
 message Operation {
   string action = 1; string id = 2; string system = 3; string name = 4;
@@ -128,6 +137,7 @@ message Update {
   bool installed = 8; bool launched = 9; bool frontmost = 10;
   string bundle_id = 11; bool finished = 12; string error = 13;
   bytes result_json = 14;
+  IPASigningFallback ipa_signing_fallback = 15;
 }
 message Event {
   uint64 seq = 1; int64 time_unix_ns = 2; string vm_id = 3;
@@ -137,3 +147,36 @@ message Subscription { uint64 since = 1; repeated string types = 2; repeated str
 message LeaseRequest { string template = 1; uint32 n = 2; }
 message LeaseReply { repeated VM vms = 1; }
 message ReturnRequest { string id = 1; }
+
+// Observed at launch. Zero means no budget observed for the component.
+message MemoryBudget {
+  uint32 guest_gib = 1;
+  uint32 tcg_tb_size_mib = 2;
+  uint32 qcow2_l2_cache_mib = 3;
+  uint32 f7_texture_slots = 4;
+}
+
+// Only archive-relative executable names and removed keys, never values.
+message EntitlementChange {
+  string executable = 1;
+  string arch = 2;
+  repeated string removed = 3;
+}
+
+message IPASigningFallback {
+  int64 time_unix_ns = 1;
+  // Empty when the endpoint cannot be attributed to one known VM.
+  string vm_id = 2;
+  string bundle_id = 3;
+  string reason = 4;
+  // completed, failed or cancelled. A launch failure can follow installation.
+  string outcome = 5;
+  bool ad_hoc_signed = 6;
+  bool installed = 7;
+  bool launched = 8;
+  bool frontmost_verified = 9;
+  repeated EntitlementChange entitlement_changes = 10;
+  // Counts removed keys across all slices, including names beyond 16 KiB.
+  uint32 removed_entitlement_count = 11;
+  bool truncated = 12;
+}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"runtime"
 	"strings"
 	"time"
 
@@ -388,6 +389,11 @@ func (m *Model) advanceNavigation(c ui.C) {
 	duration := design.Exit
 	if m.settings.ReduceMotion {
 		duration = design.Fast
+	}
+	// The device has its own reveal. Do not hold a ready Windows frame
+	// behind the outgoing page's animation.
+	if runtime.GOOS == "windows" && m.nextPage == "device" && m.deviceView.readyToPresent(m.selected) {
+		duration = 0
 	}
 	if now-m.navigationAt >= duration {
 		if m.page == "device" && m.nextPage != "device" {

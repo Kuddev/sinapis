@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/control"
+	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -90,6 +91,64 @@ func TestLiveSnapshotInventoryFollowsVerifiedRuntime(t *testing.T) {
 	}
 }
 
+type snapshotProbe func(context.Context, uiapi.Request) (any, error)
+
+func (probe snapshotProbe) Snapshot(ctx context.Context, r uiapi.Request) (any, error) {
+	return probe(ctx, r)
+}
+
+func TestSnapshotInventoryContention(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		err             error
+		cancel, recover bool
+		calls           int
+		available       bool
+	}{
+		{"concurrent refresh", fmt.Errorf("probe: %w", engine.ErrSnapshotBusy), false, true, 2, true},
+		{"busy owner", filelock.ErrBusy, false, false, 4, true},
+		{"cancelled while busy", engine.ErrSnapshotBusy, true, false, 1, true},
+		{"unsupported", engine.ErrLiveSnapshotUnsupported, false, false, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			d := uiapi.Device{ID: "phone", State: "running", Engine: uiapi.NativeIOSEngine,
+				Capabilities: map[string]uiapi.Capability{"snapshot.full": {Available: true}}}
+			calls := 0
+			probe := snapshotProbe(func(ctx context.Context, r uiapi.Request) (any, error) {
+				calls++
+				if r.ID != d.ID || r.Action != "snapshot.list" || !r.SnapshotLive || r.SnapshotCold {
+					t.Fatal("unexpected inventory request", r)
+				}
+				if tc.cancel {
+					cancel()
+				}
+				if tc.recover && calls > 1 {
+					return []vm.SnapshotRecord{{Name: "warm", Live: true}}, nil
+				}
+				return nil, tc.err
+			})
+			loadSnapshotInfo(ctx, probe, &d)
+			if calls != tc.calls || d.Capabilities["snapshot"].Available != tc.available ||
+				d.Capabilities["snapshot.full"].Available != tc.available || (len(d.Snapshots) == 1) != tc.recover {
+				t.Fatal(calls, d.Capabilities, d.Snapshots)
+			}
+		})
+	}
+}
+
+func TestWHPXLabelRequiresConfirmedSelection(t *testing.T) {
+	record := vm.Record{Spec: vm.Spec{Engine: uiapi.NativeIOSEngine}, State: "running", Accelerator: "whpx"}
+	if !strings.Contains(device(record, true).Accelerator, "WHPX") || strings.Contains(device(record, false).Accelerator, "WHPX") {
+		t.Fatal("WHPX label did not follow the confirmed engine")
+	}
+	record.Accelerator = ""
+	if strings.Contains(device(record, true).Accelerator, "WHPX") {
+		t.Fatal("unselected WHPX advertised")
+	}
+}
+
 func TestGuestTreeUsesSelectedRunningDevice(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -112,6 +171,13 @@ func TestGuestTreeUsesSelectedRunningDevice(t *testing.T) {
 	request.ID = "other"
 	if _, err := backend.Run(t.Context(), request, nil); err == nil {
 		t.Fatal("missing device accepted")
+	}
+	// A stale vphoned endpoint must not opt another guest into the iOS protocol.
+	backend.Controller = &fakeController{records: []vm.Record{{State: "running", Spec: vm.Spec{
+		ID: "other", Engine: uiapi.NativeIOSEngine, System: "macos", Endpoint: server.URL,
+	}}}}
+	if _, err := backend.Run(t.Context(), request, nil); !errors.Is(err, ErrUnsupported) {
+		t.Fatal("non-iOS guest accepted a vphoned tree request", err)
 	}
 }
 
@@ -438,5 +504,23 @@ func TestLibraryColdLoadReportsPhysicalMemory(t *testing.T) {
 	snapshot, err := testBackend(t).Load(context.Background())
 	if err != nil || snapshot.Environment.MemoryGiB == 0 {
 		t.Fatalf("cold environment memory = %d, err=%v", snapshot.Environment.MemoryGiB, err)
+	}
+}
+
+type crashController struct{ fakeController }
+
+func (*crashController) GuestControl(ctx context.Context, req uiapi.Request) (uiapi.Event, error) {
+	if req.ID != "device" || req.Name != "/failure.ips" || req.Action != "vm.guest.crash" {
+		return uiapi.Event{}, errors.New("invalid diagnostic route")
+	}
+	return uiapi.Event{ResultJSON: []byte(`{"cause":"watchdog"}`)}, ctx.Err()
+}
+
+func TestGuestCrashRoute(t *testing.T) {
+	b := testBackend(t)
+	b.Controller = &crashController{}
+	event, err := b.Run(t.Context(), uiapi.Request{ID: "device", Action: "vm.guest.crash", Name: "/failure.ips"}, nil)
+	if err != nil || string(event.ResultJSON) != `{"cause":"watchdog"}` {
+		t.Fatal(err, event)
 	}
 }

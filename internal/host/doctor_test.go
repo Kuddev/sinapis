@@ -30,6 +30,26 @@ func TestNativeReportUsesSelectedVolumeWithoutLegacyRequirements(t *testing.T) {
 	}
 }
 
+func TestPreparationDiskThresholds(t *testing.T) {
+	for _, tc := range []struct {
+		bytes             uint64
+		blocking, healthy bool
+	}{{30<<30 - 1, true, false}, {30 << 30, false, false}, {47 << 30, false, false}, {80 << 30, false, true}} {
+		check := preparationDisk(tc.bytes)
+		if check.Blocking != tc.blocking || check.Available != tc.healthy || check.Bytes != tc.bytes {
+			t.Fatal(check)
+		}
+	}
+}
+
+func TestSameVolumeForFutureDirectories(t *testing.T) {
+	root := t.TempDir()
+	same, err := SameVolume(filepath.Join(root, "data"), filepath.Join(root, "elsewhere", "vm"))
+	if err != nil || !same {
+		t.Fatalf("same volume = %t, %v", same, err)
+	}
+}
+
 func TestRequireDiskSpaceChecksSelectedAncestor(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "new-device")
 	for _, check := range InspectDirectory(directory).Checks {
@@ -38,6 +58,12 @@ func TestRequireDiskSpaceChecksSelectedAncestor(t *testing.T) {
 		}
 		if err := RequireDiskSpace(directory, 0); err != nil {
 			t.Fatal(err)
+		}
+		if err := RequireDiskBytes(directory, 16<<20); err != nil {
+			t.Fatal(err)
+		}
+		if err := RequireDiskBytes(directory, check.Bytes+(1<<30)); err == nil || !strings.Contains(err.Error(), "MiB") {
+			t.Fatal("incremental space check ignored low capacity", err)
 		}
 		err := RequireDiskSpace(directory, (check.Bytes>>30)+1)
 		if err == nil || !strings.Contains(err.Error(), directory) || !strings.Contains(err.Error(), "磁盘空间不足") {

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -183,7 +184,7 @@ func validateSettings(s uiapi.Settings) error {
 	if s.DownloadConcurrency < 0 || s.DownloadConcurrency > 16 || s.LimitMBps < 0 || s.LimitMBps > 100000 {
 		return errors.New("下载并发数或限速无效")
 	}
-	if s.TranslationThreads != 0 && s.TranslationThreads != 4 && s.TranslationThreads != 8 && s.TranslationThreads != 16 {
+	if !slices.Contains(uiapi.TranslationThreadPresets(), s.TranslationThreads) {
 		return errors.New("转译线程数无效")
 	}
 	if s.CloseBehavior != "" && s.CloseBehavior != "exit" && s.CloseBehavior != "tray" {

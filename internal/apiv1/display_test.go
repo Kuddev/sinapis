@@ -227,6 +227,24 @@ func openRemote(t *testing.T, c *Client, b *displayBackendFixture) (*remoteDispl
 	t.Cleanup(func() { r.Close() })
 	return r, receive(t, b.opened)
 }
+
+type rejectedDisplayStream struct {
+	grpc.BidiStreamingClient[pb.DisplayClientMessage, pb.DisplayServerMessage]
+	err error
+}
+
+func (s rejectedDisplayStream) Send(*pb.DisplayClientMessage) error { return s.err }
+
+func TestDisplayOpenDefersOnlyEOFToRecv(t *testing.T) {
+	for _, tc := range []struct{ send, want error }{
+		{nil, nil}, {io.EOF, nil}, {io.ErrClosedPipe, io.ErrClosedPipe},
+	} {
+		if err := sendDisplayOpen(rejectedDisplayStream{err: tc.send}, &pb.DisplayOpen{}); err != tc.want {
+			t.Errorf("send %v: got %v, want %v", tc.send, err, tc.want)
+		}
+	}
+}
+
 func rawDisplay(t *testing.T, c *Client, token string) (grpc.BidiStreamingClient[pb.DisplayClientMessage, pb.DisplayServerMessage], context.CancelFunc) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -238,7 +256,7 @@ func rawDisplay(t *testing.T, c *Client, token string) (grpc.BidiStreamingClient
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Send(&pb.DisplayClientMessage{Message: &pb.DisplayClientMessage_Open{Open: &pb.DisplayOpen{Id: displayVM, Scale: 1, Fps: 120}}}); err != nil {
+	if err := sendDisplayOpen(stream, &pb.DisplayOpen{Id: displayVM, Scale: 1, Fps: 120}); err != nil {
 		t.Fatal(err)
 	}
 	return stream, cancel
@@ -328,17 +346,20 @@ func TestDisplayGenerationChangeRetainsBothMappings(t *testing.T) {
 	skipped := leaseFixture(t, path1, owner1, 3, 1, 2)
 	engine.updates <- uiapi.DisplayUpdate{Frame: skipped.frame}
 	intermediate := receive(t, s.Updates()).Frame
+	if len(intermediate.Dirty) != 1 || intermediate.Dirty[0] != (framebus.Rect{Width: 7, Height: 5}) {
+		t.Fatal("skipped sequence used stale damage", intermediate.Dirty)
+	}
 	if intermediate.Descriptor.Sequence != 3 || intermediate.Frame.BGRA[0] != 51 {
 		t.Fatal("dropped producer sequence rejected or substituted")
 	}
 	intermediate.Release()
 	receive(t, skipped.released)
 	// A new mapping restarts its sequence while the UI revision keeps advancing.
-	b := leaseFixture(t, path2, owner2, 1, 2, 3)
+	b := leaseFixture(t, path2, owner2, 2, 2, 3)
 	engine.updates <- uiapi.DisplayUpdate{Frame: b.frame}
 	second := receive(t, s.Updates()).Frame
 	defer second.Release()
-	if first.Frame.BGRA[0] != 17 || first.Frame.Width != 7 || first.Frame.Height != 5 || second.Frame.Width != 5 || second.Frame.Height != 7 || second.Frame.Revision != 3 || second.Descriptor.Sequence != 1 {
+	if first.Frame.BGRA[0] != 17 || first.Frame.Width != 7 || first.Frame.Height != 5 || second.Frame.Width != 5 || second.Frame.Height != 7 || second.Frame.Revision != 3 || second.Descriptor.Sequence != 2 || len(second.Dirty) != 1 || second.Dirty[0] != (framebus.Rect{Width: 5, Height: 7}) {
 		t.Fatal("generation mapping swapped")
 	}
 	s.Close()

@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/Kuddev/sinapis/internal/apiv1"
 	"github.com/Kuddev/sinapis/internal/guest"
-	"github.com/Kuddev/sinapis/internal/ipa"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
+	"github.com/Kuddev/sinapis/internal/workflow"
 )
 
 // LocalBackend connects MCP tool calls directly to the local Sinapis daemon
@@ -141,47 +140,26 @@ func (b *LocalBackend) IOSApps(ctx context.Context, endpoint, filter, cursor str
 }
 
 func (b *LocalBackend) IOSInstall(ctx context.Context, endpoint, ipaPath string, launch bool) (map[string]any, error) {
-	info, err := ipa.Inspect(ipaPath)
-	if err != nil {
-		return nil, err
-	}
-	if !info.CodeSigned {
-		return nil, ipa.ErrUnsigned
-	}
-	f, err := os.Open(ipaPath)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	stat, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
 	g, err := b.guestClient(ctx, endpoint)
 	if err != nil {
 		return nil, err
 	}
 	defer g.Close()
-	remotePath := "/tmp/sinapis-mcp-install.ipa"
-	if err := g.Upload(ctx, remotePath, f, stat.Size()); err != nil {
-		return nil, err
-	}
-	installed, err := g.Install(ctx, remotePath)
-	if err != nil {
+	result, err := workflow.Install(ctx, g, ipaPath, launch, nil)
+	if !result.Installed {
 		return nil, err
 	}
 	out := map[string]any{
-		"bundle_id": info.BundleID,
-		"installed": installed,
+		"bundle_id": result.App.BundleID,
+		"installed": result.GuestInstall,
 	}
-	if launch && info.BundleID != "" {
-		launched, err := g.Launch(ctx, info.BundleID)
-		if err != nil {
-			return nil, err
-		}
-		out["launched"] = launched
+	if result.Launched {
+		out["launched"] = result.GuestLaunch
 	}
-	return out, nil
+	if result.Warning != "" {
+		out["warning"] = result.Warning
+	}
+	return out, err
 }
 
 func (b *LocalBackend) IOSLaunch(ctx context.Context, endpoint, bundleID string) (guest.LaunchResult, error) {

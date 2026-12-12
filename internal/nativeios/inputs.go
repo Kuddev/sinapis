@@ -68,7 +68,11 @@ func readJSONLimit(path string, value any, limit int64) error {
 	if !info.Mode().IsRegular() || info.Size() > limit {
 		return errors.New("native preparation document must be a bounded regular file")
 	}
-	d := json.NewDecoder(io.LimitReader(f, limit+1))
+	return decodeJSON(io.LimitReader(f, limit+1), value)
+}
+
+func decodeJSON(r io.Reader, value any) error {
+	d := json.NewDecoder(r)
 	d.DisallowUnknownFields()
 	if err := d.Decode(value); err != nil {
 		return err
@@ -199,12 +203,16 @@ func digestFile(ctx context.Context, path string) (int64, string, error) {
 		return 0, "", err
 	}
 	defer f.Close()
+	return digestOpenFile(ctx, f)
+}
+
+func digestOpenFile(ctx context.Context, f *os.File) (int64, string, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return 0, "", err
 	}
 	if !info.Mode().IsRegular() {
-		return 0, "", fmt.Errorf("not a regular file: %s", path)
+		return 0, "", fmt.Errorf("not a regular file: %s", f.Name())
 	}
 	h := sha256.New()
 	buf := make([]byte, 64<<10)

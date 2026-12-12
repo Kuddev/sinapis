@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Kuddev/sinapis/internal/apiv1"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -21,6 +22,10 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) error {
 	f.SetOutput(errOut)
 	root := f.String("data-dir", "", "daemon 数据目录")
 	noStart := f.Bool("no-start", false, "只连接已有 daemon")
+	var wait time.Duration
+	if args[0] == "resume" || args[0] == "retry" {
+		f.DurationVar(&wait, "wait", 0, "等待准备任务结束并输出分步计时，例如 4h")
+	}
 	var inputs string
 	if args[0] == "attach-install" {
 		f.StringVar(&inputs, "inputs", "", "SSH 恢复树、凭据路径和 CFW 清单的安装输入 JSON")
@@ -48,5 +53,9 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) error {
 	client := apiv1.NewClient(*root)
 	client.NoStart = *noStart
 	defer client.Close()
-	return apiClientRun(ctx, client, uiapi.Request{Action: "task." + args[0], ID: id, Path: inputs}, out, errOut)
+	request := uiapi.Request{Action: "task." + args[0], ID: id, Path: inputs}
+	if wait != 0 {
+		return waitPreparation(ctx, client, request, wait, out, errOut)
+	}
+	return apiClientRun(ctx, client, request, out, errOut)
 }

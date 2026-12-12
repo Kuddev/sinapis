@@ -11,9 +11,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // APFSImage owns a native helper process for one disposable filesystem image.
@@ -96,7 +99,28 @@ func openAPFSImage(ctx context.Context, helper, image string, writable bool, par
 	return s, nil
 }
 
-func (s *APFSImage) request(ctx context.Context, op uint32, name string, mode uint32, source io.Reader, size uint64, out io.Writer, limit uint64) (result uint64, err error) {
+func (s *APFSImage) request(ctx context.Context, op uint32, name string, mode uint32, source io.Reader, size uint64, out io.Writer, limit uint64) (uint64, error) {
+	var consume func(io.Reader) error
+	if out != nil {
+		consume = func(r io.Reader) error {
+			_, err := io.Copy(out, r)
+			return err
+		}
+	}
+	return s.exchange(ctx, op, name, mode, source, size, consume, limit, false)
+}
+
+// streamFile lends a single bounded response to a synchronous consumer. It
+// must finish reading before returning and cannot call back into this image.
+func (s *APFSImage) streamFile(ctx context.Context, name string, size int64, consume func(io.Reader) error) error {
+	if size < 0 || size > 8<<30 || consume == nil {
+		return errors.New("invalid APFS stream request")
+	}
+	_, err := s.exchange(ctx, 2, name, 0, nil, 0, consume, uint64(size), true)
+	return err
+}
+
+func (s *APFSImage) exchange(ctx context.Context, op uint32, name string, mode uint32, source io.Reader, size uint64, consume func(io.Reader) error, limit uint64, exact bool) (result uint64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -152,7 +176,11 @@ func (s *APFSImage) request(ctx context.Context, op uint32, name string, mode ui
 			return 0, errors.New("invalid APFS error response")
 		}
 		// Lookup and writable rename failures leave the worker stream aligned for cleanup/next ops.
-		terminal = op != 1 && op != 2 && op != 8 && !(op == 9 && s.writable)
+		terminal = op != 1 && op != 2 && op != 8 && op != 10 && !(op == 9 && s.writable)
+		if op == 10 && status == -38 {
+			terminal = true
+			return 0, errors.New("APFS helper does not support directory listings; update sinapis-apfs")
+		}
 		if status == -2 {
 			return 0, os.ErrNotExist
 		}
@@ -161,12 +189,19 @@ func (s *APFSImage) request(ctx context.Context, op uint32, name string, mode ui
 	if op == 1 && n != 24 {
 		return 0, errors.New("invalid APFS stat response")
 	}
-	if n > limit || (n > 0 && out == nil) {
+	if n > limit || (n > 0 && consume == nil) {
 		return 0, errors.New("APFS response exceeds the requested limit")
 	}
-	if n > 0 {
-		if _, err := io.CopyN(out, s.out, int64(n)); err != nil {
+	if exact && n != limit {
+		return 0, errors.New("APFS file size differs from manifest")
+	}
+	if consume != nil && (n > 0 || exact) {
+		body := &io.LimitedReader{R: s.out, N: int64(n)}
+		if err := consume(body); err != nil {
 			return 0, err
+		}
+		if body.N != 0 {
+			return 0, io.ErrUnexpectedEOF
 		}
 	}
 	return n, nil
@@ -180,6 +215,49 @@ func (s *APFSImage) Stat(ctx context.Context, name string) (RemoteFile, error) {
 	}
 	data := b.Bytes()
 	return RemoteFile{Name: path.Base(name), Mode: binary.LittleEndian.Uint32(data), Size: binary.LittleEndian.Uint64(data[16:])}, nil
+}
+
+// ReadDir returns immediate children in name order, without dereferencing links.
+func (s *APFSImage) ReadDir(ctx context.Context, name string) ([]RemoteFile, error) {
+	var b bytes.Buffer
+	if _, err := s.request(ctx, 10, name, 0, nil, 0, &b, 256<<10); err != nil {
+		return nil, err
+	}
+	names, err := apfsDirNames(b.String())
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]RemoteFile, len(names))
+	for i, child := range names {
+		entries[i], err = s.Stat(ctx, path.Join(name, child))
+		if err != nil {
+			return nil, fmt.Errorf("APFS directory %s entry %s: %w", name, child, err)
+		}
+	}
+	return entries, nil
+}
+
+func apfsDirNames(data string) ([]string, error) {
+	var names []string
+	for data != "" {
+		name, rest, ok := strings.Cut(data, "\x00")
+		if !ok || name == "" || name == "." || name == ".." || len(name) > 4095 ||
+			!utf8.ValidString(name) || strings.ContainsAny(name, "/\\") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return nil, errors.New("invalid APFS directory entry")
+		}
+		if len(names) >= 16384 {
+			return nil, errors.New("too many APFS directory entries")
+		}
+		names = append(names, name)
+		data = rest
+	}
+	slices.Sort(names)
+	for i := 1; i < len(names); i++ {
+		if names[i] == names[i-1] {
+			return nil, errors.New("duplicate APFS directory entry")
+		}
+	}
+	return names, nil
 }
 
 func (s *APFSImage) ReadFile(ctx context.Context, name string, out io.Writer, limit int64) (int64, error) {

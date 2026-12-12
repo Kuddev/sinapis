@@ -10,8 +10,22 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const Protocol = "sinapis.agent.v1"
 const Port uint32 = 6201
 const MaxFrame = 1 << 20
+
+// Bootstrap describes the guest listener. Credentials and host sockets
+// must never be exposed through firmware configuration.
+type Bootstrap struct {
+	Protocol  string `json:"protocol"`
+	Transport string `json:"transport"`
+	Port      uint32 `json:"port"`
+	CID       uint32 `json:"cid"`
+}
+
+func VSockBootstrap(cid uint32) Bootstrap {
+	return Bootstrap{Protocol: Protocol, Transport: "vsock", Port: Port, CID: cid}
+}
 
 func Read(r io.Reader) (*pb.Envelope, error) {
 	var size [4]byte
@@ -59,6 +73,15 @@ func Write(w io.Writer, message *pb.Envelope) error {
 			}
 			part = part[n:]
 		}
+	}
+	return nil
+}
+
+// ValidateVSock checks both ends of the firmware-to-guest contract. CID 0,
+// the local and host CIDs, and the wildcard are never device identities.
+func (b Bootstrap) ValidateVSock(cid uint32) error {
+	if cid < 3 || cid == ^uint32(0) || b != VSockBootstrap(cid) {
+		return errors.New("agent v1 vsock bootstrap does not match the guest CID and port")
 	}
 	return nil
 }

@@ -13,6 +13,10 @@ type deviceLabels struct{ CPU, Memory, Disk, DockHint string }
 type badgeKey struct{ system, version string }
 
 func (m *Model) refreshPresentation() {
+	m.privateBytes, m.privateKnown = privateUsage(m.state.Devices)
+	if m.disk.deviceID != "" && !m.disk.matches(m.currentDevice()) {
+		m.disk = diskFeedback{}
+	}
 	running, total := 0, 0
 	for _, d := range m.state.Devices {
 		if !releasedSystem(d.System) {

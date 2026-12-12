@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"howett.net/plist"
@@ -121,6 +122,36 @@ func buildMachO(cpuType, platform uint32, encrypted, signed bool) []byte {
 	return data
 }
 
+// WithLoads appends dyld commands to a MachO fixture before the signature.
+// Commands are "load NAME", "weak NAME", or "path RUN_PATH".
+func WithLoads(image []byte, commands ...string) []byte {
+	le := binary.LittleEndian
+	for _, spec := range commands {
+		kind, name, _ := strings.Cut(spec, " ")
+		op, base := uint32(0xc), 24
+		switch kind {
+		case "load":
+		case "weak":
+			op = 0x80000018
+		case "path":
+			op, base = 0x8000001c, 12
+		default:
+			panic("unsupported fixture command: " + kind)
+		}
+		size := le.Uint32(image[20:])
+		cmd := image[32+size:]
+		length := (base + len(name) + 8) &^ 7
+		clear(cmd[:length])
+		le.PutUint32(cmd, op)
+		le.PutUint32(cmd[4:], uint32(length))
+		le.PutUint32(cmd[8:], uint32(base))
+		copy(cmd[base:], name)
+		le.PutUint32(image[16:], le.Uint32(image[16:])+1)
+		le.PutUint32(image[20:], size+uint32(length))
+	}
+	return image
+}
+
 func File(t testing.TB, data []byte) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "example.ipa")
@@ -128,4 +159,23 @@ func File(t testing.TB, data []byte) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// FatARM64 pairs two arm64 test images and marks the second as arm64e.
+func FatARM64(first, second []byte) []byte {
+	second = bytes.Clone(second)
+	binary.LittleEndian.PutUint32(second[8:], 2)
+	data := make([]byte, 48)
+	be := binary.BigEndian
+	be.PutUint32(data, 0xcafebabe)
+	be.PutUint32(data[4:], 2)
+	for i, part := range [][]byte{first, second} {
+		e := data[8+i*20:]
+		be.PutUint32(e, 0x0100000c)
+		be.PutUint32(e[4:], uint32(i*2))
+		be.PutUint32(e[8:], uint32(len(data)))
+		be.PutUint32(e[12:], uint32(len(part)))
+		data = append(data, part...)
+	}
+	return data
 }

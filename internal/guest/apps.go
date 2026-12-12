@@ -43,6 +43,43 @@ type InstallResult struct {
 	Upgraded            bool              `json:"upgraded"`
 }
 
+// DecodeAppDevice reads only iOS hardware facts. A list advertises positive
+// capabilities, and an explicit false in a dictionary means unavailable.
+// Older agents only report ios_version. RPC feature names are unrelated.
+func DecodeAppDevice(data json.RawMessage) (string, map[string]bool, error) {
+	var info struct {
+		Version      string `json:"ios_version"`
+		Capabilities any    `json:"device_capabilities"`
+	}
+	if err := json.Unmarshal(data, &info); err != nil || info.Version == "" {
+		return "", nil, errors.New("客体未返回有效的 iOS 版本，无法确认应用兼容性")
+	}
+	invalid := errors.New("device.info 的 device_capabilities 必须是名称数组或布尔字典")
+	caps := make(map[string]bool)
+	switch v := info.Capabilities.(type) {
+	case nil:
+	case []any:
+		for _, value := range v {
+			name, ok := value.(string)
+			if !ok || name == "" {
+				return "", nil, invalid
+			}
+			caps[name] = true
+		}
+	case map[string]any:
+		for name, value := range v {
+			have, ok := value.(bool)
+			if !ok || name == "" {
+				return "", nil, invalid
+			}
+			caps[name] = have
+		}
+	default:
+		return "", nil, invalid
+	}
+	return info.Version, caps, nil
+}
+
 type LaunchResult struct {
 	PID               int    `json:"pid"`
 	FrontmostVerified bool   `json:"frontmost_verified"`

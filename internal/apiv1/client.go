@@ -16,7 +16,10 @@ import (
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"github.com/Kuddev/sinapis/internal/vm"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type Client struct {
@@ -54,19 +57,41 @@ func (c *Client) connect(ctx context.Context) (*grpc.ClientConn, string, error) 
 	if err != nil {
 		return nil, "", err
 	}
-	conn, err := grpc.NewClient("passthrough:///sinapis", grpc.WithTransportCredentials(localCredentials{}), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return dial(ctx, root) }), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(16<<20)))
+	// The endpoint is a local socket or named pipe. A just-spawned daemon
+	// normally starts listening long before gRPC's default one-second retry.
+	retry := backoff.DefaultConfig
+	retry.BaseDelay = 15 * time.Millisecond
+	conn, err := grpc.NewClient("passthrough:///sinapis",
+		grpc.WithTransportCredentials(localCredentials{}),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return dial(ctx, root) }),
+		grpc.WithConnectParams(grpc.ConnectParams{Backoff: retry, MinConnectTimeout: 8 * time.Second}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(16<<20)))
 	if err != nil {
 		return nil, "", err
 	}
-	open := func(timeout time.Duration) (*pb.Session, error) {
+	open := func(timeout time.Duration, wait bool) (*pb.Session, error) {
 		p, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		return pb.NewAccessClient(conn).LocalSession(p, &pb.Empty{}, grpc.WaitForReady(true))
+		return pb.NewAccessClient(conn).LocalSession(p, &pb.Empty{}, grpc.WaitForReady(wait))
 	}
-	session, err := open(300 * time.Millisecond)
-	if err != nil && !c.NoStart && ctx.Err() == nil {
-		if err = startDaemon(root); err == nil {
-			session, err = open(8 * time.Second)
+	// Fail fast on an unwired endpoint, but allow an already connected
+	// daemon the full session deadline when the host is busy.
+	const sessionTimeout = 8 * time.Second
+	firstTimeout := sessionTimeout
+	if c.NoStart {
+		firstTimeout = 300 * time.Millisecond
+	}
+	session, err := open(firstTimeout, c.NoStart)
+	if !c.NoStart && ctx.Err() == nil && status.Code(err) == codes.Unavailable {
+		var owner *filelock.Lock
+		owner, err = startDaemon(root)
+		if err == nil {
+			// Keep ownership until the endpoint accepts sessions. Contending
+			// clients wait on the same transport without spawning another process.
+			if owner != nil {
+				defer owner.Close()
+			}
+			session, err = open(sessionTimeout, true)
 		}
 	}
 	if err != nil {
@@ -76,18 +101,25 @@ func (c *Client) connect(ctx context.Context) (*grpc.ClientConn, string, error) 
 	c.conn, c.token = conn, session.Token
 	return c.conn, c.token, nil
 }
-func startDaemon(root string) error {
+func startDaemon(root string) (*filelock.Lock, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
-		return err
+		return nil, err
 	}
 	lock, err := filelock.Acquire(filepath.Join(root, "startup.lock"))
 	if errors.Is(err, filelock.ErrBusy) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer lock.Close()
+	if err := spawnDaemon(root); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+func spawnDaemon(root string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err

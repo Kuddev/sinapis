@@ -1,4 +1,4 @@
-# Native Windows renderer port (WIP)
+# Native Apple-PV renderer
 
 The Apple-PV renderer stays pinned to `YahiaAngelo/reims-vgpu@3b74486` with its
 matching `metal2vulkan@6adfad1`. The newer Windows renderer removes the Apple-PV
@@ -6,23 +6,30 @@ C entry points used by the iOS board, so substituting its library is not ABI
 compatible. The existing `rvg_device_*`, `rvg_display_*`, `rvg_frame_*` and
 `rvg_iosurface_device_*` call surface must remain available for this board.
 
-The Windows MSVC compile probe ran in Actions `47318191294`. It reached Rust
-compilation and identified these initial platform gaps:
+## Build inputs
 
-- `reims-graphics`: POSIX file-descriptor doorbells, pipe/poll, mmap/munmap and
-  CLOCK_MONOTONIC need Windows handle/mapping/wait adapters.
-- `reims-vgpu-window`: no Windows native Surface/FrameSink, UI-thread lifecycle,
-  cursor and host-screen provider is selected.
-- After those dependencies compile, the Vulkan host-memory mapper, window
-  surface creation and C memory-file bridge still need their Windows adapters.
+Run `python3 scripts/ios-engine/renderer/prepare.py WORK` from the repository.
+The preparer checks both upstream revisions, applies the ordered patch series
+and copies the platform overlays. Reusing a tree with a matching patch prefix
+is supported. For a conflicting tree, use an empty build directory.
 
-The probe fails until the complete library type-checks. It does not change the
-native runtime's graphics=false capability or replace the iOS boot gate. The
-source preparer checks exact revisions and supports reviewed source overlays in
-`overlay/<repository>/`. Retain upstream licensing and do not commit guest images,
-Apple firmware or private GPU captures in this directory.
+Build both the runtime and corresponding source archives with
+`.github/workflows/ios-renderer.yml`. The Windows engine consumes the artifact
+and hashes in `../windows-graphics.json`. Changing the patches alone does not
+update that binary. Verify both archives before advancing the pin. Retain
+upstream licensing and keep guest images, firmware and GPU captures out of Git.
 
-On the current Linux development host, direct checks were killed during Rust
-compilation. The bounded build scheduler then reported that no memory remained
-available in its shared pool. The Windows probe provides the actionable compiler
-errors independently of that host resource limit.
+## Pipeline cache
+
+For graphical launches the daemon derives a directory from the VM identity
+and bundle path under the host user's cache root, `sinapis/pipeline-v1/`.
+The renderer uses up to 4 GiB of shader and driver data plus 64 MiB of
+pipeline replay records per VM. A full hint queue drops new replay hints
+without stalling the render thread. Driver cache data is specific to the
+adapter, driver version and pipeline cache UUID.
+
+Set `SINAPIS_PIPELINE_CACHE_DIR=off` in the daemon environment to disable
+renderer disk caching. An unusable cache directory also selects in-memory
+caching. This setting is independent of the graphics driver's own disk cache.
+For a cold-cache measurement, stop the VM and clear only its pipeline cache
+subdirectory under `sinapis/pipeline-v1/`.

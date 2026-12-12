@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -36,19 +37,36 @@ type bootReceipt struct {
 }
 
 func (d Driver) boot(ctx context.Context, r provision.Record, work string, inputs Inputs, progress func(string, int64, int64)) error {
+	return d.firstBoot(ctx, r, work, inputs, progress, nil)
+}
+
+func (d Driver) firstBoot(ctx context.Context, r provision.Record, work string, inputs Inputs, progress func(string, int64, int64), migrate readyAction) error {
 	if d.Controller == nil {
 		return waiting("正常启动需要当前 daemon 的原生 VM 管理器")
 	}
-	var installed installReceipt
-	if err := readJSON(filepath.Join(work, "install.json"), &installed); err != nil {
-		return err
-	}
 	var bundle iosbuild.Bundle
-	if err := readJSON(filepath.Join(r.Request.Directory, "sinapis-bundle.json"), &bundle); err != nil {
-		return err
-	}
-	if installed.TaskID != r.Task.ID || installed.ECID != bundle.ECID || !installed.GuestFilesVerified || !installed.BootPrepared {
-		return errors.New("normal boot requires verified guest installation and completed disk preparation")
+	if r.Recipe != nil && r.Recipe.ID == provision.TemplateRecipe {
+		var err error
+		bundle, err = templateBundle(r)
+		if err != nil {
+			return err
+		}
+	} else {
+		var installed installReceipt
+		if err := readJSON(filepath.Join(work, "install.json"), &installed); err != nil {
+			return err
+		}
+		if err := readJSON(filepath.Join(r.Request.Directory, "sinapis-bundle.json"), &bundle); err != nil {
+			return err
+		}
+		if installed.TaskID != r.Task.ID || installed.ECID != bundle.ECID || !installed.GuestFilesVerified || !installed.BootPrepared {
+			return errors.New("normal boot requires verified guest installation and completed disk preparation")
+		}
+		if installed.Overlay {
+			if info, err := os.Lstat(filepath.Join(bundle.Directory, "Disk.qcow2")); err != nil || !info.Mode().IsRegular() {
+				return errors.New("normal boot requires the installed Disk.qcow2")
+			}
+		}
 	}
 	records, err := d.Controller.List(ctx)
 	if err != nil {
@@ -79,26 +97,18 @@ func (d Driver) boot(ctx context.Context, r provision.Record, work string, input
 		}
 		selected = vm.Record{Spec: spec, State: "stopped"}
 	}
-	if selected.State == "stopped" || selected.State == "failed" {
-		selected, err = d.Controller.Action(ctx, "start", selected.ID)
-		if err != nil {
-			return err
-		}
-	}
-	if selected.State != "starting" && selected.State != "running" {
-		return fmt.Errorf("VM cannot complete first boot in state %s", selected.State)
-	}
-	progress("正常启动已开始，等待 vphoned 明确确认就绪；VM "+selected.ID, 0, 0)
 	bounded, stop := context.WithTimeout(ctx, 45*time.Minute)
 	defer stop()
-	ready, err := d.Controller.WaitReady(bounded, selected.ID)
-	if err != nil {
-		return err
-	}
-	if !ready.GuestReady || ready.State != "running" {
-		return errors.New("daemon did not confirm guest readiness")
-	}
-	return writeJSON(filepath.Join(work, "boot.json"), bootReceipt{TaskID: r.Task.ID, VMID: ready.ID, ECID: bundle.ECID, GuestReady: true})
+	return d.watchFirstBoot(bounded, selected, work, progress, func(ctx context.Context, ready vm.Record, trace *migrationTrace) error {
+		boot := bootReceipt{TaskID: r.Task.ID, VMID: ready.ID, ECID: bundle.ECID, GuestReady: true}
+		if err := writeJSON(filepath.Join(work, "boot.json"), boot); err != nil {
+			return err
+		}
+		if migrate != nil {
+			return migrate(ctx, ready, trace)
+		}
+		return nil
+	})
 }
 
 func (d Driver) setup(ctx context.Context, r provision.Record, work string, inputs Inputs, progress func(string, int64, int64)) error {
@@ -107,7 +117,19 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 	}
 	// A daemon restart can stop a VM after the saved boot step completed.
 	// Reconcile that VM through the same idempotent lifecycle before setup.
-	if err := d.boot(ctx, r, work, inputs, progress); err != nil {
+	var endpoint string
+	var setupDone bool
+	err := d.firstBoot(ctx, r, work, inputs, progress, func(ctx context.Context, ready vm.Record, trace *migrationTrace) error {
+		endpoint = ready.Endpoint
+		client, err := guest.New(endpoint)
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		setupDone, err = waitMigration(ctx, client, trace)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	var boot bootReceipt
@@ -119,40 +141,11 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 	}
 	ctx, stop := context.WithTimeout(ctx, 45*time.Minute)
 	defer stop()
-	record, err := d.Controller.WaitReady(ctx, boot.VMID)
-	if err != nil {
-		return err
-	}
-	client, err := guest.New(record.Endpoint)
+	client, err := guest.New(endpoint)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	progress("客体代理已就绪，等待 iOS 数据迁移", 0, 0)
-	setupDone := false
-	for {
-		response, err := client.RPC(ctx, "setup.status", map[string]any{})
-		if err == nil {
-			var status struct {
-				Done      bool `json:"data_migration_done"`
-				SetupDone bool `json:"setup_done"`
-			}
-			if err = json.Unmarshal(response, &status); err != nil {
-				return err
-			}
-			if status.Done {
-				setupDone = status.SetupDone
-				break
-			}
-		}
-		timer := time.NewTimer(5 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
 	boot.MigrationDone = true
 	if err := writeJSON(filepath.Join(work, "boot.json"), boot); err != nil {
 		return err
@@ -190,6 +183,37 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 	}
 	progress("iOS 数据迁移完成，客体已确认解锁；VM "+boot.VMID, 0, 0)
 	return nil
+}
+
+func waitMigration(ctx context.Context, client *guest.Client, trace *migrationTrace) (bool, error) {
+	trace.beginWait()
+
+	for {
+		response, err := client.RPC(ctx, "setup.status", map[string]any{})
+		if err == nil {
+			var status struct {
+				Done      bool `json:"data_migration_done"`
+				SetupDone bool `json:"setup_done"`
+			}
+			err = json.Unmarshal(response, &status)
+			trace.checked(err, status.Done)
+			if err != nil {
+				return false, err
+			}
+			if status.Done {
+				return status.SetupDone, nil
+			}
+		} else {
+			trace.checked(err, false)
+		}
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // The pinned guest's display.auto_lock.set can acknowledge a requested value

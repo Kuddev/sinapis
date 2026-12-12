@@ -5,28 +5,38 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/Kuddev/sinapis/internal/apiv1"
-	"github.com/Kuddev/sinapis/internal/guest"
-	"github.com/Kuddev/sinapis/internal/iosbuild"
-	"github.com/Kuddev/sinapis/internal/uiapi"
-	"github.com/Kuddev/sinapis/internal/vm"
 	"io"
 	"path/filepath"
 	"runtime"
 
+	"github.com/Kuddev/sinapis/internal/apiv1"
+	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/hostapp"
+	"github.com/Kuddev/sinapis/internal/iosbuild"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/vm"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("用法：sinapis vm create|start|stop|list|log|display-scale|snapshot")
+		return errors.New("用法：sinapis vm create|provision|start|stop|list|status|log|display-scale|display-stats|snapshot|compact|guest")
 	}
 	command := args[0]
+	if command == "guest" {
+		return runVMGuest(ctx, args[1:], out, errOut)
+	}
+	if command == "compact" {
+		return runVMCompact(ctx, args[1:], out, errOut)
+	}
 	if command == "provision" {
 		return runProvision(ctx, args[1:], out, errOut)
 	}
 	if command == "display-scale" {
 		return runVMDisplayScale(ctx, args[1:], out, errOut)
+	}
+	if command == "display-stats" {
+		return runDisplayStats(ctx, args[1:], out, errOut)
 	}
 	if command == "snapshot" {
 		return runVMSnapshot(ctx, args[1:], out, errOut)
@@ -35,6 +45,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	flags.SetOutput(errOut)
 	root := flags.String("data-dir", "", "资料库与 daemon 数据目录")
 	force := flags.Bool("force", false, "允许内存低于 VM 加 2 GiB 时启动")
+	warm := flags.String("warm-slot", "", "从预热快照槽位 1 至 8 启动，恢复该时刻的磁盘和内存")
 	noStart := flags.Bool("no-start", false, "只连接已有 daemon，不自动启动")
 	name := flags.String("name", "iOS", "设备名称")
 	directory := flags.String("directory", "", "已有完整 iOS VM bundle 的目录")
@@ -55,7 +66,9 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		}
 		return err
 	}
-	if command != "create" && command != "list" && command != "start" && command != "stop" && command != "log" && command != "pause" && command != "resume" {
+	switch command {
+	case "create", "list", "status", "start", "stop", "log", "pause", "resume":
+	default:
 		return errors.New("未知 VM 操作")
 	}
 	if (command == "create" || command == "list") && flags.NArg() != 0 {
@@ -68,6 +81,15 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return errors.New("vm create 需要 --directory、--runtime 和有效 CID；只登记已有 VM，不创建固件")
 	}
 	request := uiapi.Request{Force: *force, Action: command, ID: flags.Arg(0), Engine: *engine, Name: *name, GuestCID: uint32(*cid), Endpoint: *endpoint}
+	if *warm != "" {
+		if command != "start" || *force {
+			return errors.New("--warm-slot 仅适用于非强制启动")
+		}
+		if _, err := vm.WarmTag(*warm); err != nil {
+			return err
+		}
+		request.Action, request.Name = "start.warm", *warm
+	}
 	if command == "create" {
 		var err error
 		request.Action = "register"
@@ -82,7 +104,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 			return err
 		}
 	}
-	if command == "list" {
+	if command == "list" || command == "status" {
 		request.Action = "refresh"
 	}
 	if command == "log" {
@@ -91,6 +113,24 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	client := apiv1.NewClient(*root)
 	client.NoStart = *noStart
 	defer client.Close()
+	if command == "status" && wantsJSON(ctx) {
+		result, err := client.Execute(ctx, apiv1.Operation(request), nil)
+		if err != nil {
+			return err
+		}
+		for _, device := range result.GetSnapshot().GetVms() {
+			if device.GetId() != request.ID {
+				continue
+			}
+			data, err := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}.Marshal(device)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(out, string(data))
+			return err
+		}
+		return errors.New("daemon returned no matching VM")
+	}
 	if wantsJSON(ctx) {
 		return apiClientRun(ctx, client, request, out, errOut)
 	}
@@ -105,7 +145,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if result.Snapshot.Devices == nil {
 			result.Snapshot.Devices = []uiapi.Device{}
 		}
-		records := make([]vm.Record, 0, len(result.Snapshot.Devices))
+		records := make([]vmStatus, 0, len(result.Snapshot.Devices))
 		for _, device := range result.Snapshot.Devices {
 			records = append(records, vmRecord(device))
 		}
@@ -191,6 +231,9 @@ func runVMDisplayScale(ctx context.Context, args []string, out, errOut io.Writer
 		if matched == nil {
 			return errors.New("未找到匹配的设备 ID")
 		}
+		if matched.System != "ios" {
+			return errors.New("显示倍率仅适用于 iOS 设备")
+		}
 		if matched.State != "stopped" && matched.State != "failed" {
 			if !*stopFirst {
 				return fmt.Errorf("设备当前状态为 %s，请先停止虚拟机，或追加 --stop 自动备份客体显示缓存并关机后再切换", matched.State)
@@ -234,6 +277,21 @@ func runVMDisplayScale(ctx context.Context, args []string, out, errOut io.Writer
 	return encode(out, reply)
 }
 
-func vmRecord(d uiapi.Device) vm.Record {
-	return vm.Record{Spec: vm.Spec{ID: d.ID, Name: d.Name, Engine: d.Engine, System: d.System, Version: d.Version, Model: d.Model, Directory: d.Directory, Runtime: d.RuntimePath, CID: d.GuestCID, Endpoint: d.Endpoint, CPUs: d.Resources.CPUs, MemoryGiB: d.Resources.MemoryGiB, DiskGiB: d.Resources.DiskGiB}, State: d.State, Detail: d.Detail, Log: d.LogPath}
+type vmStatus struct {
+	vm.Record
+	AutoCompact            bool                      `json:"auto_compact"`
+	LastIPASigningFallback *uiapi.IPASigningFallback `json:"last_ipa_signing_fallback,omitempty"`
+}
+
+func vmRecord(d uiapi.Device) vmStatus {
+	shared, private := d.DiskUsage()
+	r := vm.Record{
+		MemoryBudget: d.MemoryBudget,
+		Spec:         vm.Spec{ID: d.ID, Name: d.Name, Engine: d.Engine, System: d.System, Version: d.Version, Model: d.Model, Directory: d.Directory, Runtime: d.RuntimePath, CID: d.GuestCID, Endpoint: d.Endpoint, CPUs: d.Resources.CPUs, MemoryGiB: d.Resources.MemoryGiB, DiskGiB: d.Resources.DiskGiB, DisplayHz: d.DisplayHz},
+		GuestReady:   d.Capabilities[uiapi.GuestReady].Available,
+		Accelerator:  d.Accelerator,
+		DiskUsage:    vm.DiskUsage{SharedBaseBytes: shared, PrivateLayerBytes: private},
+		State:        d.State, Detail: d.Detail, Log: d.LogPath,
+	}
+	return vmStatus{Record: r, AutoCompact: d.AutoCompact, LastIPASigningFallback: d.LastIPASigningFallback}
 }

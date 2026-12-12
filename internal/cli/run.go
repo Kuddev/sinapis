@@ -22,17 +22,38 @@ const Help = `Sinapis / 芥子 v0.1 开发预览
   sinapis daemon [--data-dir DIR]
   sinapis mcp [--data-dir DIR] [--no-start]
   sinapis vm create --directory BUNDLE --runtime RUNTIME --name NAME [--cid 3]
-  sinapis vm provision --inputs INPUTS.json --directory NEW_BUNDLE --version VERSION
-  sinapis vm list|start|stop|log [--data-dir DIR] [VM_ID]
+  sinapis vm provision [--inputs INPUTS.json] [--wait 4h] --directory NEW_BUNDLE --version VERSION
+  sinapis vm provision --template TEMPLATE --runtime ENGINE --directory NEW_BUNDLE --version VERSION --cid CID
+  sinapis vm provision --system macos-arm64 [--dry-run] (--ipsw FILE | --inputs BUNDLE.json) --runtime DIR --directory BUNDLE --version VERSION [--model VirtualMac2,1] [--wait 1m]
+  sinapis vm list [--data-dir DIR]
+  sinapis vm status|start|stop|log [--data-dir DIR] VM_ID
+  sinapis vm guest health|version|resolution|shutdown [--data-dir DIR] [--timeout 2m] VM_ID
+  sinapis vm guest launch VM_ID APP_ID
+  sinapis vm guest screenshot [--max-dimension 4096] VM_ID NEW_FILE
+  sinapis vm guest upload VM_ID FILE EXCHANGE_PATH
+  sinapis vm guest download VM_ID EXCHANGE_PATH NEW_FILE
   sinapis vm display-scale --scale 1|2|3 [--stop] [--directory BUNDLE | VM_ID]
+  sinapis vm display-stats [--data-dir DIR] [--seconds 30] VM_ID
   sinapis vm snapshot create|list|restore|delete [--name NAME] [--directory BUNDLE | [--live] VM_ID]
-  sinapis task resume|retry|pause|cancel [--data-dir DIR] TASK_ID
+  sinapis vm snapshot pack|clone --directory BUNDLE --name NAME --target NEW_BUNDLE
+  sinapis vm compact [--estimate] [--min-savings-bytes N] [--compression zstd|zlib|sparse] [--runtime DIR] (--directory BUNDLE | [--data-dir DIR] VM_ID)
+  sinapis task resume|retry [--wait 4h] [--data-dir DIR] TASK_ID
+  sinapis task pause|cancel [--data-dir DIR] TASK_ID
   sinapis task attach-install [--data-dir DIR] --inputs INSTALL.json TASK_ID
   sinapis recipe list
   sinapis runtime fetch [--cache DIR] [--proxy URL] RECIPE
   sinapis cache list|remove [--cache DIR] [SHA256]
-  sinapis ipa inspect FILE.ipa
-  sinapis ios prepare-guest --payload BULK.json --originals DIR --firmware-helper EXE --donor IM4P --output PAYLOAD.json
+  sinapis ipa inspect [--plan] [--ios-version VERSION] [--device-family 1|2] [--capability NAME=true|false] FILE.ipa
+  sinapis ipa prepare --output NEW.ipa [--signer RCODESIGN] [--strip-incompatible] [--strip-watch] [--require-bundle ID] [--ios-version V] [--capability NAME=true|false] FILE.ipa
+  sinapis ios fetch-cryptex --version 26.6.2 --directory DIR
+  sinapis ios capture-originals --vm DIR --apfs-helper EXE --directory DIR
+  sinapis ios stage-graphics --image APFS --resources ZIP --apfs-helper EXE --directory DIR [--signer EXE] [--payload BASE.json]
+  sinapis ios stage-agent --resources ZIP --originals DIR --output NEW.json [--payload BASE.json] [--apfs-helper EXE]
+  sinapis ios extract-cryptex --kind app|system --image APFS --apfs-helper EXE --output BULK.json [--stream|--zstd] [--sha256 HEX] [--payload BASE.json] [--replace-link TARGET]
+  sinapis ios export-delta --base BASE.json --payload BULK.json --directory PARENT
+  sinapis ios apply-delta --base BASE.json --directory DELTA_DIR --sha256 HEX --output NEW.json
+  sinapis ios verify-artifacts --task-dir DIR --payload FILE --restore-directory DIR [--apfs-helper EXE]
+  sinapis ios prepare-guest --payload BULK.json --originals DIR --firmware-helper EXE --donor IM4P --output PAYLOAD.json [--apfs-helper EXE]
   sinapis ios health [--endpoint vsock://3:1339] [--timeout 15s]
   sinapis ios install [--endpoint ...] [--launch] [--timeout 10m] FILE.ipa
   sinapis ios launch [--endpoint ...] [--timeout 30s] BUNDLE_ID
@@ -42,7 +63,9 @@ const Help = `Sinapis / 芥子 v0.1 开发预览
   sinapis ios terminate [--endpoint ...] BUNDLE_ID
   sinapis ios logs [--endpoint ...] [--process NAME] [--seconds 10] [--max-lines 500]
   sinapis ios crashes [--endpoint ...] [--bundle-id ID] [--limit 100] [--cursor ...]
-  sinapis ios crash [--endpoint ...] GUEST_REPORT_PATH
+  sinapis ios crash [--endpoint ...] [--summary] GUEST_REPORT_PATH
+  sinapis ios crash --vm ID [--data-dir DIR] GUEST_REPORT_PATH
+  sinapis ios crash --file LOCAL_REPORT.ips
   sinapis ios screenshot [--endpoint ...] --output FILE.jpg [--max-dimension 1920]
   sinapis ios ui snapshot|query|click|fill|wait|assert [--endpoint ...] [--selector SEL]
   sinapis ios bridge [--endpoint vsock://3:1339] [--listen 127.0.0.1:1339]
@@ -92,17 +115,29 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 1 && args[0] == "doctor" {
 		return apiRun(ctx, "", uiapi.Request{Action: "doctor"}, out, errOut)
 	}
-	if len(args) == 3 && args[0] == "ipa" && args[1] == "inspect" {
+	if len(args) >= 2 && args[0] == "ipa" && args[1] == "inspect" {
+		if len(args) != 3 || len(args[2]) > 0 && args[2][0] == '-' {
+			return runIPAPlan(ctx, args[2:], out, errOut)
+		}
 		path, err := filepath.Abs(args[2])
 		if err != nil {
 			return fmt.Errorf("解析 IPA 路径: %w", err)
 		}
 		return apiRun(ctx, "", uiapi.Request{Action: "ipa.inspect", Path: path}, out, errOut)
 	}
+	if len(args) >= 2 && args[0] == "ipa" && args[1] == "prepare" {
+		return runIPAPrepare(ctx, args[2:], out, errOut)
+	}
 	if len(args) < 2 || args[0] != "ios" {
 		return errors.New("未知命令；运行 sinapis help 查看用法")
 	}
 	command := args[1]
+	if command == "verify-artifacts" {
+		return runVerifyArtifacts(ctx, args[2:], out, errOut)
+	}
+	if command == "export-delta" || command == "apply-delta" {
+		return runPayloadDelta(ctx, command, args[2:], out, errOut)
+	}
 	if command == "bridge" {
 		return runBridge(ctx, args[2:], out, errOut)
 	}
@@ -111,6 +146,21 @@ func Run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	if command == "prepare-guest" {
 		return runPrepareGuest(ctx, args[2:], out, errOut)
+	}
+	if command == "capture-originals" {
+		return runCaptureOriginals(ctx, args[2:], out, errOut)
+	}
+	if command == "stage-graphics" {
+		return runStageGraphics(ctx, args[2:], out, errOut)
+	}
+	if command == "stage-agent" {
+		return runStageAgent(ctx, args[2:], out, errOut)
+	}
+	if command == "fetch-cryptex" {
+		return runFetchCryptex(ctx, args[2:], out, errOut)
+	}
+	if command == "extract-cryptex" {
+		return runExtractCryptex(ctx, args[2:], out, errOut)
 	}
 	switch command {
 	case "apps", "foreground", "terminate", "logs", "crashes", "crash", "screenshot", "unlock":

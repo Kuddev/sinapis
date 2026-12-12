@@ -15,6 +15,7 @@
 #include "qemu/main-loop.h"
 #include <io.h>
 #include <windows.h>
+#include "sinapis-d3d11.h"
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
 #endif
@@ -43,10 +44,14 @@ struct SinapisFrameWrite {
     size_t bytes, slot_bytes;
     uint32_t width, height, scale, out_width, out_height, stride;
     int refs, slot, previous;
-    unsigned first, end;
+    uint32_t preferred_slots;
+    unsigned first, end, left, right;
     uint64_t generation;
     uint64_t *row_versions;
     uint8_t *scratch;
+#ifdef _WIN32
+    SinapisD3D11 *shared;
+#endif
 };
 
 static SinapisDisplay displays[DISPLAY_LIMIT];
@@ -73,6 +78,7 @@ static void binding_unref(SinapisFrameWrite *w)
 {
     if (w && --w->refs == 0) {
 #ifdef _WIN32
+        sinapis_d3d11_retire(w->shared);
         UnmapViewOfFile(w->frames);
 #else
         munmap(w->frames, w->bytes);
@@ -224,7 +230,7 @@ SinapisFrameWrite *sinapis_display_begin(int id, uint32_t width, uint32_t height
         d->next_ns += ((now - d->next_ns) / period + 1) * period;
     }
     timer_del(d->timer);
-    w->slot = sinapis_frame_begin(w->frames);
+    w->slot = sinapis_frame_begin_preferred(w->frames, w->preferred_slots);
     if (w->slot < 0) {
         return NULL;
     }
@@ -241,7 +247,19 @@ static uint8_t *slot_pixels(SinapisFrameWrite *w, int slot)
     return (uint8_t *)w->frames + SINAPIS_FRAME_HEADER_BYTES + slot * w->slot_bytes;
 }
 
-void sinapis_display_convert(SinapisFrameWrite *w, const uint8_t *pixels, size_t stride)
+uint8_t *sinapis_display_readback(SinapisFrameWrite *w, size_t *stride)
+{
+    if (!w || w->scale != 1 || w->slot < 0) {
+        return NULL;
+    }
+    /* A failed readback can leave any subset of the old rows overwritten. */
+    memset(w->row_versions + w->slot * w->out_height, 0,
+           w->out_height * sizeof(*w->row_versions));
+    *stride = w->stride;
+    return slot_pixels(w, w->slot);
+}
+
+static void convert_bgra(SinapisFrameWrite *w, const uint8_t *pixels, size_t stride)
 {
     if (!w || !pixels || stride < (size_t)w->width * 4) {
         return;
@@ -250,6 +268,51 @@ void sinapis_display_convert(SinapisFrameWrite *w, const uint8_t *pixels, size_t
     uint8_t *previous = w->previous >= 0 ? slot_pixels(w, w->previous) : NULL;
     uint64_t *versions = w->row_versions + w->slot * w->out_height;
     size_t row_bytes = w->out_width * 4;
+    if (pixels == out) {
+        if (w->scale != 1 || stride != w->stride) {
+            return;
+        }
+        unsigned first = 0, end = w->out_height;
+        unsigned normalize = 0;
+        if (previous) {
+            /* The last publication is opaque. Byte-identical rows need
+             * neither an RGB comparison nor another write to the slot. */
+            while (first < end && !memcmp(out + first * stride,
+                                          previous + first * stride, row_bytes)) {
+                first++;
+            }
+            normalize = first;
+            while (first < end && same_rgb(out + first * stride,
+                                           previous + first * stride, w->width)) {
+                first++;
+            }
+            if (first == end) {
+                return;
+            }
+            while (end > first + 1 && !memcmp(out + (end - 1) * stride,
+                                               previous + (end - 1) * stride, row_bytes)) {
+                end--;
+            }
+            /* A visible change is certain now. Repair alpha-only rows
+             * while still in cache, keeping them out of the dirty bounds. */
+            while (end > first + 1 && same_rgb(out + (end - 1) * stride,
+                                               previous + (end - 1) * stride, w->width)) {
+                end--;
+                uint8_t *row = out + end * stride;
+                opaque_row(row, row, w->width);
+            }
+        }
+        for (unsigned y = normalize; y < end; y++) {
+            uint8_t *row = out + y * stride;
+            opaque_row(row, row, w->width);
+        }
+        for (unsigned y = 0; y < w->out_height; y++) {
+            versions[y] = w->generation;
+        }
+        w->first = first;
+        w->end = end;
+        return;
+    }
     for (unsigned y = 0; y < w->out_height; y++) {
         const uint8_t *row = pixels + (size_t)y * w->scale * stride;
         uint8_t *dst = out + (size_t)y * w->stride;
@@ -282,6 +345,67 @@ void sinapis_display_convert(SinapisFrameWrite *w, const uint8_t *pixels, size_t
     }
 }
 
+/* Both images now have opaque alpha. Only compare columns outside the
+ * current bounds; a full-width change stops the search immediately. */
+static void bound_columns(SinapisFrameWrite *w)
+{
+    unsigned width = w->out_width;
+    if (w->previous < 0) {
+        w->left = 0;
+        w->right = width;
+        return;
+    }
+    const uint8_t *out = slot_pixels(w, w->slot);
+    const uint8_t *last = slot_pixels(w, w->previous);
+    unsigned left = width, right = 0;
+    for (unsigned y = w->first; y < w->end && (left || right < width); y++) {
+        const uint8_t *a = out + (size_t)y * w->stride;
+        const uint8_t *b = last + (size_t)y * w->stride;
+        if (left && memcmp(a, b, 4 * left)) {
+            unsigned x = 0;
+            while (x < left && load_pixel(a + x * 4) == load_pixel(b + x * 4)) {
+                x++;
+            }
+            left = x;
+        }
+        if (right < width && memcmp(a + 4 * right, b + 4 * right, 4 * (width - right))) {
+            unsigned x = width;
+            while (x > right && load_pixel(a + (x - 1) * 4) == load_pixel(b + (x - 1) * 4)) {
+                x--;
+            }
+            right = x;
+        }
+    }
+    w->left = left;
+    w->right = right;
+}
+
+void sinapis_display_convert(SinapisFrameWrite *w, const uint8_t *pixels, size_t stride)
+{
+    convert_bgra(w, pixels, stride);
+    if (!w || !w->end) {
+        return;
+    }
+    bound_columns(w);
+#ifdef _WIN32
+    if (!w->shared) {
+        return;
+    }
+    SinapisD3D11 *d = w->shared;
+    if (!d->initialized) {
+        sinapis_d3d11_init(d, w->out_width, w->out_height);
+    }
+    /* F7 is single-producer. Unchanged and cancelled jobs advance generation
+     * but not seq. Predict exactly the value sinapis_frame_commit will use. */
+    uint64_t seq = atomic_load_explicit(&w->frames->seq, memory_order_relaxed) + 1;
+    uint8_t *out = slot_pixels(w, w->slot);
+    sinapis_d3d11_damage(d, w->left, w->first, w->right, w->end);
+    if (sinapis_d3d11_upload(d, w->slot, seq, out, w->stride)) {
+        w->frames->slots[w->slot].reserved2 = SINAPIS_FRAME_D3D11;
+    }
+#endif
+}
+
 void sinapis_display_finish(int id, SinapisFrameWrite *w, bool present)
 {
     if (!w) {
@@ -293,13 +417,20 @@ void sinapis_display_finish(int id, SinapisFrameWrite *w, bool present)
         uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
         f->slots[slot].dirty_count = 1;
         f->slots[slot].dirty[0] = (struct sinapis_dirty_rect){
-            0, w->first, w->out_width, w->end - w->first
+            w->left, w->first, w->right - w->left, w->end - w->first
         };
         sinapis_frame_commit(f, slot, now);
         w->previous = slot;
         qapi_event_send_sinapis_frame(id, atomic_load_explicit(&f->seq, memory_order_acquire), now);
     } else {
         /* Conversion may have replaced an older, now unleased sequence. */
+#ifdef _WIN32
+        if (w->shared && w->end) {
+            /* The next dirty range is relative to the last publication,
+             * not to the image already submitted by the cancelled job. */
+            sinapis_d3d11_invalidate(w->shared, slot);
+        }
+#endif
         f->slots[slot].seq = 0;
         atomic_store_explicit(&f->slots[slot].state, 0, memory_order_release);
     }
@@ -417,11 +548,17 @@ void qmp_x_sinapis_display_bind(uint32_t display, const char *path,
     w->stride = stride;
     w->slot_bytes = (size_t)stride * height;
     w->slot = w->previous = -1;
+    w->preferred_slots = g_strcmp0(g_getenv("SINAPIS_FRAME_TEXTURES"), "2") == 0
+                         ? 2 : SINAPIS_FRAME_SLOTS;
     w->row_versions = g_new0(uint64_t, SINAPIS_FRAME_SLOTS * height);
     w->scratch = scale > 1 ? g_malloc(width * 4) : NULL;
     d->fps = fps;
     d->binding = w;
 #ifdef _WIN32
+    w->shared = sinapis_d3d11_new(path);
+    if (w->shared) {
+        w->shared->texture_count = w->preferred_slots;
+    }
     d->wake_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                            TIMER_MODIFY_STATE | SYNCHRONIZE);
     if (d->wake_timer && qemu_add_wait_object(d->wake_timer, wake_main_loop, d) < 0) {

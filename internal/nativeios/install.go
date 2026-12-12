@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/daemon"
+	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"github.com/Kuddev/sinapis/internal/provision"
@@ -61,6 +62,7 @@ type installReceipt struct {
 	TaskID             string
 	ECID               uint64
 	Pin                installPin
+	Overlay            bool `json:",omitempty"`
 	GuestFilesVerified bool
 	RamdiskStopped     bool
 	BootPrepared       bool
@@ -95,7 +97,7 @@ func readSmall(path string, limit int64) ([]byte, error) {
 	return data, err
 }
 
-func inspectInstall(ctx context.Context, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
+func inspectInstall(ctx context.Context, work string, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
 	var payload InstallPayload
 	var pin installPin
 	p := inputs.GuestInstall
@@ -105,24 +107,15 @@ func inspectInstall(ctx context.Context, inputs Inputs) (InstallPayload, install
 	if err := p.validate(); err != nil {
 		return payload, pin, nil, "", err
 	}
-	if err := readJSONLimit(p.PayloadManifest, &payload, 32<<20); err != nil {
-		return payload, pin, nil, "", err
+	artifacts := InstallArtifacts{
+		TaskDirectory: work, PayloadManifest: p.PayloadManifest,
+		RestoreDirectory: p.RestoreDirectory, APFSHelper: inputs.APFSHelper,
 	}
-	if err := CheckInstallPayload(ctx, filepath.Dir(p.PayloadManifest), payload, inputs.Model, inputs.Version); err != nil {
-		return payload, pin, nil, "", err
-	}
-	if _, err := inspectTree(p.RestoreDirectory, "iPhone99,11", "vresearch101ap"); err != nil {
-		return payload, pin, nil, "", err
-	}
-	var err error
-	_, pin.RestoreSHA256, err = treeDigest(ctx, p.RestoreDirectory)
+	payload, report, err := artifacts.verify(ctx, &inputs)
 	if err != nil {
 		return payload, pin, nil, "", err
 	}
-	_, pin.ManifestSHA256, err = digestFile(ctx, p.PayloadManifest)
-	if err != nil {
-		return payload, pin, nil, "", err
-	}
+	pin.ManifestSHA256, pin.RestoreSHA256 = report.ManifestSHA256, report.RestoreSHA256
 	keyData, err := readSmall(p.HostKeyFile, 16<<10)
 	if err != nil {
 		return payload, pin, nil, "", err
@@ -147,7 +140,7 @@ func inspectInstall(ctx context.Context, inputs Inputs) (InstallPayload, install
 }
 
 func loadInstall(ctx context.Context, work string, inputs Inputs) (InstallPayload, installPin, ssh.PublicKey, string, error) {
-	payload, pin, key, secret, err := inspectInstall(ctx, inputs)
+	payload, pin, key, secret, err := inspectInstall(ctx, work, inputs)
 	if err != nil {
 		return payload, pin, key, secret, err
 	}
@@ -171,18 +164,24 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	var emitMu sync.Mutex
 	publish := progress
 	progress = func(s string, n, total int64) { emitMu.Lock(); defer emitMu.Unlock(); publish(s, n, total) }
-	bundle, err := d.completedRestore(ctx, r, work, inputs)
+	// The first qemu-img check must also see a stopped disk. Release the
+	// lock before verifying payload sources; recheck under the recovery lock.
+	owner, err := filelock.Acquire(filepath.Join(r.Request.Directory, ".sinapis-owner.lock"))
 	if err != nil {
+		return err
+	}
+	bundle, overlay, err := d.completedRestore(ctx, r, work, inputs)
+	if err = errors.Join(err, owner.Close()); err != nil {
 		return err
 	}
 	payload, pin, key, password, err := loadInstall(ctx, work, inputs)
 	if err != nil {
 		return err
 	}
-	receipt := installReceipt{TaskID: r.Task.ID, ECID: bundle.ECID, Pin: pin}
+	var receipt installReceipt
 	name := filepath.Join(work, "install.json")
 	if err = readJSON(name, &receipt); err == nil {
-		if receipt.TaskID != r.Task.ID || receipt.ECID != bundle.ECID || receipt.Pin != pin {
+		if receipt.TaskID != r.Task.ID || receipt.ECID != bundle.ECID || receipt.Pin != pin || receipt.Overlay != overlay {
 			return errors.New("guest install receipt belongs to different inputs")
 		}
 		if (receipt.BootPrepared || receipt.RamdiskStopped) && !receipt.GuestFilesVerified {
@@ -193,6 +192,8 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
+	} else {
+		receipt = installReceipt{TaskID: r.Task.ID, ECID: bundle.ECID, Pin: pin, Overlay: overlay}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
@@ -205,9 +206,11 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 		}
 		defer owner.Close()
 		progress("沿用已停止的 SSH ramdisk，继续根快照与 NVRAM 准备", 0, 0)
-		return finishGuestInstall(ctx, bundle, work, &receipt)
+		return finishGuestInstall(ctx, bundle, work, inputs.Runtime, &receipt)
 	}
-	if !receipt.GuestFilesVerified && (inputs.APFSHelper != "" || d.OfflineAPFS != nil) {
+	// The APFS helper accepts raw files only. A thin layer must receive all
+	// guest file writes via the ramdisk's merged block device.
+	if !overlay && !receipt.GuestFilesVerified && (inputs.APFSHelper != "" || d.OfflineAPFS != nil) {
 		opener := d.OfflineAPFS
 		if opener == nil {
 			opener = defaultAPFSOpener(inputs.APFSHelper)
@@ -215,10 +218,14 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 		diskPath := filepath.Join(bundle.Directory, "Disk.img")
 		owner, lockErr := filelock.Acquire(filepath.Join(bundle.Directory, ".sinapis-owner.lock"))
 		if lockErr == nil {
+			if err := receipt.prepareStorage(ctx, bundle, inputs.Runtime); err != nil {
+				owner.Close()
+				return err
+			}
 			vols, discErr := DiscoverOfflineVolumes(ctx, diskPath, payload, opener, 8)
 			if discErr == nil {
 				progress("检测到兼容的离线 APFS 卷，开始直写客体文件", 0, 0)
-				written, writeErr := InstallPayloadOffline(ctx, diskPath, filepath.Dir(inputs.GuestInstall.PayloadManifest), payload, vols, opener, progress)
+				written, writeErr := InstallPayloadOffline(ctx, diskPath, filepath.Dir(inputs.GuestInstall.PayloadManifest), inputs.APFSHelper, payload, vols, opener, progress)
 				if writeErr == nil {
 					receipt.GuestFilesVerified = true
 					if saveErr := writeJSON(name, receipt); saveErr != nil {
@@ -244,10 +251,18 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	}
 	spec := vm.Spec{Name: r.Request.Name, Engine: uiapi.NativeIOSEngine, System: "ios", Version: inputs.Version, Model: inputs.Model, Directory: bundle.Directory, Runtime: inputs.Runtime, CID: bundle.CID, CPUs: bundle.CPUs, MemoryGiB: bundle.MemoryGiB, DiskGiB: bundle.DiskGiB, DisplayHz: bundle.DisplayHz}
 	options := daemon.RecoveryOptions{Spec: spec, LogPath: filepath.Join(work, "ramdisk-engine.log"), Prepare: func(ctx context.Context) error {
+		if err := receipt.prepareStorage(ctx, bundle, inputs.Runtime); err != nil {
+			return err
+		}
+		// Persist the selected layer before the first write, even if recovery
+		// exits before it can verify the guest files.
+		if err := writeJSON(name, receipt); err != nil {
+			return err
+		}
 		return setBootNVRAM(ctx, bundle.Directory, false, 0)
 	}, Finish: func(ctx context.Context) error {
 		progress("已卸载客体卷，正在准备正常启动的根快照与 NVRAM", 0, 0)
-		return finishGuestInstall(ctx, bundle, work, &receipt)
+		return finishGuestInstall(ctx, bundle, work, inputs.Runtime, &receipt)
 	}}
 	err = recovery(ctx, options, func(ctx context.Context, endpoint string) error {
 		transport, err := iosbuild.NewRestoreTransport(ctx, endpoint)
@@ -345,7 +360,12 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 				// 卸载中断只需重放下面的别名与 gigalocker，避免重复读回数 GB 文件。
 				progress("沿用已同步并验证的全部客体文件，继续安装收尾", 0, 0)
 			} else {
-				if err := iosbuild.InstallGuestFiles(ctx, filepath.Dir(inputs.GuestInstall.PayloadManifest), payload.Files, fs, client, func(line string) { progress(line, 0, 0) }); err != nil {
+				sources, err := openPayloadSources(ctx, filepath.Dir(inputs.GuestInstall.PayloadManifest), payload, inputs.APFSHelper)
+				if err != nil {
+					return err
+				}
+				uploadErr := sources.Install(ctx, payload.Files, fs, client, func(line string) { progress(line, 0, 0) })
+				if err := errors.Join(uploadErr, sources.Close()); err != nil {
 					return err
 				}
 			}
@@ -443,18 +463,39 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 	return nil
 }
 
+func (receipt installReceipt) prepareStorage(ctx context.Context, bundle iosbuild.Bundle, runtimeDir string) error {
+	overlay, err := engine.InstallStorage(ctx, bundle.Directory, runtimeDir, int64(bundle.DiskGiB)<<30)
+	if err != nil {
+		return err
+	}
+	if overlay != receipt.Overlay {
+		return errors.New("installation disk layout has changed")
+	}
+	if overlay {
+		return vm.RequireOverlay(bundle.Directory)
+	}
+	return nil
+}
+
 // Called after clean ramdisk shutdown or when replaying that checkpoint, with
 // the VM disk lock held. Persist shutdown before either offline mutation.
-func finishGuestInstall(ctx context.Context, bundle iosbuild.Bundle, work string, receipt *installReceipt) error {
+func finishGuestInstall(ctx context.Context, bundle iosbuild.Bundle, work, runtimeDir string, receipt *installReceipt) error {
 	if !receipt.GuestFilesVerified {
 		return errors.New("guest boot preparation requires verified files")
+	}
+	if err := receipt.prepareStorage(ctx, bundle, runtimeDir); err != nil {
+		return err
 	}
 	receipt.RamdiskStopped = true
 	name := filepath.Join(work, "install.json")
 	if err := writeJSON(name, receipt); err != nil {
 		return err
 	}
-	if _, err := iosbuild.FlipRootSnapshots(ctx, filepath.Join(bundle.Directory, "Disk.img"), filepath.Join(work, "snapshot-flip.json")); err != nil {
+	disk := "Disk.img"
+	if receipt.Overlay {
+		disk = "Disk.qcow2"
+	}
+	if _, err := iosbuild.FlipRootSnapshotsWithRuntime(ctx, filepath.Join(bundle.Directory, disk), filepath.Join(work, "snapshot-flip.json"), runtimeDir); err != nil {
 		return err
 	}
 	if err := setBootNVRAM(ctx, bundle.Directory, true, bundle.Scale); err != nil {

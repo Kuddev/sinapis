@@ -24,6 +24,7 @@ import (
 var ErrWaiting = errors.New("设备准备需要处理")
 
 type Record struct {
+	MacReceipt   []byte        `json:"mac_receipt,omitempty"`
 	Recipe       *Definition   `json:"recipe,omitempty"`
 	RecipeSHA256 string        `json:"recipe_sha256,omitempty"`
 	Schema       int           `json:"schema"`
@@ -83,6 +84,8 @@ func recipe(system string) []uiapi.Step {
 		entries = [][2]string{{"engine", "准备引擎"}, {"firmware", "下载 iOS 固件"}, {"components", "下载系统组件"}, {"verify", "校验文件"}, {"firmware.build", "生成虚拟固件"}, {"restore", "恢复系统"}, {"install", "安装组件"}, {"boot", "首次启动"}, {"setup", "完成设置"}}
 	case "macos":
 		entries = [][2]string{{"engine", "准备引擎"}, {"installer", "下载 macOS 安装器"}, {"verify", "校验文件"}, {"create", "创建虚拟机"}, {"install", "安装 macOS"}, {"tools", "安装增强工具"}, {"finish", "完成"}}
+	case MacOSARM64:
+		entries = [][2]string{{"macos.prepare", "核对 IPSW 和引擎，创建稀疏盘与私有 UEFI"}, {"macos.register", "登记空白设备（待安装 macOS）"}}
 	}
 	for _, entry := range entries {
 		steps = append(steps, uiapi.Step{ID: entry[0], Name: entry[1], State: "waiting"})
@@ -90,9 +93,30 @@ func recipe(system string) []uiapi.Step {
 	return steps
 }
 
+const TemplateRecipe = "builtin-ios-template"
+const MacOSARM64 = "macos-arm64"
+
 func (s Store) Create(ctx context.Context, r uiapi.Request) (Record, error) {
+	if r.Action == "provision.template" {
+		if r.System != "ios" || r.Engine != uiapi.NativeIOSEngine || !filepath.IsAbs(r.Path) || !filepath.IsAbs(r.Runtime) ||
+			strings.ContainsAny(r.Path+r.Runtime, ",\r\n\x00") || r.GuestCID < 3 || r.GuestCID == ^uint32(0) {
+			return Record{}, errors.New("模板置备需要原生 iOS、模板和引擎绝对路径以及有效 CID")
+		}
+		d := builtinDefinition(r.System)
+		d.ID = TemplateRecipe
+		d.Steps = []RecipeStep{
+			{ID: "template.clone", Type: "snapshot", Name: "校验模板并创建独立写层"},
+			{ID: "boot", Type: "guest.wait", Name: "启动并等待客体", Needs: []string{"template.clone"}},
+			{ID: "setup", Type: "user.action", Name: "完成设置", Needs: []string{"boot"}},
+		}
+		return s.CreateRecipe(ctx, r, d)
+	}
+	if MacBundle(r) {
+		return s.CreateRecipe(ctx, r, MacBundleRecipe())
+	}
 	return s.CreateRecipe(ctx, r, builtinDefinition(r.System))
 }
+
 func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Definition) (Record, error) {
 	if r.System == "ios" && (r.Resources.DiskGiB < uiapi.MinDiskGiB || r.Resources.DiskGiB > uiapi.MaxDiskGiB) {
 		return Record{}, fmt.Errorf("iOS 磁盘容量须为 %d–%d GiB", uiapi.MinDiskGiB, uiapi.MaxDiskGiB)
@@ -109,7 +133,14 @@ func (s Store) CreateRecipe(ctx context.Context, r uiapi.Request, definition Def
 		return Record{}, err
 	}
 
-	if r.System != "ios" && r.System != "macos" {
+	if r.System == MacOSARM64 {
+		if r.Action != "provision" {
+			return Record{}, errors.New("预检不能创建任务")
+		}
+		if err := ValidateMacRequest(r); err != nil {
+			return Record{}, err
+		}
+	} else if r.System != "ios" && r.System != "macos" {
 		return Record{}, errors.New("此系统还没有准备配方")
 	}
 	if strings.TrimSpace(r.Name) == "" || len(r.Name) > 128 || strings.ContainsAny(r.Name, "\r\n\x00") {
@@ -157,7 +188,7 @@ func (s Store) Read(id string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	f, err := os.Open(path)
+	f, err := openCheckpoint(path)
 	if err != nil {
 		return Record{}, err
 	}
@@ -292,7 +323,7 @@ func (s Store) save(ctx context.Context, r Record) error {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return replace(f.Name(), path)
+	return replace(ctx, f.Name(), path)
 }
 
 func (s Store) Cancel(ctx context.Context, id string) (Record, error) {
@@ -345,6 +376,17 @@ type Driver interface {
 	RunStep(context.Context, Record, string, func(uiapi.Step)) error
 }
 
+// MacPreparer returns a private, bounded checkpoint after caching and
+// verifying all boot payloads. Registration can proceed offline.
+type MacPreparer interface {
+	PrepareMac(context.Context, Record, func(uiapi.Step)) ([]byte, error)
+}
+
+// Registrar returns the persistent VM identity, which differs from the task ID.
+type Registrar interface {
+	Register(context.Context, Record) (string, error)
+}
+
 func (s Store) Run(ctx context.Context, id string, driver Driver, emit func(uiapi.Task)) (Record, error) {
 	lock, err := s.lock(id)
 	if err != nil {
@@ -383,8 +425,21 @@ func (s Store) Run(ctx context.Context, id string, driver Driver, emit func(uiap
 		var last time.Time
 		if driver == nil {
 			err = ErrWaiting
+		} else if r.Request.System == MacOSARM64 && step.ID == "macos.register" {
+			if registrar, ok := driver.(Registrar); ok {
+				var registered string
+				registered, err = registrar.Register(ctx, r)
+				if err == nil && registered == "" {
+					err = errors.New("设备登记未返回 ID")
+				}
+				if err == nil {
+					r.Task.DeviceID = registered
+				}
+			} else {
+				err = ErrWaiting
+			}
 		} else {
-			err = driver.RunStep(ctx, r, step.ID, func(update uiapi.Step) {
+			updateStep := func(update uiapi.Step) {
 				if update.ID != "" && update.ID != step.ID {
 					return
 				}
@@ -409,7 +464,24 @@ func (s Store) Run(ctx context.Context, id string, driver Driver, emit func(uiap
 					last = time.Now()
 					publish()
 				}
-			})
+			}
+			if MacBundle(r.Request) && step.ID == "macos.prepare" {
+				if prep, ok := driver.(MacPreparer); ok {
+					var data []byte
+					data, err = prep.PrepareMac(ctx, r, updateStep)
+					if err == nil {
+						if len(data) == 0 || len(data) > 128<<10 || !json.Valid(data) {
+							err = errors.New("macOS 引导回执无效")
+						} else {
+							r.MacReceipt = data
+						}
+					}
+				} else {
+					err = ErrWaiting
+				}
+			} else {
+				err = driver.RunStep(ctx, r, step.ID, updateStep)
+			}
 		}
 		if err != nil {
 			r.Task.State = "failed"

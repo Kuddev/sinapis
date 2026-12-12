@@ -1,0 +1,53 @@
+diff --git a/crates/reims-vgpu-vulkan/src/platform.rs b/crates/reims-vgpu-vulkan/src/platform.rs
+--- a/crates/reims-vgpu-vulkan/src/platform.rs
++++ b/crates/reims-vgpu-vulkan/src/platform.rs
+@@ -516,13 +516,32 @@
+     }
+ }
+
++// The memo remains bounded in RAM even if the disk cache is unavailable.
++fn limit_mib(default: u64, setting: Option<&str>) -> u64 {
++    setting
++        .and_then(|s| s.parse::<u64>().ok())
++        .filter(|n| *n > 0)
++        .map_or(default, |n| default.min(n.saturating_mul(1 << 20)))
++}
++
+ pub(crate) static CACHE: LazyLock<Cache> = LazyLock::new(|| {
+     let vm = if cfg!(test) {
+         None
+     } else {
+         std::env::var_os("SINAPIS_PIPELINE_CACHE_DIR").map(PathBuf::from)
+     };
+-    Cache::new(vm, std::env::var_os("HOME").map(PathBuf::from))
++    let mut cache = Cache::new(vm, std::env::var_os("HOME").map(PathBuf::from));
++    if cache.shaders.best_effort {
++        cache.shaders.memory_capacity = limit_mib(
++            cache.shaders.memory_capacity,
++            std::env::var("SINAPIS_PIPELINE_MEMORY_MIB").ok().as_deref(),
++        );
++        cache.shaders.capacity = limit_mib(
++            cache.shaders.capacity,
++            std::env::var("SINAPIS_PIPELINE_DISK_MIB").ok().as_deref(),
++        );
++    }
++    cache
+ });
+
+ /// The shader cache's directory under `HOME`, which every process of the library shares. It
+@@ -998,6 +1017,15 @@
+     }
+
+     #[test]
++    fn vm_cache_caps_cannot_raise_limits() {
++        for v in [None, Some("0"), Some("-1"), Some("18446744073709551615")] {
++            assert_eq!(limit_mib(256 << 20, v), 256 << 20);
++        }
++        assert_eq!(limit_mib(256 << 20, Some("32")), 32 << 20);
++        assert_eq!(limit_mib(4 << 30, Some("512")), 512 << 20);
++    }
++
++    #[test]
+     fn vm_cache_does_not_need_or_fall_back_to_home() {
+         let root = std::env::current_dir().unwrap();
+         let a = Cache::new(Some(root.join("a")), None);

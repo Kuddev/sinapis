@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
@@ -28,12 +29,14 @@ func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
 			result[key] = uiapi.Capability{Available: true}
 		}
 	case "sinapis-ios":
+		result["cpu.whpx"] = uiapi.Capability{Reason: "原生引擎清单不可用"}
 		for _, key := range []string{"start", "stop", "pause", "resume", "agent.vsock"} {
 			result[key] = uiapi.Capability{Available: true}
 		}
 		// The native core has a truthful feature manifest. A frame transport library
 		// alone does not establish that the renderer publishes frames.
 		if manifest, err := ReadManifest(runtimePath); err == nil {
+			result["cpu.whpx"] = whpxCapability(runtimePath, manifest, host.ARM64WHPX)
 			if manifest.Capabilities.MemorySnapshot {
 				result["snapshot.full"] = uiapi.Capability{Available: true}
 			}
@@ -41,6 +44,12 @@ func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
 				result["frames.shm"] = uiapi.Capability{Available: true}
 				result["console.embed"] = uiapi.Capability{Available: true}
 				result[uiapi.InputTouch] = uiapi.Capability{Available: manifest.Capabilities.InputTouch, Reason: "此引擎产物尚未验证触摸输入"}
+				c := manifest.Capabilities
+				if manifest.Schema == 1 && c.Board == "virt" && c.CPU == string(ARM64Generic) && c.Accelerator == "tcg" {
+					for _, key := range []string{uiapi.InputTouch, uiapi.InputKeyboard, "input.pointer", "input.scroll"} {
+						result[key] = uiapi.Capability{Available: true}
+					}
+				}
 			}
 			if !manifest.Capabilities.Graphics {
 				result["start"] = uiapi.Capability{Reason: "原生引擎显示组件尚未就绪"}
@@ -53,13 +62,17 @@ func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
 }
 
 type Manifest struct {
-	Schema       int `json:"schema"`
+	Schema       int    `json:"schema"`
+	Platform     string `json:"platform"`
 	Capabilities struct {
-		Graphics        bool `json:"graphics"`
-		FrameBus        bool `json:"frames_shm"`
-		InputTouch      bool `json:"input_touch"`
-		IOSBootVerified bool `json:"ios_boot_verified"`
-		MemorySnapshot  bool `json:"memory_snapshot"`
+		Board           string `json:"board"`
+		CPU             string `json:"cpu"`
+		Accelerator     string `json:"accelerator"`
+		Graphics        bool   `json:"graphics"`
+		FrameBus        bool   `json:"frames_shm"`
+		InputTouch      bool   `json:"input_touch"`
+		IOSBootVerified bool   `json:"ios_boot_verified"`
+		MemorySnapshot  bool   `json:"memory_snapshot"`
 	} `json:"capabilities"`
 }
 

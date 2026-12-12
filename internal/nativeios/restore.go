@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/daemon"
+	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -130,35 +131,39 @@ func matchRestoreReceipt(saved, want restoreReceipt) error {
 
 // completedRestore validates an existing bundle before any installation input
 // is pinned. A missing bundle cannot cause installation to create new disks.
-func (d Driver) completedRestore(ctx context.Context, r provision.Record, work string, p Inputs) (iosbuild.Bundle, error) {
+func (d Driver) completedRestore(ctx context.Context, r provision.Record, work string, p Inputs) (iosbuild.Bundle, bool, error) {
 	var bundle iosbuild.Bundle
 	if err := readJSON(filepath.Join(r.Request.Directory, "sinapis-bundle.json"), &bundle); err != nil {
-		return bundle, err
+		return bundle, false, err
 	}
 	if err := d.createBundle(ctx, r, p); err != nil {
-		return bundle, err
+		return bundle, false, err
 	}
 	if err := verifyBuild(ctx, work); err != nil {
-		return bundle, err
+		return bundle, false, err
 	}
 	_, hash, err := digestFile(ctx, filepath.Join(work, "firmware", "completion.json"))
 	if err != nil {
-		return bundle, err
+		return bundle, false, err
 	}
 	var saved restoreReceipt
 	if err := readJSON(filepath.Join(work, "restore.json"), &saved); err != nil {
-		return bundle, err
+		return bundle, false, err
 	}
 	want := restoreReceipt{TaskID: r.Task.ID, Directory: bundle.Directory, ECID: bundle.ECID, FirmwareSHA256: hash}
-	return bundle, matchRestoreReceipt(saved, want)
+	if err := matchRestoreReceipt(saved, want); err != nil {
+		return bundle, false, err
+	}
+	overlay, err := engine.InstallStorage(ctx, bundle.Directory, p.Runtime, int64(bundle.DiskGiB)<<30)
+	return bundle, overlay, err
 }
 
 // The caller holds .sinapis-owner.lock and has verified task ownership. An
 // interrupted erase restore must restart on blank storage; see the pinned
 // upstream setup/create-vm.sh do_restore procedure.
 func resetRestoreStorage(ctx context.Context, bundle iosbuild.Bundle) error {
-	if _, err := os.Lstat(filepath.Join(bundle.Directory, "Disk.qcow2")); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("restore refuses a bundle with an existing disk overlay")
+	if err := vm.CheckRawLayout(bundle.Directory); err != nil {
+		return err
 	}
 	files := []struct {
 		name string

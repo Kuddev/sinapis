@@ -13,6 +13,9 @@ import (
 )
 
 func runDebug(ctx context.Context, command string, args []string, out, errOut io.Writer) error {
+	if command == "crash" {
+		return runCrash(ctx, args, out, errOut)
+	}
 	flags := flag.NewFlagSet("ios "+command, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	endpoint := flags.String("endpoint", guest.DefaultEndpoint(), "vphoned vsock 或回环 HTTP 地址")
@@ -55,7 +58,7 @@ func runDebug(ctx context.Context, command string, args []string, out, errOut io
 		return errors.New("timeout 必须大于 0")
 	}
 	positions := 0
-	if command == "terminate" || command == "crash" {
+	if command == "terminate" {
 		positions = 1
 	}
 	if flags.NArg() != positions {
@@ -94,8 +97,6 @@ func runDebug(ctx context.Context, command string, args []string, out, errOut io
 		result, err = client.Logs(ctx, logs)
 	case "crashes":
 		result, err = client.CrashReports(ctx, bundleID, cursor, limit)
-	case "crash":
-		result, err = client.CrashReport(ctx, flags.Arg(0))
 	case "screenshot":
 		var shot guest.Screenshot
 		shot, err = client.Screenshot(ctx, maxDimension)

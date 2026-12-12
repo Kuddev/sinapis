@@ -125,37 +125,53 @@ func (s *displaySession) forward() {
 	defer close(s.updates)
 	defer s.cancel()
 	defer s.native.Close()
+	s.forwardUpdates(s.native.Updates())
+}
+
+func (s *displaySession) releasePendingFrame() bool {
+	select {
+	case old := <-s.updates:
+		if old.Frame != nil {
+			old.Frame.Release()
+			return true
+		}
+	default:
+	}
+	return false
+}
+
+func (s *displaySession) forwardUpdates(source <-chan engine.NativeDisplayUpdate) {
 	for {
 		select {
 		case <-s.ctx.Done():
-			select {
-			case old := <-s.updates:
-				if old.Frame != nil {
-					old.Frame.Release()
-				}
-			default:
-			}
+			s.releasePendingFrame()
 			return
-		case update, ok := <-s.native.Updates():
+		case update, ok := <-source:
+			// Source closure can win the select during cancellation. Only
+			// the unread lease still belongs to this session.
+			dropped := s.releasePendingFrame()
 			if !ok {
 				return
 			}
-			out := uiapi.DisplayUpdate{Err: update.Err}
+			if update.Err != nil {
+				if update.Frame != nil {
+					update.Frame.Release()
+				}
+				s.updates <- uiapi.DisplayUpdate{Err: update.Err}
+				return
+			}
+			var out uiapi.DisplayUpdate
 			if f := update.Frame; f != nil {
+				if dropped {
+					f.Dirty = nil
+				}
 				out.Frame = &uiapi.DisplayFrame{
-					Dirty: f.Dirty,
+					Dirty: f.Dirty, Texture: f.SharedTexture(),
 					Frame: &uiapi.Frame{Revision: update.Revision, Width: f.Width, Height: f.Height, Stride: f.Stride, BGRA: f.Pixels},
 					Descriptor: &uiapi.FrameDescriptor{Path: update.Path, Generation: update.Generation, Sequence: f.Sequence, Revision: update.Revision,
 						Width: uint32(f.Width), Height: uint32(f.Height), Stride: uint32(f.Stride), TimestampNS: f.TimestampNS, ABIVersion: uiapi.FrameABIVersion, Format: uiapi.FrameBGRA8},
 					Release: f.Release,
 				}
-			}
-			select {
-			case old := <-s.updates:
-				if old.Frame != nil {
-					old.Frame.Release()
-				}
-			default:
 			}
 			s.updates <- out
 		}

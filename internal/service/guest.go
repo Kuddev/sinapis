@@ -23,14 +23,17 @@ const guestOperationTimeout = 10 * time.Minute
 
 func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(uiapi.Event)) (uiapi.Event, error) {
 	if request.Action == "ipa.inspect" || request.Action == "inspect" {
-		info, err := ipa.Inspect(request.Path)
+		info, err := ipa.InspectContext(ctx, request.Path)
 		if err != nil {
 			return uiapi.Event{}, err
 		}
 		if err := ctx.Err(); err != nil {
 			return uiapi.Event{}, err
 		}
-		data, _ := json.Marshal(info)
+		data, _ := json.Marshal(struct {
+			ipa.Info
+			Plan ipa.CompatibilityPlan `json:"compatibility_plan"`
+		}{info, info.Compatibility(ipa.Device{})})
 		return uiapi.Event{ResultJSON: data, Stage: "IPA 检查通过", Detail: string(data), BundleID: info.BundleID, Total: info.Bytes}, nil
 	}
 	endpoint, err := s.endpoint(ctx, request)
@@ -125,22 +128,53 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 	case "ipa.install", "install":
 		ctx, cancel := context.WithTimeout(ctx, guestOperationTimeout)
 		defer cancel()
-		info, err := ipa.Inspect(request.Path)
-		if err != nil {
-			return uiapi.Event{}, err
-		}
-		result, err := workflow.Install(ctx, client, request.Path, request.Launch, func(stage string, progress float32) {
+		// Only the daemon operator can select an executable. Never resolve a
+		// signer from a remote install request or a guest error message.
+		fallback := ipa.Options{Signer: os.Getenv("SINAPIS_IPA_FALLBACK_SIGNER")}
+		vmID := s.installVMID(request.ID, endpoint)
+		result, err := workflow.InstallWithFallback(ctx, client, request.Path, request.Launch, fallback, func(stage string, progress float32, bundleID string, size int64) {
 			if emit == nil {
 				return
 			}
-			event := uiapi.Event{Stage: stage, BundleID: info.BundleID}
+			event := uiapi.Event{Stage: stage, BundleID: bundleID}
 			if progress >= 0 {
-				event.Total, event.Bytes = info.Bytes, int64(float64(progress)*float64(info.Bytes))
+				event.Total, event.Bytes = size, int64(float64(progress)*float64(size))
 			}
 			emit(event)
 		})
 		event := uiapi.Event{Installed: result.Installed, Launched: result.Launched, Frontmost: result.FrontmostVerified,
 			BundleID: result.App.BundleID, Total: result.App.Bytes, Detail: result.Warning}
+		event.IPASigningFallback = s.recordSigningFallback(vmID, result, err)
+		if event.IPASigningFallback != nil {
+			// Apply the same name budget to the legacy JSON so a large archive
+			// cannot crowd the structured result out of the response.
+			if a := event.IPASigningFallback; a.Truncated {
+				result.Prepared.Entitlements = nil
+				result.Prepared.Plan = ipa.CompatibilityPlan{}
+				for _, c := range a.EntitlementChanges {
+					result.Prepared.Entitlements = append(result.Prepared.Entitlements, ipa.EntitlementChange(c))
+				}
+			}
+			event.ResultJSON, _ = json.Marshal(struct {
+				BundleID  string                    `json:"bundle_id"`
+				Installed bool                      `json:"installed"`
+				Launched  bool                      `json:"launched"`
+				Frontmost bool                      `json:"frontmost_verified"`
+				Warning   string                    `json:"warning,omitempty"`
+				Prepared  *ipa.Prepared             `json:"prepared,omitempty"`
+				Fallback  *uiapi.IPASigningFallback `json:"ipa_signing_fallback"`
+			}{event.BundleID, event.Installed, event.Launched, event.Frontmost, event.Detail, result.Prepared, event.IPASigningFallback})
+		}
+		if event.IPASigningFallback == nil && result.Plan != nil && (len(result.Plan.Blockers) > 0 || len(result.Plan.Repairs) > 0) {
+			event.ResultJSON, _ = json.Marshal(struct {
+				BundleID  string                 `json:"bundle_id"`
+				Installed bool                   `json:"installed"`
+				Launched  bool                   `json:"launched"`
+				Frontmost bool                   `json:"frontmost_verified"`
+				Warning   string                 `json:"warning,omitempty"`
+				Plan      *ipa.CompatibilityPlan `json:"compatibility_plan"`
+			}{event.BundleID, event.Installed, event.Launched, event.Frontmost, event.Detail, result.Plan})
+		}
 		if result.Installed {
 			event.Stage = "应用已安装"
 		}

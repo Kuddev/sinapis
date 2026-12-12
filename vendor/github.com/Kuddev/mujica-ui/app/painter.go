@@ -2249,6 +2249,10 @@ func (painter *painter) appendImageLabel(index int, shapesBefore uint32) {
 		x, y, w, h = draw.Bounds.X, draw.Bounds.Y, draw.Bounds.Width, draw.Bounds.Height
 	}
 	var dirty image.Rectangle
+	var native gfx.NativeBitmap
+	if bitmap.Stream && left == 0 && top == 0 && right == bitmap.Width && bottom == bitmap.Height {
+		native = bitmap.Native
+	}
 	if bitmap.Stream && !bitmap.Dirty.Empty() && bitmap.Dirty.In(image.Rect(0, 0, bitmap.Width, bitmap.Height)) {
 		dirty = bitmap.Dirty.Intersect(image.Rect(left, top, right, bottom)).Sub(image.Pt(left, top))
 	}
@@ -2260,6 +2264,7 @@ func (painter *painter) appendImageLabel(index int, shapesBefore uint32) {
 		Bitmap:       bitmap.Pix[offset : offset+length], BitmapWidth: right - left, BitmapHeight: bottom - top,
 		BitmapStride: bitmap.Stride, BitmapID: bitmap.ID, BitmapVersion: bitmap.Version,
 		BitmapStream: bitmap.Stream, BitmapOrigin: image.Pt(left, top), BitmapDirty: dirty, BitmapBaseVersion: bitmap.BaseVersion,
+		BitmapNative: native,
 		BitmapUpload: painter.bitmapUpload(draw, index),
 	})
 	painter.labelImage = append(painter.labelImage, int32(index))

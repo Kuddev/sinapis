@@ -649,15 +649,19 @@ func (renderer *renderer) draw(width, height int, scale float32) error {
 					label.close()
 					continue
 				}
+				scissor, visible := labelScissor(label.label, scale, width, height)
+				if !visible {
+					continue
+				}
+				if label.label.BitmapStream && label.label.BitmapNative.Source != nil &&
+					renderer.drawNativeBitmap(label, scale, &frame, scissor, &current) {
+					continue
+				}
 				if label.view == 0 || label.stale || label.scale != scale || label.skip != skip || skip > 0 && label.width != windowWidth || renderer.pictureChanged(label, scale, skip, windowWidth) ||
 					len(label.label.Bitmap) > 0 && platform.BitmapTextureStale(label.label, scale, label.width, label.height) {
 					if err := renderer.rasterize(label, scale); err != nil {
 						return fmt.Errorf("rasterize label %d: %w", index, err)
 					}
-				}
-				scissor, visible := labelScissor(label.label, scale, width, height)
-				if !visible {
-					continue
 				}
 				frame.Bounds = label.quad(scale)
 				frame.TextMode = 0
@@ -699,6 +703,33 @@ func (renderer *renderer) draw(width, height int, scale float32) error {
 	comCall(renderer.context, 8, 1, 1, uintptr(unsafe.Pointer(&empty)))
 	renderer.submissions++
 	return nil
+}
+
+// The borrowed view is never stored in the owned label texture cache. A
+// later CPU fallback must compare its dirty base with the last real upload.
+func (renderer *renderer) drawNativeBitmap(label *labelTexture, scale float32, frame *frameConstants, scissor scissorRect, current *scissorRect) bool {
+	native := label.label.BitmapNative
+	if native.Sequence == 0 {
+		return false
+	}
+	view := native.Source.AcquireD3D11(renderer.device, native.Sequence)
+	if view == 0 {
+		return false
+	}
+	// A label slot may still hold a cached text picture with a glyph offset.
+	bitmap := labelTexture{label: label.label}
+	frame.Bounds, frame.TextMode = bitmap.quad(scale), 0
+	comCall(renderer.context, 8, 1, 1, uintptr(unsafe.Pointer(&view)))
+	comCall(renderer.context, 48, renderer.constants, 0, 0, uintptr(unsafe.Pointer(frame)), 0, 0)
+	if scissor != *current {
+		comCall(renderer.context, 45, 1, uintptr(unsafe.Pointer(&scissor)))
+		*current = scissor
+	}
+	comCall(renderer.context, 13, 6, 0)
+	view = 0
+	comCall(renderer.context, 8, 1, 1, uintptr(unsafe.Pointer(&view)))
+	native.Source.ReleaseD3D11()
+	return true
 }
 
 func (renderer *renderer) close() {

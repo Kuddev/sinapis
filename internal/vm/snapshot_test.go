@@ -3,6 +3,9 @@ package vm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +13,39 @@ import (
 	"testing"
 	"time"
 )
+
+func TestSparseSnapshotPreservesOffsetsLengthAndHash(t *testing.T) {
+	for _, name := range []string{"empty", "zero", "mixed", "last-byte"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+			size := len(zeroChunk)
+			data := make([]byte, 5*size+123)
+			switch name {
+			case "empty":
+				data = nil
+			case "mixed":
+				data[size], data[2*size-1], data[3*size+1] = 1, 2, 3
+			case "last-byte":
+				data[len(data)-1] = 42
+			}
+			if err := os.WriteFile(src, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			n, digest, err := copyFileHashed(t.Context(), src, dst)
+			if err != nil || n != int64(len(data)) || digest != fmt.Sprintf("%x", sha256.Sum256(data)) {
+				t.Fatal(n, digest, err)
+			}
+			if _, _, err := copyFileHashed(t.Context(), src, dst); !errors.Is(err, os.ErrExist) {
+				t.Fatal("must not overwrite existing data when skipping zeros", err)
+			}
+			got, err := os.ReadFile(dst)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatal("copied contents changed", err)
+			}
+		})
+	}
+}
 
 func TestSnapshotCreateListRestoreDeleteRoundTrip(t *testing.T) {
 	vmDir := t.TempDir()

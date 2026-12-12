@@ -95,6 +95,38 @@ func TestLocalAPIDirectoriesAreIsolated(t *testing.T) {
 	}
 }
 
+func TestMacProvisionPlanScope(t *testing.T) {
+	for _, action := range []string{"provision.plan", "provision"} {
+		p, ok := route(action)
+		if !ok || p.service != "Vms" || p.scope != "install" || p.write != (action == "provision") {
+			t.Fatal(action, p)
+		}
+	}
+}
+
+func TestCompactRequiresOperateAndRestrictsToolOverride(t *testing.T) {
+	c, s, backend := startAPI(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := c.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ scope, runtime string }{{"read", ""}, {"operate", t.TempDir()}} {
+		token, err := s.Tokens.Issue("client", tc.scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := pb.NewVmsClient(conn).Run(bearer(ctx, token), &pb.Operation{Action: "vm.compact", Id: "vm", Runtime: tc.runtime})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Recv(); status.Code(err) != codes.PermissionDenied || backend.calls.Load() != 0 {
+			t.Fatal(tc.scope, err)
+		}
+	}
+}
+
 func TestTaskInstallBindingRequiresInstallPermission(t *testing.T) {
 	c, s, backend := startAPI(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -223,3 +255,58 @@ func TestExpiredCursorReturnsOutOfRange(t *testing.T) {
 }
 
 var _ grpc.ServiceRegistrar = (*grpc.Server)(nil)
+
+func TestGuestControlScopes(t *testing.T) {
+	c, s, backend := startAPI(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := c.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for action, scope := range map[string]string{
+		"health": "read", "resolution": "read", "version": "read", "launch": "operate", "shutdown": "operate",
+		"upload": "admin", "download": "admin", "screenshot": "admin",
+	} {
+		op := &pb.Operation{Action: "vm.guest." + action, Id: "vm"}
+		if p, ok := route(op.Action); !ok || p.scope != scope || p.service != "Devices" || p.write != (scope != "read") {
+			t.Fatal(op.Action, p)
+		}
+		token, err := s.Tokens.Issue("viewer", "files")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := pb.NewDevicesClient(conn).Run(bearer(ctx, token), op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Recv(); status.Code(err) != codes.PermissionDenied || backend.calls.Load() != 0 {
+			t.Fatal(op.Action, err)
+		}
+	}
+}
+
+func TestCrashDiagnosisScope(t *testing.T) {
+	const action = "vm.guest.crash"
+	if p, ok := route(action); !ok || p.service != "Devices" || p.scope != "files" || p.write {
+		t.Fatal(p)
+	}
+	c, s, backend := startAPI(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := c.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.Tokens.Issue("viewer", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := pb.NewDevicesClient(conn).Run(bearer(ctx, token), &pb.Operation{Action: action, Id: "vm", Name: "/log.ips"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); status.Code(err) != codes.PermissionDenied || backend.calls.Load() != 0 {
+		t.Fatal(err)
+	}
+}

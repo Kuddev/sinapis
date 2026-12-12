@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,12 +24,28 @@ type Guest interface {
 }
 
 type Result struct {
-	App               ipa.Info `json:"app"`
-	Installed         bool     `json:"installed"`
-	Launched          bool     `json:"launched"`
-	PID               int      `json:"pid"`
-	FrontmostVerified bool     `json:"frontmost_verified"`
-	Warning           string   `json:"warning,omitempty"`
+	Plan *ipa.CompatibilityPlan `json:"compatibility_plan,omitempty"`
+	// FallbackReason is set only when the private signing workflow starts.
+	FallbackReason    string              `json:"fallback_reason,omitempty"`
+	Prepared          *ipa.Prepared       `json:"prepared,omitempty"`
+	App               ipa.Info            `json:"app"`
+	Installed         bool                `json:"installed"`
+	Launched          bool                `json:"launched"`
+	PID               int                 `json:"pid"`
+	FrontmostVerified bool                `json:"frontmost_verified"`
+	Warning           string              `json:"warning,omitempty"`
+	GuestInstall      guest.InstallResult `json:"-"`
+	GuestLaunch       guest.LaunchResult  `json:"-"`
+}
+
+func (r *Result) warn(warning string) {
+	if warning == "" {
+		return
+	}
+	if r.Warning != "" {
+		r.Warning += "。"
+	}
+	r.Warning += warning
 }
 
 // Update calls are serialized and finish before Install returns. Upload updates
@@ -35,21 +53,32 @@ type Result struct {
 type Update func(stage string, progress float32)
 
 func Install(ctx context.Context, client Guest, path string, launch bool, update Update) (Result, error) {
+	return InstallWithProgress(ctx, client, path, launch, func(stage string, progress float32, _ string, _ int64) {
+		if update != nil {
+			update(stage, progress)
+		}
+	})
+}
+
+// InstallWithProgress reports the bundle and byte count from the file
+// descriptor used for preflight and upload. Both are zero before inspection.
+func InstallWithProgress(ctx context.Context, client Guest, path string, launch bool, update func(stage string, progress float32, bundleID string, size int64)) (Result, error) {
+	return InstallWithFallback(ctx, client, path, launch, ipa.Options{}, update)
+}
+
+type Progress func(stage string, progress float32, bundleID string, size int64)
+
+func installFile(ctx context.Context, client Guest, f *os.File, expectedID string, launch bool, update Progress) (Result, error) {
 	var result Result
 	notify := func(stage string, progress float32) {
 		if update != nil {
-			update(stage, progress)
+			update(stage, progress, result.App.BundleID, result.App.Bytes)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
 	notify("检查 IPA", -1)
-	f, err := os.Open(path)
-	if err != nil {
-		return result, err
-	}
-	defer f.Close()
 	s, err := f.Stat()
 	if err != nil {
 		return result, err
@@ -57,15 +86,42 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 	if !s.Mode().IsRegular() {
 		return result, fmt.Errorf("IPA 必须是普通文件")
 	}
-	result.App, err = ipa.Read(f, s.Size())
+	var device ipa.Device
+	preflightFailure := func(cause error) (Result, error) {
+		if ctx.Err() == nil {
+			_, plan, scanErr := ipa.PlanFile(ctx, f, ipa.Options{Device: device, StripIncompatible: true})
+			if scanErr == nil {
+				result.Plan = &plan
+			}
+		}
+		return result, cause
+	}
+	result.App, err = ipa.ReadContext(ctx, f, s.Size())
 	result.App.File = s.Name()
-	if err != nil {
-		return result, err
+	// Offline inspection prefers arm64. For a universal binary, check the
+	// guest-selected graph before rejecting a load unique to that slice.
+	if err != nil && !(errors.Is(err, ipa.ErrMissingDependency) && result.App.HasAlternateSlices()) {
+		return preflightFailure(err)
+	}
+	if expectedID != "" && expectedID != result.App.BundleID {
+		return result, errors.New("重签前后 IPA 应用标识发生变化")
 	}
 	if !result.App.CodeSigned {
-		return result, ipa.ErrUnsigned
+		return preflightFailure(ipa.ErrUnsigned)
 	}
-	if err := checkMinimumIOS(ctx, client, result.App.MinimumOS); err != nil {
+	result.Warning, err = checkCompatibility(ctx, client, &result.App, &device)
+	if err != nil {
+		if device.Version != "" {
+			return preflightFailure(err)
+		}
+		return result, err
+	}
+	plan := result.App.Compatibility(device)
+	result.Plan = &plan
+	if weak := result.App.MissingWeakLibraries; len(weak) != 0 {
+		result.warn("缺少可选动态库：" + strings.Join(weak, "\n"))
+	}
+	if err := ctx.Err(); err != nil {
 		return result, err
 	}
 	var suffix [16]byte
@@ -73,20 +129,9 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 		return result, err
 	}
 	guestPath := "/var/root/Library/Caches/sinapis-" + hex.EncodeToString(suffix[:]) + ".ipa"
-	reader := &progressReader{reader: f, total: s.Size(), update: notify}
-	notify("上传 IPA", 0)
-	uploadErr := client.Upload(ctx, guestPath, reader, s.Size())
-	reader.stop()
-	if err := uploadErr; err != nil {
-		return result, fmt.Errorf("上传 IPA：%w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
-	notify("在 iOS 客体中安装", -1)
-	data, err := client.RPC(ctx, "apps.install", map[string]string{"path": guestPath})
+	data, err := uploadAndInstall(ctx, client, guestPath, f, s.Size(), notify)
 	if err != nil {
-		return result, fmt.Errorf("安装 IPA：%w", err)
+		return result, err
 	}
 	installed, err := guest.DecodeInstall(data)
 	if err != nil {
@@ -96,6 +141,10 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 		return result, fmt.Errorf("客体返回的安装应用 %q 与所选 IPA %q 不符；请检查设备中的应用列表", installed.BundleID, result.App.BundleID)
 	}
 	result.Installed = true
+	result.GuestInstall = installed
+	if count := len(installed.UnregisteredPlugins); count > 0 {
+		result.warn(fmt.Sprintf("客体有 %d 个应用扩展未注册", count))
+	}
 	if !launch {
 		return result, nil
 	}
@@ -108,7 +157,9 @@ func Install(ctx context.Context, client Guest, path string, launch bool, update
 		return result, fmt.Errorf("应用已安装，但启动失败：%w", err)
 	}
 	launched, err := guest.DecodeLaunch(data)
-	result.PID, result.FrontmostVerified, result.Warning = launched.PID, launched.FrontmostVerified, launched.Warning
+	result.GuestLaunch = launched
+	result.PID, result.FrontmostVerified = launched.PID, launched.FrontmostVerified
+	result.warn(launched.Warning)
 	if err != nil {
 		return result, fmt.Errorf("应用已安装，但启动未确认：%w", err)
 	}

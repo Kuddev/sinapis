@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/guest"
@@ -23,6 +22,7 @@ type nativeChannels struct {
 	listener net.Listener
 	http     *http.Server
 	client   *guest.Client
+	probe    guestProbe
 	ram      *os.File
 	mux      *nativevsock.Mux
 	ready    chan struct{}
@@ -32,57 +32,61 @@ type nativeChannels struct {
 }
 
 func prepareNative(spec *vm.Spec, qmp string, translationThreads int) (*exec.Cmd, *nativeChannels, error) {
+	return prepareNativeBoot(spec, qmp, translationThreads, false)
+}
+
+func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first bool) (*exec.Cmd, *nativeChannels, error) {
+	bind := guestProbes[spec.NativeGuestID()]
+	if bind == nil {
+		return nil, nil, errors.New("未注册该客体的生命周期探针")
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, err
 	}
-	bridge, err := net.Listen("tcp", "127.0.0.1:0")
+	ram, ramPath, err := nativeRAM(spec.NativeMemoryGiB(), filepath.Join(spec.Directory, "guest-ram"))
 	if err != nil {
 		l.Close()
-		return nil, nil, err
-	}
-	ram, ramPath, err := nativeRAM(spec.MemoryGiB, filepath.Join(spec.Directory, "guest-ram"))
-	if err != nil {
-		l.Close()
-		bridge.Close()
 		return nil, nil, err
 	}
 	s := &nativeChannels{listener: l, ram: ram, ready: make(chan struct{}), closed: make(chan struct{})}
-	cmd, err := engine.NativeCommand(*spec, engine.NativeOptions{QMP: qmp, GuestTransport: l.Addr().String(), SharedMemory: ramPath, TranslationThreads: translationThreads})
+	cmd, err := engine.NativeCommandWithAccelerator(*spec, engine.NativeOptions{
+		HostCPUs: engine.EffectiveHostCPUs(), FirstBoot: first,
+		QMP: qmp, GuestTransport: l.Addr().String(), SharedMemory: ramPath, TranslationThreads: translationThreads,
+	}, os.Getenv("SINAPIS_ACCELERATOR"))
 	if err != nil {
-		l.Close()
-		bridge.Close()
-		if ram != nil {
-			ram.Close()
-		}
+		s.Close()
 		return nil, nil, err
 	}
 	if ram != nil {
 		// The first ExtraFile becomes fd 3. Ownership locks are appended later.
 		cmd.ExtraFiles = append(cmd.ExtraFiles, ram)
 	}
-	spec.Endpoint = "http://" + bridge.Addr().String()
-	s.client = guest.NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-s.closed:
-			return nil, net.ErrClosed
-		case <-s.ready:
-		}
-		s.mu.Lock()
-		mux := s.mux
-		s.mu.Unlock()
-		if mux == nil {
-			return nil, errors.New("引擎客体通道尚未就绪")
-		}
-		return mux.DialContext(ctx, 1339)
-	})
-	s.http = &http.Server{Handler: s.client.BridgeHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, WriteTimeout: 10 * time.Minute, MaxHeaderBytes: 64 << 10}
-	s.wg.Add(2)
-	go func() { defer s.wg.Done(); _ = s.http.Serve(bridge) }()
-	go func() { defer s.wg.Done(); s.acceptLoop(spec.CID) }()
+	s.probe, err = bind(s, spec)
+	if err != nil {
+		s.Close()
+		return nil, nil, err
+	}
+	s.wg.Add(1)
+	go func(cid uint32) { defer s.wg.Done(); s.acceptLoop(cid) }(spec.CID)
 	return cmd, s, nil
+}
+
+func (s *nativeChannels) dialGuest(ctx context.Context, port uint32) (net.Conn, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.closed:
+		return nil, net.ErrClosed
+	case <-s.ready:
+	}
+	s.mu.Lock()
+	mux := s.mux
+	s.mu.Unlock()
+	if mux == nil {
+		return nil, errors.New("引擎客体通道尚未就绪")
+	}
+	return mux.DialContext(ctx, port)
 }
 
 func (s *nativeChannels) acceptLoop(cid uint32) {
@@ -142,8 +146,12 @@ func (s *nativeChannels) Close() {
 	s.once.Do(func() {
 		close(s.closed)
 		s.listener.Close()
-		s.http.Close()
-		s.client.Close()
+		if s.http != nil {
+			s.http.Close()
+		}
+		if s.client != nil {
+			s.client.Close()
+		}
 		s.mu.Lock()
 		mux := s.mux
 		s.mu.Unlock()

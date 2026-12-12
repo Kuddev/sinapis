@@ -65,10 +65,9 @@ The native restore pipeline must still port the firmware patch sets, start the
 SSH ramdisk, and apply guest filesystem changes. `engine/restore` supplies the
 libirecovery virtual transport overlay; the RestoreOS connection uses the
 USBMux interface above. These helpers do not report those
-stages as complete. Extracting the GPU driver without a host APFS mount requires
-restoring stock cloudOS, booting an SSH ramdisk over that disk, mounting its System
-volume inside the ramdisk, and copying the driver over SFTP. Stock cloudOS itself
-has no assumed SSH service.
+stages as complete. For cloudOS 23E5207q the native driver can read the GPU
+bundle directly from a verified unpacked OS volume with `ios stage-graphics`.
+This avoids a second VM restore and does not depend on an SSH service on cloudOS.
 
 ## Provenance and replaceable boundaries
 

@@ -23,6 +23,10 @@ func readUITree(ctx context.Context, controller Controller, id string) (uiapi.Ev
 		if id == "" || record.ID != id {
 			continue
 		}
+		// Older iOS records omit System. Only vphoned implements ui.tree.
+		if record.System != "" && record.System != "ios" {
+			return uiapi.Event{}, ErrUnsupported
+		}
 		if record.State != "running" || record.Endpoint == "" {
 			return uiapi.Event{}, errors.New("设备尚未提供运行中的客体代理")
 		}

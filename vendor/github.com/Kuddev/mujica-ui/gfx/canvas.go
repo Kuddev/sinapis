@@ -295,6 +295,7 @@ type Text struct {
 // Native renderers upload the pixels lazily and identify unchanged content by
 // ID and Version, so mutating Pix requires incrementing Version.
 type Bitmap struct {
+	Native        NativeBitmap
 	Pix           []byte
 	Width, Height int
 	Stride        int

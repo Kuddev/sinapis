@@ -17,6 +17,7 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/engine"
+	"github.com/Kuddev/sinapis/internal/host"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"github.com/Kuddev/sinapis/internal/nativecomponents"
 	"github.com/Kuddev/sinapis/internal/provision"
@@ -40,7 +41,7 @@ func write(t *testing.T, path string, data []byte) {
 func fixtureIPSW(t *testing.T, destination string, cloud bool) {
 	t.Helper()
 	type dict = map[string]any
-	files := map[string][]byte{}
+	files := map[string][]byte{"fixture-root.dmg.aea": []byte("root filesystem")}
 	identity := func(board, variant string) dict {
 		components := dict{}
 		for _, name := range []string{"LLB", "iBSS", "iBEC", "iBoot", "Ap,RestoreSecurePageTableMonitor", "Ap,RestoreTrustedExecutionMonitor", "Ap,SecurePageTableMonitor", "Ap,TrustedExecutionMonitor", "DeviceTree", "RestoreDeviceTree", "SEP", "RestoreSEP", "KernelCache", "RestoreKernelCache", "RestoreRamDisk", "RestoreTrustCache", "RecoveryMode", "Ap,SystemVolumeCanonicalMetadata", "OS", "StaticTrustCache", "SystemVolume"} {
@@ -151,6 +152,108 @@ func TestNativePreparationExecutesFirmwareAndWaitsForRestore(t *testing.T) {
 	}
 	if receipt.ChecksumVerified || len(receipt.ObservedSHA256) != 64 {
 		t.Fatal("observed checksum claimed trusted metadata", receipt)
+	}
+	firmware := filepath.Join(d.Root, "preparation", r.Task.ID, "firmware")
+	if _, err := os.Stat(filepath.Join(firmware, "CloudOS", "fixture-root.dmg.aea")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expanded unused donor root filesystem", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(firmware, "iPhone_Restore", "fixture-root.dmg.aea")); err != nil || string(body) != "root filesystem" {
+		t.Fatal("missing iPhone root filesystem", err)
+	}
+}
+
+func TestRestoreSpaceBySource(t *testing.T) {
+	d, _, r, local := fixture(t)
+	_, _, _, prepared := preparedFixture(t)
+	v, err := catalog.Resolve("ios", "linux", "amd64", local.Model, local.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	online := local
+	online.IPhone, online.CloudOS = Image{URL: v.URL}, Image{URL: v.PCC.URL}
+	unknown := online
+	unknown.CloudOS.URL += "/other"
+	other := local
+	other.Version = "26.6.3"
+	for _, tc := range []struct {
+		name         string
+		input        Inputs
+		data, device uint64
+	}{
+		{"prepared", prepared, 24, 20},
+		{"local", local, 25, 20},
+		{"catalog", online, 47, 20},
+		{"unknown source", unknown, 60, 25},
+		{"other version", other, 60, 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := map[string]uint64{}
+			d.CheckSpace = func(dir string, gib uint64) error {
+				got[dir] = gib
+				return nil
+			}
+			if err := d.checkSpace(r, tc.input); err != nil || got[d.Root] != tc.data || got[r.Request.Directory] != tc.device {
+				t.Fatalf("space checks: %v, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestRestoreSpaceUnknownPreparedCloudBuild(t *testing.T) {
+	_, _, _, p := preparedFixture(t)
+	manifest := filepath.Join(p.PreparedRestore, "BuildManifest.plist")
+	raw, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if _, err := plist.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["ProductBuildVersion"] = "unknown"
+	raw, err = plist.Marshal(fields, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, manifest, raw)
+	if data, vm, measured, err := restoreSpace(p); err != nil || measured || data != 60 || vm != 25 {
+		t.Fatalf("unmeasured donor admitted: %d %d %t %v", data, vm, measured, err)
+	}
+}
+
+func TestRestoreSpaceRefusesBeforeCreatingVM(t *testing.T) {
+	d, _, r, _ := fixture(t)
+	low := errors.New("insufficient space")
+	d.CheckSpace = func(dir string, gib uint64) error {
+		if dir == d.Root && gib > 24 {
+			return low
+		}
+		return nil
+	}
+	if err := d.RunStep(t.Context(), r, "engine", nil); !errors.Is(err, low) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.Request.Directory); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("allocated VM before space check", err)
+	}
+}
+
+func TestRestoreSpaceSplitVolumes(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires a separate tmpfs")
+	}
+	d, _, r, p := fixture(t)
+	if same, err := host.SameVolume(d.Root, "/dev/shm"); err != nil || same {
+		t.Skip("no separate tmpfs")
+	}
+	r.Request.Directory = filepath.Join("/dev/shm", "sinapis-budget", r.Task.ID)
+	got := map[string]uint64{}
+	d.CheckSpace = func(dir string, gib uint64) error {
+		got[dir] = gib
+		return nil
+	}
+	if err := d.checkSpace(r, p); err != nil || got[d.Root] != 5 || got[r.Request.Directory] != 20 {
+		t.Fatalf("split volume requirements: %v, err=%v", got, err)
 	}
 }
 
@@ -336,8 +439,8 @@ func TestWizardSelectionDownloadsBeforeMissingFirmwareTools(t *testing.T) {
 	runtimeDir := filepath.Join(d.Root, "engines", "sinapis-ios")
 	write(t, filepath.Join(runtimeDir, "manifest.json"), []byte(`{"schema":1}`))
 	write(t, engine.NativeExecutable(runtimeDir), []byte("synthetic executable"))
-	d.InstallComponents = func(context.Context, func(store.Progress)) (nativecomponents.WindowsBase, error) {
-		return nativecomponents.WindowsBase{Runtime: runtimeDir, RestoreHelper: filepath.Join(runtimeDir, "restore.exe"), OpenAVB: local.OpenAVB, OpenSEP: local.OpenSEP}, nil
+	d.InstallComponents = func(context.Context, func(store.Progress)) (nativecomponents.Base, error) {
+		return nativecomponents.Base{Runtime: runtimeDir, RestoreHelper: filepath.Join(runtimeDir, "restore.exe"), OpenAVB: local.OpenAVB, OpenSEP: local.OpenSEP}, nil
 	}
 	phone, err := os.ReadFile(local.IPhone.Path)
 	if err != nil {
@@ -422,14 +525,24 @@ func TestLiveAppleDownloadCancellationAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("archive", func(t *testing.T) { liveResume(t, versions[0].URL, true) })
+	t.Run("direct", func(t *testing.T) { liveResume(t, versions[0].URL, false) })
+}
+
+func liveResume(t *testing.T, source string, archive bool) {
 	root := t.TempDir()
-	d := Driver{Root: root, CacheDir: filepath.Join(root, "store")}
+	// One connection makes the first component's prefix deterministic.
+	options := &store.Options{Connections: 1}
+	if archive {
+		options.LimitMBps = 8
+	}
+	d := Driver{Root: root, CacheDir: filepath.Join(root, "store"), DownloadOptions: options}
 	path := filepath.Join(root, "downloads", "iphone.ipsw")
 	var previous int64
 	for attempt := 0; attempt < 2; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		start := int64(-1)
-		_, err := d.obtain(ctx, Image{URL: versions[0].URL}, path, func(_ string, n, total int64) {
+		_, err := d.obtain(ctx, Image{URL: source}, path, func(_ string, n, total int64) {
 			if start < 0 {
 				start = n
 			}
@@ -441,7 +554,15 @@ func TestLiveAppleDownloadCancellationAndResume(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("attempt %d: %v", attempt, err)
 		}
-		part, err := os.Stat(path + ".part")
+		prefix := path + ".part"
+		if !archive {
+			parts, err := os.ReadDir(path + ".ranges")
+			if err != nil || len(parts) != 1 {
+				t.Fatalf("expected one stored system image: %v %v", parts, err)
+			}
+			prefix = filepath.Join(path+".ranges", parts[0].Name())
+		}
+		part, err := os.Stat(prefix)
 		if err != nil || part.Size() <= previous {
 			t.Fatal(part, err)
 		}

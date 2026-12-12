@@ -100,6 +100,9 @@ func TestDaemonInspectorRoundTrip(t *testing.T) {
 	if _, err := client.Run(ctx, uiapi.Request{Action: "vm.configure", ID: spec.ID, DisplayHz: 90}, nil); err == nil {
 		t.Fatal("unsupported refresh accepted")
 	}
+	if _, err := client.Run(ctx, uiapi.Request{Action: "start.warm", ID: spec.ID, Name: "2"}, nil); err == nil || !strings.Contains(err.Error(), engine.ErrLiveSnapshotUnsupported.Error()) {
+		t.Fatal("unverified native warm start did not fail closed", err)
+	}
 	if _, err := client.Run(ctx, uiapi.Request{Action: "snapshot.create", ID: spec.ID, Name: "before", SnapshotLive: true}, nil); err == nil {
 		t.Fatal("stopped live snapshot")
 	}

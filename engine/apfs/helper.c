@@ -23,6 +23,7 @@
 #define MAX_PATH_BYTES 4096
 #define MAX_DATA_BYTES (8ULL << 30)
 #define IO_BUFFER_BYTES (256U * 1024U)
+#define MAX_DIR_ENTRIES 16384U
 #define MAX_PARTITION_INDEX 128U
 #define MAX_VOLUME_INDEX 128U
 
@@ -88,6 +89,32 @@ static int valid_path(const char *name) {
     return 1;
 }
 
+/* Buffer one complete listing so a late filesystem error never looks like EOF. */
+static int read_directory(const char *name, char *buffer, size_t *used) {
+    int fd = lkl_sys_open(name, LKL_O_RDONLY | LKL_O_DIRECTORY | LKL_O_NOFOLLOW, 0);
+    if (fd < 0) return fd;
+    int ret = 0;
+    struct lkl_dir *dir = lkl_fdopendir(fd, &ret);
+    if (!dir) {
+        lkl_sys_close(fd);
+        return ret;
+    }
+    unsigned int count = 0;
+    struct lkl_linux_dirent64 *entry;
+    while ((entry = lkl_readdir(dir))) {
+        const char *child = entry->d_name;
+        if (!strcmp(child, ".") || !strcmp(child, "..")) continue;
+        size_t n = strlen(child) + 1;
+        if (n == 1 || strpbrk(child, "/\\")) { ret = -LKL_EINVAL; break; }
+        if (++count > MAX_DIR_ENTRIES || n > IO_BUFFER_BYTES - *used) { ret = -LKL_EOVERFLOW; break; }
+        memcpy(buffer + *used, child, n);
+        *used += n;
+    }
+    if (!ret) ret = lkl_errdir(dir);
+    int close_ret = lkl_closedir(dir);
+    return ret ? ret : close_ret;
+}
+
 static int session(int writable) {
     unsigned char header[20];
     char *buffer = malloc(IO_BUFFER_BYTES);
@@ -131,6 +158,16 @@ static int session(int writable) {
             }
             lkl_sys_close(fd);
             if (fflush(stdout)) { status = -1; break; }
+            continue;
+        }
+        if (op == 10) {
+            if (size || mode) { status = -1; break; }
+            size_t used = 0;
+            ret = read_directory(name, buffer, &used);
+            if (respond(ret, ret ? 0 : used) ||
+                (!ret && used && (fwrite(buffer, 1, used, stdout) != used || fflush(stdout)))) {
+                status = -1; break;
+            }
             continue;
         }
         if (op == 8) {
@@ -265,6 +302,12 @@ int wmain(int argc, wchar_t **argv) {
     }
     const int writable = !wcscmp(argv[3], L"write");
     struct lkl_disk disk = {0};
+    /* LKL schedules one virtual CPU. Running its host threads on one allowed
+       processor avoids intermittent session timeouts observed under Wine. */
+    DWORD_PTR allowed, system_mask;
+    HANDLE self = GetCurrentProcess();
+    if (GetProcessAffinityMask(self, &allowed, &system_mask) && allowed)
+        SetProcessAffinityMask(self, allowed & (0 - allowed));
     _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
     disk.handle = CreateFileW(argv[2], GENERIC_READ | (writable ? GENERIC_WRITE : 0), 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (disk.handle == INVALID_HANDLE_VALUE) { fprintf(stderr, "cannot open image: %lu\n", GetLastError()); return 1; }

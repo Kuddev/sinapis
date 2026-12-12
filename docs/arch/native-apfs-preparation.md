@@ -14,7 +14,12 @@ operating environment.
 
 The Go task owns image copies, downloads, credentials, child lifetime and
 publication. A bounded stdin/stdout protocol provides stat, read, write, mkdir,
-symlink, unlink and sync. The worker restricts its internal root to the image,
+symlink, unlink, sync, readlink, rename and directory listing. Operation 10
+opens a directory without following a final symlink and returns NUL-terminated
+child names (excluding dot entries). The worker buffers at most 16,384 names
+and 256 KiB, rejecting the whole listing on overflow or read failure. Go
+validates and sorts names before looking up each child's mode and size.
+The worker restricts its internal root to the image,
 has no network device, and sends diagnostics to stderr. A failed worker leaves
 the disposable image unpublished. Native binaries and matching modified sources
 must include the LKL/Linux and APFS GPL notices.

@@ -163,7 +163,7 @@ func (m *Model) validDisk() bool {
 func (m *Model) systemGallery(c ui.C) {
 	ui.Text(c, m.tr("系统")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 	ui.Row(c).FillWidth().Gap(design.S16).Children(func() { m.selectTile(c, "ios", m.form.System == "ios", false) })
-	ui.Wrap(c, m.tr("需要 Windows 11 或 Linux · 16 GB 内存 · 准备位置至少可用 60 GiB，建议 100 GiB")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
+	ui.Wrap(c, m.tr("需要 Windows 11 或 Linux · 16 GB 内存 · 磁盘按固件和设备位置核算，建议预留 80 GiB")).FillWidth().FontSize(design.FontCaption).Color(m.palette.Tertiary)
 	if ui.Button(c, m.tr("已有虚拟机？导入设备")).Link().Clicked() {
 		c.After(func() { m.closeWizard(); m.registrationOpen = true })
 	}

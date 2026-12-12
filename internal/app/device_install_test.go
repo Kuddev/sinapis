@@ -132,3 +132,42 @@ func TestInstallFeedbackTracksUploadAndRejectsUnconfirmedCompletion(t *testing.T
 		t.Fatal("empty result reported success")
 	}
 }
+
+func TestInstallFeedbackKeepsLibraryWarnings(t *testing.T) {
+	m := configured(1)
+	defer m.Close()
+	m.selected = "device-0"
+	const warning = "缺少可选动态库：Frameworks/Optional.dylib"
+	m.installation = installFeedback{deviceID: m.selected, active: true}
+	m.acceptInstall(uiapi.Event{Finished: true, Installed: true, Detail: warning})
+	m.now += time.Hour
+	if !m.installVisible() || m.installation.failed || m.installation.detail != warning {
+		t.Fatal(m.installation)
+	}
+	m.installation.dismissed = true
+	if m.installVisible() {
+		t.Fatal("dismissed warning visible")
+	}
+	m.installation = installFeedback{deviceID: m.selected, launch: true, active: true}
+	m.acceptInstall(uiapi.Event{Finished: true, Installed: true, Detail: warning, Err: errors.New("launch failed")})
+	if i := m.installation; !i.installed || i.launched || !i.failed || i.detail != "launch failed\n"+warning {
+		t.Fatal(i)
+	}
+}
+
+func TestOptionalLibraryWarningDetails(t *testing.T) {
+	m, _ := displayModel()
+	m.installation = installFeedback{deviceID: m.selected, name: "sample.ipa"}
+	m.acceptInstall(uiapi.Event{Finished: true, Installed: true, Detail: "缺少可选动态库：Frameworks/Weak.dylib"})
+	d := driver(t, m, 1280, 820)
+	if err := d.Advance(2 * design.DeviceInstallHold); err != nil {
+		t.Fatal(err)
+	}
+	click(t, d, "查看详情")
+	if !m.installation.details || m.installation.failed {
+		t.Fatal(m.installation)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+}

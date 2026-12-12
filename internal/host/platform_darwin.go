@@ -20,7 +20,7 @@ func platformChecks(directory string) []Check {
 		var info unix.Statfs_t
 		if err := unix.Statfs(directory, &info); err == nil {
 			free := info.Bavail * uint64(info.Bsize)
-			checks = append(checks, Check{Name: "可用磁盘", Resource: "disk", Bytes: free, Available: free >= 100<<30, Detail: fmt.Sprintf("主目录所在分区可用 %.1f GiB；建议预留至少 100 GiB", float64(free)/(1<<30))})
+			checks = append(checks, Check{Name: "可用磁盘", Resource: "disk", Bytes: free, Available: free >= 100<<30, Blocking: free < 60<<30, Detail: fmt.Sprintf("主目录所在分区可用 %.1f GiB；建议预留至少 100 GiB", float64(free)/(1<<30))})
 		}
 	}
 	return checks

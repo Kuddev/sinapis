@@ -28,6 +28,8 @@ def responses(data):
 
 
 class ImageTests(unittest.TestCase):
+    wine = None
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='sinapis-apfs-')
         self.addCleanup(temporary.cleanup)
@@ -35,7 +37,14 @@ class ImageTests(unittest.TestCase):
         shutil.copyfile(self.fixture, self.image)
 
     def run_worker(self, data, mode='write', success=True):
-        result = subprocess.run([str(self.helper), 'session', str(self.image), mode],
+        cmd = [str(self.helper)]
+        image = str(self.image)
+        if self.wine:
+            cmd.insert(0, self.wine)
+            # A stock Wine prefix maps Z: to the host root. Pass the Unicode
+            # path as one argument, just as native wmain receives it.
+            image = 'Z:' + self.image.resolve().as_posix().replace('/', '\\')
+        result = subprocess.run([*cmd, 'session', image, mode],
                                 input=data, capture_output=True, timeout=30)
         diagnostics = result.stderr.decode('utf-8', errors='replace')[-4000:]
         if success:
@@ -69,6 +78,22 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(result[1][0], 0)
         self.assertEqual(struct.unpack_from('<I', result[1][1])[0] & 0o170000, 0o040000)
 
+    def test_directory_listing_is_complete_and_does_not_follow_links(self):
+        self.assertEqual(self.run_worker(
+            request(4, '/dir', mode=0o755) + request(4, '/dir/empty', mode=0o755) +
+            request(3, '/dir/one', b'1', 0o600) + request(5, '/dir/link', b'/dir')),
+            [(0, b'')] * 4)
+        result = self.run_worker(
+            request(10, '/dir/empty') + request(10, '/dir/one') + request(10, '/dir/link') +
+            request(10, '/missing') + request(10, '/dir'), 'read')
+        self.assertEqual(result[0], (0, b''))
+        for status, payload in result[1:3]:
+            self.assertLess(status, 0)
+            self.assertEqual(payload, b'')
+        self.assertEqual(result[3], (-2, b''))
+        self.assertEqual(result[4][0], 0)
+        self.assertCountEqual(result[4][1].split(b'\0'), [b'empty', b'one', b'link', b''])
+
     def test_readonly_image_rejects_writes(self):
         self.assertEqual(self.run_worker(request(4, '/new', mode=0o755), 'read'), [(-30, b'')])
         self.assertEqual(self.run_worker(request(1, '/new'), 'read'), [(-2, b'')])
@@ -94,6 +119,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--helper', type=Path, required=True)
     parser.add_argument('--image', type=Path, required=True)
+    parser.add_argument('--wine', metavar='LOADER', help='Run the Win64 helper under Wine (default Z: mapping)')
     args = parser.parse_args()
+    ImageTests.wine = args.wine
+    print('Image checks:', 'Wine: ' + args.wine if args.wine else 'native', flush=True)
     ImageTests.helper, ImageTests.fixture = args.helper.resolve(), args.image.resolve()
     unittest.main(argv=[__file__], verbosity=2)

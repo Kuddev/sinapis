@@ -10,6 +10,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/Kuddev/sinapis/internal/vm"
 )
 
 const snapshotBlockSize = 4096
@@ -21,11 +24,7 @@ type SnapshotFlip struct {
 	Blocks  int `json:"blocks"`
 }
 
-type snapshotPatch struct {
-	Offset int64
-	Before []byte
-	After  []byte
-}
+type snapshotPatch = vm.BlockPatch
 
 type snapshotJournal struct {
 	Disk    string
@@ -39,22 +38,62 @@ type snapshotJournal struct {
 // replay after cancellation without accepting unrelated metadata changes.
 // See the pinned vphone-cli VPhoneAPFSSnapshot.swift implementation and NOTICE.
 func FlipRootSnapshots(ctx context.Context, disk, journalPath string) (SnapshotFlip, error) {
+	return FlipRootSnapshotsWithRuntime(ctx, disk, journalPath, "")
+}
+
+// FlipRootSnapshotsWithRuntime prefers the runtime's qemu-img for a private
+// Disk.qcow2. Both formats journal logical offsets and the virtual disk size.
+func FlipRootSnapshotsWithRuntime(ctx context.Context, disk, journalPath, runtimeDir string) (SnapshotFlip, error) {
 	var result SnapshotFlip
 	if !filepath.IsAbs(disk) || !filepath.IsAbs(journalPath) || disk == journalPath {
 		return result, errors.New("snapshot flip requires separate absolute disk and journal paths")
 	}
-	stat, err := os.Lstat(disk)
-	if err != nil {
-		return result, err
+	dir := filepath.Dir(disk)
+	var size int64
+	var reader io.ReaderAt
+	var raw *os.File
+	var overlay *vm.OverlayView
+	var nextData func(int64) (int64, error)
+	if strings.EqualFold(filepath.Ext(disk), ".qcow2") {
+		if filepath.Base(disk) != "Disk.qcow2" {
+			return result, errors.New("only the active Disk.qcow2 can receive snapshot changes")
+		}
+		base, err := vm.FindDiskBase(dir)
+		if err != nil {
+			return result, err
+		}
+		size = base.VirtualBytes
+		overlay, err = vm.OpenOverlayView(ctx, dir, runtimeDir, size)
+		if err != nil {
+			return result, err
+		}
+		defer overlay.Close()
+		reader, nextData = overlay, overlay.NextData
+	} else {
+		if strings.EqualFold(filepath.Base(disk), "Disk.img") {
+			if err := vm.CheckRawLayout(dir); err != nil {
+				return result, err
+			}
+		}
+		stat, err := os.Lstat(disk)
+		if err != nil {
+			return result, err
+		}
+		size = stat.Size()
+		if !stat.Mode().IsRegular() || size < snapshotBlockSize || size > 2048<<30 {
+			return result, errors.New("invalid raw disk")
+		}
+		if err := vm.CheckPrivateDisk(disk); err != nil {
+			return result, err
+		}
+		raw, err = os.OpenFile(disk, os.O_RDWR, 0)
+		if err != nil {
+			return result, err
+		}
+		defer raw.Close()
+		reader = raw
+		nextData = func(off int64) (int64, error) { return nextStorageData(raw, off, size) }
 	}
-	if !stat.Mode().IsRegular() || stat.Size() < snapshotBlockSize || stat.Size() > 2048<<30 {
-		return result, errors.New("invalid raw disk")
-	}
-	f, err := os.OpenFile(disk, os.O_RDWR, 0)
-	if err != nil {
-		return result, err
-	}
-	defer f.Close()
 	var journal snapshotJournal
 	jf, err := os.Open(journalPath)
 	if err == nil {
@@ -70,14 +109,14 @@ func FlipRootSnapshots(ctx context.Context, disk, journalPath string) (SnapshotF
 			return result, err
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
-		journal = snapshotJournal{Disk: disk, Size: stat.Size()}
+		journal = snapshotJournal{Disk: disk, Size: size}
 		buffer := make([]byte, 1<<20)
 		already := 0
-		for offset := int64(0); offset < stat.Size(); {
+		for offset := int64(0); offset < size; {
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
-			next, err := nextStorageData(f, offset, stat.Size())
+			next, err := nextData(offset)
 			if errors.Is(err, io.EOF) {
 				break
 			}
@@ -87,10 +126,13 @@ func FlipRootSnapshots(ctx context.Context, disk, journalPath string) (SnapshotF
 			if next > offset {
 				offset = next / snapshotBlockSize * snapshotBlockSize
 			}
-			count := min(int64(len(buffer)), stat.Size()-offset)
-			n, err := f.ReadAt(buffer[:count], offset)
-			if err != nil && err != io.EOF {
+			count := min(int64(len(buffer)), size-offset)
+			n, err := reader.ReadAt(buffer[:count], offset)
+			if err != nil {
 				return result, err
+			}
+			if int64(n) != count {
+				return result, io.ErrUnexpectedEOF
 			}
 			for i := 0; i+snapshotBlockSize <= n; i += snapshotBlockSize {
 				block := buffer[i : i+snapshotBlockSize]
@@ -111,9 +153,6 @@ func FlipRootSnapshots(ctx context.Context, disk, journalPath string) (SnapshotF
 					return result, errors.New("too many root snapshot metadata blocks")
 				}
 			}
-			if n == 0 {
-				return result, io.ErrUnexpectedEOF
-			}
 			offset += int64(n)
 		}
 		if journal.Records == 0 {
@@ -131,13 +170,13 @@ func FlipRootSnapshots(ctx context.Context, disk, journalPath string) (SnapshotF
 	} else {
 		return result, err
 	}
-	if journal.Disk != disk || journal.Size != stat.Size() || len(journal.Patches) == 0 || len(journal.Patches) > 512 {
-		return result, errors.New("snapshot journal does not match the raw disk")
+	if journal.Disk != disk || journal.Size != size || len(journal.Patches) == 0 || len(journal.Patches) > 512 {
+		return result, errors.New("snapshot journal does not match the active disk")
 	}
 	records := 0
 	previous := int64(-1)
 	for _, patch := range journal.Patches {
-		if patch.Offset < 0 || patch.Offset%snapshotBlockSize != 0 || patch.Offset <= previous || patch.Offset+snapshotBlockSize > stat.Size() || len(patch.Before) != snapshotBlockSize || len(patch.After) != snapshotBlockSize {
+		if patch.Offset < 0 || patch.Offset%snapshotBlockSize != 0 || patch.Offset <= previous || patch.Offset > size-snapshotBlockSize || len(patch.Before) != snapshotBlockSize || len(patch.After) != snapshotBlockSize {
 			return result, errors.New("invalid snapshot journal block")
 		}
 		previous = patch.Offset
@@ -153,9 +192,15 @@ func FlipRootSnapshots(ctx context.Context, disk, journalPath string) (SnapshotF
 	if records != journal.Records {
 		return result, errors.New("snapshot journal count mismatch")
 	}
+	if overlay != nil {
+		if err := overlay.Apply(ctx, journal.Patches); err != nil {
+			return result, err
+		}
+		return SnapshotFlip{Records: records, Blocks: len(journal.Patches)}, nil
+	}
 	current := make([]byte, snapshotBlockSize)
 	for _, patch := range journal.Patches {
-		if _, err = f.ReadAt(current, patch.Offset); err != nil {
+		if _, err = raw.ReadAt(current, patch.Offset); err != nil {
 			return result, err
 		}
 		if !bytes.Equal(current, patch.Before) && !bytes.Equal(current, patch.After) {
@@ -166,11 +211,11 @@ func FlipRootSnapshots(ctx context.Context, disk, journalPath string) (SnapshotF
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		if _, err = f.WriteAt(patch.After, patch.Offset); err != nil {
+		if _, err = raw.WriteAt(patch.After, patch.Offset); err != nil {
 			return result, err
 		}
 	}
-	if err = f.Sync(); err != nil {
+	if err = raw.Sync(); err != nil {
 		return result, err
 	}
 	return SnapshotFlip{Records: records, Blocks: len(journal.Patches)}, nil

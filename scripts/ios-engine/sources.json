@@ -26,7 +26,7 @@
     "pause_resume": {"state": "implemented", "verification": "QMP query-status confirms stop/cont"},
     "ios_boot": {"state": "waiting", "reason": "Native firmware restore and iOS end-to-end validation are pending."},
     "graphics": {"state": "waiting", "reason": "Apple PV protocol renderer requires Windows host-memory and presentation adapters."},
-    "save_restore": {"state": "waiting", "reason": "apple-gfx and the userspace guest transport do not serialize device state; stop/cont keeps one live process."}
+    "save_restore": {"state": "waiting", "reason": "Full snapshots require snapshot-capable writable drives and verified iOS device-state restore. The native layout still uses writable raw storage."}
   },
   "capabilities": {
     "board": "vresearch101",

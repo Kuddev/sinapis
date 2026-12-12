@@ -30,7 +30,7 @@ var iosDisplayPresets = []displayPreset{
 
 var displayHzPresets = []int{30, 60, 120}
 var cpuPresets = []int{2, 4, 6, 8}
-var memoryPresets = []int{4, 6, 8, 12}
+var memoryPresets = []int{2, 3, 4, 6, 8, 12}
 
 func (m *Model) syncHardwareDraft(device *uiapi.Device) {
 	if device == nil || m.hwDeviceID == device.ID {
@@ -98,10 +98,12 @@ func (m *Model) reconcileSnapshotState(device *uiapi.Device) {
 
 func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 	m.syncHardwareDraft(device)
-	running := isActiveDeviceState(device.State)
+	phone := device.System == "ios"
+	locked := device.Engine != uiapi.NativeIOSEngine || (!phone && device.System != "macos") ||
+		(device.State != "stopped" && device.State != "failed")
 
 	ui.Column(c).FillWidth().Gap(design.S16).Children(func() {
-		if running {
+		if isActiveDeviceState(device.State) {
 			m.callout(c, "设备运行中：修改分辨率、刷新率或计算资源请先关机后应用")
 		}
 
@@ -109,40 +111,17 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 		m.panel(c, func() {
 			ui.Row(c).FillWidth().Gap(design.S8).Items(ui.Center).Children(func() {
 				ui.Icon(c, lucide.Monitor).Size(design.Icon16, design.Icon16).Color(m.palette.Accent)
-				ui.Text(c, m.tr("显示与分辨率预设")).FontSize(design.FontH2).Bold().Grow(1)
-				ui.Text(c, fmt.Sprintf("%s · %d Hz", resolutionForScale(m.hwScale), m.hwHz)).FontSize(design.FontCaption).Color(m.palette.Secondary)
-			})
-			ui.Text(c, m.tr("按实际像素分辨率与刷新率配置显示输出；修改后自动锁定 NVRAM 并备份客体显示缓存")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
-
-			ui.Row(c).FillWidth().Gap(design.S8).Children(func() {
-				for _, preset := range iosDisplayPresets {
-					preset := preset
-					selected := m.hwScale == preset.scale
-					card := ui.ButtonBase(c, preset.label).Grow(1).Pad(design.S12).Gap(design.S4).Radius(design.RMD).Items(ui.Start).Disabled(running).Hover(ui.Look{}.Background(m.palette.Hover))
-					if selected {
-						card.Background(m.palette.Selected).Border(design.Hairline, m.palette.Accent)
-					} else {
-						card.Background(m.palette.Surface2).Border(design.Hairline, m.palette.Hairline)
-					}
-					card.Children(func() {
-						ui.Column(c).FillWidth().Gap(design.S4).Children(func() {
-							ui.Row(c).FillWidth().Gap(design.S6).Items(ui.Center).Children(func() {
-								ui.Text(c, preset.label).FontSize(design.FontSmall).Bold().Mono()
-								if preset.recommended {
-									ui.Row(c).PadX(design.S6).Radius(design.RFull).Background(m.palette.Tonal).Children(func() {
-										ui.Text(c, m.tr("推荐")).FontSize(design.FontMicro).Color(m.palette.TonalText)
-									})
-								}
-							})
-							ui.Text(c, m.tr(preset.description)).FontSize(design.FontCaption).Color(m.palette.Secondary)
-						})
-					})
-					if card.Clicked() && !running {
-						scale := preset.scale
-						c.After(func() { m.hwScale = scale })
-					}
+				title, summary := "显示", fmt.Sprintf("%d Hz", m.hwHz)
+				if phone {
+					title = "显示与分辨率预设"
+					summary = resolutionForScale(m.hwScale) + " · " + summary
 				}
+				ui.Text(c, m.tr(title)).FontSize(design.FontH2).Bold().Grow(1)
+				ui.Text(c, summary).FontSize(design.FontCaption).Color(m.palette.Secondary)
 			})
+			if phone {
+				m.phoneResolutionPresets(c, locked)
+			}
 
 			ui.Row(c).FillWidth().Gap(design.S12).Items(ui.Center).MarginTop(design.S6).Children(func() {
 				ui.Text(c, m.tr("刷新率")).FontSize(design.FontSmall).Color(m.palette.Secondary).Width(design.SpecLabelWidth)
@@ -150,7 +129,7 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 					for _, hz := range displayHzPresets {
 						hz := hz
 						label := fmt.Sprintf("%d Hz", hz)
-						btn := ui.Button(c, label).Small().Disabled(running)
+						btn := ui.Button(c, label).Small().Disabled(locked)
 						if m.hwHz == hz {
 							btn.Solid()
 						} else {
@@ -162,7 +141,7 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 					}
 				})
 				ui.Spacer(c)
-				if ui.Button(c, m.tr("应用分辨率")).Outline().Small().Disabled(running || m.busy).Clicked() {
+				if phone && ui.Button(c, m.tr("应用分辨率")).Outline().Small().Disabled(locked || m.busy).Clicked() {
 					req := uiapi.Request{
 						Action:       "vm.display-scale",
 						ID:           device.ID,
@@ -173,7 +152,9 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 					c.After(func() { m.run(req) })
 				}
 			})
-			ui.Text(c, m.tr("当前显示描述：")+known(device.Display)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+			if device.Display != "" {
+				ui.Text(c, m.tr("当前显示描述：")+device.Display).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+			}
 		})
 
 		// 2. Compute Resources (CPU / Memory presets)
@@ -188,7 +169,7 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 				ui.Row(c).Gap(design.S8).Children(func() {
 					for _, cores := range cpuPresets {
 						cores := cores
-						btn := ui.Button(c, fmt.Sprintf("%d %s", cores, m.tr("核"))).Small().Disabled(running)
+						btn := ui.Button(c, fmt.Sprintf("%d %s", cores, m.tr("核"))).Small().Disabled(locked)
 						if m.hwCPUs == cores {
 							btn.Solid()
 						} else {
@@ -202,10 +183,10 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 			})
 			ui.Row(c).FillWidth().Gap(design.S12).Items(ui.Center).Children(func() {
 				ui.Text(c, m.tr("内存")).FontSize(design.FontSmall).Color(m.palette.Secondary).Width(design.SpecLabelWidth)
-				ui.Row(c).Gap(design.S8).Children(func() {
+				ui.Flow(c).Grow(1).Gap(design.S8).Children(func() {
 					for _, mem := range memoryPresets {
 						mem := mem
-						btn := ui.Button(c, fmt.Sprintf("%d GB", mem)).Small().Disabled(running)
+						btn := ui.Button(c, fmt.Sprintf("%d GB", mem)).Small().Disabled(locked)
 						if m.hwMemGiB == mem {
 							btn.Solid()
 						} else {
@@ -219,7 +200,7 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 			})
 			ui.Row(c).FillWidth().MarginTop(design.S6).Children(func() {
 				ui.Spacer(c)
-				if ui.Button(c, m.tr("保存硬件配置")).Solid().Small().Disabled(running || m.busy).Clicked() {
+				if ui.Button(c, m.tr("保存硬件配置")).Solid().Small().Disabled(locked || m.busy).Clicked() {
 					req := uiapi.Request{
 						Action:    "vm.configure",
 						ID:        device.ID,
@@ -235,6 +216,40 @@ func (m *Model) hardwarePanel(c ui.C, device *uiapi.Device) {
 				}
 			})
 		})
+	})
+}
+
+func (m *Model) phoneResolutionPresets(c ui.C, locked bool) {
+	ui.Text(c, m.tr("按实际像素分辨率与刷新率配置显示输出；修改后自动锁定 NVRAM 并备份客体显示缓存")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+
+	ui.Row(c).FillWidth().Gap(design.S8).Children(func() {
+		for _, preset := range iosDisplayPresets {
+			preset := preset
+			selected := m.hwScale == preset.scale
+			card := ui.ButtonBase(c, preset.label).Grow(1).Pad(design.S12).Gap(design.S4).Radius(design.RMD).Items(ui.Start).Disabled(locked).Hover(ui.Look{}.Background(m.palette.Hover))
+			if selected {
+				card.Background(m.palette.Selected).Border(design.Hairline, m.palette.Accent)
+			} else {
+				card.Background(m.palette.Surface2).Border(design.Hairline, m.palette.Hairline)
+			}
+			card.Children(func() {
+				ui.Column(c).FillWidth().Gap(design.S4).Children(func() {
+					ui.Row(c).FillWidth().Gap(design.S6).Items(ui.Center).Children(func() {
+						ui.Text(c, preset.label).FontSize(design.FontSmall).Bold().Mono()
+						if preset.recommended {
+							ui.Row(c).PadX(design.S6).Radius(design.RFull).Background(m.palette.Tonal).Children(func() {
+								ui.Text(c, m.tr("推荐")).FontSize(design.FontMicro).Color(m.palette.TonalText)
+							})
+						}
+					})
+					ui.Text(c, m.tr(preset.description)).FontSize(design.FontCaption).Color(m.palette.Secondary)
+				})
+			})
+			if card.Clicked() && !locked {
+				scale := preset.scale
+				c.After(func() { m.hwScale = scale })
+			}
+		}
 	})
 }
 
@@ -502,14 +517,8 @@ func quoteShellArg(arg string, isWindows bool) string {
 }
 
 func (m *Model) aiBridgePanel(c ui.C, device *uiapi.Device) {
-	running := device.State == "running"
 	endpoint := device.Endpoint
-	if endpoint == "" && device.GuestCID > 0 {
-		endpoint = fmt.Sprintf("vsock://%d:1339", device.GuestCID)
-	}
-	if endpoint == "" {
-		endpoint = "vsock://3:1339"
-	}
+	running := device.State == "running" && endpoint != ""
 	mcpCmd := formatMCPCommand(m.settings.DataDir, runtime.GOOS == "windows")
 
 	ui.Column(c).FillWidth().Gap(design.S16).Children(func() {
@@ -527,7 +536,7 @@ func (m *Model) aiBridgePanel(c ui.C, device *uiapi.Device) {
 			})
 			ui.Text(c, m.tr("通过 virtio-vsock 直连客体 vphoned，支持类似 HTML/Playwright 的语义元素树读写、选择器点击、等待与断言，无需反复截图")).FontSize(design.FontCaption).Color(m.palette.Tertiary)
 
-			m.property(c, "客体端点", endpoint)
+			m.property(c, "客体端点", known(endpoint))
 			m.property(c, "通信协议", "MCP JSON-RPC 2.0 (stdio)")
 			m.property(c, "DOM 选择器工具", "ios_ui_snapshot · ios_ui_query · ios_ui_click · ios_ui_fill · ios_ui_wait_for · ios_ui_assert · ios_ui_diff")
 

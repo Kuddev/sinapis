@@ -312,7 +312,7 @@ func (m *Model) settingsEngine(c ui.C) {
 			threadDesc = fmt.Sprintf(m.tr("仅影响需要 ARM64 转译的设备（本机 %d 核）"), m.state.Environment.CPUs)
 		}
 		m.settingRow(c, "转译线程", threadDesc, func() {
-			if ui.Select(c, &m.settings.TranslationThreads, []int{0, 2, 4, 6, 8, 12, 16}, func(v int) string {
+			if ui.Select(c, &m.settings.TranslationThreads, uiapi.TranslationThreadPresets(), func(v int) string {
 				if v == 0 {
 					return m.tr("自动")
 				}
@@ -423,13 +423,8 @@ func (m *Model) diskFreeBytes() int64 {
 }
 func (m *Model) storageBar(c ui.C, height float32) {
 	free := m.diskFreeBytes()
-	var vmBytes int64
-	for _, d := range m.state.Devices {
-		if d.Resources.DiskGiB > 0 {
-			vmBytes += int64(d.Resources.DiskGiB) * 1024 * 1024 * 1024
-		}
-	}
-	total := free + m.state.CacheBytes + vmBytes
+	vmBytes := m.privateBytes
+	total := float64(free) + float64(m.state.CacheBytes) + float64(vmBytes)
 	var cachePct, vmPct float32
 	if total > 0 {
 		cachePct = float32(m.state.CacheBytes) * 100 / float32(total)
@@ -455,8 +450,8 @@ func (m *Model) storageBar(c ui.C, height float32) {
 		}
 	})
 	summary := m.tr("缓存") + " " + sizeLabel(m.state.CacheBytes)
-	if vmBytes > 0 {
-		summary += " · " + m.tr("设备") + " " + sizeLabel(vmBytes)
+	if m.privateKnown {
+		summary += " · " + m.tr("已知私有占用") + " " + allocationLabel(&vmBytes)
 	}
 	if free > 0 {
 		summary += " · " + fmt.Sprintf(m.tr("剩余 %s"), sizeLabel(free))

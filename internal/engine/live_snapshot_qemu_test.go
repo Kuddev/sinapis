@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -39,10 +40,16 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	cmd := exec.CommandContext(ctx, qemu, "-machine", "virt", "-cpu", "cortex-a57", "-accel", "tcg",
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	tcg, err := ARM64Generic.TCG(ARM64TCGOptions{MemoryGiB: 1, CPUs: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-machine", "virt", "-cpu", "cortex-a57", "-accel", tcg.Accel,
 		"-m", "64M", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
-		"-kernel", kernel, "-drive", "if=none,id=root,format=qcow2,file="+disk,
-		"-qmp", "tcp:"+addr+",server=on,wait=off")
+		"-kernel", kernel, "-drive", nativeRootDrive(disk, "qcow2", runtime.GOOS, 1),
+		"-qmp", "tcp:" + addr + ",server=on,wait=off"}
+	cmd := exec.CommandContext(ctx, qemu, args...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -58,8 +65,10 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 	}
 	defer func() {
 		in.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
+		if cmd.Process != nil && cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
 		if t.Failed() {
 			t.Log(log.String())
 		}
@@ -110,4 +119,46 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 	if err != nil || !state.Running {
 		t.Fatal(state, err)
 	}
+	one, _ := vm.WarmTag("1")
+	two, _ := vm.WarmTag("2")
+	for _, slot := range []struct {
+		tag   string
+		value byte
+	}{{one, 'C'}, {two, 'D'}} {
+		guest(slot.value, slot.value)
+		if _, err := LiveSnapshot(ctx, endpoint, "snapshot.create", slot.tag); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guest('E', 'E')
+	// Some QEMU versions tear down the monitor before sending the quit reply.
+	// Require a clean exit and a verified disk-backed restart in either case.
+	quitErr := Quit(ctx, endpoint)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("QEMU exit: %v (quit: %v)", err, quitErr)
+	}
+	if quitErr != nil {
+		t.Logf("QEMU exited 0; monitor closed during quit: %v", quitErr)
+	}
+	start := time.Now()
+	cmd = exec.CommandContext(ctx, qemu, append(args, "-loadvm", one)...)
+	if in, err = cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = cmd.StdoutPipe(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = &log
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reader.Reset(out)
+	guest('?', 'C')
+	t.Logf("warm process start to guest response %.3f ms", float64(time.Since(start))/float64(time.Millisecond))
+	start = time.Now()
+	if _, err := LiveSnapshot(ctx, endpoint, "snapshot.restore", two); err != nil {
+		t.Fatal(err)
+	}
+	guest('?', 'D')
+	t.Logf("warm slot switch to guest response %.3f ms", float64(time.Since(start))/float64(time.Millisecond))
 }

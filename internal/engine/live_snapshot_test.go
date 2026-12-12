@@ -8,6 +8,8 @@ import (
 	"net"
 	"strings"
 	"testing"
+
+	"github.com/Kuddev/sinapis/internal/vm"
 )
 
 func startMockSnapshotQMP(t *testing.T, handler func(cmdLine string) (string, string)) string {
@@ -98,5 +100,23 @@ func TestLiveSnapshotSaveLoadDeleteAndBlockerFallback(t *testing.T) {
 	}
 	if err := SaveLiveSnapshot(ctx, ep, "bad name; rm -rf"); err == nil {
 		t.Fatal("accepted unsafe snapshot name")
+	}
+}
+
+func TestGuestWarmInventory(t *testing.T) {
+	const state = `{"inserted":{"image":{"snapshots":[{"name":"sinapis-warm-2","vm-state-size":99,"date-sec":42}]}}}`
+	const disk = `{"inserted":{"image":{"snapshots":[{"name":"sinapis-warm-2","date-sec":42}]}}}`
+	for _, profile := range []vm.GuestProfileID{vm.MacOSARM64, vm.IOSARM64} {
+		for _, tc := range []struct {
+			second string
+			want   int64
+		}{
+			{disk, 99}, {`{"inserted":{"ro":true}}`, 99}, {`{"inserted":{}}`, 0}, {state, 0}, {strings.Replace(disk, "42", "43", 1), 0},
+		} {
+			list, err := snapshotInventory([]byte("["+state+","+tc.second+"]"), profile)
+			if err != nil || len(list) != 1 || list[0].VMStateBytes != tc.want || list[0].Profile != profile || list[0].WarmSlot != 2 || !list[0].Live {
+				t.Fatal(list, err)
+			}
+		}
 	}
 }

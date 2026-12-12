@@ -74,6 +74,14 @@ func TestDamageRequiresPreviousPublication(t *testing.T) {
 		after uint64
 		want  []Rect
 	}{{0, full}, {2, full}, {3, delta}} {
+		exact, err := b.AcquireSequenceAfter(4, tc.after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(exact.Dirty, tc.want) {
+			t.Errorf("exact lease after %d: %v", tc.after, exact.Dirty)
+		}
+		exact.Release()
 		f, err := b.Acquire(tc.after)
 		if err != nil {
 			t.Fatal(err)
@@ -124,5 +132,23 @@ func TestSubscriptionDemandIsBoundedAndStopsAtZero(t *testing.T) {
 	s.Remove(thumb)
 	if len(last) != 0 {
 		t.Fatal("work retained after last subscriber")
+	}
+}
+
+func TestOutputSizeRotationAndHiDPI(t *testing.T) {
+	for _, c := range [][5]uint32{
+		{393, 852, 1, 393, 852}, {852, 393, 2, 426, 197}, {2880, 1800, 2, 1440, 900}, {3840, 2160, 2, 1920, 1080},
+		{3840, 2160, 1, 3840, 2160}, {0, 1, 1}, {8193, 1, 1}, {1, 1, 3}, {1, 1, 0},
+	} {
+		w, h, err := OutputSize(c[0], c[1], c[2])
+		if (err == nil) != (c[3] != 0) || w != int(c[3]) || h != int(c[4]) {
+			t.Fatal(c, w, h, err)
+		}
+		if err == nil {
+			stride, size, _ := Layout(w, h)
+			if stride%64 != 0 || size != HeaderBytes+3*stride*h {
+				t.Fatal("F7 v1 layout changed")
+			}
+		}
 	}
 }

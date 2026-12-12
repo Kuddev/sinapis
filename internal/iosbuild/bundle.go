@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Kuddev/sinapis/internal/sparse"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"howett.net/plist"
 )
@@ -117,7 +118,7 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 		}
 	}
 	for name, size := range map[string]int64{"Disk.img": int64(o.DiskGiB) << 30, "nvram.bin": 33570816, "SEPStorage": 512 << 10} {
-		if err := makeSparse(filepath.Join(staging, name), size); err != nil {
+		if err := sparse.Create(filepath.Join(staging, name), size); err != nil {
 			return result, err
 		}
 	}
@@ -202,7 +203,7 @@ func CreateSparseStorage(ctx context.Context, path string, size int64) error {
 	if !filepath.IsAbs(path) || size <= 0 || size > 2048<<30 {
 		return errors.New("sparse storage requires an absolute path and supported size")
 	}
-	return makeSparse(path, size)
+	return sparse.Create(path, size)
 }
 
 func (r *contextReader) Read(p []byte) (int, error) {

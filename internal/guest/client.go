@@ -1,4 +1,4 @@
-// Package guest implements the vphoned protocol independently of the launcher UI.
+// Package guest implements native agent v1 and vphoned clients independently of the launcher UI.
 package guest
 
 import (
@@ -33,7 +33,14 @@ type Client struct {
 // NewWithDialer uses a daemon-owned local transport, such as a native userspace
 // vsock stream. Callers must bind it to one VM before exposing the bridge.
 func NewWithDialer(dial func(context.Context, string, string) (net.Conn, error)) *Client {
-	t := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10, MaxConnsPerHost: 1, ForceAttemptHTTP2: false, DialContext: dial}
+	t := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10, MaxConnsPerHost: 1, ForceAttemptHTTP2: false}
+	// net/http detaches dials from request deadlines. Bound the vsock
+	// handshake separately from the much longer guest operation.
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return dial(ctx, network, addr)
+	}
 	h := &http.Client{Transport: t, Timeout: maxOperationTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &Client{http: h, transport: t, base: "http://localhost"}
 }
@@ -45,7 +52,12 @@ func DefaultEndpoint() string {
 	return "http://127.0.0.1:1339"
 }
 
-func New(endpoint string) (*Client, error) {
+type guestEndpoint struct {
+	address   string
+	cid, port uint32
+}
+
+func parseEndpoint(endpoint string) (*guestEndpoint, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("无效的客体地址：%w", err)
@@ -53,9 +65,6 @@ func New(endpoint string) (*Client, error) {
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("客体地址不能带认证、路径、查询或 fragment")
 	}
-	t := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second,
-		MaxResponseHeaderBytes: 64 << 10, MaxConnsPerHost: 1, ForceAttemptHTTP2: false}
-	base := ""
 	switch u.Scheme {
 	case "http":
 		host := u.Hostname()
@@ -75,8 +84,7 @@ func New(endpoint string) (*Client, error) {
 		if host == "localhost" {
 			host = "127.0.0.1"
 		}
-		base = "http://" + net.JoinHostPort(host, strconv.FormatUint(port, 10))
-		t.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		return &guestEndpoint{address: net.JoinHostPort(host, strconv.FormatUint(port, 10))}, nil
 	case "vsock":
 		cid, err := strconv.ParseUint(u.Hostname(), 10, 32)
 		if err != nil || cid < 3 || cid >= 1<<32-1 {
@@ -86,14 +94,29 @@ func New(endpoint string) (*Client, error) {
 		if err != nil || port == 0 || port >= 1<<32-1 {
 			return nil, errors.New("无效的 vsock 端口")
 		}
+		return &guestEndpoint{cid: uint32(cid), port: uint32(port)}, nil
+	default:
+		return nil, errors.New("客体地址应为 vsock://CID:PORT 或 http://127.0.0.1:PORT")
+	}
+}
+
+func New(endpoint string) (*Client, error) {
+	ep, err := parseEndpoint(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	t := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second,
+		MaxResponseHeaderBytes: 64 << 10, MaxConnsPerHost: 1, ForceAttemptHTTP2: false}
+	base := "http://" + ep.address
+	if ep.cid == 0 {
+		t.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	} else {
 		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			return dialVSock(ctx, uint32(cid), uint32(port))
+			return dialVSock(ctx, ep.cid, ep.port)
 		}
 		base = "http://localhost"
-	default:
-		return nil, errors.New("客体地址应为 vsock://CID:PORT 或 http://127.0.0.1:PORT")
 	}
 	h := &http.Client{Transport: t, Timeout: maxOperationTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &Client{http: h, transport: t, base: base}, nil
@@ -122,6 +145,11 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			// Discard detached dials with no waiter before the next request
+			// queues behind the single per-guest connection slot.
+			c.http.CloseIdleConnections()
+		}
 		return nil, fmt.Errorf("客体请求失败：%w", err)
 	}
 	defer resp.Body.Close()
@@ -176,6 +204,16 @@ func (c *Client) Upload(ctx context.Context, guestPath string, r io.Reader, size
 	return err
 }
 
+// RPCRejection is a negative acknowledgement for this request. Transport
+// failures and ambiguous replies cannot establish a rejected operation.
+type RPCRejection struct {
+	Method, Code, Message string
+}
+
+func (e *RPCRejection) Error() string {
+	return fmt.Sprintf("%s 失败：%s", e.Method, e.Message)
+}
+
 func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.sequence.Add(1)
 	body, err := json.Marshal(struct {
@@ -201,14 +239,28 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 	if err := json.Unmarshal(data, &reply); err != nil {
 		return nil, fmt.Errorf("%s 返回无效 JSON：%w", method, err)
 	}
-	if e, ok := reply["error"]; ok && string(e) != "null" {
-		return nil, fmt.Errorf("%s 失败：%s", method, limited(e, 1024))
-	}
 	if replyID, ok := reply["id"]; ok {
 		var value uint64
 		if err := json.Unmarshal(replyID, &value); err != nil || value != id {
 			return nil, fmt.Errorf("%s 返回的 RPC id 不匹配", method)
 		}
+	}
+	if e, ok := reply["error"]; ok && string(e) != "null" {
+		message := limited(e, 1024)
+		if _, hasResult := reply["result"]; hasResult && string(reply["result"]) != "null" || reply["id"] == nil {
+			return nil, fmt.Errorf("%s 失败：%s", method, message)
+		}
+		var detail struct {
+			Code    json.RawMessage
+			Message string
+		}
+		var code string
+		if len(e) <= 4096 && json.Unmarshal(e, &detail) == nil {
+			if json.Unmarshal(detail.Code, &code) != nil || code == "" {
+				code = detail.Message
+			}
+		}
+		return nil, &RPCRejection{Method: method, Code: code, Message: message}
 	}
 	result, ok := reply["result"]
 	if !ok {

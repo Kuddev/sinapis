@@ -40,6 +40,12 @@ func (m *Model) deviceDetail(c ui.C) {
 		}
 		return
 	}
+	tabAvailable := func(id string) bool {
+		return device.System == "ios" || (id != "apps" && id != "ai")
+	}
+	if !tabAvailable(m.detailTab) {
+		m.detailTab = "overview"
+	}
 	ui.Row(c).Gap(design.S8).Items(ui.Center).Children(func() {
 		if ui.Button(c, m.tr("设备")).Ghost().Small().Clicked() {
 			c.After(func() { m.navigate("library") })
@@ -96,7 +102,7 @@ func (m *Model) deviceDetail(c ui.C) {
 		ui.Row(c).FillWidth().Height(design.StepperHeight).Gap(design.S20).Children(func() {
 			for _, tab := range detailTabs {
 				tab := tab
-				if tab.id == "apps" && device.System != "ios" {
+				if !tabAvailable(tab.id) {
 					continue
 				}
 				ui.Column(c).Gap(design.S6).Children(func() {
@@ -141,37 +147,44 @@ func (m *Model) deviceDetail(c ui.C) {
 		case "snapshots":
 			m.snapshotsPanel(c, device)
 		case "storage":
-			m.panel(c, func() {
-				m.property(c, "磁盘", m.resourceValue(device.Resources.DiskGiB, "GB"))
-				m.pathPicker(c, "位置", &device.Directory, false)
-			})
+			m.panel(c, func() { m.storagePanel(c, device) })
 		case "network":
 			m.panel(c, func() { m.property(c, "网络", known(device.Network)); m.property(c, "IP 地址", known(device.IP)) })
 		case "ai":
 			m.aiBridgePanel(c, device)
 		case "advanced":
 			m.panel(c, func() {
-				m.property(c, "引擎", m.tr(engineLabel(device)))
+				m.property(c, "引擎", m.engineLabel(device))
 				m.pathPicker(c, "日志位置", &device.LogPath, false)
 				if ui.Button(c, m.tr("日志")).Ghost().Icon(lucide.Terminal).Clicked() {
 					m.call(c, "logs", device.ID)
 					c.After(func() { m.logsOpen = true })
 				}
-				m.developerTools(c, device)
+				if device.System == "ios" {
+					m.developerTools(c, device)
+				}
 			})
 		}
 	})
 }
-func engineLabel(d *uiapi.Device) string {
-	if d.System == "macos" {
-		return "macOS 引擎 · 硬件虚拟化"
+func (m *Model) engineLabel(d *uiapi.Device) string {
+	name := d.Engine
+	switch d.System {
+	case "ios":
+		name = m.tr("iOS 引擎")
+	case "macos":
+		name = m.tr("macOS 引擎")
 	}
-	return "iOS 引擎 · ARM64 → x86-64 转译"
+	if d.Accelerator == "" {
+		return name
+	}
+	return name + " · " + m.tr(d.Accelerator)
 }
+
 func (m *Model) engineBadge(c ui.C, d *uiapi.Device) {
-	label := "ARM64 → x86-64 转译"
-	if d.System == "macos" {
-		label = "硬件虚拟化"
+	label := d.Accelerator
+	if label == "" {
+		label = m.engineLabel(d)
 	}
 	ui.Row(c).Height(design.EngineBadgeHeight).PadX(design.EngineBadgePadding).Gap(design.S4).Radius(design.RSM).Background(m.palette.Chip).Children(func() {
 		ui.Icon(c, lucide.Cpu).Size(design.IconTiny, design.IconTiny).Color(m.palette.Secondary)
@@ -181,7 +194,7 @@ func (m *Model) engineBadge(c ui.C, d *uiapi.Device) {
 func (m *Model) specification(c ui.C, d *uiapi.Device) {
 	m.property(c, "系统", shortOS(d.Version, d.System))
 	m.property(c, "机型", known(modelName(d.Model)))
-	m.property(c, "引擎", m.tr(engineLabel(d)))
+	m.property(c, "引擎", m.engineLabel(d))
 	m.property(c, "处理器", m.resourceValue(d.Resources.CPUs, m.tr("核")))
 	m.property(c, "内存", m.resourceValue(d.Resources.MemoryGiB, "GB"))
 	m.property(c, "显示", known(d.Display))
@@ -219,6 +232,9 @@ func (m *Model) ipaPanel(c ui.C, device uiapi.Device) {
 			ui.Text(c, ipaPath).FontSize(design.FontSmall).Grow(1).Ellipsis()
 			ui.Text(c, statusText).FontSize(design.FontCaption)
 		})
+		if i := m.installation; i.deviceID == device.ID && !i.active && i.detail != "" {
+			ui.Wrap(c, i.detail).FillWidth().FontSize(design.FontSmall).Color(m.palette.Secondary)
+		}
 	}
 	ui.Grid(c, design.AppCellWidth).FillWidth().Gap(design.S12).Children(func() {
 		for _, app := range device.Apps {

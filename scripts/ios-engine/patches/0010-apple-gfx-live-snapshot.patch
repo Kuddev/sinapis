@@ -45,7 +45,7 @@ index 6de10f8..8a58083 100644
      device_class_set_props(dc, apple_gfx_mmio_properties);
  }
 diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
-index 406ef01..2f6db95 100644
+index 406ef01..5813861 100644
 --- a/hw/display/apple-gfx.c
 +++ b/hw/display/apple-gfx.c
 @@ -23,7 +23,8 @@
@@ -75,7 +75,7 @@ index 406ef01..2f6db95 100644
          return false;
      }
      if (!force && !apple_gfx_console_watched(d) &&
-@@ -321,6 +321,138 @@ static void set_mode(AppleGFXDisplay *d, uint32_t width, uint32_t height)
+@@ -321,6 +321,143 @@ static void set_mode(AppleGFXDisplay *d, uint32_t width, uint32_t height)
      sinapis_display_mode(d->sinapis_display, width, height);
  }
 
@@ -151,7 +151,12 @@ index 406ef01..2f6db95 100644
 +
 +static int apple_gfx_pre_load(void *opaque)
 +{
-+    apple_gfx_drain(opaque);
++    AppleGFXState *s = opaque;
++
++    apple_gfx_drain(s);
++    /* The incoming blob supersedes any local pause, even without a reset. */
++    rvg_bytes_free(s->suspended);
++    s->suspended = (RvgBytes) { 0 };
 +    return 0;
 +}
 +
@@ -214,7 +219,7 @@ index 406ef01..2f6db95 100644
  static void update_cursor(AppleGFXDisplay *d)
  {
      RvgDisplayCoord position;
-@@ -1093,14 +1225,6 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
+@@ -1093,14 +1230,6 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
          return false;
      }
 
@@ -229,7 +234,7 @@ index 406ef01..2f6db95 100644
      /* The library copies the ranges, and duplicates the files' descriptors. */
      memory_ranges = apple_gfx_new_memory_ranges(&memory_files);
      if (!apple_gfx_memory_files(memory_ranges, memory_files,
-@@ -1194,6 +1318,8 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
+@@ -1194,6 +1323,8 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
 
      /* App Nap would slow the VM while no window of QEMU's is seen. */
      apple_gfx_activity_begin();
@@ -238,7 +243,7 @@ index 406ef01..2f6db95 100644
      s->holds_activity = true;
      return true;
 
-@@ -1215,6 +1341,11 @@ fail:
+@@ -1215,6 +1346,11 @@ fail:
 
  void apple_gfx_common_finalize(AppleGFXState *s)
  {

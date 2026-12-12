@@ -195,3 +195,65 @@ func TestNativeDisplayRebindKeepsOldFrameAndReleasesTouch(t *testing.T) {
 		t.Fatal("incorrect normalized input", got)
 	}
 }
+
+func (f *displayFixture) resize(w, h int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.width, f.height = w, h
+	f.encoder.Encode(map[string]any{"event": "SINAPIS_DISPLAY_MODE", "data": map[string]any{"display": 0, "width": w, "height": h}})
+}
+
+func TestNativeDisplayBoundedModeChanges(t *testing.T) {
+	for _, c := range [][5]int{{393, 852, 852, 393, 1}, {2880, 1800, 3840, 2160, 2}} {
+		f := newDisplayFixture(t)
+		f.mu.Lock()
+		f.width, f.height = c[0], c[1]
+		f.mu.Unlock()
+		dir := t.TempDir()
+		s, err := OpenNativeDisplay(t.Context(), f.endpoint, dir, 0, 60, uint32(c[4]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		a := receiveNativeFrame(t, s)
+		defer a.Frame.Release()
+		f.resize(c[2], c[3])
+		b := receiveNativeFrame(t, s)
+		defer b.Frame.Release()
+		if b.Generation != 2 || a.Path == b.Path || b.Frame.Width != c[2]/c[4] || b.Frame.Height != c[3]/c[4] || len(b.Frame.Dirty) != 1 || b.Frame.Dirty[0] != (framebus.Rect{Width: uint32(b.Frame.Width), Height: uint32(b.Frame.Height)}) {
+			t.Fatal(b)
+		}
+		f.resize(c[0], c[1])
+		select {
+		case unexpected := <-s.Updates():
+			t.Fatal("third leased mapping", unexpected)
+		case <-time.After(20 * time.Millisecond):
+		}
+		if a.Frame.Pixels[0] != 1 || b.Frame.Pixels[0] != 2 {
+			t.Fatal("lost lease on resize")
+		}
+		b.Frame.Release()
+		next := receiveNativeFrame(t, s)
+		if next.Generation != 3 || next.Frame.Width != c[0]/c[4] || a.Frame.Pixels[0] != 1 {
+			t.Fatal(next)
+		}
+		f.resize(0, 0)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		next.Frame.Release()
+		a.Frame.Release()
+		for _, u := range []NativeDisplayUpdate{a, b, next} {
+			until := time.Now().Add(time.Second)
+			for {
+				if _, err := os.Stat(u.Path); os.IsNotExist(err) {
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatal("mapping leaked", u.Path)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
+}

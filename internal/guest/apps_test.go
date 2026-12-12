@@ -14,6 +14,24 @@ import (
 
 const installReply = `{"bundle_id":"dev.sinapis.example","bundle_path":"/var/containers/Bundle/Application/uuid/Example.app","bundle_container":"/var/containers/Bundle/Application/uuid","data_container":"/var/mobile/Containers/Data/Application/uuid","containerized":true,"method":"LSApplicationWorkspace","msg":"Installed dev.sinapis.example as a User app.","registration":"User","plugins":[],"unregistered_plugins":[],"upgraded":false}`
 
+func TestDecodeAppDevice(t *testing.T) {
+	for _, tc := range []struct {
+		extra string
+		want  map[string]bool
+	}{
+		{`"capabilities":["apps.install"]`, map[string]bool{}},
+		{`"device_capabilities":["gps"]`, map[string]bool{"gps": true}},
+		{`"device_capabilities":{"arm64e":false}`, map[string]bool{"arm64e": false}},
+		{`"device_capabilities":{"gps":null}`, nil},
+		{`"device_capabilities":[1]`, nil},
+	} {
+		version, got, err := DecodeAppDevice(json.RawMessage(`{"ios_version":"26.6",` + tc.extra + `}`))
+		if (err == nil) != (tc.want != nil) || !reflect.DeepEqual(got, tc.want) || err == nil && version != "26.6" {
+			t.Fatal(tc.extra, version, got, err)
+		}
+	}
+}
+
 func TestAppsPagination(t *testing.T) {
 	var requests []map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

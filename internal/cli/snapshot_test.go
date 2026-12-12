@@ -6,10 +6,44 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Kuddev/sinapis/internal/vm"
 )
+
+func TestCompactRequiresOneOfflineTarget(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{nil, {"--directory", dir, "vm-id"}, {"--directory", dir, "--compression", "zstd,unsafe"}} {
+		var out bytes.Buffer
+		if err := Run(t.Context(), append([]string{"vm", "compact"}, args...), &out, new(bytes.Buffer)); err == nil || out.Len() != 0 {
+			t.Fatal(args, err, out.String())
+		}
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+}
+
+func TestSnapshotPackRequiresExplicitOfflineTarget(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"pack", "--name", "base", "--target", "clone"}, "用法"},
+		{[]string{"pack", "--name", "base", "--directory", "source", "--target", "clone", "--live"}, "用法"},
+		{[]string{"clone", "--cid", "4294967295"}, "CID"},
+		{[]string{"pack", "--cid", "0"}, "CID"},
+		{[]string{"create", "--cid", "42"}, "CID"},
+		{[]string{"clone", "--compression", "zstd"}, "仅用于 pack"},
+		{[]string{"pack", "--name", "base", "--directory", "source", "--target", "clone", "--compression", "zstd,extra"}, "仅支持 zstd 或 zlib"},
+	} {
+		err := Run(t.Context(), append([]string{"vm", "snapshot"}, tc.args...), new(bytes.Buffer), new(bytes.Buffer))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+	}
+}
 
 func TestCLIVMSnapshotCommands(t *testing.T) {
 	vmDir := t.TempDir()

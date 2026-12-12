@@ -149,3 +149,17 @@ func TestSettingsDerivedDirectories(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsThreadPresetsSurviveNormalization(t *testing.T) {
+	settings := fixture(1).Settings
+	for _, n := range uiapi.TranslationThreadPresets() {
+		settings.TranslationThreads = n
+		if got := normalizeUISettings(settings).TranslationThreads; got != n {
+			t.Fatalf("%d threads normalized to %d", n, got)
+		}
+	}
+	settings.TranslationThreads = 3
+	if normalizeUISettings(settings).TranslationThreads != 0 {
+		t.Fatal("invalid thread count survived")
+	}
+}

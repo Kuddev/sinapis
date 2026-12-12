@@ -18,6 +18,9 @@ import (
 // fall back to cold qcow2 baseline snapshots (`sinapis vm snapshot`).
 var ErrLiveSnapshotUnsupported = errors.New("当前 QEMU 引擎不支持运行中热快照，请停机后使用冷基线快照（sinapis vm snapshot）")
 
+// ErrSnapshotBusy indicates transient contention, not a failed capability probe.
+var ErrSnapshotBusy = errors.New("设备正在处理另一项控制操作")
+
 func runHMCSnapshot(ctx context.Context, endpoint, op, name string) error {
 	if err := vm.ValidateSnapshotName(name); err != nil {
 		return err
@@ -104,13 +107,17 @@ func DeleteLiveSnapshot(ctx context.Context, endpoint, name string) error {
 
 // blockSnapshots reads snapshots from the active writable image of each drive.
 // A full snapshot has VM state on one drive and disk-only entries on the others.
-func (m *monitor) blockSnapshots(ctx context.Context) ([]vm.SnapshotRecord, error) {
+func (m *monitor) blockSnapshots(ctx context.Context, profile vm.GuestProfileID) ([]vm.SnapshotRecord, error) {
 	data, err := m.call("query-block")
 	if err != nil {
 		return nil, monitorError(ctx, err)
 	}
+	return snapshotInventory(data, profile)
+}
+
+func snapshotInventory(data []byte, profile vm.GuestProfileID) ([]vm.SnapshotRecord, error) {
 	var drives []struct {
-		Inserted struct {
+		Inserted *struct {
 			ReadOnly bool `json:"ro"`
 			Image    struct {
 				Snapshots []struct {
@@ -125,14 +132,52 @@ func (m *monitor) blockSnapshots(ctx context.Context) ([]vm.SnapshotRecord, erro
 	if err := json.Unmarshal(data, &drives); err != nil {
 		return nil, err
 	}
-	records := make([]vm.SnapshotRecord, 0)
+	// Interrupted savevm can leave only part of a drive set. Keep its
+	// name reserved, but never offer it as a restorable generation.
+	type group struct {
+		record         vm.SnapshotRecord
+		drives, states int
+		invalid        bool
+	}
+	groups := make(map[string]*group)
+	writable := 0
 	for _, drive := range drives {
-		if drive.Inserted.ReadOnly {
+		if drive.Inserted == nil || drive.Inserted.ReadOnly {
 			continue
 		}
+		writable++
+		seen := make(map[string]bool)
 		for _, s := range drive.Inserted.Image.Snapshots {
-			records = append(records, vm.SnapshotRecord{Name: s.Name, Live: true, CreatedAt: time.Unix(s.Seconds, s.Nanos).UTC(), VMStateBytes: s.StateBytes})
+			if vm.ValidateSnapshotName(s.Name) != nil {
+				continue
+			}
+			g := groups[s.Name]
+			if g == nil {
+				g = &group{record: vm.SnapshotRecord{Profile: profile, Name: s.Name, Live: true, CreatedAt: time.Unix(s.Seconds, s.Nanos).UTC()}}
+				groups[s.Name] = g
+				if slot, ok := strings.CutPrefix(s.Name, "sinapis-warm-"); ok {
+					if _, err := vm.WarmTag(slot); err == nil {
+						g.record.WarmSlot = int(slot[0] - '0')
+					}
+				}
+			}
+			if seen[s.Name] || s.StateBytes < 0 || s.Nanos < 0 || s.Nanos >= 1e9 || !g.record.CreatedAt.Equal(time.Unix(s.Seconds, s.Nanos)) {
+				g.invalid = true
+			}
+			seen[s.Name] = true
+			g.drives++
+			if s.StateBytes > 0 {
+				g.states++
+				g.record.VMStateBytes = s.StateBytes
+			}
 		}
+	}
+	records := make([]vm.SnapshotRecord, 0, len(groups))
+	for _, g := range groups {
+		if g.invalid || g.drives != writable || g.states != 1 {
+			g.record.VMStateBytes = 0
+		}
+		records = append(records, g.record)
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
 	return records, nil
@@ -141,6 +186,11 @@ func (m *monitor) blockSnapshots(ctx context.Context) ([]vm.SnapshotRecord, erro
 // LiveSnapshot uses QEMU's inventory so a retry cannot overwrite an existing
 // tag, and an absent tag is rejected before loadvm can stop the guest.
 func LiveSnapshot(ctx context.Context, endpoint, op, name string) (any, error) {
+	return GuestLiveSnapshot(ctx, endpoint, op, name, "")
+}
+
+func GuestLiveSnapshot(ctx context.Context, endpoint, op, name string, profile vm.GuestProfileID) (any, error) {
+
 	if op != "snapshot.list" {
 		if err := vm.ValidateSnapshotName(name); err != nil {
 			return nil, err
@@ -157,7 +207,7 @@ func LiveSnapshot(ctx context.Context, endpoint, op, name string) (any, error) {
 	if err := m.conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
-	records, err := m.blockSnapshots(ctx)
+	records, err := m.blockSnapshots(ctx, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +223,7 @@ func LiveSnapshot(ctx context.Context, endpoint, op, name string) (any, error) {
 		if op == "snapshot.create" {
 			return nil, fmt.Errorf("快照 %q 已存在", name)
 		}
-		if s.VMStateBytes > 0 {
+		if s.VMStateBytes > 0 || op == "snapshot.delete" && s.WarmSlot > 0 {
 			found = s
 			break
 		}
@@ -183,7 +233,7 @@ func LiveSnapshot(ctx context.Context, endpoint, op, name string) (any, error) {
 		if err := m.hmpSnapshot(ctx, "savevm", name); err != nil {
 			return nil, err
 		}
-		records, err = m.blockSnapshots(ctx)
+		records, err = m.blockSnapshots(ctx, profile)
 		if err != nil {
 			return nil, fmt.Errorf("QEMU 已保存快照，读取记录失败：%w", err)
 		}

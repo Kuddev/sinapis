@@ -3,61 +3,67 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strconv"
 	"strings"
+
+	"github.com/Kuddev/sinapis/internal/guest"
+	"github.com/Kuddev/sinapis/internal/ipa"
 )
 
-// Compare the IPA requirement with the running guest, not a cached VM label.
-func checkMinimumIOS(ctx context.Context, client Guest, minimum string) error {
-	if minimum == "" {
-		return nil
-	}
-	needed, err := iosVersionParts(minimum)
-	if err != nil {
-		return fmt.Errorf("IPA 的 MinimumOSVersion 无效：%w", err)
-	}
-	data, err := client.RPC(ctx, "device.info", map[string]any{})
-	if err != nil {
-		return fmt.Errorf("检查客体 iOS 版本：%w", err)
-	}
-	var info struct {
-		Version string `json:"ios_version"`
-	}
-	if err := json.Unmarshal(data, &info); err != nil || info.Version == "" {
-		return errors.New("客体未返回有效的 iOS 版本，无法确认应用兼容性")
-	}
-	current, err := iosVersionParts(info.Version)
-	if err != nil {
-		return fmt.Errorf("客体 iOS 版本无效：%w", err)
-	}
-	for i, need := range needed {
-		if current[i] > need {
-			return nil
+// Check the running guest once, even when only an embedded library has
+// a deployment target. Do not compare watchOS requirements with iOS.
+func checkCompatibility(ctx context.Context, client Guest, app *ipa.Info, device *ipa.Device) (string, error) {
+	for _, b := range app.Binaries {
+		if b.Watch {
+			continue
 		}
-		if current[i] < need {
-			return fmt.Errorf("此应用需要 iOS %s 或更高版本；当前设备为 iOS %s", minimum, info.Version)
+		needDevice := len(b.Families) > 0 || b.MinimumOS != "" || len(b.Required) > 0
+		for _, s := range b.Slices {
+			needDevice = needDevice || s.MinimumOS != "" || s.Arch == "arm64e"
 		}
+		if !needDevice {
+			continue
+		}
+		data, err := client.RPC(ctx, "device.info", map[string]any{})
+		if err != nil {
+			return "", fmt.Errorf("检查客体 iOS 版本与设备能力：%w", err)
+		}
+		d, err := appDevice(data)
+		if err != nil {
+			return "", err
+		}
+		*device = d
+		unknown, err := app.CheckDeviceContext(ctx, d)
+		if err != nil {
+			return "", err
+		}
+		if len(unknown) > 0 {
+			return "客体未报告应用要求的设备能力：" + strings.Join(unknown, "、"), nil
+		}
+		break
 	}
-	return nil
+	return "", nil
 }
 
-func iosVersionParts(value string) ([4]uint64, error) {
-	var result [4]uint64
-	parts := strings.Split(value, ".")
-	if len(parts) > len(result) {
-		return result, fmt.Errorf("%q 不是有效版本号", value)
+func appDevice(data json.RawMessage) (ipa.Device, error) {
+	version, caps, err := guest.DecodeAppDevice(data)
+	if err != nil {
+		return ipa.Device{}, err
 	}
-	for i, part := range parts {
-		if part == "" || strings.IndexFunc(part, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-			return result, fmt.Errorf("%q 不是有效版本号", value)
-		}
-		v, err := strconv.ParseUint(part, 10, 32)
-		if err != nil {
-			return result, fmt.Errorf("%q 不是有效版本号", value)
-		}
-		result[i] = v
+	var facts struct {
+		Family  int    `json:"device_family"`
+		Product string `json:"product_type"`
 	}
-	return result, nil
+	if err := json.Unmarshal(data, &facts); err != nil || facts.Family < 0 || facts.Family > 2 {
+		return ipa.Device{}, fmt.Errorf("客体 device_family 无效")
+	}
+	if facts.Family == 0 {
+		switch {
+		case strings.HasPrefix(facts.Product, "iPhone"):
+			facts.Family = 1
+		case strings.HasPrefix(facts.Product, "iPad"):
+			facts.Family = 2
+		}
+	}
+	return ipa.Device{Version: version, Capabilities: caps, Family: facts.Family}, nil
 }

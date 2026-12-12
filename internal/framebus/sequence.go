@@ -12,6 +12,12 @@ import (
 // substituted. Pixels remain shared memory and are not copied. Dirty is relative
 // to sequence-1 in this mapping; consumers that skipped it must repaint in full.
 func (b *Buffer) AcquireSequence(sequence uint64) (*Frame, error) {
+	return b.AcquireSequenceAfter(sequence, sequence-1)
+}
+
+// AcquireSequenceAfter reads an exact lease with damage relative to the last
+// delivered sequence. Pass zero on first use of a new mapping.
+func (b *Buffer) AcquireSequenceAfter(sequence, after uint64) (*Frame, error) {
 	b.life.RLock()
 	defer b.life.RUnlock()
 	if b.closed.Load() {
@@ -32,7 +38,7 @@ func (b *Buffer) AcquireSequence(sequence uint64) (*Frame, error) {
 				atomic.AddUint32(state, ^uint32(0))
 				continue
 			}
-			return b.leaseSlot(slot, sequence, sequence > 1)
+			return b.leaseSlot(slot, sequence, after != 0 && sequence == after+1)
 		}
 	}
 	return nil, ErrNoFrame

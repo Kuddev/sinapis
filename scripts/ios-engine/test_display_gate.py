@@ -23,8 +23,9 @@ class DisplayGateTests(unittest.TestCase):
             'schema': 1, 'test': 'synthetic-native-frame-publisher', 'passed': True, 'platform': 'win32',
             'sources': {name: package.digest(ROOT / name) for name in (
                 'engine/framebus/display_probe.c', 'engine/qemu/ui/sinapis-display.c',
+                'engine/qemu/ui/sinapis-d3d11.h',
                 'engine/qemu/ui/sinapis-pixels.h', 'engine/qemu/include/ui/sinapis-display.h', 'engine/include/sinapis_frames.h',
-                'scripts/ios-engine/display-test.py')},
+                'scripts/ios-engine/display-test.py', 'scripts/ios-engine/tests/d3d11-shared.c')},
         }
 
     def load(self):
@@ -44,13 +45,16 @@ class DisplayGateTests(unittest.TestCase):
                 self.report[key] = original
 
     def test_stale_or_missing_source(self):
-        key = 'engine/include/sinapis_frames.h'
-        self.report['sources'][key] = '0' * 64
-        with self.assertRaises(SystemExit):
-            self.load()
-        del self.report['sources'][key]
-        with self.assertRaises(SystemExit):
-            self.load()
+        for key in ('engine/include/sinapis_frames.h', 'scripts/ios-engine/tests/d3d11-shared.c'):
+            with self.subTest(key=key):
+                digest = self.report['sources'][key]
+                self.report['sources'][key] = '0' * 64
+                with self.assertRaises(SystemExit):
+                    self.load()
+                del self.report['sources'][key]
+                with self.assertRaises(SystemExit):
+                    self.load()
+                self.report['sources'][key] = digest
 
     def test_failed_rerun_removes_previous_report(self):
         self.load()

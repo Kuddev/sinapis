@@ -68,6 +68,9 @@ func (s *NativeDisplay) SendInput(ctx context.Context, events []*agentv1.InputEv
 	if s.closing || s.ctx.Err() != nil {
 		return errors.New("native display session closed")
 	}
+	if s.desktop {
+		return s.sendTablet(ctx, events)
+	}
 	// Reject the entire malformed batch before transmitting any event.
 	next := s.touch
 	for _, event := range events {
@@ -94,6 +97,9 @@ func (s *NativeDisplay) SendInput(ctx context.Context, events []*agentv1.InputEv
 }
 
 func (s *NativeDisplay) releaseTouch(ctx context.Context) error {
+	if s.desktop {
+		return s.releaseTablet(ctx)
+	}
 	if !s.touch.active {
 		return nil
 	}

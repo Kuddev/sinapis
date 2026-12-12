@@ -403,6 +403,7 @@ type TextLabel struct {
 	BitmapOrigin      image.Point
 	BitmapDirty       image.Rectangle
 	BitmapBaseVersion uint32
+	BitmapNative      gfx.NativeBitmap
 	// BitmapUpload is true only when Bitmap content must cross a native
 	// boundary. A false bitmap label references the matching retained texture.
 	BitmapUpload bool

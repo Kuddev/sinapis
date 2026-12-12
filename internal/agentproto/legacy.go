@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	pb "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
-	"github.com/Kuddev/sinapis/internal/guest"
 )
 
 // Device is the common host-facing protocol used by native and legacy agents.
@@ -17,7 +16,12 @@ type Device interface {
 
 // Vphoned maps only the implemented legacy operations; it never advertises
 // semantic UI trees or input injection that vphoned has not negotiated.
-type Vphoned struct{ Client *guest.Client }
+type Vphoned struct {
+	Client interface {
+		Health(context.Context) (json.RawMessage, error)
+		RPC(context.Context, string, any) (json.RawMessage, error)
+	}
+}
 
 func (Vphoned) Handshake() *pb.Handshake {
 	return &pb.Handshake{AgentVersion: "1.0-compat", Os: "ios", Capabilities: []string{"health", "system.shutdown", "apps.list", "apps.install", "apps.launch"}}

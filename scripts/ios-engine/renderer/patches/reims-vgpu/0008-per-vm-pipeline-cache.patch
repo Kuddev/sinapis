@@ -1,0 +1,415 @@
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/device.rs b/crates/reims-vgpu-vulkan/src/gpu/device.rs
+index 7af651c..496b4c1 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu/device.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/device.rs
+@@ -326,8 +326,10 @@ pub fn adopt(raw: rt::Device) -> VulkanDevice {
+     #[cfg(target_os = "linux")]
+     crate::os::learn_view_imports(&raw);
+     #[cfg(not(test))]
+-    if let Some(home) = std::env::var_os("HOME") {
+-        crate::records::warm(&raw, crate::records::path_in(home.as_ref()));
++    if !raw.shader_cache_directory().as_os_str().is_empty()
++        && let Some(path) = &crate::platform::CACHE.records
++    {
++        crate::records::warm(&raw, path.clone());
+     }
+     crate::work_log::start(&raw);
+     start_in_place_checks(&raw);
+diff --git a/crates/reims-vgpu-vulkan/src/platform.rs b/crates/reims-vgpu-vulkan/src/platform.rs
+index 69c9fbf..3a834e2 100644
+--- a/crates/reims-vgpu-vulkan/src/platform.rs
++++ b/crates/reims-vgpu-vulkan/src/platform.rs
+@@ -267,9 +267,9 @@ pub const VIDEO_DECODE_UNIFIED_LAYOUTS_EXTENSION: &std::ffi::CStr = c"VK_KHR_uni
+ /// The options every device is made with: the runtime's defaults, whose loader search finds
+ /// Homebrew's (`vulkan-loader`, beside its `molten-vk`), with the window system's extensions where
+ /// a display's window presents through Vulkan (on Linux, [`crate::os::add_window_extensions`]), the
+-/// shader cache in
++/// shader cache under `SINAPIS_PIPELINE_CACHE_DIR` for a VM, otherwise in
+ /// `~/.cache/reims-vgpu-vulkan` ([`SHADER_CACHE`]; the runtime's default directory when `HOME` is
+-/// not set), which every process shares, holding [`SHADER_CACHE_CAPACITY`], each pipeline state's
++/// not set), each pipeline state's
+ /// record kept in the file beside it for later processes' warm passes ([`crate::records`]; none
+ /// in the unit tests), a command buffer's
+ /// GPU times answered from the host's clock (`gpu_times_from_host`), the runtime's device policy,
+@@ -359,16 +359,11 @@ pub(crate) fn device_options() -> &'static rt::DeviceOptions {
+                 options.announce_each = rt::Degradation::ALL.iter().copied().collect();
+             }
+         }
+-        if let Some(home) = std::env::var_os("HOME") {
+-            options.shader_cache =
+-                rt::ShaderCacheOptions::in_directory(PathBuf::from(&home).join(SHADER_CACHE));
+-            #[cfg(not(test))]
+-            {
+-                options.pipeline_records =
+-                    crate::records::hook(crate::records::path_in(home.as_ref()));
+-            }
++        options.shader_cache = CACHE.shaders.clone();
++        #[cfg(not(test))]
++        {
++            options.pipeline_records = CACHE.records.clone().and_then(crate::records::hook);
+         }
+-        options.shader_cache.capacity = SHADER_CACHE_CAPACITY;
+         options.extra_queues = vec![ash::vk::QueueFlags::VIDEO_DECODE_KHR];
+         options.reserved_queues = 1;
+         options.optional_device_extensions = (VIDEO_DECODE_EXTENSIONS.iter())
+@@ -491,6 +486,45 @@ fn exact_policy(exact: Option<&str>) -> metal2vulkan::device::DevicePolicy {
+     policy
+ }
+
++/// Resolve once, including on Windows hosts without HOME. Keep replay descriptors outside the
++/// runtime's LRU tree. The runtime versions translations by source digest and driver data by
++/// adapter, driver version and pipelineCacheUUID. PipelineRecord checks its own codec version.
++pub(crate) struct Cache {
++    pub(crate) shaders: rt::ShaderCacheOptions,
++    pub(crate) records: Option<PathBuf>,
++}
++
++impl Cache {
++    pub(crate) fn new(vm: Option<PathBuf>, home: Option<PathBuf>) -> Self {
++        if let Some(root) = vm {
++            let mut shaders = rt::ShaderCacheOptions::default();
++            shaders.best_effort = true;
++            shaders.capacity = 4 << 30;
++            let records = root.is_absolute().then(|| {
++                shaders.directory = Some(root.join("shaders"));
++                root.join("pipelines-v1")
++            });
++            return Self { shaders, records };
++        }
++        let mut shaders = rt::ShaderCacheOptions::default();
++        shaders.directory = home.as_ref().map(|dir| dir.join(SHADER_CACHE));
++        shaders.capacity = SHADER_CACHE_CAPACITY;
++        Self {
++            shaders,
++            records: home.as_deref().map(crate::records::path_in),
++        }
++    }
++}
++
++pub(crate) static CACHE: LazyLock<Cache> = LazyLock::new(|| {
++    let vm = if cfg!(test) {
++        None
++    } else {
++        std::env::var_os("SINAPIS_PIPELINE_CACHE_DIR").map(PathBuf::from)
++    };
++    Cache::new(vm, std::env::var_os("HOME").map(PathBuf::from))
++});
++
+ /// The shader cache's directory under `HOME`, which every process of the library shares. It
+ /// holds the runtime's translations of the guest's functions and each pipeline's driver record
+ /// (MoltenVK's included: about 1.7 MB for a macOS 26 guest's `Xgc` pipeline
+@@ -963,6 +997,29 @@ pub(crate) mod tests {
+         assert_eq!(device_options().shader_cache.capacity, 1 << 30);
+     }
+
++    #[test]
++    fn vm_cache_does_not_need_or_fall_back_to_home() {
++        let root = std::env::current_dir().unwrap();
++        let a = Cache::new(Some(root.join("a")), None);
++        let b = Cache::new(Some(root.join("b")), Some(root.clone()));
++        assert_eq!(a.shaders.directory, Some(root.join("a/shaders")));
++        assert_eq!(a.records, Some(root.join("a/pipelines-v1")));
++        assert_eq!(a.shaders.capacity, 4 << 30);
++        assert!(a.shaders.best_effort);
++        assert_ne!(a.shaders.directory, b.shaders.directory);
++        assert_ne!(a.records, b.records);
++        for path in [PathBuf::new(), PathBuf::from("relative")] {
++            let invalid = Cache::new(Some(path), Some(root.clone()));
++            assert!(invalid.shaders.best_effort);
++            assert_eq!(invalid.shaders.directory, None);
++            assert_eq!(invalid.records, None);
++        }
++        let legacy = Cache::new(None, Some(root.clone()));
++        assert_eq!(legacy.shaders.directory, Some(root.join(SHADER_CACHE)));
++        assert!(!legacy.shaders.best_effort);
++        assert_eq!(legacy.records, Some(crate::records::path_in(&root)));
++    }
++
+     /// A strict process, as every test of this crate is, waits for each pipeline until it is
+     /// made: no draw or dispatch is dropped for its compile's time, which would die here
+     #[test]
+diff --git a/crates/reims-vgpu-vulkan/src/records.rs b/crates/reims-vgpu-vulkan/src/records.rs
+index 12f7d1a..bb69bc1 100644
+--- a/crates/reims-vgpu-vulkan/src/records.rs
++++ b/crates/reims-vgpu-vulkan/src/records.rs
+@@ -4,7 +4,8 @@
+ //!
+ //! - **Recorded.** Each pipeline state a device creates hands the runtime's record of it
+ //!   (`DeviceOptions::pipeline_records`) to [`hook`], on the creating thread; the hook only sends
+-//!   it to the writer thread (`reims-vgpu-records`), which appends each record the file does not
++//!   it to the writer thread (`reims-vgpu-records`), dropping hints if the queue is full.
++//!   The writer appends each record the file does not
+ //!   hold yet to the records file ([`RECORDS`], beside the shader cache's directory, whose
+ //!   libraries the records name), once, in the order first made. The file is appended to and
+ //!   never rewritten; past [`CAPACITY`] bytes nothing more is appended.
+@@ -30,13 +31,12 @@
+ use std::collections::HashSet;
+ use std::fs::{File, OpenOptions};
+ use std::hash::{Hash, Hasher};
+-use std::io::Write;
++use std::io::{self, Read, Seek, SeekFrom, Write};
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+-use std::sync::mpsc::{Receiver, Sender, channel};
++use std::sync::mpsc::{SyncSender, sync_channel};
+
+ use metal2vulkan_runtime as rt;
+-use reims_vgpu_core::sync::Mutex;
+
+ /// The records file under `HOME`, beside the shader cache's directory.
+ pub(crate) const RECORDS: &str = ".cache/reims-vgpu-vulkan-pipelines";
+@@ -87,21 +87,29 @@ pub(crate) fn split(file: &[u8]) -> Vec<&[u8]> {
+             .map(u32::from_le_bytes)
+     };
+     let mut out = Vec::new();
++    // A damaged stream may contain overlapping frames. Bound both re-hashing and the
++    // number of tiny descriptors one corrupt file can put in the warm queue.
++    let mut budget = file.len().saturating_mul(2);
+     let mut at = 0;
+-    while at + FRAME_HEAD <= file.len() {
++    while at + FRAME_HEAD <= file.len() && out.len() < 131_072 {
+         if word(at) != Some(MAGIC) {
+             at += 1;
+             continue;
+         }
+         let len = word(at + 4).unwrap_or_default() as usize;
+         let body = at + FRAME_HEAD;
+-        match file.get(body..body.saturating_add(len)) {
+-            Some(record) if Some(fnv1a(record)) == word(at + 8) => {
++        if let Some(record) = file.get(body..body.saturating_add(len)) {
++            if len > budget {
++                break;
++            }
++            budget -= len;
++            if Some(fnv1a(record)) == word(at + 8) {
+                 out.push(record);
+                 at = body + len;
++                continue;
+             }
+-            _ => at += 1,
+         }
++        at += 1;
+     }
+     out
+ }
+@@ -123,15 +131,23 @@ struct Keeper {
+ }
+
+ impl Keeper {
+-    /// The file at `path` as it stands: its records' keys read, opened to append (none where it
+-    /// cannot be).
++    /// Only the background writer opens for appending. The initial index and later
++    /// concurrent appends are read under the same lock as the first write that needs them.
+     fn open(path: PathBuf) -> Keeper {
+-        let read = std::fs::read(&path).unwrap_or_default();
+-        let held = split(&read).into_iter().map(key).collect();
++        let mut dirs = std::fs::DirBuilder::new();
++        dirs.recursive(true);
++        let mut options = OpenOptions::new();
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
++            dirs.mode(0o700);
++            options.mode(0o600);
++        }
+         if let Some(dir) = path.parent() {
+-            let _ = std::fs::create_dir_all(dir);
++            let _ = dirs.create(dir);
+         }
+-        let file = OpenOptions::new().create(true).append(true).open(&path);
++        // Windows cannot lock a file opened for append alone.
++        let file = options.create(true).read(true).append(true).open(&path);
+         if let Err(e) = &file {
+             log::warn!(
+                 target: "reims_vgpu_vulkan::records",
+@@ -142,45 +158,71 @@ impl Keeper {
+         Keeper {
+             path,
+             file: file.ok(),
+-            held,
+-            bytes: read.len() as u64,
++            held: HashSet::new(),
++            bytes: 0,
+         }
+     }
+
+-    /// Appends `record` where the file does not hold it and has room: one write of its frame, so
+-    /// a process appending at once lands before or after it.
++    /// Serialize the size check, deduplication and append across processes.
+     fn keep(&mut self, record: &[u8]) {
+-        let Some(file) = self.file.as_mut() else {
++        if self.file.is_none() || self.bytes + (FRAME_HEAD + record.len()) as u64 > CAPACITY {
+             return;
+-        };
+-        let framed = frame(record);
+-        if self.bytes + framed.len() as u64 > CAPACITY || !self.held.insert(key(record)) {
++        }
++        let id = key(record);
++        if self.held.contains(&id) {
+             return;
+         }
+-        match file.write_all(&framed) {
+-            Ok(()) => self.bytes += framed.len() as u64,
+-            Err(e) => {
+-                log::warn!(
+-                    target: "reims_vgpu_vulkan::records",
+-                    "a pipeline record was not appended to {}: {e}; no more are kept",
+-                    self.path.display()
+-                );
+-                self.file = None;
+-            }
++        let Some(mut file) = self.file.take() else {
++            return;
++        };
++        match self.append(&mut file, record, id) {
++            Ok(()) => self.file = Some(file),
++            Err(e) => log::warn!(
++                target: "reims_vgpu_vulkan::records",
++                "a pipeline record was not appended to {}: {e}; no more are kept",
++                self.path.display()
++            ),
+         }
+     }
++
++    fn append(&mut self, file: &mut File, record: &[u8], id: u64) -> io::Result<()> {
++        file.lock()?;
++        // On error keep() drops the file, releasing the lock.
++        let len = file.metadata()?.len();
++        if len > CAPACITY || len < self.bytes {
++            return Err(io::Error::other("invalid pipeline record file size"));
++        }
++        if len > self.bytes {
++            file.seek(SeekFrom::Start(self.bytes))?;
++            let mut tail = vec![0; (len - self.bytes) as usize];
++            file.read_exact(&mut tail)?;
++            self.held.extend(split(&tail).into_iter().map(key));
++            self.bytes = len;
++        }
++        let end = len + (FRAME_HEAD + record.len()) as u64;
++        if end <= CAPACITY && self.held.insert(id) {
++            file.write_all(&frame(record))?;
++            self.bytes = end;
++        }
++        file.unlock()
++    }
+ }
+
+ /// The writer's end of the records file at `path`: a thread that appends each record sent
+-/// ([`Keeper::keep`]), reading the file first, until every sender is gone.
+-fn writer(path: PathBuf) -> Option<Sender<rt::PipelineRecord>> {
+-    let (send, receive): (Sender<rt::PipelineRecord>, Receiver<rt::PipelineRecord>) = channel();
++/// ([`Keeper::keep`]) until every sender is gone.
++fn writer(path: PathBuf) -> Option<SyncSender<rt::PipelineRecord>> {
++    let (send, receive) = sync_channel::<rt::PipelineRecord>(256);
+     let started = std::thread::Builder::new()
+         .name("reims-vgpu-records".into())
+         .spawn(move || {
++            // A device whose cache probe failed never sends records. Do not touch its path.
++            let Ok(first) = receive.recv() else { return };
+             let mut keeper = Keeper::open(path);
+-            for record in receive {
++            for record in std::iter::once(first).chain(receive) {
+                 keeper.keep(&record.to_bytes());
++                if keeper.file.is_none() {
++                    return;
++                }
+             }
+         });
+     started.ok().map(|_| send)
+@@ -190,15 +232,28 @@ fn writer(path: PathBuf) -> Option<Sender<rt::PipelineRecord>> {
+ /// (the module docs): it sends the record to the writer thread and returns. None where the
+ /// thread did not start.
+ pub(crate) fn hook(path: PathBuf) -> Option<Arc<dyn Fn(rt::PipelineRecord) + Send + Sync>> {
+-    let send = Mutex::new(writer(path)?);
++    let send = writer(path)?;
+     Some(Arc::new(move |record| {
+-        let _ = send.lock().send(record);
++        // A stalled disk can lose a prewarm hint, never stall pipeline creation.
++        let _ = send.try_send(record);
+     }))
+ }
+
++fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
++    let mut file = File::open(path)?;
++    file.lock_shared()?;
++    let len = file.metadata()?.len();
++    if len > CAPACITY {
++        return Err(io::Error::other("oversized pipeline record file"));
++    }
++    let mut bytes = vec![0; len as usize];
++    file.read_exact(&mut bytes)?;
++    Ok(bytes)
++}
++
+ /// The records of the file at `path`, in its order.
+ pub(crate) fn read(path: &Path) -> Vec<rt::PipelineRecord> {
+-    let bytes = std::fs::read(path).unwrap_or_default();
++    let bytes = read_bytes(path).unwrap_or_default();
+     split(&bytes)
+         .into_iter()
+         .filter_map(rt::PipelineRecord::from_bytes)
+@@ -371,15 +426,62 @@ mod tests {
+         assert_eq!(std::fs::read(&path).unwrap(), bytes, "past its capacity");
+     }
+
++    #[test]
++    fn simultaneous_writers_keep_each_record_once() {
++        let dir = Scratch::new("concurrent");
++        let path = dir.0.join("records");
++        std::thread::scope(|scope| {
++            for i in 0..4u8 {
++                let path = path.clone();
++                scope.spawn(move || {
++                    let mut keeper = Keeper::open(path);
++                    for j in 0..100u8 {
++                        keeper.keep(&[i, j]);
++                        keeper.keep(&[42, j]);
++                    }
++                });
++            }
++        });
++        let bytes = read_bytes(&path).unwrap();
++        let records = split(&bytes);
++        assert_eq!(bytes.len(), (FRAME_HEAD + 2) * 500);
++        assert_eq!(records.len(), 500);
++        assert_eq!(records.into_iter().collect::<HashSet<_>>().len(), 500);
++    }
++
++    #[test]
++    fn oversized_files_are_never_read_or_extended() {
++        let dir = Scratch::new("limit");
++        let path = dir.0.join("records");
++        File::create(&path).unwrap().set_len(CAPACITY + 1).unwrap();
++        assert!(read_bytes(&path).is_err());
++        Keeper::open(path.clone()).keep(b"not appended");
++        assert_eq!(std::fs::metadata(&path).unwrap().len(), CAPACITY + 1);
++    }
++
++    #[test]
++    fn damage_does_not_hide_future_records() {
++        let dir = Scratch::new("tail");
++        let path = dir.0.join("records");
++        let mut bytes = frame(b"one");
++        bytes.extend_from_slice(&frame(b"torn")[..FRAME_HEAD + 1]);
++        std::fs::write(&path, &bytes).unwrap();
++        let mut keeper = Keeper::open(path.clone());
++        keeper.keep(b"two");
++        keeper.keep(b"one");
++        assert_eq!(split(&read_bytes(&path).unwrap()), [b"one", b"two"]);
++    }
++
+     /// A state a device with the hook creates is recorded in the file, and a device over the same
+     /// shader cache directory warms it: the pass makes it, unasked
+     #[test]
+     fn a_created_state_is_recorded_and_warmed() {
+         let dir = Scratch::new("warm");
+-        let path = dir.0.join("records");
++        let cache = crate::platform::Cache::new(Some(dir.0.clone()), None);
++        let path = cache.records.unwrap();
+         let options = || {
+             let mut options = rt::DeviceOptions::default();
+-            options.shader_cache = rt::ShaderCacheOptions::in_directory(dir.0.join("cache"));
++            options.shader_cache = cache.shaders.clone();
+             options
+         };
+         {

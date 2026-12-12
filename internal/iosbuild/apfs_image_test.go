@@ -8,12 +8,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 func apfsTestProcess(mode string) {
 	files := map[string][]byte{}
+	if mode == "volume" {
+		files["/empty"] = nil
+		files["/large"] = bytes.Repeat([]byte("cache"), 120000)
+	}
 	for {
 		var h [20]byte
 		if _, err := io.ReadFull(os.Stdin, h[:]); err != nil {
@@ -54,6 +59,15 @@ func apfsTestProcess(mode string) {
 		case 3:
 			files[string(name)] = payload
 		case 4, 5, 6, 7:
+		case 10:
+			switch string(name) {
+			case "/":
+				output = []byte("z\x00a\x00")
+			case "/old":
+				status = -38
+			case "/missing":
+				status = -2
+			}
 		default:
 			status = -38
 		}
@@ -88,12 +102,74 @@ func openAPFSTest(t *testing.T, mode string) *APFSImage {
 	if err = os.WriteFile(image, []byte("synthetic image transport fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := OpenAPFSImage(context.Background(), helper, image, true)
+	s, err := OpenAPFSImage(context.Background(), helper, image, mode != "volume")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Abort)
 	return s
+}
+
+func TestAPFSStreamRequiresExactConsumption(t *testing.T) {
+	for _, mode := range []string{"too-small", "too-large", "unread", "failed"} {
+		t.Run(mode, func(t *testing.T) {
+			img := openAPFSTest(t, "volume")
+			size := int64(600000)
+			if mode == "too-small" {
+				size--
+			}
+			if mode == "too-large" {
+				size++
+			}
+			called := false
+			err := img.streamFile(t.Context(), "/large", size, func(r io.Reader) error {
+				called = true
+				if mode == "failed" {
+					return io.ErrClosedPipe
+				}
+				return nil
+			})
+			if err == nil || called != (size == 600000) || mode == "failed" && !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatal(called, err)
+			}
+			if _, err := img.Stat(t.Context(), "/"); err == nil {
+				t.Fatal("reused interrupted response")
+			}
+			if img.Close() == nil {
+				t.Fatal("unconsumed response accepted")
+			}
+		})
+	}
+}
+
+func TestAPFSReadDir(t *testing.T) {
+	s := openAPFSTest(t, "files")
+	ctx := context.Background()
+	if _, err := s.ReadDir(ctx, "/missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	got, err := s.ReadDir(ctx, "/")
+	if err != nil || len(got) != 2 || got[0].Name != "a" || got[1].Name != "z" || got[1].Mode != 0040755 {
+		t.Fatal(got, err)
+	}
+	if empty, err := s.ReadDir(ctx, "/a"); err != nil || len(empty) != 0 {
+		t.Fatal(empty, err)
+	}
+	if _, err := s.ReadDir(ctx, "/old"); err == nil || !strings.Contains(err.Error(), "update sinapis-apfs") {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err == nil {
+		t.Fatal("old helper was accepted")
+	}
+}
+
+func TestAPFSDirNamesRejectInvalidRecords(t *testing.T) {
+	for _, data := range []string{"a", "b\x00c", "\x00", ".\x00", "..\x00", "../x\x00", "a/b\x00",
+		"a\\b\x00", "a\n\x00", "\xff\x00", "a\x00b\x00a\x00", strings.Repeat("z\x00", 16385)} {
+		if _, err := apfsDirNames(data); err == nil {
+			t.Fatalf("accepted invalid listing (%d bytes)", len(data))
+		}
+	}
 }
 
 func TestAPFSImageStreamsFilesAndRejectsInvalidPaths(t *testing.T) {

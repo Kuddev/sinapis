@@ -122,7 +122,10 @@ func TestSFTPReadlinkPreservesGuestAlias(t *testing.T) {
 }
 
 func TestSFTPWriteUsesExclusiveCreateAndExactPayload(t *testing.T) {
-	content := strings.Repeat("payload", 100000)
+	// Cross a full window and end with a one-byte packet.
+	size := (sftpWriteWindow+1)*sftpWriteChunk + 1
+	content := strings.Repeat("payload", size/7+1)[:size]
+	handle := []byte("file\x00handle")
 	var received bytes.Buffer
 	s := sftpFixture(t, func(c net.Conn) {
 		kind, id, body := readSFTP(t, c)
@@ -132,17 +135,20 @@ func TestSFTPWriteUsesExclusiveCreateAndExactPayload(t *testing.T) {
 		if kind != sftpOpen || name != "/mnt1/file.new" || flags != 2|8|32 {
 			t.Error("write must exclusively create temporary path")
 		}
-		sendSFTP(t, c, sftpHandle, id, putString(nil, []byte("h")))
+		sendSFTP(t, c, sftpHandle, id, putString(nil, handle))
 		for received.Len() < len(content) {
 			var pending []uint32
 			for len(pending) < sftpWriteWindow && received.Len() < len(content) {
 				kind, id, body = readSFTP(t, c)
 				p = packetReader{data: body}
-				_ = p.bytes()
+				gotHandle := p.bytes()
 				offset := p.u64()
 				data := p.bytes()
-				if kind != sftpWrite || offset != uint64(received.Len()) || len(data) > 32<<10 {
+				if kind != sftpWrite || !bytes.Equal(gotHandle, handle) || p.err != nil || len(p.data) != 0 ||
+					offset != uint64(received.Len()) || len(data) != min(sftpWriteChunk, size-received.Len()) {
 					t.Error("invalid write offset or packet size")
+					c.Close()
+					return
 				}
 				received.Write(data)
 				pending = append(pending, id)

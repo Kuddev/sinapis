@@ -8,6 +8,10 @@ import (
 	"os"
 )
 
+type SharedTexture struct{}
+
+func (*Frame) SharedTexture() SharedTexture { return SharedTexture{} }
+
 func Open(path string) (*Buffer, error) {
 	stat, err := os.Lstat(path)
 	if err != nil {

@@ -58,6 +58,9 @@ type DisplayFrame struct {
 	// Dirty is leased with Frame and relative to the preceding sequence in
 	// this mapping. A missing base or empty list requires a full repaint.
 	Dirty []framebus.Rect
+	// Texture is local to this mapping. The renderer must acquire the
+	// descriptor's exact sequence or draw Frame.BGRA instead.
+	Texture framebus.SharedTexture
 	// Descriptor names the shared frame held by Release. Local backends may
 	// also supply Frame; gRPC transmits Descriptor only and maps it client-side.
 	Descriptor *FrameDescriptor

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"howett.net/plist"
@@ -22,31 +24,41 @@ func inspectTree(directory, product, board string) (iosbuild.FirmwareInfo, error
 }
 
 func inspectTreeManifest(directory, name, product, board string) (iosbuild.FirmwareInfo, error) {
-	var info iosbuild.FirmwareInfo
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return info, err
+		return iosbuild.FirmwareInfo{}, err
 	}
 	defer root.Close()
-	stat, err := root.Lstat(name)
+	manifest, err := readTreeManifest(root, name)
 	if err != nil {
-		return info, err
+		return iosbuild.FirmwareInfo{}, err
 	}
-	if !stat.Mode().IsRegular() || stat.Size() > 16<<20 {
-		return info, errors.New("extracted BuildManifest is not a bounded regular file")
+	return manifest.firmwareInfo(product, board)
+}
+
+type treeManifest struct {
+	ProductVersion, ProductBuildVersion string
+	SupportedProductTypes               []string
+	BuildIdentities                     []struct {
+		Info     struct{ DeviceClass string }
+		Manifest struct {
+			RestoreRamDisk struct{ Info struct{ Path string } }
+		}
 	}
-	data, err := root.ReadFile(name)
+}
+
+func readTreeManifest(root *os.Root, name string) (treeManifest, error) {
+	var manifest treeManifest
+	data, err := readGuestOriginal(root, name, 16<<20)
 	if err != nil {
-		return info, err
+		return manifest, err
 	}
-	var manifest struct {
-		ProductVersion, ProductBuildVersion string
-		SupportedProductTypes               []string
-		BuildIdentities                     []struct{ Info struct{ DeviceClass string } }
-	}
-	if _, err = plist.Unmarshal(data, &manifest); err != nil {
-		return info, err
-	}
+	_, err = plist.Unmarshal(data, &manifest)
+	return manifest, err
+}
+
+func (manifest treeManifest) firmwareInfo(product, board string) (iosbuild.FirmwareInfo, error) {
+	var info iosbuild.FirmwareInfo
 	info.Version, info.Build, info.Products = manifest.ProductVersion, manifest.ProductBuildVersion, manifest.SupportedProductTypes
 	for _, identity := range manifest.BuildIdentities {
 		info.Boards = append(info.Boards, identity.Info.DeviceClass)
@@ -73,7 +85,7 @@ func treeDigest(ctx context.Context, directory string) (int64, string, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return 0, "", errors.New("extracted firmware must be an ordinary directory")
 	}
-	var names []string
+	var files []iosbuild.RemoteExtractedFile
 	err = filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -96,8 +108,8 @@ func treeDigest(ctx context.Context, directory string) (int64, string, error) {
 				return errors.New("unsafe extracted firmware name")
 			}
 		}
-		names = append(names, rel)
-		if len(names) > 65536 {
+		files = append(files, iosbuild.RemoteExtractedFile{Name: rel, Path: path})
+		if len(files) > 65536 {
 			return errors.New("too many extracted firmware entries")
 		}
 		return nil
@@ -105,18 +117,54 @@ func treeDigest(ctx context.Context, directory string) (int64, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	sort.Strings(names)
+	if err := hashTreeFiles(ctx, files); err != nil {
+		return 0, "", err
+	}
+	n, hash := digestTreeFiles(files)
+	return n, hash, nil
+}
+
+// Overlap long OS and Cryptex reads without opening the entire tree at once.
+// A worker owns its file until the digest is complete; only then can we sort.
+func hashTreeFiles(ctx context.Context, files []iosbuild.RemoteExtractedFile) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var next atomic.Uint32
+	var wg sync.WaitGroup
+	for range min(2, len(files)) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(files) {
+					return
+				}
+				n, hash, err := digestFile(ctx, files[i].Path)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				files[i].Bytes, files[i].SHA256 = n, hash
+			}
+		})
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+func digestTreeFiles(files []iosbuild.RemoteExtractedFile) (int64, string) {
+	// Preserve the existing checkpoint order: sort native paths first,
+	// then convert to slashes in the digest, including on Windows.
+	for i := range files {
+		files[i].Name = filepath.FromSlash(files[i].Name)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
 	h := sha256.New()
 	var total int64
-	for _, name := range names {
-		n, hash, err := digestFile(ctx, filepath.Join(directory, name))
-		if err != nil {
-			return total, "", err
-		}
-		total += n
-		fmt.Fprintf(h, "%s\x00%d\x00%s\n", filepath.ToSlash(name), n, hash)
+	for _, f := range files {
+		total += f.Bytes
+		fmt.Fprintf(h, "%s\x00%d\x00%s\n", filepath.ToSlash(f.Name), f.Bytes, f.SHA256)
 	}
-	return total, hex.EncodeToString(h.Sum(nil)), nil
+	return total, hex.EncodeToString(h.Sum(nil))
 }
 
 func copyComponent(ctx context.Context, source, destination string) error {

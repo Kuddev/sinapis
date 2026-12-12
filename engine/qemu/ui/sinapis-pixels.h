@@ -66,17 +66,61 @@ static inline void store_average(uint8_t *dst, uint64_t avg)
     memcpy(dst, &v, 4);
 }
 
+#if !defined(SINAPIS_SCALAR) && defined(__aarch64__) && defined(__ARM_NEON)
+/* Each 64-bit lane holds one widened BGRA pixel. Round only after both
+ * dimensions have been summed, including for alternating odd samples. */
+static inline uint16x8_t sum_two_boxes(const uint8_t *row, size_t stride)
+{
+    uint8x16_t a = vld1q_u8(row);
+    uint8x16_t b = vld1q_u8(row + stride);
+    uint64x2_t lo = vreinterpretq_u64_u16(vaddl_u8(vget_low_u8(a), vget_low_u8(b)));
+    uint64x2_t hi = vreinterpretq_u64_u16(vaddl_high_u8(a, b));
+    return vaddq_u16(vreinterpretq_u16_u64(vuzp1q_u64(lo, hi)),
+                     vreinterpretq_u16_u64(vuzp2q_u64(lo, hi)));
+}
+
+static inline uint16x4_t sum_box4(const uint8_t *row, size_t stride)
+{
+    uint8x16_t a = vld1q_u8(row);
+    uint8x16_t b = vld1q_u8(row + stride);
+    uint8x16_t c = vld1q_u8(row + 2 * stride);
+    uint8x16_t d = vld1q_u8(row + 3 * stride);
+    uint16x8_t ab = vaddl_u8(vget_low_u8(a), vget_low_u8(b));
+    uint16x8_t cd = vaddl_u8(vget_low_u8(c), vget_low_u8(d));
+    ab = vaddw_high_u8(vaddw_high_u8(ab, a), b);
+    cd = vaddw_high_u8(vaddw_high_u8(cd, c), d);
+    uint16x8_t pairs = vaddq_u16(ab, cd);
+    return vadd_u16(vget_low_u16(pairs), vget_high_u16(pairs));
+}
+#endif
+
 static inline void box_row(uint8_t *dst, const uint8_t *row, size_t stride,
                            unsigned width, unsigned ny, unsigned scale)
 {
     unsigned x = 0;
     if (scale == 2 && ny == 2) {
+#if !defined(SINAPIS_SCALAR) && defined(__aarch64__) && defined(__ARM_NEON)
+        const uint8x16_t alpha = vreinterpretq_u8_u32(vdupq_n_u32(0xff000000u));
+        for (; x + 8 <= width; x += 8, dst += 16, row += 32) {
+            uint16x8_t lo = sum_two_boxes(row, stride);
+            uint16x8_t hi = sum_two_boxes(row + 16, stride);
+            uint8x16_t avg = vrshrn_high_n_u16(vrshrn_n_u16(lo, 2), hi, 2);
+            vst1q_u8(dst, vorrq_u8(avg, alpha));
+        }
+#endif
         for (; x + 2 <= width; x += 2, dst += 4, row += 8) {
             uint64_t sum = channels(row) + channels(row + 4) +
                            channels(row + stride) + channels(row + stride + 4);
             store_average(dst, (sum + UINT64_C(0x200020002)) >> 2);
         }
     } else if (scale == 4 && ny == 4) {
+#if !defined(SINAPIS_SCALAR) && defined(__aarch64__) && defined(__ARM_NEON)
+        const uint8x8_t alpha = vreinterpret_u8_u32(vdup_n_u32(0xff000000u));
+        for (; x + 8 <= width; x += 8, dst += 8, row += 32) {
+            uint16x8_t sum = vcombine_u16(sum_box4(row, stride), sum_box4(row + 16, stride));
+            vst1_u8(dst, vorr_u8(vrshrn_n_u16(sum, 4), alpha));
+        }
+#endif
         for (; x + 4 <= width; x += 4, dst += 4, row += 16) {
             uint64_t sum = four_pixels(row) + four_pixels(row + stride) +
                            four_pixels(row + stride * 2) + four_pixels(row + stride * 3);
@@ -120,6 +164,26 @@ static inline bool same_rgb(const uint8_t *src, const uint8_t *last, unsigned wi
         }
     }
 #elif !defined(SINAPIS_SCALAR) && defined(__SSE2__)
+    /* Frequently changing rows can exit without a full cache-line load. */
+    if (width && ((load_pixel(src) ^ load_pixel(last)) & 0xffffffu)) {
+        return false;
+    }
+    /* Reduce four vectors to one RGB mask; alpha lanes never participate. */
+    for (; x + 16 <= width; x += 16) {
+        const uint8_t *a = src + 4 * x, *b = last + 4 * x;
+        __m128i m0 = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)a),
+                                     _mm_loadu_si128((const __m128i *)b));
+        __m128i m1 = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(a + 16)),
+                                     _mm_loadu_si128((const __m128i *)(b + 16)));
+        __m128i m2 = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(a + 32)),
+                                     _mm_loadu_si128((const __m128i *)(b + 32)));
+        __m128i m3 = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(a + 48)),
+                                     _mm_loadu_si128((const __m128i *)(b + 48)));
+        __m128i equal = _mm_and_si128(_mm_and_si128(m0, m1), _mm_and_si128(m2, m3));
+        if ((_mm_movemask_epi8(equal) & 0x7777) != 0x7777) {
+            return false;
+        }
+    }
     for (; x + 4 <= width; x += 4) {
         __m128i a = _mm_loadu_si128((const __m128i *)(src + 4 * x));
         __m128i b = _mm_loadu_si128((const __m128i *)(last + 4 * x));
@@ -128,6 +192,19 @@ static inline bool same_rgb(const uint8_t *src, const uint8_t *last, unsigned wi
         }
     }
 #elif !defined(SINAPIS_SCALAR) && defined(__aarch64__) && defined(__ARM_NEON)
+    /* Reduce once per cache line. OR preserves channel positions, so alpha
+     * differences still cannot make a static frame dirty. */
+    for (; x + 16 <= width; x += 16) {
+        const uint8_t *a = src + x * 4, *b = last + x * 4;
+        uint8x16_t d0 = veorq_u8(vld1q_u8(a), vld1q_u8(b));
+        uint8x16_t d1 = veorq_u8(vld1q_u8(a + 16), vld1q_u8(b + 16));
+        uint8x16_t d2 = veorq_u8(vld1q_u8(a + 32), vld1q_u8(b + 32));
+        uint8x16_t d3 = veorq_u8(vld1q_u8(a + 48), vld1q_u8(b + 48));
+        uint8x16_t diff = vorrq_u8(vorrq_u8(d0, d1), vorrq_u8(d2, d3));
+        if (vmaxvq_u32(vandq_u32(vreinterpretq_u32_u8(diff), vdupq_n_u32(0xffffffu)))) {
+            return false;
+        }
+    }
     for (; x + 4 <= width; x += 4) {
         uint8x16_t different = veorq_u8(vld1q_u8(src + 4 * x), vld1q_u8(last + 4 * x));
         if (vmaxvq_u32(vandq_u32(vreinterpretq_u32_u8(different), vdupq_n_u32(0xffffffu)))) {

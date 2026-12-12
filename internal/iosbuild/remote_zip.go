@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"os"
@@ -15,17 +16,17 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
+
+	"github.com/Kuddev/sinapis/internal/rangezip"
 )
 
 // ErrRangeUnsupported indicates the remote HTTP endpoint does not advertise
 // byte-range downloads; callers should fall back to full archive fetch.
-var ErrRangeUnsupported = errors.New("远端服务器不支持 HTTP Range 断点分片读取")
+var ErrRangeUnsupported = rangezip.ErrRangeUnsupported
 
 const (
-	remoteZIPTailPrefetch = 256 << 10 // covers typical ZIP/ZIP64 EOCD + Central Directory
-	remoteZIPChunkBytes   = 4 << 20   // 4 MiB parallel range chunk for Store entries
-	remoteZIPMaxWorkers   = 8
+	remoteZIPChunkBytes = 4 << 20 // 4 MiB parallel range chunk for Store entries
+	remoteZIPMaxWorkers = 8
 )
 
 // RemoteZIP reads a remote IPSW / CloudOS ZIP64 archive over HTTP Range without
@@ -35,12 +36,12 @@ type RemoteZIP struct {
 	Size   int64
 	ETag   string
 	Reader *zip.Reader
-	source *remoteRangeReaderAt
+	source *rangezip.Source
 }
 
 // CloudOSMergeMatcher selects only the CloudOS IPSW entries actually consumed
 // by MergeRestoreTree and inspectTree, skipping multi-gigabyte unused rootfs
-// payloads (*.dmg.aea) during HTTP Range extraction on both Windows and Linux.
+// payloads (*.dmg.aea) for both local archives and HTTP Range extraction.
 func CloudOSMergeMatcher(name string) bool {
 	cleaned := strings.TrimSuffix(name, "/")
 	if cleaned == "BuildManifest.plist" || cleaned == "Restore.plist" {
@@ -70,7 +71,15 @@ func CloudOSMergeMatcher(name string) bool {
 type RemoteExtractOptions struct {
 	Concurrency int
 	ChunkBytes  int64
-	Progress    func(entry string, done, total int64)
+	// ResumeDir is a private, caller-locked sibling of the output tree.
+	// With a strong ETag, retain contiguous Store prefixes across retries.
+	ResumeDir string
+	// CheckSpace receives the additional bytes needed before starting workers.
+	// Only existing prefixes bound to this archive and strong ETag count.
+	CheckSpace func(uint64) error
+	// Progress is serialized. Counts are cumulative uncompressed bytes
+	// across the selection, including concurrently written entries.
+	Progress func(entry string, done, total int64)
 }
 
 type RemoteExtractedFile struct {
@@ -83,57 +92,35 @@ type RemoteExtractedFile struct {
 // OpenRemoteZIP probes the remote archive via HTTP HEAD and opens its ZIP64
 // Central Directory using tail-cached HTTP Range reads.
 func OpenRemoteZIP(ctx context.Context, client *http.Client, rawURL string) (*RemoteZIP, error) {
-	if client == nil {
-		client = http.DefaultClient
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+	src, err := rangezip.Open(ctx, client, rawURL, false)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HEAD %s 返回 HTTP %d", rawURL, resp.StatusCode)
-	}
-	if resp.ContentLength <= 0 {
-		return nil, ErrRangeUnsupported
-	}
-	if !strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes") {
-		return nil, ErrRangeUnsupported
-	}
-	src := &remoteRangeReaderAt{
-		ctx:    ctx,
-		client: client,
-		url:    rawURL,
-		size:   resp.ContentLength,
-		etag:   resp.Header.Get("ETag"),
-	}
-	if err := src.prefetchTail(ctx); err != nil {
-		return nil, err
-	}
-	zr, err := zip.NewReader(src, src.size)
+	zr, err := src.Archive()
 	if err != nil {
 		return nil, fmt.Errorf("解析远端 ZIP 目录失败：%w", err)
 	}
 	return &RemoteZIP{
 		URL:    rawURL,
-		Size:   src.size,
-		ETag:   src.etag,
+		Size:   src.Size(),
+		ETag:   src.ETag(),
 		Reader: zr,
 		source: src,
 	}, nil
 }
 
 // RangeRequests returns the number of HTTP Range GET calls performed so far.
-func (rz *RemoteZIP) RangeRequests() int64 { return rz.source.requests.Load() }
+func (rz *RemoteZIP) RangeRequests() int64 { return rz.source.Requests() }
+
+// CanResume reports whether If-Match can pin subsequent requests to this ZIP.
+func (rz *RemoteZIP) CanResume() bool {
+	return rz.source.CanResume()
+}
 
 // Inspect validates product/board metadata directly against the remote ZIP
 // without downloading the full IPSW.
 func (rz *RemoteZIP) Inspect(expectedProduct, expectedBoard string) (FirmwareInfo, error) {
-	return inspectArchive(rz.Reader, rz.Size, expectedProduct, expectedBoard)
+	return inspectArchive(rz.Reader, rz.Size, expectedProduct, expectedBoard, nil)
 }
 
 // ExtractSelected downloads only matching entries directly into destDir,
@@ -159,9 +146,19 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 		return nil, err
 	}
 
+	// Bind header, entry and descriptor reads to this extraction. The
+	// central directory normally fits in the already cached archive tail.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	src := rz.source.WithContext(ctx)
+	archive, err := src.Archive()
+	if err != nil {
+		return nil, err
+	}
 	var selected []*zip.File
+	var expanded uint64
 	seen := make(map[string]struct{})
-	for _, entry := range rz.Reader.File {
+	for _, entry := range archive.File {
 		if err := safeArchiveName(entry.Name); err != nil {
 			return nil, err
 		}
@@ -171,6 +168,14 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 		if entry.Mode()&os.ModeSymlink != 0 || !entry.Mode().IsRegular() {
 			return nil, fmt.Errorf("远端归档包含非普通文件：%s", entry.Name)
 		}
+		if entry.Flags&1 != 0 || entry.CompressedSize64 > uint64(src.Size()) ||
+			entry.Method == zip.Store && entry.CompressedSize64 != entry.UncompressedSize64 {
+			return nil, zip.ErrFormat
+		}
+		if entry.UncompressedSize64 > 128<<30-expanded || len(selected) >= 65536 {
+			return nil, errors.New("远端固件解包大小或条目数超限")
+		}
+		expanded += entry.UncompressedSize64
 		key := strings.ToLower(entry.Name)
 		if _, dup := seen[key]; dup {
 			return nil, fmt.Errorf("远端归档存在大小写冲突条目：%s", entry.Name)
@@ -181,10 +186,56 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 	if len(selected) == 0 {
 		return nil, errors.New("远端归档中没有匹配目标的条目")
 	}
+	var resume *os.Root
+	if opts.ResumeDir != "" && rz.CanResume() {
+		resume, err = openResumeDir(opts.ResumeDir)
+		if err != nil {
+			return nil, err
+		}
+		defer resume.Close()
+		// Start the large system images first. Small adjacent components
+		// retain archive order so they still share the range windows.
+		sort.SliceStable(selected, func(i, j int) bool {
+			a, b := selected[i].CompressedSize64, selected[j].CompressedSize64
+			return a > uint64(chunkBytes) && a > b
+		})
+	}
 
+	var prefixes map[*zip.File]*storedPrefix
+	if opts.CheckSpace != nil {
+		remaining := expanded
+		if resume != nil {
+			prefixes = make(map[*zip.File]*storedPrefix)
+			for _, entry := range selected {
+				if entry.Method != zip.Store || entry.UncompressedSize64 <= uint64(chunkBytes) {
+					continue
+				}
+				prefix, err := rz.storedPrefix(resume, entry)
+				if err != nil {
+					return nil, err
+				}
+				prefixes[entry] = prefix
+				if prefix.info != nil {
+					remaining -= uint64(prefix.info.Size())
+				}
+			}
+		}
+		if err := opts.CheckSpace(remaining); err != nil {
+			return nil, err
+		}
+	}
 	results := make([]RemoteExtractedFile, len(selected))
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var progress func(string, int64)
+	if opts.Progress != nil {
+		var progressMu sync.Mutex
+		var done int64
+		progress = func(name string, delta int64) {
+			progressMu.Lock()
+			defer progressMu.Unlock()
+			done += delta
+			opts.Progress(name, done, int64(expanded))
+		}
+	}
 
 	// Process large Store entries with parallel range chunks; smaller / Deflate
 	// entries run concurrently across the entry worker pool.
@@ -209,6 +260,11 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 	}
 
 	workerCount := min(workers, len(selected))
+	// Firmware bundles put dozens of tiny headers and components next to
+	// each other. Only bulk extraction benefits from speculative reads.
+	if len(selected) >= 16 && src.Size() >= 64<<20 {
+		src.EnableWindows(workerCount)
+	}
 	for range workerCount {
 		wg.Add(1)
 		go func() {
@@ -217,7 +273,13 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 				if ctx.Err() != nil {
 					return
 				}
-				rec, err := rz.extractOne(ctx, destDir, j.entry, workers, chunkBytes, opts.Progress)
+				var rec RemoteExtractedFile
+				var err error
+				if resume != nil && j.entry.Method == zip.Store && j.entry.UncompressedSize64 > uint64(chunkBytes) {
+					rec, err = rz.resumeStored(ctx, resume, j.entry, prefixes[j.entry], progress)
+				} else {
+					rec, err = rz.extractOne(ctx, destDir, j.entry, workers/workerCount, chunkBytes, progress)
+				}
 				if err != nil {
 					setErr(err)
 					return
@@ -226,10 +288,12 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 			}
 		}()
 	}
+dispatch:
 	for i, entry := range selected {
 		select {
 		case jobs <- job{index: i, entry: entry}:
 		case <-ctx.Done():
+			break dispatch
 		}
 	}
 	close(jobs)
@@ -237,112 +301,128 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 	if firstErr != nil {
 		return nil, firstErr
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Keep completed images beside their partial siblings until every
+	// entry succeeds. A failed request must not cost another system image.
+	if resume != nil {
+		for i, rec := range results {
+			target := filepath.Join(destDir, filepath.FromSlash(rec.Name))
+			if rec.Path == target {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+				return nil, err
+			}
+			if err := os.Rename(rec.Path, target); err != nil {
+				return nil, err
+			}
+			results[i].Path = target
+		}
+	}
 	sort.Slice(results, func(i, j int) bool { return results[i].Name < results[j].Name })
 	return results, nil
 }
 
-func (rz *RemoteZIP) extractOne(ctx context.Context, destDir string, entry *zip.File, workers int, chunkBytes int64, progress func(string, int64, int64)) (RemoteExtractedFile, error) {
+func (rz *RemoteZIP) extractOne(ctx context.Context, destDir string, entry *zip.File, workers int, chunkBytes int64, progress func(string, int64)) (RemoteExtractedFile, error) {
 	target := filepath.Join(destDir, filepath.FromSlash(entry.Name))
 	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return RemoteExtractedFile{}, err
 	}
-	part := target + ".part"
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".sinapis-*.part")
+	if err != nil {
+		return RemoteExtractedFile{}, err
+	}
+	part := tmp.Name()
 	defer os.Remove(part)
+	defer tmp.Close()
 
 	size := int64(entry.UncompressedSize64)
-	if entry.Method == zip.Store && size > chunkBytes {
+	var digest string
+	// With a single worker, stream and hash once instead of fragmenting
+	// the request and reading the whole file back for verification.
+	if entry.Method == zip.Store && size > chunkBytes && workers > 1 {
 		dataOffset, err := entry.DataOffset()
 		if err != nil {
 			return RemoteExtractedFile{}, err
 		}
-		if err := rz.downloadStoreParallel(ctx, entry.Name, dataOffset, size, part, workers, chunkBytes, progress); err != nil {
+		if err := rz.downloadStoreParallel(ctx, entry.Name, dataOffset, size, tmp, workers, chunkBytes, progress); err != nil {
 			return RemoteExtractedFile{}, err
 		}
-		digest, err := hashFileSHA256(part, size)
+		digest, err = hashStoredEntry(ctx, tmp, entry)
 		if err != nil {
 			return RemoteExtractedFile{}, err
 		}
-		if err := os.Rename(part, target); err != nil {
+	} else {
+		digest, err = extractStream(ctx, entry, tmp, progress)
+		if err != nil {
 			return RemoteExtractedFile{}, err
 		}
-		return RemoteExtractedFile{Name: entry.Name, Path: target, Bytes: size, SHA256: digest}, nil
 	}
+	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
+		return RemoteExtractedFile{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return RemoteExtractedFile{}, err
+	}
+	if err := os.Rename(part, target); err != nil {
+		return RemoteExtractedFile{}, err
+	}
+	return RemoteExtractedFile{Name: entry.Name, Path: target, Bytes: size, SHA256: digest}, nil
+}
 
+func extractStream(ctx context.Context, entry *zip.File, f *os.File, progress func(string, int64)) (string, error) {
 	rc, err := entry.Open()
 	if err != nil {
-		return RemoteExtractedFile{}, err
+		return "", err
 	}
 	defer rc.Close()
-
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-	if err != nil {
-		return RemoteExtractedFile{}, err
-	}
+	size := int64(entry.UncompressedSize64)
 	h := sha256.New()
 	var written int64
 	buf := make([]byte, 128<<10)
 	for {
 		if err := ctx.Err(); err != nil {
-			f.Close()
-			return RemoteExtractedFile{}, err
+			return "", err
 		}
 		n, rerr := rc.Read(buf)
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				f.Close()
-				return RemoteExtractedFile{}, werr
+				return "", werr
 			}
 			_, _ = h.Write(buf[:n])
 			written += int64(n)
 			if progress != nil {
-				progress(entry.Name, written, size)
+				progress(entry.Name, int64(n))
 			}
 		}
 		if errors.Is(rerr, io.EOF) {
 			break
 		}
 		if rerr != nil {
-			f.Close()
-			return RemoteExtractedFile{}, rerr
+			return "", rerr
 		}
 	}
-	if err := errors.Join(f.Sync(), f.Close()); err != nil {
-		return RemoteExtractedFile{}, err
-	}
 	if written != size {
-		return RemoteExtractedFile{}, fmt.Errorf("远端条目 %s 大小不符：得到 %d，期望 %d", entry.Name, written, size)
+		return "", fmt.Errorf("远端条目 %s 大小不符：得到 %d，期望 %d", entry.Name, written, size)
 	}
-	if err := os.Rename(part, target); err != nil {
-		return RemoteExtractedFile{}, err
-	}
-	return RemoteExtractedFile{
-		Name:   entry.Name,
-		Path:   target,
-		Bytes:  written,
-		SHA256: hex.EncodeToString(h.Sum(nil)),
-	}, nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func (rz *RemoteZIP) downloadStoreParallel(ctx context.Context, name string, dataOffset, size int64, partPath string, workers int, chunkBytes int64, progress func(string, int64, int64)) error {
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0600)
-	if err != nil {
-		return err
+func (rz *RemoteZIP) downloadStoreParallel(ctx context.Context, name string, dataOffset, size int64, f *os.File, workers int, chunkBytes int64, progress func(string, int64)) error {
+	if dataOffset < 0 || dataOffset > rz.Size-size {
+		return zip.ErrFormat
 	}
-	defer f.Close()
 	if err := f.Truncate(size); err != nil {
 		return err
 	}
 
 	type span struct{ relStart, length int64 }
-	var spans []span
-	for off := int64(0); off < size; off += chunkBytes {
-		spans = append(spans, span{relStart: off, length: min(chunkBytes, size-off)})
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	ch := make(chan span)
-	var doneBytes atomic.Int64
 	var wg sync.WaitGroup
 	var firstErr error
 	var errMu sync.Mutex
@@ -358,7 +438,7 @@ func (rz *RemoteZIP) downloadStoreParallel(ctx context.Context, name string, dat
 		errMu.Unlock()
 	}
 
-	nWorkers := min(workers, len(spans))
+	nWorkers := min(int64(workers), (size-1)/chunkBytes+1)
 	for range nWorkers {
 		wg.Add(1)
 		go func() {
@@ -367,10 +447,9 @@ func (rz *RemoteZIP) downloadStoreParallel(ctx context.Context, name string, dat
 				if ctx.Err() != nil {
 					return
 				}
-				if err := rz.source.fetchToWriterAt(ctx, dataOffset+sp.relStart, sp.length, f, sp.relStart, func(delta int64) {
-					cur := doneBytes.Add(delta)
+				if err := rz.source.FetchToWriter(ctx, dataOffset+sp.relStart, sp.length, io.NewOffsetWriter(f, sp.relStart), func(delta int64) {
 					if progress != nil {
-						progress(name, cur, size)
+						progress(name, delta)
 					}
 				}); err != nil {
 					setErr(err)
@@ -379,10 +458,12 @@ func (rz *RemoteZIP) downloadStoreParallel(ctx context.Context, name string, dat
 			}
 		}()
 	}
-	for _, sp := range spans {
+dispatch:
+	for off := int64(0); off < size; off += chunkBytes {
 		select {
-		case ch <- sp:
+		case ch <- span{relStart: off, length: min(chunkBytes, size-off)}:
 		case <-ctx.Done():
+			break dispatch
 		}
 	}
 	close(ch)
@@ -390,149 +471,23 @@ func (rz *RemoteZIP) downloadStoreParallel(ctx context.Context, name string, dat
 	if firstErr != nil {
 		return firstErr
 	}
-	return f.Sync()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
 }
 
-func hashFileSHA256(filename string, expected int64) (string, error) {
-	f, err := os.Open(filename)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
+func hashStoredEntry(ctx context.Context, f *os.File, entry *zip.File) (string, error) {
+	// WriteAt leaves the sequential file offset at zero. Reuse this pass
+	// to validate the CRC bypassed by direct parallel range downloads.
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	crc := crc32.NewIEEE()
+	n, err := io.Copy(io.MultiWriter(h, crc), &contextReader{ctx: ctx, r: f})
 	if err != nil {
 		return "", err
 	}
-	if n != expected {
-		return "", fmt.Errorf("文件 %s 校验大小不符：%d != %d", path.Base(filename), n, expected)
+	if uint64(n) != entry.UncompressedSize64 || crc.Sum32() != entry.CRC32 {
+		return "", zip.ErrChecksum
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-type remoteRangeReaderAt struct {
-	ctx       context.Context
-	client    *http.Client
-	url       string
-	size      int64
-	etag      string
-	tailStart int64
-	tailData  []byte
-	requests  atomic.Int64
-}
-
-func (r *remoteRangeReaderAt) prefetchTail(ctx context.Context) error {
-	length := min(r.size, int64(remoteZIPTailPrefetch))
-	start := r.size - length
-	buf := make([]byte, length)
-	if err := r.fetchRange(ctx, start, buf); err != nil {
-		return err
-	}
-	r.tailStart = start
-	r.tailData = buf
-	return nil
-}
-
-func (r *remoteRangeReaderAt) ReadAt(p []byte, off int64) (int, error) {
-	if off < 0 || off >= r.size {
-		return 0, io.EOF
-	}
-	want := len(p)
-	if off+int64(want) > r.size {
-		want = int(r.size - off)
-	}
-	if len(r.tailData) > 0 && off >= r.tailStart && off+int64(want) <= r.size {
-		copy(p[:want], r.tailData[off-r.tailStart:off-r.tailStart+int64(want)])
-		if want < len(p) {
-			return want, io.EOF
-		}
-		return want, nil
-	}
-	if err := r.fetchRange(r.ctx, off, p[:want]); err != nil {
-		return 0, err
-	}
-	if want < len(p) {
-		return want, io.EOF
-	}
-	return want, nil
-}
-
-func (r *remoteRangeReaderAt) fetchRange(ctx context.Context, off int64, dst []byte) error {
-	if len(dst) == 0 {
-		return nil
-	}
-	end := off + int64(len(dst)) - 1
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, end))
-	if r.etag != "" {
-		req.Header.Set("If-Match", r.etag)
-	}
-	r.requests.Add(1)
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusPreconditionFailed {
-		return errors.New("远端归档 ETag 已变化，中止分片读取")
-	}
-	if resp.StatusCode != http.StatusPartialContent {
-		return ErrRangeUnsupported
-	}
-	_, err = io.ReadFull(resp.Body, dst)
-	return err
-}
-
-func (r *remoteRangeReaderAt) fetchToWriterAt(ctx context.Context, srcOff, length int64, dst io.WriterAt, dstOff int64, onChunk func(int64)) error {
-	end := srcOff + length - 1
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", srcOff, end))
-	if r.etag != "" {
-		req.Header.Set("If-Match", r.etag)
-	}
-	r.requests.Add(1)
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusPreconditionFailed {
-		return errors.New("远端归档 ETag 已变化，中止分片下载")
-	}
-	if resp.StatusCode != http.StatusPartialContent {
-		return ErrRangeUnsupported
-	}
-	buf := make([]byte, 128<<10)
-	var written int64
-	for written < length {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, rerr := resp.Body.Read(buf[:min(int64(len(buf)), length-written)])
-		if n > 0 {
-			if _, werr := dst.WriteAt(buf[:n], dstOff+written); werr != nil {
-				return werr
-			}
-			written += int64(n)
-			if onChunk != nil {
-				onChunk(int64(n))
-			}
-		}
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
-		if rerr != nil {
-			return rerr
-		}
-	}
-	if written != length {
-		return fmt.Errorf("远端分片读取截断：%d != %d", written, length)
-	}
-	return nil
 }

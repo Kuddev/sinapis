@@ -22,8 +22,11 @@ func (m *Manager) ConfigureVM(ctx context.Context, request uiapi.Request) (vm.Re
 	if err != nil {
 		return vm.Record{}, err
 	}
-	if spec.Engine != uiapi.NativeIOSEngine {
-		return vm.Record{}, errors.New("仅支持配置原生 iOS 设备")
+	if spec.NativeGuestID() == "" {
+		return vm.Record{}, errors.New("仅支持配置原生设备")
+	}
+	if request.Action == "vm.display-scale" && spec.NativeGuestID() != vm.IOSARM64 {
+		return vm.Record{}, errors.New("显示倍率仅适用于原生 iOS 设备")
 	}
 	active := m.active[spec.ID]
 	if active != nil && active.record.State != "stopped" && active.record.State != "failed" {

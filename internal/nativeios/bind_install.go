@@ -66,7 +66,7 @@ func (d Driver) BindInstall(ctx context.Context, r provision.Record, inputPath s
 		return err
 	}
 	defer owner.Close()
-	bundle, err := d.completedRestore(ctx, r, work, inputs)
+	bundle, overlay, err := d.completedRestore(ctx, r, work, inputs)
 	if err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ func (d Driver) BindInstall(ctx context.Context, r provision.Record, inputPath s
 	}
 	wasBound := inputs.GuestInstall != nil
 	inputs.GuestInstall = &candidate
-	_, pin, _, _, err := inspectInstall(ctx, inputs)
+	_, pin, _, _, err := inspectInstall(ctx, work, inputs)
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func (d Driver) BindInstall(ctx context.Context, r provision.Record, inputPath s
 	}
 	var receipt installReceipt
 	if err := readJSON(filepath.Join(work, "install.json"), &receipt); err == nil {
-		if !wasBound || receipt.TaskID != r.Task.ID || receipt.ECID != bundle.ECID || receipt.Pin != pin {
+		if !wasBound || receipt.TaskID != r.Task.ID || receipt.ECID != bundle.ECID || receipt.Pin != pin || receipt.Overlay != overlay {
 			return errors.New("guest installation receipt belongs to different inputs")
 		}
 		return nil

@@ -25,7 +25,7 @@ func TestInstallationResumesOfflineAfterSnapshotOrNVRAMInterruption(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle, err := d.completedRestore(ctx, r, work, inputs)
+	bundle, _, err := d.completedRestore(ctx, r, work, inputs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestInstallationResumesOfflineAfterSnapshotOrNVRAMInterruption(t *testing.T
 		t.Fatal(err)
 	}
 	// Snapshot selection succeeds; the still-empty NVRAM deliberately fails.
-	err = finishGuestInstall(ctx, bundle, work, &receipt)
+	err = finishGuestInstall(ctx, bundle, work, inputs.Runtime, &receipt)
 	owner.Close()
 	if err == nil {
 		t.Fatal("empty NVRAM was accepted")

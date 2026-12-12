@@ -14,6 +14,7 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/catalog"
 	"github.com/Kuddev/sinapis/internal/control"
+	"github.com/Kuddev/sinapis/internal/nativemacos"
 	"github.com/Kuddev/sinapis/internal/provision"
 	"github.com/Kuddev/sinapis/internal/store"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -142,6 +143,17 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 			b.upsert(record)
 			event, err = b.snapshotEvent(ctx, "设备配置已保存")
 		}
+	case "vm.guest.crash", "vm.guest.health", "vm.guest.shutdown", "vm.guest.version", "vm.guest.resolution",
+		"vm.guest.launch", "vm.guest.screenshot", "vm.guest.upload", "vm.guest.download":
+		guest, ok := controller.(interface {
+			GuestControl(context.Context, uiapi.Request) (uiapi.Event, error)
+		})
+		if !ok {
+			return finish(uiapi.Event{}, ErrUnsupported)
+		}
+		event, err = guest.GuestControl(ctx, request)
+	case "vm.compact":
+		event, err = b.compactDisk(ctx, controller, request)
 	case "snapshot.create", "snapshot.restore", "snapshot.delete", "snapshot.list":
 		snapshots, ok := controller.(snapshotController)
 		if !ok {
@@ -157,17 +169,25 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 				if updated, refreshErr := b.Load(ctx); refreshErr == nil {
 					event.Snapshot = &updated
 				} else {
-					event.Detail = "快照已更新，刷新资料库失败：" + refreshErr.Error()
+					event.Detail = event.Stage + "，刷新资料库失败：" + refreshErr.Error()
 				}
 			}
 		}
 	case "register":
 		event, err = b.register(ctx, controller, request)
-	case "start", "stop", "pause", "resume":
+	case "start", "start.warm", "stop", "pause", "resume":
 		bounded, cancel := context.WithTimeout(ctx, 70*time.Second)
 		defer cancel()
 		var record vm.Record
-		if request.Force {
+		if request.Action == "start.warm" {
+			warm, ok := controller.(interface {
+				StartWarm(context.Context, string, string) (vm.Record, error)
+			})
+			if !ok || request.Force {
+				return finish(uiapi.Event{}, ErrUnsupported)
+			}
+			record, err = warm.StartWarm(bounded, request.ID, request.Name)
+		} else if request.Force {
 			forced, ok := controller.(interface {
 				ForceStart(context.Context, string) (vm.Record, error)
 			})
@@ -253,7 +273,18 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 				event.Stage = "更新检查完成"
 			}
 		}
-	case "provision":
+	case "provision.plan":
+		if options.WSLDistro != "" {
+			err = ErrUnsupported
+			break
+		}
+		var plan nativemacos.Plan
+		plan, err = nativemacos.Preview(ctx, request)
+		if err == nil {
+			event.ResultJSON, err = json.Marshal(plan)
+			event.Stage = "macOS 置备预检通过，未创建设备"
+		}
+	case "provision", "provision.template":
 		event, err = b.prepare(ctx, request, emit)
 	default:
 		err = fmt.Errorf("%w：%s", ErrUnsupported, request.Action)

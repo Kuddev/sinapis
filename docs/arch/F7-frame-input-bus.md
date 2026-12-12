@@ -14,7 +14,15 @@ A reader must release its lease before the producer can reuse that slot. If all
 slots are pinned, the producer skips a frame. A mapping cannot close while a
 reader holds a lease. This avoids the data races of a seqlock over mutable pixels.
 
-Subscriptions declare FPS (default 120, range 1–240) and scale (1, 1/2, 1/4).
+Full-resolution Apple-PV readback writes directly into the exclusive slot
+using its validated pitch. The producer ignores alpha when finding the first
+and last changed rows, normalizes published pixels to opaque BGRA, and skips
+unchanged frames. Console copies finish before releasing the write lease.
+Scaled frames use a reusable full-resolution buffer and a box filter.
+
+Subscriptions declare FPS (range 1–240) and scale (1, 1/2, 1/4). The daemon
+fills omitted rates from the VM panel setting (default 60 Hz); lower-level
+framebus callers that omit FPS retain the transport default of 120.
 The owner calculates demand independently per scale; no subscribers means no
 producer work. Subscriber disconnects belong to the owner, so crashed clients
 cannot leave an incremented shared counter behind. CPU shared mapping works via

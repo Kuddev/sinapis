@@ -5,16 +5,31 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/Kuddev/sinapis/internal/nativecomponents"
 	"github.com/Kuddev/sinapis/internal/store"
 )
 
-func (d Driver) installWindowsComponents(ctx context.Context, work string, p Inputs, progress func(string, int64, int64)) (Inputs, error) {
+func (d Driver) installHostComponents(ctx context.Context, work string, p Inputs, progress func(string, int64, int64)) (Inputs, error) {
+	return d.installForPlatform(ctx, work, p, runtime.GOOS, runtime.GOARCH, progress)
+}
+
+func (d Driver) installForPlatform(ctx context.Context, work string, p Inputs, goos, arch string, progress func(string, int64, int64)) (Inputs, error) {
 	var packages []nativecomponents.Package
 	plan := filepath.Join(work, "host-components.json")
 	if err := readJSON(plan, &packages); errors.Is(err, os.ErrNotExist) {
-		packages = nativecomponents.WindowsPackages()
+		// Linux portable packages already supply their own runtime. Only
+		// bootstrap a missing default runtime, never replace explicit inputs.
+		if goos == "linux" && d.InstallComponents == nil {
+			if p.Runtime != filepath.Join(d.Root, "engines", "sinapis-ios") || checkEngine(p.Runtime) == nil {
+				return p, nil
+			}
+		}
+		packages = nativecomponents.PackagesFor(goos, arch)
+		if len(packages) == 0 {
+			return p, nil
+		}
 		if err = writeJSON(plan, packages); err != nil {
 			return p, err
 		}
@@ -29,8 +44,8 @@ func (d Driver) installWindowsComponents(ctx context.Context, work string, p Inp
 		}
 		defer cache.Close()
 		installer := nativecomponents.Installer{Root: filepath.Join(d.Root, "engines", "components"), Cache: cache}
-		install = func(ctx context.Context, emit func(store.Progress)) (nativecomponents.WindowsBase, error) {
-			return installer.EnsureWindowsBase(ctx, packages, emit)
+		install = func(ctx context.Context, emit func(store.Progress)) (nativecomponents.Base, error) {
+			return installer.EnsureBase(ctx, goos+"-"+arch, packages, emit)
 		}
 	}
 	paths, err := install(ctx, func(update store.Progress) {
@@ -48,7 +63,10 @@ func (d Driver) installWindowsComponents(ctx context.Context, work string, p Inp
 	if err != nil {
 		return p, err
 	}
-	p.Runtime, p.RestoreHelper, p.OpenAVB, p.OpenSEP = paths.Runtime, paths.RestoreHelper, paths.OpenAVB, paths.OpenSEP
+	p.Runtime, p.OpenAVB, p.OpenSEP = paths.Runtime, paths.OpenAVB, paths.OpenSEP
+	if paths.RestoreHelper != "" {
+		p.RestoreHelper = paths.RestoreHelper
+	}
 	if err = p.validate(); err != nil {
 		return p, err
 	}

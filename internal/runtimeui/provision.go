@@ -12,6 +12,7 @@ import (
 )
 
 type preparationRun struct {
+	driver              provision.Driver
 	mu                  sync.Mutex
 	cancel              context.CancelFunc
 	done                chan struct{}
@@ -40,7 +41,7 @@ func (b *Backend) runPreparation(ctx context.Context, store provision.Store, id 
 			emit(task)
 		}
 	}
-	record, err := store.Run(ctx, id, b.Provisioner, progress)
+	record, err := store.Run(ctx, id, run.driver, progress)
 	run.mu.Lock()
 	// The worker has released its task and VM locks. Persist cancellation here
 	// even if the requesting client disconnected while engine cleanup ran.
@@ -107,8 +108,8 @@ func (b *Backend) pausePreparation(ctx context.Context, store provision.Store, i
 	}
 }
 
-func (b *Backend) startPreparation(store provision.Store, id string, emit func(uiapi.Event)) (provision.Record, error) {
-	if b.Provisioner == nil {
+func (b *Backend) startPreparation(store provision.Store, id string, driver provision.Driver, emit func(uiapi.Event)) (provision.Record, error) {
+	if driver == nil {
 		return store.Read(id)
 	}
 	key := filepath.Join(store.Root, id)
@@ -121,7 +122,7 @@ func (b *Backend) startPreparation(store provision.Store, id string, emit func(u
 		return provision.Record{}, filelock.ErrBusy
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &preparationRun{cancel: cancel, done: make(chan struct{})}
+	run := &preparationRun{driver: driver, cancel: cancel, done: make(chan struct{})}
 	b.preparations[key] = run
 	b.mu.Unlock()
 	go func() {
@@ -154,8 +155,15 @@ func (b *Backend) taskStore() provision.Store {
 func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(uiapi.Event)) (uiapi.Event, error) {
 	store := b.taskStore()
 	var record provision.Record
+	var driver provision.Driver
 	var err error
-	if request.Action == "provision" {
+	create := request.Action == "provision" || request.Action == "provision.template"
+	start := create || request.Action == "task.resume" || request.Action == "task.retry"
+	if create {
+		driver, err = b.taskDriver(store, request.System)
+		if err != nil {
+			return uiapi.Event{}, err
+		}
 		record, err = store.Create(ctx, request)
 	} else if request.Action == "task.attach-install" {
 		binder, ok := b.Provisioner.(provision.InputBinder)
@@ -173,8 +181,14 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 	if err != nil {
 		return uiapi.Event{}, err
 	}
-	if request.Action == "provision" || request.Action == "task.resume" || request.Action == "task.retry" {
-		record, err = b.startPreparation(store, record.Task.ID, emit)
+	if start {
+		if !create {
+			driver, err = b.taskDriver(store, record.Request.System)
+			if err != nil {
+				return uiapi.Event{}, err
+			}
+		}
+		record, err = b.startPreparation(store, record.Task.ID, driver, emit)
 	}
 	task := record.Task.Clone()
 	stage := "设备准备进度已保存"
@@ -182,11 +196,16 @@ func (b *Backend) prepare(ctx context.Context, request uiapi.Request, emit func(
 		stage = "安装输入已绑定，可恢复任务"
 	} else if request.Action == "task.pause" {
 		stage = "设备准备已暂停"
-	} else if request.Action == "provision" || request.Action == "task.resume" || request.Action == "task.retry" {
+	} else if start {
 		stage = "设备准备已接受，后台继续执行"
 	}
 	if task.State == "completed" {
 		stage = "设备已准备完成"
+		if provision.MacBundle(record.Request) {
+			stage = "macOS 引导载荷、UEFI 和私有写层已登记，待启动"
+		} else if task.System == provision.MacOSARM64 {
+			stage = "空白设备已登记，待安装 macOS"
+		}
 	}
 	// Waiting is a persisted, actionable task state, not a completed recipe.
 	if errors.Is(err, provision.ErrWaiting) {

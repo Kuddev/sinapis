@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Compare the unmodified x64 engine with a -DSINAPIS_TCG_SHADOW build."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+from statistics import median
+import struct
+import subprocess
+import tempfile
+import time
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def build(cc, directory):
+    linker = directory / "guest.ld"
+    script = (HERE / "guest.ld").read_text(encoding="utf-8")
+    linker.write_text(script.replace("0x40080000", "0x70080000"), encoding="utf-8")
+    subprocess.run([cc, "-O2", "-ffreestanding", "-nostdlib", "-fno-pie", "-no-pie",
+                    "-mgeneral-regs-only", "-Wl,--build-id=none", "-Wl,-T," + str(linker),
+                    "-Wall", "-Werror", HERE / "guest.S", HERE / "tcg-shadow-guest.c",
+                    "-o", directory / "guest.elf"], check=True)
+
+
+def measure(qemu, mode, directory):
+    env = dict(os.environ, SINAPIS_TCG_SHADOW=mode, SINAPIS_TCG_SHADOW_BASE="0x60000000",
+               SINAPIS_LARGE_PAGES="off", VPHONE_TARGET_PAGE_BITS="14")
+    backend = "memory-backend-sinapis" if os.name == "nt" else "memory-backend-memfd"
+    cmd = [qemu, "-cpu", "apple-gxf", "-accel", "tcg,thread=multi", "-smp", "1,maxcpus=2",
+           "-object", backend + ",size=128M,id=ram,share=on", "-m", "128M",
+           "-machine", "vresearch101,gfx-device=none,memory-backend=ram",
+           "-nic", "none", "-nodefaults", "-display", "none", "-monitor", "none",
+           "-serial", "file:serial", "-qmp", "stdio", "-bios", "boot.rom",
+           "-device", "loader,file=guest.elf"]
+    for index in range(2):
+        cmd.extend(["-drive", f"if=pflash,index={index},format=raw,file=flash{index}"])
+    serial = directory / "serial"
+    serial.unlink(missing_ok=True)
+    with subprocess.Popen(cmd, cwd=directory, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            deadline = time.monotonic() + 12
+            while proc.poll() is None and time.monotonic() < deadline:
+                if serial.exists() and b"valid=1\n" in serial.read_bytes():
+                    break
+                time.sleep(0.01)
+            # Stop first: VM change callbacks report counters and revoke views.
+            commands = "".join(json.dumps({"execute": op}) + "\n"
+                               for op in ("qmp_capabilities", "stop", "quit"))
+            stream, log = proc.communicate(commands, timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    replies = [json.loads(line) for line in stream.splitlines()]
+    if proc.returncode or sum("return" in msg for msg in replies) != 3:
+        raise RuntimeError((proc.returncode, replies, log))
+    values = dict(line.split("=", 1) for line in serial.read_text().splitlines())
+    if values.get("valid") != "1" or values.get("checksum") != "2148532224":
+        raise RuntimeError((mode, values, log))
+    stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", log)}
+    if mode in ("read", "verify"):
+        if (stats.get("mapped") != 1024 or stats.get("replaced") != 512 or
+                stats.get("faults") != (512 if mode == "verify" else 0) or
+                stats.get("failed") != 0 or stats.get("reads", 0) < 512 or
+                stats["reads"] + stats["faults"] != stats["candidates"]):
+            raise RuntimeError((mode, stats, log))
+    elif mode == "observe":
+        if stats.get("candidates", 0) < 1024 or stats.get("mapped") != 0:
+            raise RuntimeError((mode, stats, log))
+    elif "candidates" in stats:
+        raise RuntimeError(("unexpected shadow activity", mode, stats))
+    return {key: int(values[key]) * 1000 / int(values["hz"])
+            for key in ("cold", "remap", "hot")}, stats
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("before", type=Path)
+    parser.add_argument("after", type=Path)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--cc", default="aarch64-linux-gnu-gcc")
+    source.add_argument("--elf", type=Path)
+    parser.add_argument("--pairs", type=int, default=5)
+    args = parser.parse_args()
+    if args.pairs < 1:
+        parser.error("--pairs must be positive")
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        if args.elf:
+            (d / "guest.elf").write_bytes(args.elf.read_bytes())
+        else:
+            build(args.cc, d)
+        (d / "boot.rom").write_bytes(struct.pack("<IIQ", 0x58000050, 0xd61f0200, 0x70080000))
+        for index in range(2):
+            with (d / f"flash{index}").open("wb") as disk:
+                disk.truncate(16 << 20)
+        modes = ["before", "off", "observe", "read", "verify"]
+        results = {mode: [] for mode in modes}
+        for i in range(args.pairs):
+            for mode in (modes if i % 2 == 0 else reversed(modes)):
+                qemu = args.before if mode == "before" else args.after
+                times, stats = measure(qemu.resolve(), mode, d)
+                results[mode].append(times)
+                print(mode, times, stats, flush=True)
+        for mode, samples in results.items():
+            print(mode, "median ms", {k: round(median(s[k] for s in samples), 4)
+                                      for k in samples[0]})
+
+
+if __name__ == "__main__":
+    main()

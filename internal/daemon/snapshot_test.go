@@ -15,6 +15,46 @@ import (
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
+func TestCompactRequiresStoppedAndExclusiveDisk(t *testing.T) {
+	m := NewManager(t.TempDir())
+	spec, err := m.library.Create(vm.Spec{Name: "test", Engine: "sinapis-ios", Directory: t.TempDir(), Runtime: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	req := uiapi.Request{ID: spec.ID, Action: "vm.compact", Name: "sparse"}
+	for _, state := range []string{"stopped", "failed", "starting", "paused", "running", "stopping"} {
+		m.active[spec.ID] = &process{record: vm.Record{Spec: spec, State: state}}
+		_, err := m.Snapshot(t.Context(), req)
+		if err == nil || errors.Is(err, filelock.ErrBusy) != (state == "stopped" || state == "failed") {
+			t.Fatalf("compact in %s: %v", state, err)
+		}
+	}
+	delete(m.active, spec.ID)
+	for _, name := range []string{"zstd/estimate/0", "zlib/compact/9223372036854775807"} {
+		req.Name = name
+		if _, err := m.Snapshot(t.Context(), req); !errors.Is(err, filelock.ErrBusy) {
+			t.Fatal("compact policy lost ownership check", name, err)
+		}
+	}
+	for _, name := range []string{"zstd/compact/-1", "zstd/estimate/9223372036854775808", "sparse/force/1",
+		"zstd/compact/1.5", "zstd/estimate", "zstd/estimate/0/1", "zstd,unsafe/estimate/0", "/compact/1"} {
+		req.Name = name
+		if _, err := m.Snapshot(t.Context(), req); err == nil || errors.Is(err, filelock.ErrBusy) {
+			t.Fatal("invalid policy reached disk", name, err)
+		}
+	}
+	req.Name = "sparse/estimate/0"
+	req.Directory = t.TempDir()
+	if _, err := m.Snapshot(t.Context(), req); err == nil || errors.Is(err, filelock.ErrBusy) {
+		t.Fatal("client-supplied directory accepted", err)
+	}
+}
+
 func TestSnapshotOwnershipAndQMP(t *testing.T) {
 	manager := NewManager(t.TempDir())
 	spec, err := manager.library.Create(vm.Spec{Name: "phone", Engine: "sinapis-ios", Directory: t.TempDir(), Runtime: t.TempDir()})
@@ -48,8 +88,8 @@ func TestSnapshotOwnershipAndQMP(t *testing.T) {
 	active := &process{record: vm.Record{Spec: spec, State: "paused"}, qmp: "tcp://" + listener.Addr().String()}
 	manager.active[spec.ID] = active
 	active.control.Lock()
-	if _, err := snapshot("list", "", true); err == nil {
-		t.Fatal("concurrent control operation allowed")
+	if _, err := snapshot("list", "", true); !errors.Is(err, engine.ErrSnapshotBusy) {
+		t.Fatal("expected transient control contention", err)
 	}
 	active.control.Unlock()
 	go func() {
@@ -65,7 +105,7 @@ func TestSnapshotOwnershipAndQMP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list := result.([]vm.SnapshotRecord); len(list) != 1 || !list[0].Live || list[0].Name != "warm" || list[0].VMStateBytes != 123 {
+	if list := result.([]vm.SnapshotRecord); len(list) != 1 || !list[0].Live || list[0].Profile != vm.IOSARM64 || list[0].Name != "warm" || list[0].VMStateBytes != 123 {
 		t.Fatal(list)
 	}
 	active.record.State = "running"
@@ -125,5 +165,41 @@ func serveSnapshotMonitor(conn net.Conn) {
 		if output.Encode(map[string]any{"id": request.ID, "return": result}) != nil {
 			return
 		}
+	}
+}
+
+func TestRestoreRechecksProfileAgent(t *testing.T) {
+	m := NewManager(t.TempDir())
+	spec, err := m.library.Create(vm.Spec{Name: "mac", System: "macos", Engine: uiapi.NativeIOSEngine, Directory: t.TempDir(), Runtime: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		if c, err := l.Accept(); err == nil {
+			serveSnapshotMonitor(c)
+		}
+	}()
+	p := &process{record: vm.Record{Spec: spec, State: "running", GuestReady: true}, channels: &nativeChannels{ready: make(chan struct{})}, done: make(chan struct{}), qmp: "tcp://" + l.Addr().String()}
+	defer close(p.done)
+	m.active[spec.ID] = p
+	req := uiapi.Request{Action: "snapshot.restore", ID: spec.ID, Name: "warm"}
+	p.readiness = &readyCheck{}
+	if _, err := m.Snapshot(t.Context(), req); !errors.Is(err, engine.ErrSnapshotBusy) {
+		t.Fatal(err)
+	}
+	p.readiness = nil
+	rec, err := m.Snapshot(t.Context(), req)
+	if err != nil || rec.(vm.SnapshotRecord).Profile != vm.MacOSARM64 {
+		t.Fatal(rec, err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p.record.GuestReady || p.restoring || p.record.State != "starting" {
+		t.Fatal(p.record)
 	}
 }

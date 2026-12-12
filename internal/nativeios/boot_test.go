@@ -136,6 +136,12 @@ func TestFirstBootWaitsForGuestAndCompletesSetupFromResponses(t *testing.T) {
 	if err := d.RunStep(context.Background(), r, "setup", nil); err != nil {
 		t.Fatal(err)
 	}
+	var report migrationReport
+	if err := readJSON(migrationPath(work, 1), &report); err != nil || report.Outcome != "completed" || report.ReadyMS == nil ||
+		report.WaitStartedMS == nil || report.CompletedMS == nil || *report.CompletedMS < *report.WaitStartedMS ||
+		*report.WaitStartedMS < *report.ReadyMS || report.StatusChecks != 1 || report.StatusErrors != 0 {
+		t.Fatal(report, err)
+	}
 	var boot bootReceipt
 	if err := readJSON(filepath.Join(work, "boot.json"), &boot); err != nil || !boot.GuestReady || !boot.MigrationDone || !boot.AutoLockNever || !boot.WallpaperApplied || !boot.Unlocked || !wallpaperUploaded || boot.VMID != controller.record.ID {
 		t.Fatal(boot, wallpaperUploaded, err)

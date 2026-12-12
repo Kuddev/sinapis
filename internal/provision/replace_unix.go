@@ -2,6 +2,13 @@
 
 package provision
 
-import "os"
+import (
+	"context"
+	"os"
+)
 
-func replace(source, destination string) error { return os.Rename(source, destination) }
+func openCheckpoint(path string) (*os.File, error) { return os.Open(path) }
+
+func replace(_ context.Context, source, destination string) error {
+	return os.Rename(source, destination)
+}

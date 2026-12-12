@@ -17,6 +17,7 @@ type deviceInput struct {
 	display              uint32
 	send                 func([]*agentv1.InputEvent)
 	touch                bool
+	buttons              uint32
 	mode                 int
 	origin, last, second gfx.Point
 	keys                 [256]bool
@@ -105,6 +106,10 @@ func (i *deviceInput) pointer(e gfx.PointerEvent, screen gfx.Rect) bool {
 }
 
 func (i *deviceInput) cancelTouch() {
+	if i.buttons != 0 {
+		i.buttons = 0
+		i.point(i.last)
+	}
 	if i.touch {
 		i.fingers(agentv1.Touch_CANCEL, i.last)
 	}
@@ -304,4 +309,59 @@ func (i *deviceInput) reset() {
 			i.emit(&agentv1.InputEvent{Event: &agentv1.InputEvent_Key{Key: &agentv1.Key{UsagePage: 7, Code: uint32(code), Modifiers: i.modifiers()}}})
 		}
 	}
+}
+
+func (i *deviceInput) point(p gfx.Point) {
+	i.last = p
+	i.emit(&agentv1.InputEvent{Event: &agentv1.InputEvent_Pointer{Pointer: &agentv1.Pointer{X: float64(p.X), Y: float64(p.Y), Buttons: i.buttons}}})
+}
+
+func (i *deviceInput) tablet(e gfx.PointerEvent, screen gfx.Rect) bool {
+	p, inside := normalizedPoint(screen, e.X, e.Y)
+	switch e.Kind {
+	case gfx.PointerExit:
+		if !e.Captured {
+			i.cancelTouch()
+		}
+		return i.buttons != 0
+	case gfx.PointerDown, gfx.PointerUp:
+		if e.Button < gfx.PointerButtonPrimary || e.Button > gfx.PointerButtonForward {
+			return false
+		}
+		mask := uint32(1) << (e.Button - gfx.PointerButtonPrimary)
+		if e.Kind == gfx.PointerDown {
+			if !inside {
+				return false
+			}
+			i.buttons |= mask
+		} else {
+			if i.buttons&mask == 0 {
+				return false
+			}
+			i.buttons &^= mask
+		}
+	case gfx.PointerMove:
+		if !inside && i.buttons == 0 {
+			return false
+		}
+	default:
+		return false
+	}
+	i.point(p)
+	return true
+}
+
+func (i *deviceInput) tabletScroll(e gfx.ScrollEvent, screen gfx.Rect) bool {
+	p, inside := normalizedPoint(screen, e.X, e.Y)
+	if !inside || e.DeltaX == 0 && e.DeltaY == 0 {
+		return false
+	}
+	dx, dy := e.DeltaX, e.DeltaY
+	if e.Modifiers&gfx.ModifierShift != 0 && dx == 0 {
+		dx, dy = dy, 0
+	}
+	steps := func(v float32) float64 { return max(-32, min(32, float64(v/design.DeviceWheelNotch))) }
+	i.point(p)
+	i.emit(&agentv1.InputEvent{Event: &agentv1.InputEvent_Scroll{Scroll: &agentv1.Scroll{Dx: steps(dx), Dy: steps(dy)}}})
+	return true
 }

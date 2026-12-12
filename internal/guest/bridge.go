@@ -35,5 +35,8 @@ func (c *Client) BridgeHandler() http.Handler {
 			return
 		}
 		proxy.ServeHTTP(w, r)
+		if r.Context().Err() != nil {
+			transport.CloseIdleConnections()
+		}
 	})
 }

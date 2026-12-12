@@ -27,5 +27,5 @@ func diskCheck(dir string) Check {
 		return Check{Name: "可用磁盘", Blocking: true, Detail: err.Error()}
 	}
 	free := uint64(info.Bavail) * uint64(info.Bsize)
-	return Check{Name: "可用磁盘", Resource: "disk", Bytes: free, Available: free >= 100<<30, Detail: fmt.Sprintf("数据位置所在分区可用 %.1f GiB；完整置备至少需要 60 GiB，建议预留 100 GiB", float64(free)/(1<<30))}
+	return preparationDisk(free)
 }

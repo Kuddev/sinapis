@@ -4,11 +4,56 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestCancelledDialDoesNotBlockNextGuestRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		second := errors.New("second dial reached the guest")
+		client := NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if attempts.Add(1) > 1 {
+				return nil, second
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		defer client.Close()
+		probe := func() error {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := client.Health(ctx)
+			return err
+		}
+		if err := probe(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		if err := probe(); !errors.Is(err, second) {
+			t.Fatalf("second request blocked behind an abandoned dial (%d attempts): %v", attempts.Load(), err)
+		}
+	})
+}
+
+func TestNativeGuestDialHasIndependentTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		defer client.Close()
+		start := time.Now()
+		_, err := client.Health(t.Context())
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 10*time.Second {
+			t.Fatalf("unresponsive guest dial took %s: %v", time.Since(start), err)
+		}
+	})
+}
 
 func TestRejectUnsafeEndpoints(t *testing.T) {
 	for _, endpoint := range []string{"http://example.com:1339", "http://192.168.1.1:1339", "https://127.0.0.1:1339", "http://user:pass@127.0.0.1:1339", "http://127.0.0.1:1339/base", "http://127.0.0.1:1339?x=1", "http://127.0.0.1:0", "http://127.0.0.1", "vsock://2:1339", "vsock://3:0", "vsock://3:4294967295"} {
@@ -177,5 +222,31 @@ func TestHealthAcceptsExplicitSuccess(t *testing.T) {
 		}
 		c.Close()
 		srv.Close()
+	}
+}
+
+func TestRPCRejectionRequiresMatchingEnvelope(t *testing.T) {
+	for _, tc := range []struct {
+		body     string
+		rejected bool
+	}{
+		{`{"id":1,"error":{"code":"MIInstallerBusy"}}`, true},
+		{`{"id":1,"error":{"code":-1,"message":"MIInstallerBusy"}}`, true},
+		{`{"error":{"code":"MIInstallerBusy"}}`, false},
+		{`{"id":2,"error":{"code":"MIInstallerBusy"}}`, false},
+		{`{"id":1,"error":{"code":"MIInstallerBusy"},"result":{}}`, false},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(tc.body)) }))
+		client, err := New(s.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.RPC(t.Context(), "apps.install", nil)
+		client.Close()
+		s.Close()
+		var rejection *RPCRejection
+		if err == nil || errors.As(err, &rejection) != tc.rejected || tc.rejected && (rejection.Code != "MIInstallerBusy" || rejection.Method != "apps.install") {
+			t.Fatal(tc.body, err)
+		}
 	}
 }
