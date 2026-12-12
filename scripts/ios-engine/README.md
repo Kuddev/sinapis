@@ -54,6 +54,13 @@ Artifacts contain native DLL dependencies,
 their license files, the QEMU source, build inputs and SHA-256 sums. The workflow
 uploads CI artifacts and does not create a public release.
 
+Linux builds select GCC's target-specific `gcc-ar` and `gcc-ranlib` wrappers
+when available. They load the GCC plugin when indexing LTO archives.
+For a standalone cross-build, export `CC` and source
+`scripts/ios-engine/gcc-lto.sh` before QEMU configure. Existing `AR` and
+`RANLIB` settings take precedence. If changing tools in a configured build,
+regenerate Meson's tool definitions and rebuild the affected archives.
+
 ## Remaining integration
 
 The Windows build enables Apple-PV under TCG and retains the iOS board's pinned

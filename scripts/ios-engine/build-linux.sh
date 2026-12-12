@@ -23,6 +23,7 @@ Cflags: -I\${includedir}
 EOF
 export PKG_CONFIG_PATH="$work/deps/lib/pkgconfig:$renderer/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cd "$work/build"
+source "$repo/scripts/ios-engine/gcc-lto.sh"
 arch_flags=""
 if [[ $(${CC:-cc} -dumpmachine) == x86_64-* ]]; then
     arch_flags="-march=${SINAPIS_X86_ARCH:-x86-64-v3}"
