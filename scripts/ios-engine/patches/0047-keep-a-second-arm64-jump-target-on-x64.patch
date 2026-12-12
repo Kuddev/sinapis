@@ -1,0 +1,108 @@
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -16,6 +16,10 @@
+ #define TB_JMP_CACHE_BITS 17
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+
++#if defined(__x86_64__) && !defined(__ILP32__)
++#define VPHONE_IBC_HAS_VICTIM
++#endif
++
+ /*
+  * Invalidated in parallel; all accesses to 'tb' must be atomic.
+  * A valid entry is read/written by a single CPU, therefore there is
+@@ -37,7 +41,7 @@
+  * an iOS guest makes tens of millions of indirect-branch lookups a second,
+  * and the TB's own line was a second cache miss on each (perf: 16% of
+  * tb_lookup on the compare, 37% on the entry load). The copies are written
+- * with the entry by its own CPU; other CPUs only clear 'tb'.
++ * with the entry by its own CPU. Other CPUs may clear both TB pointers.
+  */
+ /*
+  * vphone-linux: generations per address space. An ASID switch flushes the
+@@ -129,6 +133,11 @@
+         uint32_t cflags;
+         uint32_t gen;
+         uint32_t bgen;
++#ifdef VPHONE_IBC_HAS_VICTIM
++        /* Prediction only. Its keys, code address and validity are read
++         * from the live TB. It never inherits the primary's generation. */
++        TranslationBlock *victim;
++#endif
+     } array[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+
+@@ -145,6 +154,13 @@
+ static inline void tb_jmp_cache_fill(CPUJumpCache *jc, uint32_t h, vaddr pc,
+                                      TranslationBlock *tb)
+ {
++#ifdef VPHONE_IBC_HAS_VICTIM
++    TranslationBlock *old = qatomic_read(&jc->array[h].tb);
++
++    if (old && old != tb) {
++        qatomic_set(&jc->array[h].victim, old);
++    }
++#endif
+     jc->array[h].pc = pc;
+     jc->array[h].cs_base = tb->cs_base;
+     jc->array[h].tc_ptr = tb->tc.ptr;
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -625,6 +625,9 @@
+     tb_jmp_cache_ras_stale(jc);
+     for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+         qatomic_set(&jc->array[i].tb, NULL);
++#ifdef VPHONE_IBC_HAS_VICTIM
++        qatomic_set(&jc->array[i].victim, NULL);
++#endif
+     }
+ }
+
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -854,6 +854,33 @@
+     return enabled;
+ }
+
++/* Select a prediction within the same cache line. A different VA is a
++ * hint only. Both pointers need the same fetch and live TB checks. */
++static void vphone_gen_ibc_candidate(TCGv_ptr candidate, TCGv_ptr slot)
++{
++#ifdef VPHONE_IBC_HAS_VICTIM
++    static __thread int enabled = -1;
++
++    if (unlikely(enabled < 0)) {
++        const char *v = getenv("VPHONE_IBC_VICTIM");
++        enabled = !v || !*v || !strcmp(v, "1");
++    }
++    if (enabled) {
++        TCGv_i64 primary = tcg_temp_new_i64();
++        TCGv_i64 victim = tcg_temp_new_i64();
++        TCGv_i64 pc = tcg_temp_new_i64();
++
++        tcg_gen_ld_i64(primary, slot, offsetof(CPUJumpCache, array[0].tb));
++        tcg_gen_ld_i64(victim, slot, offsetof(CPUJumpCache, array[0].victim));
++        tcg_gen_ld_i64(pc, slot, offsetof(CPUJumpCache, array[0].pc));
++        tcg_gen_movcond_i64(TCG_COND_EQ, primary, pc, cpu_pc, primary, victim);
++        tcg_gen_trunc_i64_ptr(candidate, primary);
++        return;
++    }
++#endif
++    tcg_gen_ld_ptr(candidate, slot, offsetof(CPUJumpCache, array[0].tb));
++}
++
+ /* Emit the checks in both paths. Joining them before the checks forces
+  * the common single-target case to spill and reload its TB pointer. */
+ static void vphone_gen_ibc_target(TranslationBlock *tb, TCGv_ptr rtb,
+@@ -924,7 +951,7 @@
+         jc = vphone_gen_jc();
+         tcg_gen_trunc_i64_ptr(slot, h);
+         tcg_gen_add_ptr(slot, slot, jc);
+-        tcg_gen_ld_ptr(candidate, slot, offsetof(CPUJumpCache, array[0].tb));
++        vphone_gen_ibc_candidate(candidate, slot);
+         tcg_gen_brcondi_ptr(TCG_COND_EQ, candidate, 0, miss);
+         tcg_gen_ld_i64(predicted, candidate,
+                        offsetof(TranslationBlock, vphone_host));

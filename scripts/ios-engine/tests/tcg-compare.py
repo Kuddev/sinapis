@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 from statistics import median
 import struct
 import subprocess
@@ -22,6 +23,8 @@ def build(args, elf):
         flags += ["-DTCG_DIRECT_REMAP"]
     if args.return_remap:
         flags += ["-DTCG_RETURN_REMAP"]
+    if args.collide:
+        flags += ["-DTCG_BRANCH_COLLIDE"]
     if args.case == "branch":
         if args.spread:
             flags += ["-DTCG_BRANCH_SPREAD"]
@@ -75,6 +78,13 @@ def measure(qemu, args, elf, before=False):
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
     elif args.case == "nzcv":
         env = dict(os.environ, SINAPIS_TCG_ADDSUB_CV="0" if before else "1")
+    elif args.check_victim:
+        # Instrumented runs compare mechanism only. Timings use --collide alone.
+        log = elf.with_suffix(".ibc")
+        log.unlink(missing_ok=True)
+        command += ["-d", "guest_errors", "-D", log]
+        env = dict(os.environ, VPHONE_IBC="1", VPHONE_IBC_JCACHE="1",
+                   VPHONE_IBC_STATS="10", VPHONE_IBC_VICTIM="0" if before else "1")
     # Full invalidations and large indirect calls can exceed 30s under nested emulation.
     timeout = 180 if args.case in ("flush", "branch", "branch-remap") else 30
     out = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=timeout,
@@ -90,7 +100,15 @@ def measure(qemu, args, elf, before=False):
         if transitions:
             print(*transitions, sep="\n")
     data = dict(line.split("=", 1) for line in out.stdout.splitlines())
-    return {k: int(data[k]) for k in ("ops", "checksum", "hz", "ticks", "cycles")}
+    result = {k: int(data[k]) for k in ("ops", "checksum", "hz", "ticks", "cycles")}
+    if args.check_victim:
+        lines = [s for s in log.read_text().splitlines() if "ibcstat cpu=0 " in s]
+        if not lines:
+            raise RuntimeError("no instrumented indirect branches")
+        stats = dict(re.findall(r"(\w+)=(\d+)", lines[-1]))
+        result["hits"] = int(stats["hit"])
+        result["probes"] = sum(int(stats[k]) for k in ("hit", "empty", "tlb", "host", "keys"))
+    return result
 
 
 def compare(args, elf):
@@ -111,6 +129,14 @@ def compare(args, elf):
                 raise RuntimeError(f"mismatch: {reference} vs {identity}")
             samples[i].append(data)
     print(args.case, args.cpu, "ops, checksum, Hz:", reference)
+    if args.check_victim:
+        for old, new in zip(*samples):
+            print("IBC hits off", old["hits"], "/", old["probes"],
+                  "on", new["hits"], "/", new["probes"])
+            if (new["hits"] * old["probes"] <= old["hits"] * new["probes"] or
+                    2 * new["hits"] <= new["probes"]):
+                raise RuntimeError(("missing victim hits", old, new))
+        return
     times = []
     for label, group in zip(("before", "after"), samples):
         ms = [d["ticks"] * 1000 / d["hz"] for d in group]
@@ -140,6 +166,10 @@ def main():
                         help="spread branch destinations over each 16 KiB code page")
     layout.add_argument("--mono", action="store_true",
                         help="repeat one indirect target at the same call site")
+    layout.add_argument("--collide", action="store_true",
+                        help="pair indirect targets in each jump-cache slot")
+    parser.add_argument("--check-victim", action="store_true",
+                        help="compare IBC hit counts with victim prediction off and on")
     parser.add_argument("--branch-passes", type=int, choices=(16, 64, 128, 512),
                         help="sweeps of all branch targets (default 512)")
     parser.add_argument("--branch-pages", type=int, choices=(1, 4, 16, 64),
@@ -159,8 +189,16 @@ def main():
         parser.error("remapping options require branch-remap")
     if args.spread and (args.case != "branch" or not args.apple):
         parser.error("--spread requires branch --apple")
+    if args.collide and (args.case not in ("branch", "branch-remap") or not args.apple):
+        parser.error("--collide requires --apple with branch or branch-remap")
+    if args.check_victim and (not args.collide or args.case != "branch"):
+        parser.error("--check-victim requires branch --collide")
     if (args.branch_passes or args.branch_pages or args.mono) and args.case != "branch":
         parser.error("--branch-passes, --branch-pages and --mono require branch")
+    if args.collide and args.case == "branch":
+        # The control deliberately takes a slow lookup on nearly every call.
+        args.branch_pages = args.branch_pages or 4
+        args.branch_passes = args.branch_passes or 128
     if args.case in ("tlb-grow", "tlb-sparse") and not args.apple:
         parser.error(f"{args.case} needs --apple")
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:

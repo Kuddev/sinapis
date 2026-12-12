@@ -50,6 +50,11 @@ TLBI 范围。单个调用点的预测未命中时，`vresearch101` 从当前 vC
 再取一个候选翻译块。只有取指 TLB 命中、代码宿主地址和翻译状态全部匹配，且翻译块
 未失效时才跳转。设置 `VPHONE_IBC_JCACHE=0` 可单独关闭第二次预测。
 
+补丁 `0047` 在 x64 的每个 64 字节跳转缓存项中保留上一个被替换的翻译块指针。
+同槽的两个地址交替出现时，按目标地址选择候选。新旧候选都须匹配当前核的取指映射、
+代码宿主地址和完整翻译状态。全局回收代码前清空两个指针。
+设置 `VPHONE_IBC_VICTIM=0` 可关闭旧目标预测。
+
 补丁 `0044` 将每个 vCPU 的返回地址栈扩展到 128 项。映射或地址空间变更时，
 清零栈顶即可丢弃预测。栈满后从第一项重新记录，空栈返回走常规查找。
 只有返回地址、翻译状态和代码块有效性都匹配时才直接跳转。设置 `VPHONE_RAS=0`
@@ -58,10 +63,14 @@ TLBI 范围。单个调用点的预测未命中时，`vresearch101` 从当前 vC
 `ras` 覆盖深度达到 263 的递归、TLBI 和未配对返回。`branch-remap` 让两个核将同一
 虚拟地址映射到不同物理代码页，逐次检查换页及自修改后的返回值。`--direct-remap`
 经由共享代码页上的直接分支跳转，`--return-remap` 在被调函数返回前替换调用者的代码页。
+`--collide` 让同页的函数两两占用相同的跳转缓存槽。加上 `--check-victim` 后，在同一
+引擎上交替关闭与开启旧目标预测，比较间接分支缓存命中数。计时时去掉统计开关。
 
 ```sh
 python3 scripts/ios-engine/tests/tcg-compare.py branch "$BEFORE" "$AFTER" --apple --no-pmu --spread --branch-pages 4 --branch-passes 64
 python3 scripts/ios-engine/tests/tcg-compare.py branch "$BEFORE" "$AFTER" --apple --no-pmu --mono --branch-pages 4
+python3 scripts/ios-engine/tests/tcg-compare.py branch "$AFTER" "$AFTER" --apple --no-pmu --collide --check-victim --branch-pages 4 --branch-passes 128 --pairs 1
+python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2 --collide
 python3 scripts/ios-engine/tests/tcg-compare.py ras "$BEFORE" "$AFTER" --apple --no-pmu
 python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2
 python3 scripts/ios-engine/tests/tcg-compare.py branch-remap "$BEFORE" "$AFTER" --apple --no-pmu --cpus 2 --direct-remap

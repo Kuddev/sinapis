@@ -12,14 +12,20 @@ static int warmed;
 extern const uint8_t branch_targets[];
 typedef uint64_t (*Target)(void);
 
-/* Keep the same 128 functions per page and the same dispatch order in
- * both layouts. The spread layout exercises all 16 KiB of a code page. */
+/* Each layout uses 128 functions per page. The spread layout exercises
+ * all 16 KiB of a code page. */
 #ifdef TCG_APPLE
 #define PAGE_BYTES 16384
 #else
 #define PAGE_BYTES 4096
 #endif
-#ifdef TCG_BRANCH_SPREAD
+#ifdef TCG_BRANCH_COLLIDE
+/* At 16 KiB, offsets x and x ^ 0x888 fold to the same instruction
+ * slot. The two groups live 2 KiB apart, with distinct return values. */
+#define GROUPS 2
+#define FUNCTIONS 64
+#define GROUP_BYTES 2048
+#elif defined(TCG_BRANCH_SPREAD)
 #define GROUPS 16
 #define FUNCTIONS 8
 #define GROUP_BYTES 1024
@@ -44,6 +50,9 @@ __asm__(
     "  .endr\n"
     "  .space " STRINGIFY(GROUP_BYTES) " - 8 * " STRINGIFY(FUNCTIONS) "\n"
     "  .endr\n"
+#ifdef TCG_BRANCH_COLLIDE
+    "  .space " STRINGIFY(PAGE_BYTES) " - 2 * " STRINGIFY(GROUP_BYTES) "\n"
+#endif
     ".endr\n"
     ".popsection\n");
 
@@ -57,7 +66,15 @@ static __attribute__((noinline)) uint64_t dispatch(unsigned calls)
         /* Odd stride visits every target once per pass at one BLR site. */
         unsigned id = (i * 4051u) & (targets - 1);
 #endif
+#ifdef TCG_BRANCH_COLLIDE
+        unsigned offset = (id / 128) * PAGE_BYTES + (id % 64) * 8;
+        if (id & 64) {
+            offset ^= 0x888;
+            id ^= 17;
+        }
+#else
         unsigned offset = (id / FUNCTIONS) * GROUP_BYTES + (id % FUNCTIONS) * 8;
+#endif
         Target target = (Target)(branch_targets + offset);
         /* Keep the single-target control indirect as well. */
         __asm__ volatile("" : "+r"(target));

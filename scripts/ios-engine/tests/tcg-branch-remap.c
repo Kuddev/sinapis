@@ -44,9 +44,19 @@ static uint64_t call_bank(uintptr_t pc, unsigned ap, uint64_t pte)
 }
 #endif
 
+static unsigned target_offset(unsigned index)
+{
+#ifdef TCG_BRANCH_COLLIDE
+    /* Two distinct 16-byte functions in each instruction-hash slot. */
+    return ((index & 7) * 16) ^ ((index & 8) ? 0x1110 : 0);
+#else
+    return index * 1024;
+#endif
+}
+
 static void emit(unsigned bank, unsigned index, unsigned value)
 {
-    uintptr_t pa = phys + bank * page + index * 1024;
+    uintptr_t pa = phys + bank * page + target_offset(index);
 #ifdef TCG_RETURN_REMAP
     /* mov x17, x30; blr x1; movz x0, #value; ret x17 */
     *(volatile uint64_t *)pa = UINT64_C(0xd63f0020aa1e03f1);
@@ -94,7 +104,7 @@ uint64_t prepare(void)
     enable_mmu(0);
 #ifdef TCG_DIRECT_REMAP
     for (unsigned i = 0; i < targets; i++) {
-        uintptr_t stub = phys + 4 * page + i * 1024;
+        uintptr_t stub = phys + 4 * page + target_offset(i);
         *(volatile uint32_t *)stub = 0x14000000 | ((-(page / 4)) & 0x03ffffff);
         __asm__ volatile("dc cvau, %0; dsb ish" :: "r"(stub) : "memory");
     }
@@ -134,7 +144,7 @@ static __attribute__((noinline)) uint64_t dispatch(unsigned ap)
                 /* Return into the alternate bank and back before
                  * modifying the caller's code. */
                 unsigned other = bank ^ 1;
-                uintptr_t pc = base + changed * 1024;
+                uintptr_t pc = base + target_offset(changed);
                 uint64_t flags = normal | (1 << 11) | 3;
                 uint64_t v = call_bank(pc, ap, (phys + other * page) | flags);
                 errors |= v ^ (1 + other * targets + changed);
@@ -143,10 +153,10 @@ static __attribute__((noinline)) uint64_t dispatch(unsigned ap)
 #endif
                 emit(bank, changed, replacement);
                 __asm__ volatile("ic ivau, %0; dsb ish; isb"
-                                 :: "r"((uintptr_t)base + changed * 1024) : "memory");
+                                 :: "r"((uintptr_t)base + target_offset(changed)) : "memory");
             }
             for (unsigned i = 0; i < targets; i++) {
-                uintptr_t pc = base + i * 1024;
+                uintptr_t pc = base + target_offset(i);
 #ifdef TCG_DIRECT_REMAP
                 pc += page;
 #endif
@@ -164,7 +174,7 @@ static __attribute__((noinline)) uint64_t dispatch(unsigned ap)
         }
         emit(bank, changed, 1 + bank * targets + changed);
         __asm__ volatile("ic ivau, %0; dsb ish; isb"
-                         :: "r"((uintptr_t)base + changed * 1024) : "memory");
+                         :: "r"((uintptr_t)base + target_offset(changed)) : "memory");
     }
     return errors ? UINT64_MAX : sum;
 }
