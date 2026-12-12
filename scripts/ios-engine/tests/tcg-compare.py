@@ -15,6 +15,8 @@ HERE = Path(__file__).resolve().parent
 def build(args, elf):
     linker = HERE / "guest.ld"
     flags = ["-DTCG_NO_PMU"] if args.no_pmu else []
+    if args.case == "pages":
+        flags += [f"-DTCG_MIB={args.mib}"]
     if args.apple:
         flags += ["-DTCG_APPLE"]
         script = linker.read_text(encoding="utf-8")
@@ -81,7 +83,8 @@ def compare(args, elf):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["pac", "switches", "impdef", "eret", "sprr", "branch"])
+    parser.add_argument("case", choices=["pac", "switches", "impdef", "eret", "sprr", "branch", "pages"])
+    parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("before")
     parser.add_argument("after")
     parser.add_argument("--cpu")
