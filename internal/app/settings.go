@@ -10,47 +10,96 @@ import (
 )
 
 var appearanceOptions = []struct{ id, label string }{{"light", "浅色"}, {"dark", "深色"}, {"system", "跟随系统"}}
-var settingSections = []string{"通用", "外观", "存储", "网络", "引擎", "隐私", "关于"}
+var settingSections = []struct {
+	id   string
+	icon gfx.Icon
+}{
+	{"通用", lucide.Settings},
+	{"外观", lucide.Monitor},
+	{"存储", lucide.HardDrive},
+	{"网络", lucide.Globe},
+	{"引擎", lucide.Cpu},
+	{"隐私", lucide.Lock},
+	{"关于", lucide.Info},
+}
 
 func (m *Model) settingsPage(c ui.C) {
-	m.title(c, "设置", "")
+	if m.settingsSection == "" {
+		m.settingsSection = "通用"
+	}
+	ui.Row(c).FillWidth().Items(ui.Center).Gap(design.S12).Children(func() {
+		ui.Text(c, m.tr("设置")).FontSize(design.FontH1).LineHeight(design.LineH1).Bold().Grow(1)
+		if m.settingsSaved && m.now-m.savedAt < design.SavedHold {
+			rem := design.SavedHold - (m.now - m.savedAt)
+			c.Canvas().RequestFrameIn(rem)
+			ui.Badge(c, m.tr("已自动保存"), ui.BadgeSuccess)
+		}
+	})
 	ui.Row(c).Fill().Gap(design.S24).Children(func() {
 		ui.Column(c).Width(design.SettingsNavWidth).FillHeight().Gap(design.S2).Children(func() {
 			for _, section := range settingSections {
 				section := section
-				b := ui.ButtonBase(c, m.tr(section)).Height(design.ButtonM).FillWidth().PadX(design.S12).Radius(design.RMD).Justify(ui.Start).Children(func() { ui.Text(c, m.tr(section)).FontSize(design.FontSmall).Weight(gfx.WeightMedium) })
-				if m.settingsSection == section {
-					b.Background(m.palette.Selected)
+				active := m.settingsSection == section.id
+				b := ui.ButtonBase(c.Key(section.id), m.tr(section.id)).Height(design.NavHeight).FillWidth().PadX(design.S12).Gap(design.NavGap).Radius(design.RNav).Items(ui.Center).Justify(ui.Start).
+					Hover(ui.Look{}.Background(m.palette.Hover)).
+					Focus(ui.Look{}.Ring(design.FocusWidth, m.palette.Accent)).
+					TransitionWith(design.Transition(design.Hover, m.settings.ReduceMotion)).
+					Children(func() {
+						ic := m.palette.Tertiary
+						tc := m.palette.Secondary
+						if active {
+							ic = m.palette.Accent
+							tc = m.palette.Text
+						}
+						ui.Icon(c, section.icon).Size(design.NavIcon, design.NavIcon).Color(ic)
+						txt := ui.Text(c, m.tr(section.id)).FontSize(design.FontSmall).Color(tc)
+						if active {
+							txt.Bold()
+						}
+					})
+				if active {
+					accent := m.palette.Accent
+					b.Background(m.palette.Selected).Border(design.Hairline, m.palette.Hairline).DrawOver(func(d *ui.DrawContext) {
+						iy := d.Rect.Y + (d.Rect.Height-design.NavIndicatorHeight)*design.Half
+						d.Canvas.Rounded(gfx.Rect{X: d.Rect.X, Y: iy, Width: design.NavIndicatorWidth, Height: design.NavIndicatorHeight}, design.NavIndicatorRadius, accent)
+					})
 				}
 				if b.Clicked() {
 					c.After(func() {
-						m.flushDirtySettings()
-						m.settingsSection = section
+						if m.settingsSection != section.id {
+							m.flushDirtySettings()
+							m.settingsSection = section.id
+							m.settingsSectionAt = m.now
+						}
 					})
 				}
 			}
 		})
-		ui.Scroll(c).Grow(1).MaxWidth(design.SettingsContentMax).FillHeight().Gap(design.S20).Children(func() {
-			switch m.settingsSection {
-			case "通用":
-				m.settingsGeneral(c)
-			case "外观":
-				m.settingsAppearance(c)
-			case "存储":
-				m.settingsStorage(c)
-			case "网络":
-				m.settingsNetwork(c)
-			case "引擎":
-				m.settingsEngine(c)
-			case "隐私":
-				m.settingsPrivacy(c)
-			case "关于":
-				m.settingsAbout(c)
-			default:
-				m.settingsGeneral(c)
-			}
-			m.savedFeedback(c)
-		})
+		progress := m.snapProgress(c, m.settingsSectionAt, design.SnapGlideDuration)
+		shiftY := (design.One - progress) * design.SnapReleaseShift
+		ui.Scroll(c.Key(m.settingsSection)).Grow(1).MaxWidth(design.SettingsContentMax).FillHeight().Gap(design.S20).
+			Opacity(progress).
+			Transform(m.visualTransform(gfx.VisualTransform{Translate: gfx.Point{Y: shiftY}})).
+			Children(func() {
+				switch m.settingsSection {
+				case "通用":
+					m.settingsGeneral(c)
+				case "外观":
+					m.settingsAppearance(c)
+				case "存储":
+					m.settingsStorage(c)
+				case "网络":
+					m.settingsNetwork(c)
+				case "引擎":
+					m.settingsEngine(c)
+				case "隐私":
+					m.settingsPrivacy(c)
+				case "关于":
+					m.settingsAbout(c)
+				default:
+					m.settingsGeneral(c)
+				}
+			})
 	})
 }
 func (m *Model) settingRow(c ui.C, label, description string, control func()) {
@@ -88,6 +137,13 @@ func (m *Model) settingsGeneral(c ui.C) {
 				c.After(m.saveSettings)
 			}
 		})
+	})
+	m.settingsGroup(c, "快捷键", func() {
+		m.settingRow(c, "新建设备", "快速打开新建 iOS 设备向导", func() { ui.Kbd(c, "Ctrl", "N") })
+		ui.Divider(c)
+		m.settingRow(c, "收起或展开侧栏", "在完整侧栏与紧凑图标栏之间切换", func() { ui.Kbd(c, "Ctrl", "B") })
+		ui.Divider(c)
+		m.settingRow(c, "打开设置", "随时跳转到应用设置页面", func() { ui.Kbd(c, "Ctrl", ",") })
 	})
 }
 func (m *Model) settingsAppearance(c ui.C) {
@@ -145,12 +201,14 @@ func (m *Model) settingsAppearance(c ui.C) {
 				}
 			})
 		}
+		ui.Divider(c)
 		m.settingRow(c, "减少动态效果", "开启后关闭位移与缩放动效，并遵循系统设置", func() {
 			if ui.Switch(c, &m.settings.ReduceMotion, "").Label(m.tr("减少动态效果")).Changed() {
 				m.applyTheme()
 				c.After(m.saveSettings)
 			}
 		})
+		ui.Divider(c)
 		m.settingRow(c, "语言", "", func() {
 			choices := []string{"zh-CN", "en"}
 			if ui.Select(c, &m.settings.Language, choices, func(v string) string {
@@ -193,8 +251,8 @@ func (m *Model) settingsNetwork(c ui.C) {
 				c.After(m.saveSettings)
 			}
 		})
-		if m.settings.ProxyMode == "manual" {
-			ui.Row(c).FillWidth().PadX(design.S20).Gap(design.S8).Children(func() {
+		ui.Reveal(c, m.settings.ProxyMode == "manual", func() {
+			ui.Row(c).FillWidth().PadSides(design.Zero, design.S20, design.S12, design.S20).Gap(design.S8).Items(ui.Center).Children(func() {
 				m.savedText(c, &m.settings.ProxyHost, "主机", design.ProxyHostWidth)
 				m.savedText(c, &m.settings.ProxyPort, "端口", design.ProxyPortWidth)
 				if ui.Button(c, m.tr("测试")).Outline().Small().Clicked() {
@@ -202,28 +260,26 @@ func (m *Model) settingsNetwork(c ui.C) {
 					c.After(func() { m.run(uiapi.Request{Action: "proxy.test", Settings: &copy}) })
 				}
 			})
-		}
+		})
+		ui.Divider(c)
 		m.settingRow(c, "下载源", "", func() {
 			if ui.Select(c, &m.settings.DownloadSource, []string{"auto", "apple"}, m.sourceLabel).Label(m.tr("下载源")).Changed() {
 				c.After(m.saveSettings)
 			}
 		})
-		if m.settings.DownloadSource == "auto" {
+		ui.Reveal(c, m.settings.DownloadSource == "auto", func() {
+			ui.Divider(c)
 			m.settingRow(c, "镜像地址", "留空时直连官方源；填入自定义 HTTPS 镜像前缀可加速组件下载", func() {
 				m.savedText(c, &m.settings.Mirror, "镜像地址", design.ProxyHostWidth)
 			})
-		}
-		m.settingRow(c, "同时下载", "", func() {
-			ui.Row(c).Width(design.SettingsStepperWidth).Height(design.ButtonM).Items(ui.Center).Radius(design.RMD).Border(design.Hairline, m.palette.Strong).Children(func() {
-				if ui.Button(c, m.tr("减少同时下载数")).Icon(design.MinusIcon).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency <= 1).Clicked() {
-					c.After(func() { m.settings.DownloadConcurrency--; m.saveSettings() })
-				}
-				ui.Text(c, fmt.Sprint(m.settings.DownloadConcurrency)).Grow(1).TextCenter().FontSize(design.FontSmall).Bold()
-				if ui.Button(c, m.tr("增加同时下载数")).Icon(lucide.Plus).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Disabled(m.settings.DownloadConcurrency >= 16).Clicked() {
-					c.After(func() { m.settings.DownloadConcurrency++; m.saveSettings() })
-				}
-			})
 		})
+		ui.Divider(c)
+		m.settingRow(c, "同时下载", "并发连接数越高下载越快，建议 4–8", func() {
+			if ui.StepperWithLabels(c, &m.settings.DownloadConcurrency, 1, 16, 1, m.tr("减少同时下载数"), m.tr("增加同时下载数")) {
+				c.After(m.saveSettings)
+			}
+		})
+		ui.Divider(c)
 		m.settingRow(c, "限速", "", func() {
 			limits := []int{0, 5, 10, 20, 50}
 			has := false
@@ -251,8 +307,12 @@ func (m *Model) settingsEngine(c ui.C) {
 	m.engineCard(c, "ios")
 	m.settingsGroup(c, "引擎", func() {
 		m.settingSwitch(c, "自动更新引擎", "", &m.settings.AutoUpdateEngines)
-		m.settingRow(c, "转译线程", "仅影响需要 ARM64 转译的设备", func() {
-			if ui.Select(c, &m.settings.TranslationThreads, []int{0, 4, 8, 16}, func(v int) string {
+		threadDesc := m.tr("仅影响需要 ARM64 转译的设备")
+		if m.state.Environment.CPUs > 0 {
+			threadDesc = fmt.Sprintf(m.tr("仅影响需要 ARM64 转译的设备（本机 %d 核）"), m.state.Environment.CPUs)
+		}
+		m.settingRow(c, "转译线程", threadDesc, func() {
+			if ui.Select(c, &m.settings.TranslationThreads, []int{0, 2, 4, 6, 8, 12, 16}, func(v int) string {
 				if v == 0 {
 					return m.tr("自动")
 				}
@@ -261,6 +321,7 @@ func (m *Model) settingsEngine(c ui.C) {
 				c.After(m.saveSettings)
 			}
 		})
+		ui.Divider(c)
 		engineDir := dataSubdirectory(m.settings.DataDir, "engines")
 		ui.Column(c).FillWidth().Pad(design.S20).Children(func() { m.pathPicker(c, "引擎目录", &engineDir, false) })
 	})
@@ -281,8 +342,10 @@ func (m *Model) settingsAbout(c ui.C) {
 	m.settingsGroup(c, "关于", func() {
 		ui.Column(c).FillWidth().Pad(design.S20).Gap(design.S12).Children(func() {
 			ui.Slot(c).Size(design.Icon64, design.Icon64).Draw(drawSinapisMark)
-			ui.Text(c, m.tr("芥子 Sinapis")).FontSize(design.FontH2).Bold()
-			ui.Text(c, "v0.1.1-preview").FontSize(design.FontMono).Mono().Color(m.palette.Tertiary)
+			ui.Row(c).Gap(design.S8).Items(ui.Center).Children(func() {
+				ui.Text(c, m.tr("芥子 Sinapis")).FontSize(design.FontH2).Bold()
+				ui.Badge(c, "v0.1.1-preview", ui.BadgeAccent)
+			})
 			ui.Row(c).Gap(design.S8).Children(func() {
 				if ui.Button(c, m.tr("检查更新")).Icon(lucide.ExternalLink).Outline().Clicked() {
 					c.After(func() { m.openURL(projectReleasesURL) })

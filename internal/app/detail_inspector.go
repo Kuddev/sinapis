@@ -28,7 +28,7 @@ var iosDisplayPresets = []displayPreset{
 	{scale: 1, resolution: "393 × 852", label: "393 × 852", description: "基础像素 · 最低渲染负载"},
 }
 
-var displayHzPresets = []int{60, 90, 120}
+var displayHzPresets = []int{30, 60, 120}
 var cpuPresets = []int{2, 4, 6, 8}
 var memoryPresets = []int{4, 6, 8, 12}
 
@@ -42,7 +42,7 @@ func (m *Model) syncHardwareDraft(device *uiapi.Device) {
 		m.hwScale = 3
 	}
 	m.hwHz = device.DisplayHz
-	if m.hwHz != 60 && m.hwHz != 90 && m.hwHz != 120 {
+	if m.hwHz != 30 && m.hwHz != 60 && m.hwHz != 120 {
 		m.hwHz = 60
 	}
 	m.hwCPUs = device.Resources.CPUs
