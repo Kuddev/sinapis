@@ -118,6 +118,7 @@ jobs:
             $path = Join-Path "$env:RUNNER_TEMP/renderer-package" $pins.renderer.$kind
             $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
             "${kind}_sha256=$hash" >> $env:GITHUB_OUTPUT
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: native-ios-renderer-windows-amd64

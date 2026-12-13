@@ -1,0 +1,10 @@
+diff --git a/util/oslib-win32.c b/util/oslib-win32.c
+--- a/util/oslib-win32.c
++++ b/util/oslib-win32.c
+@@ -495,2 +495,6 @@
+ #undef close
++#if defined(__MINGW64__) && defined(__x86_64__)
++/* MinGW 的 __try1 固定切回 .text，LTO 内联或拆分函数段会截断关闭路径。 */
++__attribute__((noinline, section(".text")))
++#endif
+ int qemu_close_socket_osfhandle(int fd)
