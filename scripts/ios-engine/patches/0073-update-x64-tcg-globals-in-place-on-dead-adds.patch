@@ -1,0 +1,79 @@
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -1487,6 +1487,24 @@
+     return true;
+ }
+
++#if TCG_TARGET_REG_BITS == 64
++#define TCG_TARGET_HAS_addi_global 1
++static bool tcg_out_addi_global(TCGContext *s, TCGReg base, intptr_t ofs,
++                                int64_t imm)
++{
++    if (imm == (int8_t)imm) {
++        tcg_out_modrm_offset(s, OPC_ARITH_EvIb | P_REXW, ARITH_ADD, base, ofs);
++        tcg_out8(s, imm);
++    } else if (imm == (int32_t)imm) {
++        tcg_out_modrm_offset(s, OPC_ARITH_EvIz | P_REXW, ARITH_ADD, base, ofs);
++        tcg_out32(s, imm);
++    } else {
++        return false;
++    }
++    return true;
++}
++#endif
++
+ static void tcg_out_shifti(TCGContext *s, int subopc, int reg, int count)
+ {
+     /* Propagate an opcode prefix, such as P_DATA16.  */
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -5305,6 +5305,33 @@
+     }
+ }
+
++#ifdef TCG_TARGET_HAS_addi_global
++/*
++ * PC-relative branches often end with pc = pc + delta. When the old
++ * value is in CPU state and the new one only needs its memory home,
++ * update that slot directly. Neither operand owns a host register.
++ */
++static bool tcg_reg_alloc_addi_global(TCGContext *s, const TCGOp *op)
++{
++    const TCGLifeData arg_life = op->life;
++    TCGTemp *dst = arg_temp(op->args[0]);
++    TCGTemp *inc = arg_temp(op->args[2]);
++
++    if (op->args[0] != op->args[1] || TCGOP_TYPE(op) != TCG_TYPE_I64 ||
++        !NEED_SYNC_ARG(0) || !IS_DEAD_ARG(0) || !IS_DEAD_ARG(1) ||
++        dst->kind != TEMP_GLOBAL || dst->val_type != TEMP_VAL_MEM ||
++        dst->mem_base->kind != TEMP_FIXED || inc->kind != TEMP_CONST ||
++        inc->val_type != TEMP_VAL_CONST || s->carry_live) {
++        return false;
++    }
++    if (!tcg_out_addi_global(s, dst->mem_base->reg, dst->mem_offset, inc->val)) {
++        return false;
++    }
++    dst->mem_coherent = 1;
++    return true;
++}
++#endif
++
+ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+ {
+     const TCGLifeData arg_life = op->life;
+@@ -7097,6 +7124,13 @@
+ #ifdef TCG_TARGET_HAS_addsub_cv
+         case INDEX_op_addsub_cv:
+             chained = tcg_reg_alloc_addsub_cv(s, op, chained);
++            break;
++#endif
++#ifdef TCG_TARGET_HAS_addi_global
++        case INDEX_op_add:
++            if (!tcg_reg_alloc_addi_global(s, op)) {
++                goto do_default;
++            }
+             break;
+ #endif
+         case INDEX_op_extrl_i64_i32:

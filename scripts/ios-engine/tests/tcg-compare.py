@@ -20,6 +20,7 @@ NEON_RESULTS = {
 EXPECTED_RESULTS = {
     **NEON_RESULTS,
     "cold": (8192, 17428480),
+    "direct": (3145728, 8588886016),
     "mmu-widths": (2560, 0),
     "ras": (786432, 9043968),
     "tlb-user": (4096, 8448016),
