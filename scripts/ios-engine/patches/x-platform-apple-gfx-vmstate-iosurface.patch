@@ -1,10 +1,10 @@
 diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
 --- a/hw/display/apple-gfx.h
 +++ b/hw/display/apple-gfx.h
-@@ -75,6 +75,13 @@
-     bool paused;
-     NotifierWithReturn precopy;
+@@ -77,6 +77,13 @@
      RvgBytes suspended;
+     uint32_t blob_size;
+     uint8_t blob[65536];
 +    RvgIOSurfaceDevice *mapper;
 +    unsigned irq_pending; /* atomic, includes both MMIO interrupt sources */
 +    uint32_t mapper_size;
@@ -12,9 +12,9 @@ diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
 +#ifndef RVG_IOSURFACE_SNAPSHOT_VERSION
 +    bool mapper_used;
 +#endif
-     uint32_t blob_size;
-     uint8_t blob[65536];
      AppleGFXDisplayMode *display_modes;
+     uint32_t num_display_modes;
+     uint32_t num_displays; /* 1 to RVG_MAX_DISPLAY_PORTS, on ports 0 up */
 diff --git a/hw/display/apple-gfx-mmio.c b/hw/display/apple-gfx-mmio.c
 --- a/hw/display/apple-gfx-mmio.c
 +++ b/hw/display/apple-gfx-mmio.c
@@ -100,14 +100,15 @@ diff --git a/hw/display/apple-gfx-mmio.c b/hw/display/apple-gfx-mmio.c
  }
 
  static void apple_gfx_mmio_realize(DeviceState *dev, Error **errp)
-@@ -193,14 +204,21 @@
+@@ -190,6 +201,7 @@
+ {
+     AppleGFXMMIOState *s = APPLE_GFX_MMIO(obj);
+
++    g_clear_pointer(&s->common.mapper_blob, g_free);
      apple_gfx_drain(&s->common);
      rvg_bytes_free(s->common.suspended);
      s->common.suspended = (RvgBytes) { 0 };
-+    g_clear_pointer(&s->common.mapper_blob, g_free);
-     rvg_device_reset(s->common.pgdev);
-     s->common.quiescing = false;
- }
+@@ -199,8 +211,14 @@
 
  static const VMStateDescription vmstate_apple_gfx_mmio = {
      .name = TYPE_APPLE_GFX_MMIO,
@@ -187,15 +188,16 @@ diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
      s->quiescing = false;
      for (unsigned port = 0; port < s->num_displays; port++) {
          AppleGFXDisplay *d = &s->displays[port];
-@@ -508,6 +543,7 @@
+@@ -507,6 +542,8 @@
+ {
      AppleGFXState *s = opaque;
 
-     apple_gfx_drain(s);
 +    g_clear_pointer(&s->mapper_blob, g_free);
++
+     apple_gfx_drain(s);
      /* The incoming blob supersedes any local pause, even without a reset. */
      rvg_bytes_free(s->suspended);
-     s->suspended = (RvgBytes) { 0 };
-@@ -521,6 +557,14 @@
+@@ -521,6 +558,14 @@
      if (!s->blob_size || s->blob_size > sizeof(s->blob)) {
          return -EINVAL;
      }
@@ -210,7 +212,7 @@ diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
      for (unsigned port = 0; port < s->num_displays; port++) {
          AppleGFXDisplay *display = &s->displays[port];
          uint32_t width = display->saved_width, height = display->saved_height;
-@@ -552,6 +596,15 @@
+@@ -552,6 +597,15 @@
          VMSTATE_END_OF_LIST()
      },
  };
@@ -226,7 +228,7 @@ diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
 
  const VMStateDescription vmstate_apple_gfx = {
      .name = "apple-gfx",
-@@ -566,6 +619,12 @@
+@@ -566,6 +620,12 @@
                               1, vmstate_apple_display, AppleGFXDisplay),
          VMSTATE_UINT32(blob_size, AppleGFXState),
          VMSTATE_BUFFER(blob, AppleGFXState),
@@ -239,7 +241,7 @@ diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
          VMSTATE_END_OF_LIST()
      },
  };
-@@ -1455,6 +1514,7 @@
+@@ -1455,6 +1515,7 @@
          s->displays[i].sinapis_display = -1;
          g_clear_pointer(&s->displays[i].readback, g_free);
      }
