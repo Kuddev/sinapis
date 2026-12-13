@@ -1,0 +1,145 @@
+diff --git a/host/include/i386/host/cpuinfo.h b/host/include/i386/host/cpuinfo.h
+--- a/host/include/i386/host/cpuinfo.h
++++ b/host/include/i386/host/cpuinfo.h
+@@ -29,6 +29,7 @@
+ #define CPUINFO_AES             (1u << 18)
+ #define CPUINFO_PCLMUL          (1u << 19)
+ #define CPUINFO_GFNI            (1u << 20)
++#define CPUINFO_SHA256          (1u << 21)
+ #define CPUINFO_FMA             (1u << 23)
+ #define CPUINFO_F16C            (1u << 24)
+
+diff --git a/util/cpuinfo-i386.c b/util/cpuinfo-i386.c
+--- a/util/cpuinfo-i386.c
++++ b/util/cpuinfo-i386.c
+@@ -43,6 +43,11 @@
+
+         /* Our AES support requires PSHUFB as well. */
+         info |= ((c & bit_AES) && (c & bit_SSSE3) ? CPUINFO_AES : 0);
++
++        /* The ARM SHA256SU1 implementation also needs PALIGNR. */
++        if ((b7 & (1u << 29)) && (c & bit_SSSE3)) {
++            info |= CPUINFO_SHA256;
++        }
+
+         /* For AVX features, we must check available and usable. */
+         if ((c & bit_AVX) && (c & bit_OSXSAVE)) {
+diff --git a/target/arm/tcg/crypto_helper.c b/target/arm/tcg/crypto_helper.c
+--- a/target/arm/tcg/crypto_helper.c
++++ b/target/arm/tcg/crypto_helper.c
+@@ -16,6 +16,10 @@
+ #include "crypto/aes-round.h"
+ #include "crypto/sm4.h"
+ #include "vec_internal.h"
++#ifdef __x86_64__
++#include "host/cpuinfo.h"
++#include <immintrin.h>
++#endif
+
+ #define HELPER_H "tcg/helper.h"
+ #include "exec/helper-proto.h.inc"
+@@ -296,8 +300,62 @@
+     return ror32(x, 17) ^ ror32(x, 19) ^ (x >> 10);
+ }
+
++#ifdef __x86_64__
++/* SHA256RNDS2 updates ABEF and leaves the previous ABEF as CDGH.
++ * Pack the two ARM halves in high-to-low x86 word order. Read every
++ * input before writing the result, including when vd aliases vm. */
++__attribute__((target("sha,ssse3")))
++static void sha256_rounds_x86(void *vd, const void *vn, const void *vm, bool h2)
++{
++    __m128i abcd = _mm_loadu_si128(h2 ? vn : vd);
++    __m128i efgh = _mm_loadu_si128(h2 ? vd : vn);
++    __m128i wk = _mm_loadu_si128(vm);
++    __m128i abef = _mm_shuffle_epi32(_mm_unpacklo_epi64(abcd, efgh), 0x1b);
++    __m128i cdgh = _mm_shuffle_epi32(_mm_unpackhi_epi64(abcd, efgh), 0x1b);
++    __m128 result;
++
++    cdgh = _mm_sha256rnds2_epu32(cdgh, abef, wk);
++    abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_srli_si128(wk, 8));
++    if (h2) {
++        result = _mm_shuffle_ps(_mm_castsi128_ps(abef), _mm_castsi128_ps(cdgh),
++                                _MM_SHUFFLE(0, 1, 0, 1));
++    } else {
++        result = _mm_shuffle_ps(_mm_castsi128_ps(abef), _mm_castsi128_ps(cdgh),
++                                _MM_SHUFFLE(2, 3, 2, 3));
++    }
++    _mm_storeu_si128(vd, _mm_castps_si128(result));
++}
++
++__attribute__((target("sha,ssse3")))
++static void sha256_su0_x86(void *vd, const void *vm)
++{
++    __m128i d = _mm_loadu_si128(vd);
++    __m128i m = _mm_loadu_si128(vm);
++
++    _mm_storeu_si128(vd, _mm_sha256msg1_epu32(d, m));
++}
++
++__attribute__((target("sha,ssse3")))
++static void sha256_su1_x86(void *vd, const void *vn, const void *vm)
++{
++    __m128i d = _mm_loadu_si128(vd);
++    __m128i n = _mm_loadu_si128(vn);
++    __m128i m = _mm_loadu_si128(vm);
++
++    d = _mm_add_epi32(d, _mm_alignr_epi8(m, n, 4));
++    _mm_storeu_si128(vd, _mm_sha256msg2_epu32(d, m));
++}
++#endif
++
+ void HELPER(crypto_sha256h)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++#ifdef __x86_64__
++    if (cpuinfo & CPUINFO_SHA256) {
++        sha256_rounds_x86(vd, vn, vm, false);
++        clear_tail_16(vd, desc);
++        return;
++    }
++#endif
+     uint64_t *rd = vd;
+     uint64_t *rn = vn;
+     uint64_t *rm = vm;
+@@ -333,6 +391,13 @@
+
+ void HELPER(crypto_sha256h2)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++#ifdef __x86_64__
++    if (cpuinfo & CPUINFO_SHA256) {
++        sha256_rounds_x86(vd, vn, vm, true);
++        clear_tail_16(vd, desc);
++        return;
++    }
++#endif
+     uint64_t *rd = vd;
+     uint64_t *rn = vn;
+     uint64_t *rm = vm;
+@@ -360,6 +425,13 @@
+
+ void HELPER(crypto_sha256su0)(void *vd, void *vm, uint32_t desc)
+ {
++#ifdef __x86_64__
++    if (cpuinfo & CPUINFO_SHA256) {
++        sha256_su0_x86(vd, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
++#endif
+     uint64_t *rd = vd;
+     uint64_t *rm = vm;
+     union CRYPTO_STATE d = { .l = { rd[0], rd[1] } };
+@@ -378,6 +450,13 @@
+
+ void HELPER(crypto_sha256su1)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++#ifdef __x86_64__
++    if (cpuinfo & CPUINFO_SHA256) {
++        sha256_su1_x86(vd, vn, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
++#endif
+     uint64_t *rd = vd;
+     uint64_t *rn = vn;
+     uint64_t *rm = vm;
