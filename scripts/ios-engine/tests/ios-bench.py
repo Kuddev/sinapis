@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Collect and compare SinapisBench CADisplayLink reports from vphoned."""
+import argparse
+import http.client
+from io import BytesIO
+import json
+import math
+import os
+from pathlib import Path
+import plistlib
+import re
+import socket
+import sys
+import tempfile
+import time
+from urllib.parse import quote
+import uuid
+from xml.parsers.expat import ExpatError
+import zipfile
+
+
+BUNDLE = "dev.sinapis.bench"
+LIMIT = 4 << 20
+NETWORK = (OSError, http.client.HTTPException)
+
+
+def report_path(container):
+    # Never use arbitrary guest paths from the CLI or the install receipt.
+    if not isinstance(container, str) or not re.fullmatch(
+            r"(?:/private)?/var/mobile/Containers/Data/Application/"
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/?", container):
+        raise ValueError("invalid iOS application data container")
+    return container.rstrip("/") + "/Documents/SinapisBench.json"
+
+
+def endpoint(path):
+    return "/v1/files/content?path=" + quote(path, safe="")
+
+
+def bench_ipa(path):
+    data = path.read_bytes()
+    with zipfile.ZipFile(BytesIO(data)) as ipa:
+        entries = [f for f in ipa.infolist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", f.filename)]
+        if len(entries) != 1 or entries[0].file_size > 1 << 20:
+            raise ValueError("expected one app with a valid Info.plist")
+        info = plistlib.loads(ipa.read(entries[0]))
+        if not isinstance(info, dict) or info.get("CFBundleIdentifier") != BUNDLE:
+            raise ValueError("IPA does not contain " + BUNDLE)
+    return data
+
+
+class Guest:
+    def __init__(self, unix, tcp, deadline):
+        self.unix = unix
+        self.deadline = deadline
+        self.sequence = 0
+        self.port = 80
+        if not unix:
+            match = re.fullmatch(r"(?:127\.0\.0\.1|localhost):([0-9]{1,5})", tcp)
+            if not match or not 0 < int(match[1]) < 65536:
+                raise ValueError("expected 127.0.0.1:PORT")
+            self.port = int(match[1])
+
+    def request(self, verb, url, data=None, timeout=360):
+        timeout = min(timeout, self.deadline - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("deadline expired")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            if self.unix:
+                conn.sock = socket.socket(socket.AF_UNIX)
+                conn.sock.settimeout(timeout)
+                conn.sock.connect(self.unix)
+            headers = {"Connection": "close"}
+            if data is not None:
+                headers["Content-Type"] = "application/json" if verb == "POST" else "application/octet-stream"
+            conn.request(verb, url, data, headers)
+            response = conn.getresponse()
+            raw = response.read(LIMIT + 1)
+            if len(raw) > LIMIT:
+                raise ValueError("reply exceeds 4 MiB")
+            if verb == "GET" and response.status == 404:
+                return None
+            if response.status >= 500:
+                raise ConnectionError(f"{verb} HTTP {response.status}")
+            if not (200 <= response.status < 300 or verb == "POST" and response.status == 400):
+                raise ValueError(f"{verb} HTTP {response.status}")
+            doc = json.loads(raw)
+            if not isinstance(doc, dict) or response.status == 400 and not doc.get("error"):
+                raise ValueError(f"invalid {verb} reply")
+            return doc
+        finally:
+            conn.close()
+
+    def rpc(self, method, timeout=360, **params):
+        self.sequence += 1
+        data = json.dumps(dict(method=method, params=params, id=self.sequence)).encode()
+        doc = self.request("POST", "/v1/rpc", data, timeout)
+        if "id" in doc and (type(doc["id"]) is not int or doc["id"] != self.sequence):
+            raise ValueError(f"{method} reply ID mismatch")
+        if doc.get("error") is not None:
+            message = str(doc["error"])[:512]
+            if (method == "files.read" and "method" not in message.lower() and
+                    re.search(r"not[_ ]?found|no such file|ENOENT", message, re.I)):
+                return None
+            raise ValueError(f"{method} failed {message}")
+        result = doc.get("result")
+        if not isinstance(result, dict) or result.get("error") is not None:
+            raise ValueError(f"invalid {method} response")
+        return result
+
+    def container(self, ipa):
+        if ipa:
+            data = bench_ipa(ipa)
+            path = f"/var/root/Library/Caches/sinapis-{uuid.uuid4().hex}.ipa"
+            receipt = self.request("PUT", endpoint(path), data)
+            result = receipt.get("result")
+            confirmed = (receipt.get("ok") is True and "result" not in receipt or
+                         isinstance(result, dict) and result.get("path") == path and result.get("size") == len(data))
+            if receipt.get("error") is not None or receipt.get("ok") is False or not confirmed:
+                raise ValueError("invalid IPA upload receipt")
+            app = self.rpc("apps.install", path=path)
+            if app.get("containerized") is not True or str(app.get("registration")).lower() != "user":
+                raise ValueError("guest did not confirm a containerized user app")
+        else:
+            app = self.rpc("apps.data_dir", bundle_id=BUNDLE)
+        if app.get("bundle_id") != BUNDLE:
+            raise ValueError("unexpected guest bundle ID")
+        return app.get("data_container" if ipa else "data_path")
+
+    def read(self, path):
+        # The Sinapis TCP bridge permits RPC and uploads only.
+        if self.unix:
+            return self.request("GET", endpoint(path), timeout=45)
+        result = self.rpc("files.read", timeout=45, path=path, limit=1 << 20)
+        if result is None:
+            return None
+        if (result.get("path") != path or result.get("truncated") is not False or
+                result.get("encoding") != "utf8" or not isinstance(result.get("content"), str)):
+            raise ValueError("truncated or unexpected files.read reply")
+        return json.loads(result["content"])
+
+
+def number(value):
+    return type(value) in (int, float) and 0 <= value < math.inf
+
+
+def validate(report):
+    if (not isinstance(report, dict) or type(report.get("schema")) is not int or report["schema"] != 1 or
+            not isinstance(report.get("run_id"), str) or not report["run_id"].strip() or
+            type(report.get("complete")) is not bool or not isinstance(report.get("scenes"), list)):
+        raise ValueError("invalid SinapisBench report")
+    seen = set()
+    for scene in report["scenes"]:
+        if not isinstance(scene, dict) or not isinstance(scene.get("id"), str) or not scene["id"].strip():
+            raise ValueError("missing scene ID")
+        if scene["id"] in seen:
+            raise ValueError("duplicate scene ID " + scene["id"])
+        seen.add(scene["id"])
+    return report
+
+
+def save(path, report):
+    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    try:
+        with f:
+            json.dump(report, f, ensure_ascii=False, allow_nan=False, indent=2)
+        os.replace(f.name, path)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+
+
+def collect(args):
+    if args.out.exists() or not args.out.parent.is_dir():
+        raise ValueError("choose a new --out path for this run")
+    guest = Guest(args.unix, args.tcp, time.monotonic() + args.timeout)
+    container = args.data_container or guest.container(args.ipa)
+    path = report_path(container)
+    print("data_container", container, flush=True)
+    previous = None
+    if args.restart:
+        stopped = guest.rpc("apps.terminate", bundle_id=BUNDLE)
+        if (stopped.get("killed") != BUNDLE or type(stopped.get("already_stopped")) is not bool or
+                not isinstance(stopped.get("pids"), list)):
+            raise ValueError("guest did not confirm SinapisBench termination")
+    if args.launch or args.restart:
+        previous = guest.read(path)
+        if previous is not None:
+            previous = validate(previous)["run_id"]
+        # A timeout does not establish that launch failed. Never launch twice.
+        try:
+            result = guest.rpc("apps.launch", bundle_id=BUNDLE)
+            if (type(result.get("pid")) is not int or result["pid"] < 0 or
+                    type(result.get("frontmost_verified")) is not bool):
+                raise ValueError("invalid launch response")
+            print("launch pid", result["pid"], "frontmost_verified", result["frontmost_verified"], flush=True)
+        except NETWORK as error:
+            print("launch unconfirmed, polling a new run only", error, file=sys.stderr)
+
+    last = None
+    while time.monotonic() < guest.deadline:
+        try:
+            doc = guest.read(path)
+        except NETWORK as error:
+            print("read unavailable", error, file=sys.stderr)
+            doc = None
+        if doc is not None and validate(doc)["run_id"] != previous and doc != last:
+            if last and doc["run_id"] != last["run_id"]:
+                raise ValueError("guest switched runs while polling")
+            if last and len(doc["scenes"]) < len(last["scenes"]):
+                raise ValueError("scene count regressed during run")
+            save(args.out, doc)
+            last = doc
+            print("run", doc["run_id"], "active", doc.get("active"), "scenes", len(doc["scenes"]),
+                  "updated_unix_ms", doc.get("updated_unix_ms"), flush=True)
+            if doc["complete"] or any(s.get("status") == "interrupted" for s in doc["scenes"]):
+                return doc
+        time.sleep(min(args.interval, max(0, guest.deadline - time.monotonic())))
+    if last is None:
+        raise TimeoutError("no matching report before timeout")
+    print("timed out, retained partial report", args.out, file=sys.stderr)
+    return last
+
+
+def quality(scene):
+    if scene.get("status") in ("failed", "interrupted", "insufficient"):
+        return scene["status"]
+    if (scene.get("status") != "ok" or
+            any(type(scene.get(k)) is not int for k in ("intervals", "frames", "over_33ms", "over_100ms")) or
+            any(not number(scene.get(k)) for k in ("duration_ms", "p50_ms", "p95_ms", "max_ms")) or
+            not 0 <= scene["over_100ms"] <= scene["over_33ms"] <= scene["intervals"] <= scene["frames"] or
+            not 0 < scene["p50_ms"] <= scene["p95_ms"] <= scene["max_ms"] or scene["duration_ms"] == 0):
+        return "invalid"
+    # Below 20 intervals nearest-rank p95 is the maximum.
+    return "weak" if scene["intervals"] < 20 else "ok"
+
+
+def summarize(report, baseline=None):
+    def describe(label, doc):
+        start, end = doc.get("started_unix_ms"), doc.get("updated_unix_ms")
+        print(label, doc["run_id"], "complete", doc["complete"], "unix_ms", start, end)
+        if not (number(start) and number(end) and 0 < start <= end):
+            print(label, "invalid start/update timestamps")
+            return False
+        for scene in doc["scenes"]:
+            stamp = scene.get("started_unix_ms")
+            if stamp is not None and not (number(stamp) and start <= stamp <= end):
+                print(label, scene["id"], "timestamp outside run")
+                return False
+        return doc["complete"] and not doc.get("active") and bool(doc["scenes"])
+
+    valid = describe("report", report)
+    prior = {}
+    if baseline is not None:
+        prior = {s["id"]: s for s in baseline["scenes"]}
+        valid = describe("baseline", baseline) and valid and report["run_id"] != baseline["run_id"]
+        if report.get("target_hz") != baseline.get("target_hz"):
+            print("target_hz mismatch")
+            valid = False
+    comparable = valid
+    if not valid:
+        print("Report not comparable. A/B deltas suppressed.")
+    print("scene status intervals p50_ms p95_ms max_ms >33ms >100ms duration_ms work_p95_ms app_peak_MiB warnings")
+
+    def rank(s):
+        return (s["p95_ms"], s["over_100ms"], s["over_33ms"]) if quality(s) == "ok" else (-1, 0, 0)
+
+    for scene in sorted(report["scenes"], key=rank, reverse=True):
+        key, status = scene["id"], quality(scene)
+        old = prior.pop(key, None)
+        if status not in ("ok", "weak"):
+            valid = False
+            print(key, status, scene.get("detail", ""))
+            continue
+        extra = scene.get("extra") if isinstance(scene.get("extra"), dict) else {}
+        line = [key, status, scene["intervals"], *[round(scene[k], 2) for k in ("p50_ms", "p95_ms", "max_ms")],
+                scene["over_33ms"], scene["over_100ms"], round(scene["duration_ms"], 2)]
+        for value in (scene.get("work_p95_ms"), extra.get("rss_peak_mib"), extra.get("memory_warnings")):
+            line.append(round(value, 2) if number(value) else "-")
+        valid = valid and status == "ok"
+        if baseline is not None:
+            if comparable and status == "ok" and old and quality(old) == "ok":
+                line.append(f"p95_ms delta {scene['p95_ms'] - old['p95_ms']:+.2f}")
+                old_extra = old.get("extra")
+                if (isinstance(old_extra, dict) and number(old_extra.get("rss_peak_mib"))
+                        and number(extra.get("rss_peak_mib"))):
+                    line.append(f"app_peak_MiB delta {extra['rss_peak_mib'] - old_extra['rss_peak_mib']:+.2f}")
+                for k in ("over_33ms", "over_100ms"):
+                    delta = scene[k] / scene["intervals"] - old[k] / old["intervals"]
+                    line.append(f"{k} {100 * delta:+.2f}pp")
+            else:
+                line.append("baseline " + (quality(old) if old else "missing") + ", no comparison")
+                valid = False
+        print(*line, scene.get("detail", ""))
+    for key in prior:
+        print(key, "missing in current report")
+    return valid and not prior
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--unix", help="local vphoned Unix socket")
+    source.add_argument("--tcp", help="local vphoned HTTP bridge, 127.0.0.1:PORT")
+    source.add_argument("--report", type=Path, help="read a local JSON report offline")
+    app = parser.add_mutually_exclusive_group()
+    app.add_argument("--ipa", type=Path, help="install the local SinapisBench IPA")
+    app.add_argument("--data-container", help="known guest container directory, otherwise use apps.data_dir")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--launch", action="store_true", help="launch once and wait for a fresh run_id")
+    action.add_argument("--restart", action="store_true", help="stop SinapisBench first, then launch a fresh run")
+    parser.add_argument("--out", type=Path, help="new local report path for live collection")
+    parser.add_argument("--timeout", default=900, type=float, help="overall seconds")
+    parser.add_argument("--interval", default=5, type=float, help="seconds between polls")
+    parser.add_argument("--baseline", type=Path, help="prior local JSON report for A/B comparison")
+    args = parser.parse_args(argv)
+    if args.report and (args.ipa or args.data_container or args.launch or args.restart or args.out):
+        parser.error("--report cannot be combined with live collection options")
+    if not args.report and not args.out:
+        parser.error("live collection requires --out")
+    if not all(number(n) and n > 0 for n in (args.timeout, args.interval)):
+        parser.error("--timeout and --interval must be positive and finite")
+    try:
+        baseline = validate(json.loads(args.baseline.read_bytes())) if args.baseline else None
+        report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args)
+        return 0 if summarize(report, baseline) else 1
+    except (OSError, ValueError, http.client.HTTPException, zipfile.BadZipFile,
+            plistlib.InvalidFileException, ExpatError) as error:
+        print("ios-bench", error, file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
