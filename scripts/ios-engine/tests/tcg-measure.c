@@ -77,9 +77,17 @@ void test_main(void)
 #ifndef TCG_NO_PMU
     failed |= !elapsed;
 #endif
+#ifdef TCG_QUERY_JIT
+    /* Keep the translation cache alive for the host's x-query-jit. */
+    report("valid=", !failed);
+    for (;;) {
+        __asm__ volatile("wfi");
+    }
+#else
     uint64_t exit_info[] = {0x20026, failed};
     register uint64_t reason __asm__("x0") = 0x20;
     register uint64_t args __asm__("x1") = (uintptr_t)exit_info;
     __asm__ volatile("hlt #0xf000" : "+r"(reason) : "r"(args) : "memory");
     for (;;) {}
+#endif
 }

@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
-"""Compare two system emulators with the same freestanding A64 ELF."""
+r"""Compare two system emulators with the same freestanding A64 ELF.
+
+Examples for x64 cache capacity and two-AP invalidation
+
+  tcg-compare.py cold OLD NEW --apple --no-pmu --tb 6 --jit fit
+  tcg-compare.py branch-remap OLD NEW --apple --no-pmu --cpus 2 --tb 1 \
+      --stress-remap --direct-remap --split-wx on --jit flush
+
+Repeat with --split-wx off and with --return-remap or --collide in place
+of --direct-remap. Code size after a flush measures only the current cache.
+"""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +20,7 @@ from statistics import median
 import struct
 import subprocess
 import tempfile
+import time
 
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +42,14 @@ EXPECTED_RESULTS = {
 
 
 def expected_result(args):
+    if args.case == "branch-remap":
+        # Number of calls and sum over the two per-AP banks. Remapping
+        # the return address adds two verified calls per round per AP.
+        if args.stress_remap:
+            return (1056768 if args.return_remap else 1048576), 132874240
+        if args.direct_remap:
+            return 1048576, 66813952
+        return (66048 if args.return_remap else 65536), 4372480
     if args.case != "branch":
         return EXPECTED_RESULTS.get(args.case)
     # The odd stride visits every target once per pass. The mono control
@@ -42,6 +62,10 @@ def expected_result(args):
 def build(args, elf):
     linker = HERE / "guest.ld"
     flags = ["-DTCG_NO_PMU"] if args.no_pmu else []
+    if args.jit:
+        flags.append("-DTCG_QUERY_JIT")
+    if args.stress_remap:
+        flags.append("-DTCG_REMAP_STRESS")
     if args.case in NEON_RESULTS:
         # The MMU is off. Merged byte writes must not become unaligned stores.
         flags.append("-mstrict-align")
@@ -92,16 +116,61 @@ def build(args, elf):
     ], check=True)
 
 
+def query_jit(command, serial, env, timeout):
+    """Wait for the guest checksum, then stop the CPUs and read the JIT counters."""
+    serial.unlink(missing_ok=True)
+    command += ["-serial", f"file:{serial}", "-qmp", "stdio"]
+    ops = ("qmp_capabilities", "stop", "x-query-jit", "quit")
+    requests = "".join(json.dumps({"execute": op, "id": op}) + "\n" for op in ops)
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, env=env) as proc:
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                data = serial.read_text(encoding="ascii") if serial.exists() else ""
+                if re.search(r"^valid=[01]\n", data, re.M):
+                    break
+                if proc.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"{command[0]}: incomplete guest output {data!r}")
+                time.sleep(0.01)
+            output, _ = proc.communicate(requests, timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    if proc.returncode or not data.endswith("valid=1\n"):
+        raise RuntimeError(f"{command[0]}: exit {proc.returncode}, guest output {data!r}")
+    messages = [json.loads(line) for line in output.splitlines()]
+    replies = {msg["id"]: msg for msg in messages if "id" in msg}
+    if not messages or "QMP" not in messages[0] or any(
+            "return" not in replies.get(op, {}) for op in ops[:-1]):
+        raise RuntimeError(f"incomplete QMP exchange: {messages}")
+    stats = replies["x-query-jit"]["return"]["human-readable-text"]
+    space = re.search(r"^gen code size\s+(\d+)/(\d+)$", stats, re.M)
+    if not space:
+        raise RuntimeError(stats)
+    counters = {"bytes": int(space[1]), "capacity": int(space[2])}
+    for name, label in (("blocks", "TB count"), ("flush", "TB flush count"),
+                        ("invalid", "TB invalidate count")):
+        match = re.search("^" + label + r"\s+(\d+)", stats, re.M)
+        if not match:
+            raise RuntimeError(stats)
+        counters[name] = int(match[1])
+    return data, counters
+
+
 def measure(qemu, args, elf, before=False):
     cpus = args.before_cpus if before and args.before_cpus else args.cpus
     size = args.before_tb if before and args.before_tb else args.tb
     accel = "tcg,thread=multi" + (f",tb-size={size}" if size else "")
+    if args.split_wx:
+        accel += f",split-wx={args.split_wx}"
     command = [
         qemu, "-cpu", args.cpu, "-accel", accel,
         "-smp", f"{cpus},maxcpus={cpus+1}", "-m", "128M", "-nic", "none", "-display", "none",
-        "-monitor", "none", "-serial", "stdio", "-semihosting-config",
-        "enable=on,target=native",
+        "-monitor", "none",
     ]
+    if not args.jit:
+        command += ["-serial", "stdio", "-semihosting-config", "enable=on,target=native"]
     if args.apple:
         # Reset starts in firmware at 0x100000. Load the ELF in AP RAM.
         bios = elf.with_suffix(".rom")
@@ -152,10 +221,26 @@ def measure(qemu, args, elf, before=False):
                    VPHONE_IBC_STATS="10", VPHONE_IBC_VICTIM="0" if before else "1")
     # Full invalidations and large indirect calls can exceed 30s under nested emulation.
     timeout = 180 if args.case in ("cold", "flush", "branch", "branch-remap") else 30
-    out = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=timeout,
-                         env=env, stderr=subprocess.PIPE if growth else None)
-    if out.returncode:
-        raise RuntimeError(f"{qemu}: exit {out.returncode}: {out.stdout} {out.stderr or ''}")
+    counters = {}
+    if args.jit:
+        env = dict(os.environ, VPHONE_TARGET_PAGE_BITS="14", VPHONE_XPAGE_LINKS="1",
+                   VPHONE_RAS="1", VPHONE_IBC="1", SINAPIS_TCG_SHADOW="off")
+        serial, counters = query_jit(command, elf.with_suffix(".serial"), env, timeout)
+        if not 0 < counters["bytes"] <= counters["capacity"] or (
+                size and counters["capacity"] > size << 20):
+            raise RuntimeError(f"{qemu}: unexpected cache usage at {size} MiB: {counters}")
+        if args.case == "branch-remap" and not counters["invalid"]:
+            raise RuntimeError(f"{qemu}: no TB invalidated: {counters}")
+        if not before and ((args.jit == "fit" and counters["flush"]) or
+                           (args.jit == "flush" and counters["flush"] < 2)):
+            raise RuntimeError(f"{qemu}: expected {args.jit} at {size} MiB: {counters}")
+    else:
+        out = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             text=True, timeout=timeout,
+                             env=env, stderr=subprocess.PIPE if growth else None)
+        if out.returncode:
+            raise RuntimeError(f"{qemu}: exit {out.returncode}: {out.stdout} {out.stderr or ''}")
+        serial = out.stdout
     if growth:
         transitions = [line for line in out.stderr.splitlines() if "TLB live grow" in line]
         expected = [] if before else ["1024->2048", "2048->4096", "4096->8192"]
@@ -171,8 +256,9 @@ def measure(qemu, args, elf, before=False):
             raise RuntimeError(("unexpected TLB growth", expected, out.stderr))
         if transitions:
             print(*transitions, sep="\n")
-    data = dict(line.split("=", 1) for line in out.stdout.splitlines())
+    data = dict(line.split("=", 1) for line in serial.splitlines())
     result = {k: int(data[k]) for k in ("ops", "checksum", "hz", "ticks", "cycles")}
+    result.update(counters)
     if args.check_victim:
         lines = [s for s in log.read_text().splitlines() if "ibcstat cpu=0 " in s]
         if not lines:
@@ -218,12 +304,16 @@ def compare(args, elf):
         cycles = median(d["cycles"] / d["ops"] for d in group)
         print(label, [round(x, 3) for x in ms], f"median={median(ms):.3f} ms",
               "" if args.no_pmu else f"PMU cycles/op={cycles:.3f}")
+        if args.jit:
+            fields = ("bytes", "capacity", "blocks", "flush", "invalid")
+            print(label, "JIT medians", {k: median(d[k] for d in group) for k in fields})
         times.append(median(ms))
     print(f"time reduction: {100 * (1 - times[1] / times[0]):.2f}%")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("case", choices=[
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-pair", "lse-narrow", "lse-bits",
@@ -280,6 +370,13 @@ def main():
     parser.add_argument("--before-cpus", type=int)
     parser.add_argument("--tb", type=int)
     parser.add_argument("--before-tb", type=int)
+    parser.add_argument("--split-wx", choices=("on", "off"),
+                        help="set TCG split-wx for both engines")
+    parser.add_argument("--jit", choices=("report", "fit", "flush"),
+                        help="query JIT stats for cold or branch-remap, optionally require "
+                             "zero (fit) or at least two (flush) cache flushes after the change")
+    parser.add_argument("--stress-remap", action="store_true",
+                        help="run 2048 remap/SMC rounds, exercising CBZ and BL with --direct-remap")
     parser.add_argument("--pairs", type=int, default=5)
     args = parser.parse_args()
     if args.paged and (args.case != "pages" or not args.apple):
@@ -296,7 +393,9 @@ def main():
     args.conflict_policy = args.conflict_policy or "grow"
     if args.shadow and (args.case not in ("fastmem", "pages") or not args.apple):
         parser.error("--shadow requires --apple with fastmem or pages")
-    if (args.direct_remap or args.return_remap) and args.case != "branch-remap":
+    if args.jit and (not args.apple or args.case not in ("cold", "branch-remap")):
+        parser.error("--jit requires --apple with cold or branch-remap")
+    if (args.direct_remap or args.return_remap or args.stress_remap) and args.case != "branch-remap":
         parser.error("remapping options require branch-remap")
     if args.spread and (args.case != "branch" or not args.apple):
         parser.error("--spread requires branch --apple")

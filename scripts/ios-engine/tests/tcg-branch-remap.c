@@ -7,7 +7,10 @@
 
 enum { page = 16384, base = 0x60000000, ram = 0x70000000, uart = 0x20000000,
        phys = 0x72000000, normal = (1 << 10) | (3 << 8), targets = 16 };
-#ifdef TCG_DIRECT_REMAP
+#ifdef TCG_REMAP_STRESS
+/* Force repeated descriptor reuse with a 1 MiB translation cache. */
+enum { rounds = 2048, sweeps = 16 };
+#elif defined(TCG_DIRECT_REMAP)
 /* Exercise all 16 rewritten targets and leave each mapping hot long
  * enough to distinguish repeated direct exits from the cost of TLBI. */
 enum { rounds = 32, sweeps = 1024 };
@@ -105,7 +108,18 @@ uint64_t prepare(void)
 #ifdef TCG_DIRECT_REMAP
     for (unsigned i = 0; i < targets; i++) {
         uintptr_t stub = phys + 4 * page + target_offset(i);
+#ifdef TCG_REMAP_STRESS
+        /* Exercise both exits of CBZ and a BL with a live return prediction.
+         * The two paths call distinct functions on the remapped page. */
+        volatile uint32_t *code = (volatile uint32_t *)stub;
+        uint32_t delta = target_offset((i + 1) % targets) - target_offset(i) - page;
+        code[0] = 0xb4000000 | (((delta >> 2) & 0x7ffff) << 5); /* cbz x0, next */
+        code[1] = 0xaa1e03f1;                                  /* mov x17, x30 */
+        code[2] = 0x94000000 | ((-(page / 4 + 2)) & 0x03ffffff); /* bl current */
+        code[3] = 0xd65f0220;                                  /* ret x17 */
+#else
         *(volatile uint32_t *)stub = 0x14000000 | ((-(page / 4)) & 0x03ffffff);
+#endif
         __asm__ volatile("dc cvau, %0; dsb ish" :: "r"(stub) : "memory");
     }
 #endif
@@ -156,18 +170,23 @@ static __attribute__((noinline)) uint64_t dispatch(unsigned ap)
                                  :: "r"((uintptr_t)base + target_offset(changed)) : "memory");
             }
             for (unsigned i = 0; i < targets; i++) {
+                unsigned target = i;
                 uintptr_t pc = base + target_offset(i);
 #ifdef TCG_DIRECT_REMAP
                 pc += page;
 #endif
 #ifdef TCG_RETURN_REMAP
                 uint64_t v = call_bank(pc, ap, 0);
+#elif defined(TCG_DIRECT_REMAP) && defined(TCG_REMAP_STRESS)
+                uint64_t (*fn)(uint64_t) = (void *)pc;
+                uint64_t v = fn(s & 1);
+                target = (s & 1) ? i : (i + 1) % targets;
 #else
                 uint64_t (*fn)(void) = (void *)pc;
                 uint64_t v = fn();
 #endif
-                unsigned want = s >= sweeps / 2 && i == changed ?
-                                replacement : 1 + bank * targets + i;
+                unsigned want = s >= sweeps / 2 && target == changed ?
+                                replacement : 1 + bank * targets + target;
                 errors |= v ^ want;
                 sum += v;
             }
