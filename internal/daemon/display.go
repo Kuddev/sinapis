@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/uiapi"
@@ -95,6 +96,12 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 			m.mu.Unlock()
 		}()
 		go s.resolveDesktop(m, p)
+	} else {
+		s.guestReady = func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.active[spec.ID] == p && p.record.GuestReady
+		}
 	}
 	go func() {
 		select {
@@ -115,6 +122,7 @@ type displaySession struct {
 	updates    chan uiapi.DisplayUpdate
 	caps       map[string]uiapi.Capability
 	guest      *guest.Client
+	guestReady func() bool
 	inputMu    sync.Mutex
 	inputReady bool
 	desktop    bool
@@ -143,6 +151,11 @@ func (s *displaySession) Send(ctx context.Context, input uiapi.DisplayInput) err
 	if !s.inputReady {
 		if s.guest == nil {
 			return errors.New("客体触屏通道尚未就绪")
+		}
+		// 锁屏可早于 vphoned 出现。启动期沿用原生 QMP 触摸，避免探测失败断开画面。
+		// 就绪后只在新手势开始时检查枚举，防止在手指按下期间重连 USB。
+		if len(input.Events) == 0 || input.Events[0].GetTouch().GetPhase() != agentv1.Touch_BEGIN || !s.guestReady() {
+			return s.native.SendInput(ctx, input.Events)
 		}
 		if err := prepareTouchscreen(ctx, s.guest.NativeTouchscreenReady, s.native.ReconnectTouchscreen); err != nil {
 			return err
