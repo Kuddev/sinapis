@@ -194,6 +194,24 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	if err != nil {
 		return vm.Record{}, err
 	}
+	if spec.NativeGuestID() == vm.MacOSARM64 {
+		// An old bundle or a cold reset can supply raw VARS. Keep both
+		// file locks during conversion, but let other VMs service controls.
+		prior := m.active[id]
+		m.mu.Unlock()
+		err = engine.PrepareDesktopStorage(ctx, spec)
+		m.mu.Lock()
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil && m.active[id] != prior {
+			err = errors.New("准备变量盘时设备状态已变化")
+		}
+		if err != nil {
+			lock.Close()
+			return vm.Record{}, err
+		}
+	}
 	qmp := filepath.Join(dir, "qmp.sock")
 	if spec.Engine == "sinapis-ios" {
 		qmp, err = nativeMonitorAddress()

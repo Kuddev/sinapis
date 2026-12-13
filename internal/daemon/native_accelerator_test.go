@@ -1,13 +1,16 @@
 package daemon
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/Kuddev/sinapis/internal/engine"
+	"github.com/Kuddev/sinapis/internal/filelock"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -77,5 +80,65 @@ func TestPrepareNativeMacOSSharedMemory(t *testing.T) {
 		if err != nil || stat.Size() != 4<<30 {
 			t.Fatalf("shared memory disagrees with -m 4G: %v %v", stat, err)
 		}
+	}
+}
+
+func TestDesktopStartConvertsVarsUnderOwnerLock(t *testing.T) {
+	img := os.Getenv("SINAPIS_TEST_QEMU_IMG")
+	if img == "" {
+		t.Skip("requires qemu-img")
+	}
+	dir := t.TempDir()
+	for name, data := range map[string]string{
+		filepath.Base(engine.NativeExecutable(dir)): "fixture",
+		vm.ARM64EFIFirmware:                         "",
+		"Disk.img":                                  "",
+		"manifest.json":                             `{"schema":1,"capabilities":{"board":"virt","cpu":"generic-arm64","accelerator":"tcg","graphics":true,"frames_shm":true,"memory_snapshot":true}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{vm.ARM64EFIFirmware, "Disk.img"} {
+		if err := os.Truncate(filepath.Join(dir, name), vm.ARM64EFIFlashBytes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := vm.PrepareARM64UEFI(dir); err != nil {
+		t.Fatal(err)
+	}
+	create := exec.CommandContext(t.Context(), img, "create", "-q", "-f", "qcow2", "-F", "raw", "-b", "Disk.img", "Disk.qcow2")
+	create.Dir = dir
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	m := NewManager(t.TempDir())
+	spec, err := m.Create(vm.Spec{Name: "desktop", System: "macos", Engine: "sinapis-ios", CID: 7, Directory: dir, Runtime: dir, MemoryGiB: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := filelock.Acquire(filepath.Join(dir, ".sinapis-owner.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Start(spec.ID)
+	owner.Close()
+	if !errors.Is(err, filelock.ErrBusy) {
+		t.Fatal("missing ownership gate", err)
+	}
+	t.Setenv("SINAPIS_ACCELERATOR", "stop-before-exec")
+	t.Setenv("PATH", t.TempDir())
+	if _, err := m.Start(spec.ID); err == nil || !strings.Contains(err.Error(), "qemu-img") {
+		t.Fatal("missing conversion tool did not stop startup", err)
+	}
+	if kind, err := vm.ARM64VarsFormat(dir); err != nil || kind != "raw" {
+		t.Fatal(kind, err)
+	}
+	t.Setenv("PATH", filepath.Dir(img))
+	if _, err := m.Start(spec.ID); err == nil || !strings.Contains(err.Error(), "stop-before-exec") {
+		t.Fatal("failed to reach command construction", err)
+	}
+	if kind, err := vm.ARM64VarsFormat(dir); err != nil || kind != "qcow2" {
+		t.Fatal(kind, err)
 	}
 }
