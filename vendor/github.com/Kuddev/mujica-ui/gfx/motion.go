@@ -30,6 +30,12 @@ const (
 	EaseSpring
 	// EaseSpringSoft adds a small overshoot, for position changes and toggles.
 	EaseSpringSoft
+	// EaseStandard is cubic-bezier(0.2, 0, 0, 1).
+	EaseStandard
+	// EaseDecelerate is cubic-bezier(0.05, 0.7, 0.1, 1).
+	EaseDecelerate
+	// EaseAccelerate is cubic-bezier(0.3, 0, 1, 1).
+	EaseAccelerate
 )
 
 // Motion is one timed state change. A zero Duration is an instant change, so
@@ -37,6 +43,8 @@ const (
 type Motion struct {
 	Duration time.Duration
 	Easing   Easing
+	// Optional unit-mass spring parameters. Zero keeps the legacy response curve.
+	Stiffness, Damping float32
 }
 
 // DefaultMotion returns the 150ms standard-curve transition shadcn components
@@ -113,6 +121,12 @@ func (easing Easing) At(progress float32) float32 {
 		return float32(bezier{0.25, 0.1, 0.25, 1}.solve(float64(progress)))
 	case EaseEmphasized:
 		return float32(bezier{0.22, 1, 0.36, 1}.solve(float64(progress)))
+	case EaseStandard:
+		return float32(bezier{0.2, 0, 0, 1}.solve(float64(progress)))
+	case EaseDecelerate:
+		return float32(bezier{0.05, 0.7, 0.1, 1}.solve(float64(progress)))
+	case EaseAccelerate:
+		return float32(bezier{0.3, 0, 1, 1}.solve(float64(progress)))
 	case EaseSpring, EaseSpringSoft:
 		w := 2 * math.Pi
 		x, _ := solveMotionSpring(-1, 0, w, easing.springRatio()*w, float64(progress))
@@ -242,15 +256,16 @@ func (color Color) Over(backdrop Color) Color {
 // motionSlot is one animated scalar keyed by hit ID and a component-local
 // slot number. It stores only the active segment, never a history.
 type motionSlot struct {
-	id       ID
-	slot     uint8
-	seen     uint32
-	from     float32
-	to       float32
-	start    time.Duration
-	duration time.Duration
-	easing   Easing
-	velocity float32
+	id                 ID
+	slot               uint8
+	seen               uint32
+	from               float32
+	to                 float32
+	start              time.Duration
+	duration           time.Duration
+	easing             Easing
+	velocity           float32
+	stiffness, damping float32
 }
 
 // onceSlot is one PlayOnce timeline. Unlike motionSlot it never retargets: it
@@ -322,7 +337,11 @@ func (slot *motionSlot) springState(now time.Duration) (float32, float32, bool) 
 		return slot.to, 0, true
 	}
 	w := 2 * math.Pi / slot.duration.Seconds()
-	x, speed := solveMotionSpring(float64(slot.from-slot.to), float64(slot.velocity), w, slot.easing.springRatio()*w, max(0, (now-slot.start).Seconds()))
+	a := slot.easing.springRatio() * w
+	if slot.stiffness > 0 && slot.damping > 0 {
+		w, a = math.Sqrt(float64(slot.stiffness)), float64(slot.damping)/2
+	}
+	x, speed := solveMotionSpring(float64(slot.from-slot.to), float64(slot.velocity), w, a, max(0, (now-slot.start).Seconds()))
 	precision := 1e-4 * max(1, math.Abs(float64(slot.from-slot.to)))
 	if math.Abs(x) <= precision && math.Abs(speed) <= precision*w {
 		return slot.to, 0, true
@@ -598,6 +617,7 @@ func (canvas *Canvas) Animate(id ID, slot uint8, target float32, motion Motion) 
 		entry.start = now
 		entry.duration = motion.Duration
 		entry.easing = motion.Easing
+		entry.stiffness, entry.damping = motion.Stiffness, motion.Damping
 		entry.velocity = speed
 	}
 	if entry.easing.spring() {

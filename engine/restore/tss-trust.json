@@ -1,0 +1,6 @@
+{
+  "source": "https://www.apple.com/certificateauthority/",
+  "name": "Apple Root CA",
+  "url": "https://www.apple.com/appleca/AppleIncRootCertificate.cer",
+  "sha256": "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024"
+}

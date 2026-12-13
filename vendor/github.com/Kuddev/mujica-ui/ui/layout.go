@@ -131,13 +131,13 @@ func (f *frame) measureLeafIn(n *node) {
 		n.pref[axisX] += n.padX() // a Text takes its Pad and Border like a container
 		n.pref[axisY] += n.padY()
 	case kindButton:
-		button := components.BeginButton(f.canvas, f.theme, gfx.ID{}, Rect{}).Size(n.buttonSize).WithIcon(f.exts[n.ext].icon)
+		button := components.BeginButton(f.canvas, f.theme, gfx.ID{}, Rect{}).Size(n.effectiveButtonSize()).WithIcon(f.exts[n.ext].icon).Inline(n.flags&flagInline != 0)
 		if d := n.size[axisY]; d.kind == dimPx {
 			button = button.Height(d.value) // an icon button is as wide as it is tall
 		}
 		button = button.SizeToFit(n.label)
 		n.pref = [2]float32{button.BoundsWidth(), button.BoundsHeight()}
-		if n.buttonSize >= components.ButtonSizeIcon {
+		if n.flags&flagIconOnly != 0 {
 			n.pref[axisX] = n.pref[axisY]
 		}
 	case kindCheckbox:
@@ -156,6 +156,10 @@ func (f *frame) measureLeafIn(n *node) {
 	case kindIcon, kindImage:
 		n.pref = [2]float32{16, 16}
 	case kindSegmented:
+		if f.theme.Choice.Height > 0 {
+			n.pref = [2]float32{components.SegmentedControlWidth(f.canvas, f.theme, f.segmented[n.aux].options) + 2*f.theme.Choice.Padding, f.theme.Choice.Height}
+			break
+		}
 		var width float32 = 8
 		for _, option := range f.segmented[n.aux].options {
 			width += f.canvas.TextWidthWeight(option.Label, f.theme.Metrics.FontSizeM, gfx.WeightMedium) + 28
@@ -402,9 +406,19 @@ func (f *frame) solveFlow(n *node, first, stop int32, axis int, start, avail flo
 			grow = 1
 		}
 		child.growNow = grow
+		if grow > 0 && child.size[axis].kind == dimPx {
+			detail := "grow overrides fixed width"
+			if axis == axisY {
+				detail = "grow overrides fixed height"
+			}
+			f.warn(child, c, "grow-fixed", detail)
+		}
 		switch {
 		case child.flags&flagShrinkSet != 0:
 			child.shrinkNow = child.shrink
+		case child.size[axis].kind == dimPx:
+			// 固定尺寸是桌面布局的契约；只有显式 Shrink 才允许挤压。
+			child.shrinkNow = 0
 		case axis == axisX && (child.kind == kindText || child.kind == kindContainer),
 			axis == axisY && child.flags&flagScroll != 0:
 			// Across a line of text or a container may give way; down a column an
@@ -584,7 +598,7 @@ func (f *frame) measureBaseline(n *node) {
 		if n.hasOwnTheme() {
 			theme = f.ownTheme(n)
 		}
-		button := components.BeginButton(f.canvas, theme, gfx.ID{}, Rect{}).Size(n.buttonSize)
+		button := components.BeginButton(f.canvas, theme, gfx.ID{}, Rect{}).Size(n.effectiveButtonSize()).Inline(n.flags&flagInline != 0)
 		n.baseline = f.canvas.LabelBaseline(
 			gfx.Rect{Height: n.pref[axisY]},
 			gfx.TextStyle{Size: button.LabelFontSize()},

@@ -1,0 +1,253 @@
+--- a/Sources/IcliKit/Apps/Apps.swift
++++ b/Sources/IcliKit/Apps/Apps.swift
+@@ -13,4 +13,41 @@
+     }
+     return ["query": query, "apps": hits]
++}
++
++/// Keep compatibility with older RunningBoard versions without using
++/// LaunchServices enumeration or inspecting Mach-O signatures.
++private func liveApplicationPIDs(_ bundleID: String, registration: [String: Any]? = nil) throws -> [Int] {
++    guard !bundleID.isEmpty, !bundleID.utf8.contains(0) else { throw IcliError.failed("invalid bundle ID") }
++    let pids: [Int]
++    if let matches = applicationProcessIDs(bundleID) {
++        pids = matches
++    } else if let result = try? decodeBridgeJSON(takeCString(icli_runningboard_apps_json()), "RunningBoard applications"),
++              let rows = result["apps"] as? [[String: Any]]
++    {
++        pids = try rows.filter { $0["bundle_id"] as? String == bundleID }.map { row in
++            guard let pid = row["pid"] as? Int else { throw IcliError.failed("invalid application PID") }
++            return pid
++        }
++    } else {
++        let app = try registration ?? registeredApplication(bundleID)
++        guard let path = app["bundle_path"] as? String, let binary = Bundle(path: path)?.executableURL,
++              let processes = try listProcesses(filter: nil)["processes"] as? [[String: Any]]
++        else { throw IcliError.failed("could not verify app processes: \(bundleID)") }
++        let executable = binary.resolvingSymlinksInPath().path
++        pids = processes.compactMap { row in
++            guard let candidate = row["executable"] as? String, candidate.hasPrefix("/"),
++                  (candidate as NSString).lastPathComponent == binary.lastPathComponent,
++                  URL(fileURLWithPath: candidate).resolvingSymlinksInPath().path == executable
++            else { return nil }
++            return row["pid"] as? Int
++        }
++    }
++    guard pids.allSatisfy({ $0 > 1 && $0 <= Int(Int32.max) && $0 != Int(getpid()) })
++    else { throw IcliError.failed("invalid application PID") }
++    return Set(pids).sorted()
++}
++
++public func runningAppPID(_ bundleID: String) throws -> Int? {
++    try liveApplicationPIDs(bundleID).first
+ }
+
+@@ -112,7 +149,9 @@
+         throw IcliError.forceRequired("kill \(bundleID)")
+     }
+-    let app = try appInfo(bundleID)
+-    let processes = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
+-    let pids = appPIDs(app, in: processes)
++    let app = try registeredApplication(bundleID)
++    let pids = try liveApplicationPIDs(bundleID, registration: app)
++    if pids.isEmpty {
++        return ["killed": bundleID, "pids": pids, "already_stopped": true]
++    }
+     for pid in pids {
+         if Darwin.kill(Int32(pid), SIGTERM) != 0, errno != ESRCH {
+@@ -122,9 +161,10 @@
+     let deadline = ProcessInfo.processInfo.systemUptime + 5
+     repeat {
+-        let remaining = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
+-        if appPIDs(app, in: remaining).isEmpty {
+-            return ["killed": bundleID, "pids": pids, "already_stopped": pids.isEmpty]
+-        }
+-        Thread.sleep(forTimeInterval: 0.1)
++        if try liveApplicationPIDs(bundleID, registration: app).isEmpty {
++            return ["killed": bundleID, "pids": pids, "already_stopped": false]
++        }
++        let remaining = deadline - ProcessInfo.processInfo.systemUptime
++        if remaining <= 0 { break }
++        Thread.sleep(forTimeInterval: min(remaining, 0.1))
+     } while ProcessInfo.processInfo.systemUptime < deadline
+     throw IcliError.failed("app is still running: \(bundleID)")
+--- a/Sources/IcliLaunch/Launch.swift
++++ b/Sources/IcliLaunch/Launch.swift
+@@ -27,9 +27,15 @@
+ /// `IcliError.failed`.
+ public func launchApp(_ bundleID: String) throws -> [String: Any] {
+-    let apps = try listApps()["apps"] as? [[String: Any]] ?? []
+-    guard !bundleID.isEmpty, apps.contains(where: { $0["bundle_id"] as? String == bundleID }) else {
+-        throw IcliError.failed("app not found: \(bundleID)")
+-    }
++    try launchAppObserving(bundleID, willRequest: {}, accepted: {}, matched: { _ in })
++}
++
++/// Synchronous hooks keep the launch and its focal observation in the same request.
++public func launchAppObserving(
++    _ bundleID: String, willRequest: () throws -> Void, accepted: () -> Void,
++    matched: ([String: Any]) -> Void
++) throws -> [String: Any] {
++    _ = try registeredApplication(bundleID)
+     var refusal: UnsafeMutablePointer<CChar>?
++    try willRequest()
+     let result = icli_launch_app(bundleID, &refusal)
+     let reason = refusal.map { String(cString: $0) }
+@@ -37,5 +43,5 @@
+     switch result {
+     case IcliLaunchAccepted:
+-        break
++        accepted()
+     case IcliLaunchLocked:
+         throw IcliError.locked
+@@ -45,8 +51,12 @@
+     let deadline = ProcessInfo.processInfo.systemUptime + 5
+     repeat {
+-        if frontmostApp()["bundle_id"] as? String == bundleID {
++        let front = frontmostApp()
++        if front["bundle_id"] as? String == bundleID {
++            matched(front)
+             return ["launched": bundleID, "frontmost": true]
+         }
+-        Thread.sleep(forTimeInterval: 0.1)
++        let remaining = deadline - ProcessInfo.processInfo.systemUptime
++        if remaining <= 0 { break }
++        Thread.sleep(forTimeInterval: min(remaining, 0.1))
+     } while ProcessInfo.processInfo.systemUptime < deadline
+     throw IcliError.failed("app did not become frontmost: \(bundleID)")
+--- a/Sources/IcliSystem/Apps.swift
++++ b/Sources/IcliSystem/Apps.swift
+@@ -2,4 +2,22 @@
+ import Foundation
+ import IcliSystemPrivate
++
++/// One LaunchServices registration. No directory walk, entitlements or signing metadata.
++public func registeredApplication(_ bundleID: String, includeName: Bool = false) throws -> [String: Any] {
++    guard !bundleID.isEmpty, !bundleID.utf8.contains(0),
++          let app = try? decodeBridgeJSON(takeCString(icli_application_json(bundleID, includeName)), "application"),
++          app["bundle_id"] as? String == bundleID, app["bundle_path"] is String
++    else { throw IcliError.failed("app not found: \(bundleID)") }
++    return app
++}
++
++/// nil indicates an unavailable predicate or an inconclusive reply. An empty
++/// array is a successful query for a stopped application.
++public func applicationProcessIDs(_ bundleID: String) -> [Int]? {
++    guard !bundleID.isEmpty, !bundleID.utf8.contains(0),
++          let reply = try? decodeBridgeJSON(takeCString(icli_application_pids_json(bundleID)), "application processes")
++    else { return nil }
++    return reply["pids"] as? [Int]
++}
+
+ /// LaunchServices' registrations, plus the application directories of every
+--- /dev/null
++++ b/Sources/IcliSystemPrivate/TargetApplication.m
+@@ -0,0 +1,97 @@
++#import "IcliSystemPrivate.h"
++#import "SystemJSON.h"
++#import <dlfcn.h>
++#import <pthread.h>
++#import <unistd.h>
++
++// Resolve optional services at runtime. Never reuse a PID between requests.
++@interface NSObject (IcliTargetApplication)
+++ (id)applicationProxyForIdentifier:(NSString *)identifier;
+++ (id)predicateMatchingBundleIdentifier:(NSString *)identifier;
+++ (id)descriptor;
+++ (id)statesForPredicate:(id)predicate withDescriptor:(id)descriptor error:(NSError **)error;
++@end
++
++char *icli_application_json(const char *identifier, bool include_name) {
++    @autoreleasepool {
++        @try {
++            if (!identifier || !*identifier) return NULL;
++            NSString *wanted = [NSString stringWithUTF8String:identifier];
++            if (!wanted.length) return NULL;
++            (void)icli_ls_workspace(); // Load LaunchServices without enumerating registrations.
++            Class cls = NSClassFromString(@"LSApplicationProxy");
++            if (![cls respondsToSelector:@selector(applicationProxyForIdentifier:)]) return NULL;
++            id proxy = [cls applicationProxyForIdentifier:wanted];
++            NSString *actual = icli_ls_string(icli_ls_value(proxy, @"applicationIdentifier"))
++                ?: icli_ls_string(icli_ls_value(proxy, @"bundleIdentifier"));
++            NSURL *url = icli_ls_value(proxy, @"bundleURL");
++            if (![actual isEqualToString:wanted] || ![url isKindOfClass:NSURL.class] ||
++                !url.isFileURL || !url.path.isAbsolutePath || ![url.path.pathExtension isEqualToString:@"app"] ||
++                [icli_ls_value(proxy, @"isPlaceholder") boolValue]) return NULL;
++            id installed = icli_ls_value(proxy, @"isInstalled");
++            if (installed && ![installed boolValue]) return NULL;
++            NSString *name = include_name ? icli_ls_string(icli_ls_value(proxy, @"localizedName")) : nil;
++            return icli_system_json(@{@"bundle_id": actual, @"bundle_path": url.path, @"name": name ?: @""});
++        } @catch (NSException *exception) {
++            return NULL;
++        }
++    }
++}
++
++static void loadRunningBoard(void) {
++    dlopen("/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", RTLD_LAZY);
++}
++
++// NULL means that the query was inconclusive. Only an authoritative empty
++// result can establish that there are no matching application processes.
++char *icli_application_pids_json(const char *identifier) {
++    @autoreleasepool {
++        @try {
++            if (!identifier || !*identifier) return NULL;
++            NSString *wanted = [NSString stringWithUTF8String:identifier];
++            if (!wanted.length) return NULL;
++            static pthread_once_t once = PTHREAD_ONCE_INIT;
++            pthread_once(&once, loadRunningBoard);
++            Class predicates = NSClassFromString(@"RBSProcessPredicate");
++            Class descriptors = NSClassFromString(@"RBSProcessStateDescriptor");
++            Class states = NSClassFromString(@"RBSProcessState");
++            if (![predicates respondsToSelector:@selector(predicateMatchingBundleIdentifier:)] ||
++                ![descriptors respondsToSelector:@selector(descriptor)] ||
++                ![states respondsToSelector:@selector(statesForPredicate:withDescriptor:error:)]) return NULL;
++            id predicate = [predicates predicateMatchingBundleIdentifier:wanted];
++            id descriptor = [descriptors descriptor];
++            if (!predicate || !descriptor) return NULL;
++            NSError *error = nil;
++            id rows = [states statesForPredicate:predicate withDescriptor:descriptor error:&error];
++            if (error || !rows) return NULL;
++            if ([rows isKindOfClass:NSDictionary.class]) rows = [rows allValues];
++            if (![rows isKindOfClass:NSArray.class] && ![rows isKindOfClass:NSSet.class]) return NULL;
++            NSMutableOrderedSet *pids = [NSMutableOrderedSet orderedSet];
++            for (id state in rows) {
++                id handle = [state valueForKey:@"process"];
++                if (!handle) return NULL;
++                NSNumber *running = [state valueForKey:@"isRunning"];
++                // Some descriptors omit task state. Confirm a negative result
++                // on this specific handle before reporting already_stopped.
++                if (![running isKindOfClass:NSNumber.class] || !running.boolValue) {
++                    running = [[handle valueForKey:@"currentState"] valueForKey:@"isRunning"];
++                    if (![running isKindOfClass:NSNumber.class]) return NULL;
++                    if (!running.boolValue) continue;
++                }
++                id identity = [handle valueForKey:@"identity"];
++                NSNumber *app = [identity valueForKey:@"isApplication"];
++                if (![app isKindOfClass:NSNumber.class]) return NULL;
++                if (!app.boolValue) continue;
++                NSString *actual = [identity valueForKey:@"embeddedApplicationIdentifier"];
++                if (![actual isEqualToString:wanted]) return NULL;
++                NSNumber *pid = [handle valueForKey:@"pid"];
++                if (![pid isKindOfClass:NSNumber.class] || pid.longLongValue <= 1 ||
++                    pid.longLongValue > INT32_MAX || pid.intValue == getpid()) return NULL;
++                [pids addObject:pid];
++            }
++            return icli_system_json(@{@"pids": pids.array});
++        } @catch (NSException *exception) {
++            return NULL;
++        }
++    }
++}
+--- a/Sources/IcliSystemPrivate/include/IcliSystemPrivate.h
++++ b/Sources/IcliSystemPrivate/include/IcliSystemPrivate.h
+@@ -39,6 +39,8 @@
+ const char *icli_launchd_strerror(int error);
+
+ char *icli_apps_json(void);
++char *icli_application_json(const char *identifier, bool include_name);
++char *icli_application_pids_json(const char *identifier);
+ char *icli_jetsam_json(void);
+
+ #ifdef __OBJC__

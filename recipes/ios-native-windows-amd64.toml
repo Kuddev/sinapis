@@ -1,0 +1,44 @@
+id = "ios-native-windows-amd64"
+name = "iOS · 原生引擎与恢复组件 (Windows x64)"
+kind = "ios"
+host = "windows"
+arch = "amd64"
+note = "下载并校验原生 Windows x64 iOS 引擎、恢复核心与 OpenAVB/OpenSEP 引导 ROM。不包含 Apple 系统镜像。"
+
+[[artifacts]]
+id = "ios-engine-windows-amd64"
+name = "sinapis-engine-ios-windows-amd64-graphics.zip"
+version = "30e0966"
+urls = [
+  "https://github.com/Kuddev/sinapis/releases/download/native-components/sinapis-engine-ios-windows-amd64-graphics.zip",
+  "https://nightly.link/Kuddev/sinapis/actions/runs/47599714780/sinapis-engine-ios-windows-amd64-graphics.zip",
+]
+sha256 = "f245ca872545f7dd5d4349d54050a5dba278a935b79802849c66d19f4fd58a9a"
+size = 380071282
+
+[[artifacts]]
+id = "ios-restore-windows-amd64"
+name = "sinapis-native-restore-windows-amd64.zip"
+version = "d5417a9"
+urls = [
+  "https://github.com/Kuddev/sinapis/releases/download/native-components/sinapis-native-restore-windows-amd64.zip",
+  "https://nightly.link/Kuddev/sinapis/actions/runs/47640889258/sinapis-native-restore-windows-amd64.zip",
+]
+sha256 = "01240f2eefc737e35adf6b254cd864167d88f3ef5e7fdfd5d175b273a49a1e0a"
+size = 8213431
+
+[[artifacts]]
+id = "ios-openavb"
+name = "OpenAVB.bin"
+version = "1316940"
+urls = ["https://raw.githubusercontent.com/Lakr233/vphone-cli/1316940501398ea279f960ee7d838f93885730d4/VPhoneExecutable/VPhoneVirtualization/Resources/OpenAVB/OpenAVB.bin"]
+sha256 = "bbcabe73fd39fb92b96fbb4c661c1a15b0f9e5d9411468f7954c4f433911cb9c"
+size = 460057
+
+[[artifacts]]
+id = "ios-opensep"
+name = "OpenSEP.bin"
+version = "1316940"
+urls = ["https://raw.githubusercontent.com/Lakr233/vphone-cli/1316940501398ea279f960ee7d838f93885730d4/VPhoneExecutable/VPhoneVirtualization/Resources/OpenSEP/OpenSEP.bin"]
+sha256 = "92690b9c7e900ec0054271dbbc0444ee2d8567c8d41d3a2e491ba011e2b08b12"
+size = 147512

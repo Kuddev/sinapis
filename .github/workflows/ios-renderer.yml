@@ -1,0 +1,113 @@
+name: Native iOS renderer portability
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [sinapis/native-renderer]
+    paths:
+      - scripts/ios-engine/renderer/**
+      - .github/workflows/ios-renderer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  linux-renderer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stage pinned renderer sources
+        run: |
+          python3 scripts/ios-engine/renderer/prepare.py "$RUNNER_TEMP/renderer"
+          rustup toolchain install nightly-2026-11-03 --profile minimal
+      - name: Test Linux graphics transport
+        working-directory: ${{ runner.temp }}/renderer/reims-vgpu
+        run: cargo +nightly-2026-11-03 test -p reims-graphics --lib --config 'profile.dev.rustflags=["-Zthreads=2"]' -- --test-threads=2
+      - name: Install native Linux window build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libdrm-dev libgbm-dev libvulkan-dev libudev-dev
+      - name: Build native Linux Apple-PV renderer
+        working-directory: ${{ runner.temp }}/renderer/reims-vgpu
+        run: |
+          set -o pipefail
+          cargo +nightly-2026-11-03 build -p reims-vgpu-c --release --features vulkan --no-default-features --config 'profile.release.rustflags=["-Zthreads=2"]' 2>&1 | tee "$RUNNER_TEMP/renderer-build.log"
+          python3 "$GITHUB_WORKSPACE/scripts/ios-engine/renderer/package.py" "$RUNNER_TEMP/renderer" "$RUNNER_TEMP/renderer-package"
+      - name: Save Linux renderer and corresponding source
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-renderer-linux-amd64
+          retention-days: 7
+          path: ${{ runner.temp }}/renderer-package/*
+      - name: Save Linux build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-renderer-linux-diagnostics
+          path: ${{ runner.temp }}/renderer-build.log
+  windows-renderer:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: false
+          install: >-
+            git make
+            mingw-w64-clang-x86_64-toolchain
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-python
+      - name: Stage pinned renderer sources
+        shell: pwsh
+        run: |
+          python scripts/ios-engine/renderer/prepare.py "$env:RUNNER_TEMP/renderer"
+          rustup toolchain install nightly-2026-11-03 --profile minimal
+      - name: Test Windows graphics transport
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/renderer/reims-vgpu"
+          cargo +nightly-2026-11-03 test -p reims-graphics --lib --target x86_64-pc-windows-msvc --config 'profile.dev.rustflags=["-Zthreads=2"]' -- --test-threads=2
+          exit $LASTEXITCODE
+      - name: Check native Windows Vulkan renderer
+        shell: pwsh
+        run: |
+          $env:Path = "${env:RUNNER_TEMP}/msys64/clang64/bin;$env:Path"
+          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/renderer-target"
+          Set-Location "$env:RUNNER_TEMP/renderer/reims-vgpu"
+          cargo +nightly-2026-11-03 check -p reims-vgpu-c --features vulkan --no-default-features --target x86_64-pc-windows-msvc --config 'profile.dev.rustflags=["-Zthreads=2"]' 2>&1 | Tee-Object "$env:RUNNER_TEMP/renderer-check.log"
+          exit $LASTEXITCODE
+      - name: Build and load native Windows Apple-PV renderer
+        shell: pwsh
+        run: |
+          $env:Path = "${env:RUNNER_TEMP}/msys64/clang64/bin;$env:Path"
+          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/renderer-target"
+          Set-Location "$env:RUNNER_TEMP/renderer/reims-vgpu"
+          cargo +nightly-2026-11-03 build -p reims-vgpu-c --release --features vulkan --no-default-features --target x86_64-pc-windows-msvc --config 'profile.release.rustflags=["-Zthreads=2"]' 2>&1 | Tee-Object "$env:RUNNER_TEMP/renderer-release.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$env:GITHUB_WORKSPACE/scripts/ios-engine/renderer/package-windows.py" "$env:RUNNER_TEMP/renderer" "$env:RUNNER_TEMP/renderer-target" "$env:RUNNER_TEMP/renderer-package"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-renderer-windows-amd64
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/renderer-package/*.zip
+            ${{ runner.temp }}/renderer-package/*.tar.gz
+            ${{ runner.temp }}/renderer-package/SHA256SUMS
+      - name: Save portability diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ios-renderer-diagnostics
+          path: |
+            ${{ runner.temp }}/renderer-check.log
+            ${{ runner.temp }}/renderer-release.log

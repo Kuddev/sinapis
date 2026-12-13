@@ -10,9 +10,20 @@ import (
 // The caller must bind its HTTP server to a loopback address.
 func (c *Client) BridgeHandler() http.Handler {
 	target, _ := url.Parse(c.base)
+	transport := c.transport.Clone()
+	// Installs and cold launches send headers only when complete. Keep the
+	// operation budget and a second connection for concurrent control requests.
+	transport.ResponseHeaderTimeout = max(transport.ResponseHeaderTimeout, maxOperationTimeout)
+	transport.MaxConnsPerHost = max(transport.MaxConnsPerHost, 2)
+	transport.DisableKeepAlives = true
 	proxy := &httputil.ReverseProxy{
-		Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(target); r.Out.Host = target.Host },
-		Transport: c.transport,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = target.Host
+			traceBridgeRequest(r)
+		},
+		ModifyResponse: reportBridgeTiming,
+		Transport:      transport,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// No browser origin is required by the native desktop or CLI. Refuse web
@@ -29,5 +40,8 @@ func (c *Client) BridgeHandler() http.Handler {
 			return
 		}
 		proxy.ServeHTTP(w, r)
+		if r.Context().Err() != nil {
+			transport.CloseIdleConnections()
+		}
 	})
 }

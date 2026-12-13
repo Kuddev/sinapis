@@ -1,0 +1,270 @@
+--- a/VPhoneDaemon/Daemon/APIWire.swift
++++ b/VPhoneDaemon/Daemon/APIWire.swift
+@@ -38,7 +38,18 @@
+
+     static func execute(_ request: APIRequest) -> APIReply {
++        encode(responseBody(request), id: request.id)
++    }
++
++    static func encode(_ body: [String: Any], id: Any?) -> APIReply {
++        var envelope = body
++        envelope["type"] = "response"
++        envelope["id"] = id ?? NSNull()
++        return .json(status: body["error"] == nil ? 200 : 400, envelope)
++    }
++
++    static func responseBody(_ request: APIRequest) -> [String: Any] {
+         do {
+             let result = try GuestAPI.execute(method: request.method, params: request.params)
+-            return .json(["type": "response", "id": request.id ?? NSNull(), "result": result])
++            return ["result": result]
+         } catch {
+             var body: [String: Any]
+@@ -58,8 +69,5 @@
+                 body = ["code": "operation_failed", "message": String(describing: error)]
+             }
+-            return .json(status: 400, [
+-                "type": "response", "id": request.id ?? NSNull(),
+-                "error": body,
+-            ])
++            return ["error": body]
+         }
+     }
+--- a/VPhoneDaemon/Daemon/GuestAPI+Device.swift
++++ b/VPhoneDaemon/Daemon/GuestAPI+Device.swift
+@@ -66,6 +66,13 @@
+             info["jailbreak"] = jailbreakInfo()
+             info["network"] = networkInfo()
+-            info["screen"] = activeScreenState(lock: info["lock"] as? [String: Any])
+-            info["rotation"] = rotationInfo()
++            // Keep both reads in one active layout. Outside that scope
++            // icli_rotation_get can trigger a synchronous screen capture.
++            var rotation: [String: Any]?
++            info["screen"] = activeScreenState(lock: info["lock"] as? [String: Any]) {
++                let screen = screenInfo()
++                rotation = rotationInfo()
++                return screen
++            }
++            info["rotation"] = rotation ?? rotationInfo()
+             info["brightness"] = brightnessState()
+             info["volume"] = volume()
+--- a/VPhoneDaemon/Daemon/GuestAPI+PointGeometry.swift
++++ b/VPhoneDaemon/Daemon/GuestAPI+PointGeometry.swift
+@@ -22,6 +22,8 @@
+     }
+
+-    static func activeScreenState(lock existingLock: [String: Any]? = nil) -> [String: Any] {
+-        do { return try activeScreenInfo() }
++    static func activeScreenState(
++        lock existingLock: [String: Any]? = nil, read: () -> [String: Any] = screenInfo
++    ) -> [String: Any] {
++        do { return try withActivePointGeometry(read) }
+         catch {
+             let failure = error as? IcliError
+--- a/VPhoneDaemon/Daemon/GuestAPI.swift
++++ b/VPhoneDaemon/Daemon/GuestAPI.swift
+@@ -54,6 +54,9 @@
+         let ip = preferredAddress(networkInfo()["addresses"] as? [String] ?? [])
+         let version = ProcessInfo.processInfo.operatingSystemVersion
+-        return [
++        let ios = "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
++        let machine = GuestVirtualAudioProduct.machine()
++        var report: [String: Any] = [
+             "name": "vphoned",
++            "sinapis_device": ["ios_version": ios, "product_type": machine],
+             "api_version": 1,
+             "status": "ok",
+@@ -61,9 +64,13 @@
+             "binary_hash": binaryHash,
+             "instance": instance,
+-            "ios": "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)",
++            "ios": ios,
+             "ip": ip ?? "",
+             "setup_pending": GuestRuntimePlatform.isVisionOS ? false : setupAssistantPending(),
+             "mobilegestalt_restart_pending": GuestMobileGestaltCache.restartPending(),
+-            "capabilities": GuestRuntimePlatform.isVisionOS ? (GuestRuntimePlatform.visionOSCapabilities + scriptCapabilities() + visionOSImmersionCapabilities) : [
++        ]
++        if GuestRuntimePlatform.isVisionOS {
++            report["capabilities"] = GuestRuntimePlatform.visionOSCapabilities + scriptCapabilities() + visionOSImmersionCapabilities
++        } else {
++            var capabilities = [
+                 "touch",
+                 "touch2",
+@@ -126,7 +133,14 @@
+                 "motion_attitude",
+                 "methods",
+-            ] + pointerCapabilities() + scriptCapabilities() + GuestHomePodDisplay.capabilities
+-                + GuestHomePodDebug.capabilities + GuestHomeViewDistance.capabilities + GuestCryptex.capabilities,
+-        ]
++            ]
++            capabilities += pointerCapabilities(machine)
++            capabilities += scriptCapabilities()
++            capabilities += GuestHomePodDisplay.capabilities
++            capabilities += GuestHomePodDebug.capabilities
++            capabilities += GuestHomeViewDistance.capabilities
++            capabilities += GuestCryptex.capabilities
++            report["capabilities"] = capabilities
++        }
++        return report
+     }
+
+@@ -134,6 +148,5 @@
+     /// AssistiveTouch, but may explicitly opt in to host pointer forwarding.
+     /// Advertising the transport does not promise that iOS consumes it.
+-    private static func pointerCapabilities() -> [String] {
+-        let machine = GuestVirtualAudioProduct.machine()
++    private static func pointerCapabilities(_ machine: String) -> [String] {
+         if machine.hasPrefix("iPad") { return ["pointer_scroll", "pointer_buttons"] }
+         guard machine.hasPrefix("iPhone"),
+@@ -178,4 +191,46 @@
+             pointSize: (Double(pointWidth), Double(pointHeight)),
+         )
++    }
++
++    private static func launchWithEvidence(_ id: String) throws -> [String: Any] {
++        let start = DispatchTime.now().uptimeNanoseconds
++        var wasRunning = false
++        var request = start
++        var accepted = start
++        var verified = false
++        var timeout: IcliError?
++        do {
++            _ = try launchAppObserving(
++                id,
++                willRequest: {
++                    wasRunning = try runningAppPID(id) != nil
++                    request = DispatchTime.now().uptimeNanoseconds
++                },
++                accepted: { accepted = DispatchTime.now().uptimeNanoseconds },
++                matched: { front in
++                    verified = front["verified"] as? Bool == true && front["bundle_id"] as? String == id
++                }
++            )
++        } catch let IcliError.failed(message) where message == "app did not become frontmost: \(id)" {
++            timeout = .failed(message)
++        }
++        let pid = (try? runningAppPID(id)) ?? 0
++        if let timeout, pid <= 0 { throw timeout }
++        // A weak match or a timeout can become verifiable during the PID lookup.
++        if !verified {
++            let front = frontmostApp()
++            verified = front["verified"] as? Bool == true && front["bundle_id"] as? String == id
++        }
++        var reply: [String: Any] = ["pid": pid, "frontmost_verified": verified]
++        if let timeout, !verified {
++            guard !wasRunning else { throw timeout }
++            reply["warning"] = "App process started, but foreground state could not be confirmed"
++        }
++        reply["sinapis_timing"] = [
++            "preflight_us": (request - start) / 1000,
++            "launch_app_us": (accepted - request) / 1000,
++            "foreground_us": (DispatchTime.now().uptimeNanoseconds - accepted) / 1000,
++        ]
++        return reply
+     }
+
+@@ -238,35 +293,8 @@
+             if let url = params["url"] as? String {
+                 _ = try openAppURL(url, bundleID: id)
+-            } else {
+-                let before = try runningApps()["apps"] as? [[String: Any]] ?? []
+-                let wasRunning = before.contains { $0["bundle_id"] as? String == id }
+-                do {
+-                    _ = try launchApp(id)
+-                } catch let IcliError.failed(message) where message == "app did not become frontmost: \(id)" {
+-                    let after = try runningApps()["apps"] as? [[String: Any]] ?? []
+-                    guard let pid = after.first(where: { $0["bundle_id"] as? String == id })?["pid"] as? Int
+-                    else { throw IcliError.failed(message) }
+-                    let front = frontmostApp()
+-                    if front["verified"] as? Bool == true,
+-                       front["bundle_id"] as? String == id
+-                    {
+-                        return ["pid": pid, "frontmost_verified": true]
+-                    }
+-                    guard !wasRunning else { throw IcliError.failed(message) }
+-                    return [
+-                        "pid": pid,
+-                        "frontmost_verified": false,
+-                        "warning": "App process started, but foreground state could not be confirmed",
+-                    ]
+-                }
+-            }
+-            let running = try? runningApps()["apps"] as? [[String: Any]]
+-            let front = frontmostApp()
+-            return [
+-                "pid": running?.first(where: { $0["bundle_id"] as? String == id })?["pid"] ?? 0,
+-                "frontmost_verified": params["url"] == nil
+-                    && front["verified"] as? Bool == true
+-                    && front["bundle_id"] as? String == id,
+-            ]
++                let pid = try? runningAppPID(id)
++                return ["pid": pid ?? 0, "frontmost_verified": false]
++            }
++            return try launchWithEvidence(id)
+         case .appsTerminate:
+             return try killApp(string(params, "bundle_id"), force: true)
+@@ -277,14 +305,16 @@
+             let front = frontmostApp()
+             let id = front["bundle_id"] as? String ?? ""
+-            let apps = try searchApps(id)["apps"] as? [[String: Any]] ?? []
+-            let running = try runningApps()["apps"] as? [[String: Any]] ?? []
+-            let name =
+-                id == "com.apple.springboard"
+-                    ? "Home Screen"
+-                    : (apps.first(where: { $0["bundle_id"] as? String == id })?["name"] as? String ?? "")
++            let name: String
++            if id == SystemShell.bundleID {
++                name = "Home Screen"
++            } else {
++                let app = try? registeredApplication(id, includeName: true)
++                name = app?["name"] as? String ?? ""
++            }
++            let pid = (try? runningAppPID(id)) ?? 0
+             return [
+                 "bundle_id": id,
+                 "name": name,
+-                "pid": running.first(where: { $0["bundle_id"] as? String == id })?["pid"] ?? 0,
++                "pid": pid,
+                 "verified": front["verified"] ?? false,
+                 "source": front["source"] ?? "",
+--- a/VPhoneDaemon/Daemon/GuestAPICoreMethods.swift
++++ b/VPhoneDaemon/Daemon/GuestAPICoreMethods.swift
+@@ -103,4 +103,5 @@
+                                          .required("frontmost_verified", .boolean),
+                                          .required("pid", .integer),
++                                         .optional("sinapis_timing", .object).open(),
+                                          .optional("warning", .string)])
+         case .appsTerminate: MethodSpec(.required("bundle_id", .string, "Bundle id of the app to stop"),
+--- a/VPhoneDaemon/Daemon/GuestHyperTextHandler.swift
++++ b/VPhoneDaemon/Daemon/GuestHyperTextHandler.swift
+@@ -335,6 +335,29 @@
+     }
+
++    // Never queue full snapshots behind a stuck system service or hold up
++    // /v1/health. Share in-flight reads only, with a separate ID per client.
++    private static let snapshots = GuestHealthCheck(timeout: .seconds(15), maximumWaiters: 8)
++
+     func run() {
+-        let reply = APIWire.execute(request)
++        guard request.method == "device.info", request.params.isEmpty else {
++            finish(APIWire.execute(request))
++            return
++        }
++        Self.snapshots.request(produce: {
++            APIWire.responseBody(APIRequest(method: "device.info", params: [:], id: nil))
++        }) { [self] outcome in
++            let body: [String: Any]
++            switch outcome {
++            case let .success(value): body = value
++            case .timedOut:
++                body = ["error": ["code": "device_info_timeout", "message": "Device services did not respond within 15 seconds"]]
++            case .busy:
++                body = ["error": ["code": "device_info_busy", "message": "A device snapshot is still running"]]
++            }
++            finish(APIWire.encode(body, id: request.id))
++        }
++    }
++
++    private func finish(_ reply: APIReply) {
+         if reply.status == 200 {
+             hub.broadcast(name: "operation.completed", data: ["method": request.method])

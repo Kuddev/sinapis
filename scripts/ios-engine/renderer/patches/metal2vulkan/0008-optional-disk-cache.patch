@@ -1,0 +1,205 @@
+diff --git a/crates/metal2vulkan-runtime/src/device/mod.rs b/crates/metal2vulkan-runtime/src/device/mod.rs
+index d874915..b0ff351 100644
+--- a/crates/metal2vulkan-runtime/src/device/mod.rs
++++ b/crates/metal2vulkan-runtime/src/device/mod.rs
+@@ -1950,6 +1950,8 @@ impl Device {
+                 )
+             })
+         };
++        // A replay descriptor is useless without its libraries in the same cache.
++        let pipeline_records = pipeline_records.filter(|_| cache.persistent());
+         let shader_cache = match ShaderCache::start(
+             cache,
+             &physical_properties,
+diff --git a/crates/metal2vulkan-runtime/src/shader_cache/driver.rs b/crates/metal2vulkan-runtime/src/shader_cache/driver.rs
+index dcd09db..dbc57df 100644
+--- a/crates/metal2vulkan-runtime/src/shader_cache/driver.rs
++++ b/crates/metal2vulkan-runtime/src/shader_cache/driver.rs
+@@ -490,7 +490,7 @@ pub(crate) fn make<T, E>(
+     crate::pipeline::creation_log::record_loaded(held.loaded);
+     let (made, found) = create(held.cache);
+     let exited = exiting();
+-    if made.is_ok() && !exited {
++    if made.is_ok() && !exited && store.directory().persistent() {
+         match (held.loaded, found) {
+             (true, Some(true)) => count(&store.counters.driver_data_found),
+             _ => keep(store, &records.identity, raw, &held),
+diff --git a/crates/metal2vulkan-runtime/src/shader_cache/mod.rs b/crates/metal2vulkan-runtime/src/shader_cache/mod.rs
+index 351160a..24b2fb0 100644
+--- a/crates/metal2vulkan-runtime/src/shader_cache/mod.rs
++++ b/crates/metal2vulkan-runtime/src/shader_cache/mod.rs
+@@ -6,6 +6,8 @@
+ //!   elsewhere, or `~/.cache/metal2vulkan` when that is unset or not absolute. Never the OS temp
+ //!   directory. Creating or adopting a device makes it (owner-only) and checks that it takes a
+ //!   write; if not, the call fails with [`Error::ShaderCache`], naming the path and the I/O error.
++//!   With [`ShaderCacheOptions::best_effort`], an unusable directory leaves the device with
++//!   its in-memory memo and live driver caches only.
+ //!   After that, a failed read or write is a miss the [statistics](ShaderCacheStatistics) count,
+ //!   never an error.
+ //! - **What it holds.** The compile layer's artifacts in their self-checking envelope: translated
+@@ -104,6 +106,9 @@ pub struct ShaderCacheOptions {
+     /// The cache directory; `None` is the platform's per-user cache directory (the module's
+     /// documentation names it). Devices of different processes and builds may share one.
+     pub directory: Option<PathBuf>,
++    /// Use only an explicit absolute directory. If it is missing, relative or fails the
++    /// write probe, keep the memo but disable disk access and pipeline recording.
++    pub best_effort: bool,
+     /// The most bytes the directory holds, every build's entries together; past it the least
+     /// recently used entries are removed, the device's first removal said once as a warning.
+     /// [`DEFAULT_CAPACITY`] (25 GiB) by default. Not zero.
+@@ -119,6 +124,7 @@ impl Default for ShaderCacheOptions {
+     fn default() -> ShaderCacheOptions {
+         ShaderCacheOptions {
+             directory: None,
++            best_effort: false,
+             capacity: DEFAULT_CAPACITY,
+             memory_capacity: DEFAULT_MEMORY_CAPACITY,
+         }
+@@ -355,6 +361,10 @@ pub(super) struct CacheSetup {
+ }
+
+ impl CacheSetup {
++    pub(super) fn persistent(&self) -> bool {
++        self.directory.persistent()
++    }
++
+     /// The cache `options` describe: its directory opened for this build. `call` names the
+     /// creating call.
+     pub(super) fn of(
+@@ -364,18 +374,24 @@ impl CacheSetup {
+         if options.capacity == 0 || options.memory_capacity == 0 {
+             return Err(invalid(call, Problem::ShaderCacheCapacity));
+         }
+-        let root = match &options.directory {
+-            Some(directory) => directory.clone(),
+-            None => default_directory().map_err(Error::ShaderCache)?,
+-        };
+-        let directory =
+-            Directory::open(root, this_build(), options.capacity).map_err(|failed| {
++        let build = this_build();
++        let directory = if options.best_effort {
++            let root = options.directory.as_ref().filter(|path| path.is_absolute());
++            root.and_then(|path| Directory::open(path.clone(), build, options.capacity).ok())
++                .unwrap_or_else(|| Directory::memory_only(build))
++        } else {
++            let root = match &options.directory {
++                Some(directory) => directory.clone(),
++                None => default_directory().map_err(Error::ShaderCache)?,
++            };
++            Directory::open(root, build, options.capacity).map_err(|failed| {
+                 Error::ShaderCache(ShaderCacheError::new(
+                     Some(failed.path),
+                     failed.error.kind(),
+                     &failed.error.to_string(),
+                 ))
+-            })?;
++            })?
++        };
+         Ok(CacheSetup {
+             directory,
+             memory_capacity: options.memory_capacity,
+@@ -383,6 +399,32 @@ impl CacheSetup {
+     }
+ }
+
++#[cfg(test)]
++#[test]
++fn best_effort_cache_keeps_unusable_paths_off_disk() {
++    // A running executable cannot be a directory, even for an administrator.
++    let file = std::env::current_exe().unwrap();
++    let mut options = ShaderCacheOptions::in_directory(file);
++    assert!(CacheSetup::of(&options, "probe").is_err());
++    options.best_effort = true;
++    for dir in [
++        options.directory.clone(),
++        Some(PathBuf::from("relative")),
++        None,
++    ] {
++        options.directory = dir;
++        let setup = CacheSetup::of(&options, "probe").unwrap();
++        assert!(!setup.persistent());
++        assert_eq!(setup.memory_capacity, DEFAULT_MEMORY_CAPACITY);
++        let store = Store::new(setup.directory, None, None);
++        let name = "0".repeat(64);
++        assert!(!store.holds(&name));
++        assert_eq!(store.load_content(&name, Some), Lookup::Absent);
++        assert!(store.write_soon(&name, vec![1]).is_err());
++        assert!(store.write_record_soon(&name, vec![2]).is_err());
++    }
++}
++
+ /// One device's shader cache: its memo, its view of the directory, what names its makings'
+ /// records, the `VkPipelineCache` it keeps for each record, and the cache thread.
+ pub(super) struct ShaderCache {
+@@ -772,6 +814,7 @@ impl Device {
+     }
+
+     /// The device's shader cache directory. No Metal counterpart.
++    /// An empty path means the best-effort cache fell back to memory.
+     pub fn shader_cache_directory(&self) -> &Path {
+         self.shared().shader_cache.store.directory().root()
+     }
+diff --git a/crates/metal2vulkan-runtime/src/shader_cache/store.rs b/crates/metal2vulkan-runtime/src/shader_cache/store.rs
+index 93c4c26..da4f009 100644
+--- a/crates/metal2vulkan-runtime/src/shader_cache/store.rs
++++ b/crates/metal2vulkan-runtime/src/shader_cache/store.rs
+@@ -79,6 +79,19 @@ pub(crate) struct Directory {
+ }
+
+ impl Directory {
++    /// A zero capacity is reserved internally; callers cannot request it.
++    pub(super) fn memory_only(build: Hash256) -> Self {
++        Self {
++            root: PathBuf::new(),
++            build,
++            capacity: 0,
++        }
++    }
++
++    pub(super) fn persistent(&self) -> bool {
++        self.capacity != 0
++    }
++
+     /// Open `root` for `build` with a cap of `capacity` bytes: create it and the build's
+     /// directory (owner-only) and write and remove a probe file there. The error names the
+     /// directory that failed.
+@@ -453,6 +466,9 @@ impl Store {
+
+     /// [`Store::holds`] of the file at `path`.
+     fn holds_at(&self, path: &Path) -> bool {
++        if !self.directory.persistent() {
++            return false;
++        }
+         if self.asked.as_ref().is_some_and(|asked| asked.holds(path)) {
+             return true;
+         }
+@@ -565,6 +581,9 @@ impl Store {
+     /// (`worker.rs`): its file is not in place until its `rename`, so the queue answers first. A
+     /// file larger than any entry is removed and found absent.
+     fn read(&self, path: &Path) -> Found {
++        if !self.directory.persistent() {
++            return Found::Absent;
++        }
+         if let Some(bytes) = self.asked.as_ref().and_then(|asked| asked.pending(path)) {
+             return Found::Queued(bytes);
+         }
+@@ -605,6 +624,9 @@ impl Store {
+
+     /// [`Store::write_soon`] of the file at `path`, named `name`.
+     fn write_soon_at(&self, path: PathBuf, name: &str, bytes: Vec<u8>) -> io::Result<u64> {
++        if !self.directory.persistent() {
++            return Err(io::Error::other("shader cache is memory-only"));
++        }
+         let length = bytes.len() as u64;
+         // An entry the queue could never hold whole is written here, as one past a bound is.
+         let takeable = length <= QUEUED_BYTES && length <= self.entry_limit();
+@@ -698,6 +720,9 @@ impl Store {
+
+     /// [`Store::sweep`] (with `unused_builds`) or [`Store::evict`].
+     fn scan(&self, stop: &AtomicBool, unused_builds: bool) {
++        if !self.directory.persistent() {
++            return;
++        }
+         let now = SystemTime::now();
+         let own = hex(&self.directory.build);
+         let Ok(builds) = fs::read_dir(self.directory.layout_dir()) else {

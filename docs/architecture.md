@@ -1,147 +1,153 @@
-# Sinapis v0.1：UI 与运行时架构
+# Sinapis 架构
 
-## 输入与交付顺序
+Sinapis 是 Go + Mujica 原生启动器，提供窗口、CLI 和独立 daemon。系统镜像按需准备，
+运行时通过外部进程接入。当前主线为完整 iOS VM 的登记、启动、关机，以及 IPA 安装与启动。
 
-Sinapis（芥子）是独立的 Go + Mujica 应用，仓库为 `Kuddev/sinapis`。
-先完成 UI 架构与可交互外壳，再接入完整 iOS 虚拟机中的 IPA 安装与启动。
-不采用重新实现 iOS 框架、在 x86 上直接装载 iOS 二进制的路线。
+产品范围见 [01-plan.md](spec/01-plan.md)，UI 的唯一设计标准为
+[07-ui-v3.md](spec/07-ui-v3.md)，未覆盖项沿用 [03-ui-v2.md](spec/03-ui-v2.md)。
+[04-plan-v2.md](spec/04-plan-v2.md) 记录新版交付计划。
+实现状态与性能证据分别记录在 [UI 实施表](ui-spec.md) 和 [验证记录](validation.md)。
 
-当前实现遵循 Go + Mujica 原生界面、独立 daemon、外部引擎 IPC、TOML 配方与内容寻址缓存的边界约束，尚未实现的能力不会视作已交付。
+## 原生引擎与开发构建约定
 
-## 页面结构
+2026-12-04 用户更新优先级：先完成 Windows 原生 iOS 的创建、恢复、启动和 IPA 安装；
+原计划的 WSL 发行版不再是主路线。所有外部上游组件的署名、许可与来源
+均随分发保留。Sinapis 的设备模型、生命周期和任务契约服务于多个客体系统。
 
-桌面窗口采用 240 px 左侧导航、右侧工作区、底部任务反馈的结构。初始尺寸 1120 × 760，
-最小设计宽度 900。内容超出窗口时滚动，不截断关键操作。
+Go 负责界面、daemon、CLI、下载校验、任务流水线与宿主 API。2026-12-06 用户明确保留
+QEMU TCG，不重新实现 ARM64→x64 JIT/DBT；设备模型复用 QEMU C，图形复用已接入的
+reims-vgpu / metal2vulkan Rust 实现。性能改进集中于已有 GPU 卸载、转译与 TLB 优化、
+宿主原生准备和有证据的热点，细节见 [原生性能接入](native-performance.md)。
+引擎是单独的本机进程，通过 QMP、
+本地 socket 或命名管道接收控制；画面使用共享内存。Go 不通过 cgo 链接引擎；客体 RAM
+归引擎进程管理，不进入 Go 堆。进程分离不免除所复用组件的许可义务。
 
-| 页面 | 主要任务 | 必须呈现的状态 |
-| --- | --- | --- |
-| 设备 | 资料库、登记已有 VM、启动、正常关机、日志、连接客体代理 | 已停止、引擎启动中、关机中、需要处理；客体可达单独检查 |
-| 引擎与运行时 | 下载带固定校验值的运行时、代理与缓存目录、WSL 设置 | 下载阶段、字节数、校验、完成、可恢复错误 |
-| 应用 | 检查 IPA、上传、安装、选择是否启动 | 未选文件、检查结果、忙碌、成功、失败 |
-| 环境 | 检查系统架构、WSL、工具和虚拟化设备 | 实际检测值、缺少项、下一步 |
-| 设置 | 芥绿浅色 / 深色 / Classic，减少动态效果 | 当前选择、设置作用范围 |
+日常 Go 构建只编译启动器，复用固定版本的引擎产物。引擎源码、补丁或工具链输入变化才
+运行独立引擎构建。两类产物分别记录版本、源码提交和 SHA-256，避免改动界面时重编译
+QEMU、Rust 图形组件和固件工具。性能基准分别记录启动器开销、转译执行、图形提交及 I/O。
 
-v0.1 的设备页首先接入用户已经启动的 VM。不能把“客体代理可达”称为
-“Sinapis 已完成 VM 创建”。镜像自动置备和运行时生命周期在对应适配器实现后开放，
-尚未实现的入口给出说明，不能显示虚假进度。
-
-## 依赖方向
-
-```text
-cmd/sinapis                 原生桌面 / daemon / CLI 统一入口
-cmd/sinapisctl              WSL helper 的精简 CLI 构建入口
-          │
-internal/desktop           页面、UI 状态、后台任务投递与结果接收
-internal/design            芥绿 / Classic、阶梯参数、动效、矢量图标
-          │
-internal/ipa               IPA 检查；只读 ZIP，读取 XML / binary plist
-internal/guest             vphoned HTTP 协议；流式上传、RPC、可取消请求
-internal/host              OS / 架构 / 依赖能力检查
-internal/daemon            本地 API、外部引擎进程与日志
-internal/vm                持久化设备定义、可观察生命周期
-internal/engine            vphone-linux / vphone-cli / QMP
-internal/control           原生 IPC 与 Windows → WSL CLI 适配
-internal/store             SHA-256 下载缓存与续传状态
-recipes                    内置 TOML 下载配方
-```
-
-应用层不依赖具体绘制细节；IPA 与 guest 包不依赖 Mujica。
-UI 和 CLI 复用同一套检查与安装路径，防止两个入口有不同的成功条件。
-主题扩展只在 Sinapis 内部生效；不修改共享 Mujica 的默认主题。
-
-## UI 状态与线程
-
-`Model` 持有当前页面、主题、输入字段、最近的 IPA 检查结果和任务状态。
-Mujica 的窗口线程是唯一写入这些字段的线程。
-
-点击动作只做同步字段校验、构造不可变参数、启动受控后台任务。
-后台任务不能捕获并修改输入框变量，也不能调用绘图 API。
-它把结果写入有界 mailbox，再调用 `app.Invalidator.Invalidate()` 唤醒一次窗口。
-`OnWake` 在窗口线程批量消费结果，触发下一次布局。
-
-初期每窗口只允许一个耗时操作，任务通过 `context.Context` 取消。
-关闭窗口取消未完成任务并关闭空闲 HTTP 连接。没有周期性 UI 刷新器，
-无任务、无输入、动效结束后不再主动请求帧。
-上传进度只能来源于已经读取的字节；没有总量时显示阶段文本。
-
-页面切换不重建业务服务，不触发隐式下载，不清空用户填写的路径。
-错误可复制、可重试，失败后保留输入。成功信息必须来自已确认的协议响应。
-
-## IPA 安装流程
+## 进程与职责
 
 ```text
-选择 / 输入 IPA 路径
-  → 检查普通文件、ZIP 目录与唯一的 Payload/<name>.app/Info.plist
-  → 读取有上限的 plist，支持 XML 和 binary plist
-  → 显示 bundle ID / 名称 / 版本 / 最低 iOS 版本 / 文件大小
-  → 用户触发安装
-  → 流式 PUT /v1/files/content?path=<guest cache path>
-  → POST /v1/rpc {method: apps.install, params: {path: ...}}
-  → 可选 apps.launch {bundle_id: ...}
-  → 明确区分“已安装”和“已安装但启动失败”
+cmd/sinapis                       原生窗口 / CLI / daemon 统一入口
+cmd/sinapisctl                    精简 CLI 构建入口，WSL helper 名为 sinapis
+        │
+internal/app                     窗口模型、页面、输入、绘制和任务反馈
+internal/design                  Sinapis 主题选择与减少动态效果
+        │
+internal/uiapi                   Request / Event / Snapshot / Capability
+        │
+internal/service                 设置、环境检测、诊断包、IPA 与客体操作
+internal/runtimeui               资料库/下载状态适配，生成可展示的快照
+        ├─ internal/control      本机 IPC / Windows 调用 WSL CLI
+        │       └─ daemon        引擎所有权、进程状态、日志
+        │             ├─ vm      持久化设备定义
+        │             └─ engine  vphone 外部进程、QMP 正常关机
+        ├─ store + recipes       TOML 配方、校验缓存、续传与代理
+        └─ guest + workflow      vphoned 协议与 IPA 安装流程
 ```
 
-只检查归档，不解压到宿主文件系统。限制 plist 解压后大小，拒绝主应用不唯一、
-缺少 bundle ID 或明确面向模拟器的包。是否能运行由客体最终决定：不能把
-“ZIP 检查通过”表述为“所有 IPA 均兼容”，也不能代替设备实测。
+Linux/macOS daemon 使用 Unix socket，Windows 本机 daemon 使用限制到当前用户的命名管道。
+Windows UI 管理 vphone-linux 时，`control` 以参数数组调用 WSL 内的 CLI，由 WSL daemon
+管理 Linux 引擎。Windows 数据目录保存本机配置和下载缓存；WSL VM 目录使用 Linux 路径。
 
-每次上传使用独立客体缓存名，路径通过 URL 编码传递；不拼接 shell 命令。
-HTTP 非成功状态、格式损坏、RPC error、取消和超时都必须中止后续步骤。
-只有安装返回成功后，才允许执行启动动作。
+关闭窗口取消该窗口的观察与下载任务，daemon 管理的 VM 继续运行。当前下载任务状态保存在
+`runtimeui` 内存中，部分文件持久化到缓存；重新打开后可重新发起下载以续传。
 
-## 通信边界
+## UI 状态与事件
 
-- Linux：`vsock://3:1339`，直接连接已有 vphoned 的 AF_VSOCK 通道。
-  使用受限超时和可取消的连接，配置发送缓冲区以避免大 IPA 的 credit 阻塞。
-- 本地转发 / 测试：显式 `http://127.0.0.1:<port>`。默认只允许回环地址，
-  不把客体文件上传暴露给网络上的任意服务。
-- Windows：v0.1 的直接 vsock 客户端在 WSL2 中运行。`sinapis ios bridge`
-  在 WSL 内将回环 HTTP 请求转给 vsock。启用 WSL localhost 转发后，Windows UI
-  可以连接该回环端口；桥接未启动或转发不可达时给出实际连接错误。
-  桥接只暴露当前使用的 health / RPC / 上传路由，并拒绝浏览器 Origin。
-- macOS：通过显式配置的转发端点接入；不能假设 VM 端口自动暴露到宿主 TCP。
+窗口模型属于窗口线程。绘制声明只读取模型、声明控件，并排入用户操作；文件选择使用原生
+对话框，实际文件、网络和进程工作通过 `uiapi.Backend` 在后台执行。
 
-后续 MCP 面向统一的客体能力接口：元素树、稳定标识、增量、批量动作、条件等待。
-vphoned 目前已有的接口只证明现有能力；不能凭架构设计声称元素树与增量协议已经实现。
-截图是后备能力，不作为计划中的主要操作协议。
+每窗口同时执行一个后台操作。完成事件进入容量为 16 的 inbox，进度事件存入一个可替换槽；
+高频进度只保留最新值。唤醒标志合并重复通知，窗口 `OnWake` 批量应用结果。操作编号拒绝
+旧任务的迟到消息，初始加载期间不启动其他操作。刷新设备快照保留尚未保存的设置草稿。
 
-## 完整 VM 与置备的下一层边界
+无输入、无任务变化、动效结束时不请求刷新。设备列表按可见行生成，首帧使用卡片高度提示，
+实测行高随后接管。旧命令面板按 UI v3 发布范围隐藏。日志使用虚拟列表，后台保留最多 500 行。
 
-运行时适配器应显式报告 `probe / provision / start / stop / snapshot / resume`
-中各项是否实现。主程序只负责任务编排，不混入 QEMU 参数或 Apple 固件处理。
+嵌入设备视图使用可选的 `uiapi.DisplayBackend`。收帧和顺序输入使用独立协程，
+窗口通过单槽邮箱接收最新帧，和任务进度分开。被替换的未读帧立即归还租约；当前帧保持
+共享内存租约，直到窗口完成替换对应绘制命令。离开视图、最小化或关闭窗口取消订阅，
+会话关闭释放它持有的客体按键和触点。接口与接入条件见 [设备视图](arch/UI-device-view.md)。
 
-macOS 客体、iOS 客体、宿主 OS、宿主 CPU 架构是四个独立维度。不能将
-“Windows 有 WHP / Linux 有 KVM”推导为“x86 能硬件虚拟化 arm64 iOS”。
-Windows 的 WSL2 路径和 Linux x86 路径仍须遵循上游实际支持的仿真方式。
+窗口直接引用共享 BGRA 行及其原始步长。脏矩形只相对同一映射的上一帧有效；
+窗口丢帧、重连、尺寸变化或纹理版本不符时上传全帧。D3D11 按行距读取映射，
+Vulkan 将更新区域直接写入上传缓冲区，两个后端均复用同尺寸的流式纹理。
 
-镜像不随安装包分发。配方记录上游版本、来源、校验值、暂存文件、检查点与可重试步骤。
-下载只在校验通过后原子提交；HTTP Range 恢复须校验服务器是否接受续传。
-固件步骤的完成标志不能复用下载进度，失败重进不得误判为成功。
+Mujica 的 `sinapis-polish` 分支提供主题 token、Classic、静态 Lucide 图标、物理弹簧和
+绘制层变换；当前依赖固定为 `a51206ac6791e696bd153d59eef8a1010f7c22f6`。
+`go.mod`、`vendor/modules.txt` 与 `third_party/mujica/source.json` 同步固定同一版本，
+生产构建使用 vendor，不依赖开发机上的 module replacement。
 
-同一可写磁盘只能由一个 VM 进程持有。上线 VM 启动前必须实现跨进程所有权与退出恢复，
-避免上游明确提示的重复启动造成数据损坏。
+UI v4 将交互原语留在 Mujica，将设备操作和能力判断留在 `internal/app`：
 
-当前登记已有 bundle 时规范化真实路径，并检查 CID 和目录重复。daemon 使用
-进程级独占锁；Linux / macOS 子进程继承该描述符，因此 supervisor 端关闭描述符时
-不会提前释放锁。此行为通过真实子进程测试；上游 QEMU 的完整运行仍待宿主实测。
-锁只对通过 Sinapis 启动的实例有效。daemon 重启后遇到锁仍被占用时标为需要处理，
-拒绝重新启动，不凭旧 PID 文件发送信号。正常停止先请求客体，再使用 QMP 的正常断电请求。
+- 框架汇总 `HoverWithin` / `FocusWithin`，菜单打开时保留锚点祖先状态。设备卡、列表行与
+  侧栏行每帧声明操作区，通过 `Reveal` 控制可见性；隐藏立即关闭命中、焦点与语义暴露，
+  保留原有矩形，避免指针进入子按钮后工具条闪烁或推动文字。
+- 组件返回自身 `ui.Box`；放置它的页面决定 `Grow` 等伸缩属性。主轴固定尺寸默认不收缩，
+  显式 `Shrink` 优先；设备卡在资料库的行容器中才获得 `Grow(1)`。
+- 筛选使用唯一的 `ui.Choice`。应用保留稳定筛选值及本地化标签，选中反馈、键盘与焦点
+  复用控件合同，不再由多个 Ghost 按钮拼接背景。
+- `internal/design` 统一设置 `PaintInset=8`、`SelectMinWidth=160` 等应用 token；浅深主题
+  分别从 Mujica 对应主题建立，Classic 继续使用独立预设。图标描边、CJK 字重和控件形状
+  由框架处理；应用不复制平台测量与绘制算法。
 
-下载缓存实现独立跨进程锁、Range / If-Range、Content-Range 检查、镜像和代理。
-`.part` 与元信息保存未完成进度；完成后流式计算 SHA-256，校验通过才 rename 提交。
-已有已完成缓存每次重新核对哈希。已从真实上游包中验证中断与续传。
-配方执行 DAG、自动解包安装和固件创建仍属于下一阶段。
+绘制层变换仍保留布局和文字排版输入，使用图片四边形改变字形显示位置。布局稳定性由
+现有 headless 页面驱动比较交互前后矩形，覆盖连续六帧悬停、菜单保持和跨页侧栏。
+这些验证与 Windows 真实窗口、高 DPI、客体画面验收分别记录，见 [Mujica 集成](mujica-ui.md)。
 
-磁盘快照与包含 CPU / 内存 / 设备状态的保存状态是不同能力。
-“第一次启动后保存快照，之后秒开”必须经运行时支持和实测确认，
-不能作为 v0.1 已实现或必然可实现的承诺。
+## 设备状态与所有权
 
-## 验收
+`vm.Spec` 保存名称、引擎、VM 目录、运行时路径、客体 CID 和宿主访问端点。
+CID 用于 Linux 客体连接；宿主端点可为 `vsock://CID:1339` 或显式回环 HTTP 地址，二者分开保存。
 
-1. UI 无窗口测试覆盖页面切换、主题、表单反馈及后台结果回流。
-2. 归档测试覆盖 XML / binary plist、无效包、重复主应用、受限解压。
-3. 模拟 vphoned 测试覆盖流式上传、RPC 次序、超时、取消、安装失败不得启动。
-4. 三平台编译与发布流水线分别记录实际构建结果。
-5. 真机验收单独记录：实际 Windows / macOS / Linux 环境、运行时版本、客体版本、IPA。
-6. 便携包 ≤40 MB、启动 ≤1 s、空闲内存 ≤80 MB、静止零帧是待测目标；
-   不将协议测试或构建成功当作这些指标的实测结果。测量只统计启动器，VM 消耗另列。
+登记已有 bundle 时规范化路径并检查目录/CID 冲突。启动前验证运行时和 VM 文件，daemon
+持有独占锁；Linux/macOS 引擎继承锁描述符，因此 supervisor 退出时仍在运行的子进程继续持锁。
+重启的 daemon 遇到占用锁会显示需要处理并拒绝重复启动。锁约束通过 Sinapis 发起的操作。
+
+启动进程后记录 `starting`。真正就绪由客体响应确认；界面不根据进程创建猜测 iOS 已启动。
+正常关机调用客体服务，Linux 路径失败时尝试 QMP `system_powerdown`。引擎日志有界读取。
+UI 的 start/stop/console/snapshot 等操作依照快照中的 capability 开启。
+
+## IPA 与客体通道
+
+安装流程由 UI 和 CLI 共用：
+
+```text
+检查 IPA 与 Info.plist
+  → 流式上传到客体独立缓存路径
+  → apps.install
+  → 验证安装响应
+  → 可选 apps.launch
+  → 分别返回 Installed / Launched / FrontmostVerified
+```
+
+检查支持 XML 和 binary plist，限制元数据解压大小，拒绝无效归档、重复主应用和 Simulator 包。
+宿主只读归档，不把内容解压到工作区。上传为 `PUT /v1/files/content?path=…`，安装与启动使用
+`POST /v1/rpc`。错误、取消和超时停止后续步骤；安装已完成但启动失败保留安装成功事实。
+
+Linux/WSL 可直接访问 AF_VSOCK；Windows 使用 WSL 中的 `sinapis ios bridge` 转为回环 HTTP。
+桥接限定 health/RPC/upload 路由并拒绝浏览器 Origin。macOS 使用上游显式建立的本地代理。
+这个安装通道与后续 [AI 接口契约](ai-api.md) 是两项独立能力。
+
+## 下载、置备与保存状态
+
+TOML 配方固定来源、版本、大小和 SHA-256。内容寻址缓存使用独占锁、Range/If-Range 和
+Content-Range 校验；中断保留 `.part`，服务器不接受续传时重下。完整文件校验通过后原子提交。
+已完成缓存使用前复核；镜像源沿用原始哈希，支持 HTTP(S)/SOCKS5 代理。
+
+当前运行时下载和已有 VM 生命周期已接入。自动固件准备、补丁、恢复和首次启动的 DAG 尚未
+闭环；macOS Reims/VZ 的创建与生命周期也未接入。各系统是否可新建以实际 capability 为准。
+
+完整 VM 保存状态有上游阻塞：vphone-linux `5c4e0ec` 固定的 QEMU 子模块为 `be35519d`，
+其 [apple-gfx.c:1044](https://github.com/YahiaAngelo/qemu-vphone/blob/be35519d/hw/display/apple-gfx.c#L1044)
+调用 `migrate_add_blocker`，原因为
+`Migration state blocked by apple-gfx display device`。因此自动首启后保存内存并秒开还需要
+解决设备迁移能力；磁盘快照不能替代 CPU、内存和设备状态保存。
+
+## 验证边界
+
+业务包不依赖 Mujica，UI fixture、协议模拟、真实进程/IPC、真实下载和完整 VM 验证分开记录。
+原生窗口冷启动、GPU 帧提交、遮挡和 120Hz 测试须在目标宿主进行。性能指标只统计启动器，
+VM 的 CPU、内存和 GPU 使用另列。

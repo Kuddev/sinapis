@@ -1,6 +1,9 @@
 package design
 
-import "github.com/Kuddev/mujica-ui/gfx"
+import (
+	mujica "github.com/Kuddev/mujica-ui"
+	"github.com/Kuddev/mujica-ui/gfx"
+)
 
 type Appearance string
 
@@ -13,82 +16,36 @@ const (
 
 var Appearances = []Appearance{Light, Dark, ClassicLight, ClassicDark}
 
-type Palette struct {
-	UI                                      gfx.Theme
-	Warning, Info                           gfx.Color
-	Sidebar, Placeholder, SuccessForeground gfx.Color
-}
-
 func Colors(appearance Appearance, reduced bool) Palette {
-	t := gfx.LightTheme()
-	dark := appearance == Dark || appearance == ClassicDark
-	if dark {
-		t = gfx.DarkTheme()
+	p := palette(appearance == Dark || appearance == ClassicDark)
+	t := mujica.LightTheme()
+	if p.Dark {
+		t = mujica.DarkTheme()
 	}
-	p := Palette{UI: t, Warning: gfx.RGB(194, 124, 14), Info: gfx.RGB(47, 111, 219), Sidebar: gfx.RGB(241, 243, 243), Placeholder: gfx.RGB(140, 148, 153), SuccessForeground: gfx.RGB(255, 255, 255)}
-	if dark {
-		p.Warning, p.Info = gfx.RGB(227, 163, 59), gfx.RGB(110, 160, 255)
-		p.Sidebar = gfx.RGB(19, 22, 23)
-		p.Placeholder = gfx.RGB(154, 163, 167)
-		p.SuccessForeground = gfx.RGB(5, 42, 33)
+	t.Background, t.Foreground, t.Sidebar = p.Canvas, p.Text, p.Sidebar
+	t.Card, t.CardForeground, t.CardElevated, t.Popover, t.PopoverForeground = p.Surface, p.Text, p.Surface2, p.Raised, p.Text
+	t.Muted, t.MutedForeground, t.Placeholder = p.Surface2, p.Secondary, p.Tertiary
+	t.Border, t.Input, t.Hover = p.Hairline, p.Strong, p.Hover.Over(p.Surface)
+	t.Primary, t.PrimaryHover, t.PrimaryForeground = p.Accent, p.AccentHover, White
+	if p.Dark {
+		t.PrimaryForeground = darkAccentText()
 	}
-	if appearance != ClassicLight && appearance != ClassicDark {
-		if dark {
-			t.Background = gfx.RGB(15, 17, 18)
-			t.Foreground = gfx.RGB(232, 235, 236)
-			t.Card = gfx.RGB(22, 25, 26)
-			t.CardElevated = gfx.RGB(29, 33, 34)
-			t.Muted = t.CardElevated
-			t.MutedForeground = gfx.RGB(154, 163, 167)
-			t.Border = gfx.RGBA(232, 235, 236, .08)
-			t.Hover = gfx.RGBA(232, 235, 236, .05).Over(t.Card)
-			t.Input = gfx.RGBA(232, 235, 236, .14)
-			t.Primary = gfx.RGB(61, 214, 172)
-			t.PrimaryForeground = gfx.RGB(5, 42, 33)
-			t.Selection = gfx.RGB(18, 51, 43)
-			t.SelectionForeground = t.Foreground
-			t.Danger = gfx.RGB(240, 100, 100)
-			t.DangerForeground = gfx.RGB(45, 10, 15)
-			t.Success = gfx.RGB(63, 191, 119)
-		} else {
-			t.Background = gfx.RGB(247, 248, 248)
-			t.Foreground = gfx.RGB(26, 29, 31)
-			t.Card = gfx.RGB(255, 255, 255)
-			t.CardElevated = gfx.RGB(241, 243, 243)
-			t.Muted = t.CardElevated
-			t.MutedForeground = gfx.RGB(99, 107, 112)
-			t.Border = gfx.RGBA(26, 29, 31, .10)
-			t.Hover = gfx.RGBA(26, 29, 31, .05).Over(t.Card)
-			t.Input = gfx.RGBA(26, 29, 31, .16)
-			t.Primary = gfx.RGB(8, 122, 96)
-			t.PrimaryForeground = gfx.RGB(255, 255, 255)
-			t.Selection = gfx.RGB(227, 242, 238)
-			t.SelectionForeground = t.Foreground
-			t.Danger = gfx.RGB(217, 61, 61)
-			t.DangerForeground = gfx.RGB(255, 255, 255)
-			t.Success = gfx.RGB(31, 157, 85)
-		}
-		t.CardForeground = t.Foreground
-		t.Popover = t.Card
-		t.PopoverForeground = t.Foreground
-		t.Secondary = gfx.RGB(227, 242, 238)
-		t.SecondaryForeground = gfx.RGB(7, 94, 74)
-		if dark {
-			t.Secondary = gfx.RGB(18, 51, 43)
-			t.SecondaryForeground = gfx.RGB(127, 230, 200)
-		}
-		t.Accent = t.Hover
-		t.AccentForeground = t.Foreground
-		t.Ring = t.Primary
-		t.Metrics = gfx.Metrics{ControlHeight: 32, RadiusControl: 8, RadiusSurface: 12,
-			FontSizeS: 12, FontSizeM: 14, FontSizeL: 28, PadControlX: 14, PadSurface: 20, GapItem: 8}
-		t.Transition = Transition(Hover, reduced)
-	}
-	if appearance == ClassicLight || appearance == ClassicDark {
-		p.Sidebar = t.Card
+	t.Tonal, t.TonalForeground, t.Secondary, t.SecondaryForeground = p.Tonal, p.TonalText, p.Tonal, p.TonalText
+	t.Accent, t.AccentForeground, t.Ring = p.Selected, p.Text, p.Accent
+	t.Selection, t.SelectionForeground = p.Tonal, p.TonalText
+	t.Success, t.SuccessForeground, t.Warning, t.WarningForeground = p.Running, p.RunningText, p.Warning, p.WarningText
+	t.Info, t.InfoForeground, t.Danger, t.DangerForeground = p.Info, p.InfoText, p.Error, p.DangerText
+	t.Metrics = gfx.Metrics{ControlHeight: ButtonM, CompactHeight: ButtonS, LargeHeight: ButtonL, RadiusControl: RMD, RadiusSurface: RXL, FontSizeS: FontCaption, FontSizeM: FontSmall, FontSizeL: FontH1, PadControlX: ButtonPadM, PadSurface: S24, GapItem: S8, PaintInset: S8, SelectMinWidth: SelectMinWidth}
+	t.Motion = gfx.MotionTokens{Fast: Transition(Hover, false), Normal: Transition(Page, false), Slow: Transition(Dialog, false), SpringSnappy: Snappy, SpringGentle: Gentle, Stagger: gfx.StaggerToken{Interval: Stagger, Limit: MaxCardEntrances}}
+	t.Transition = t.Motion.Normal
+	if appearance == ClassicLight {
+		t = mujica.ClassicLight()
+	} else if appearance == ClassicDark {
+		t = mujica.ClassicDark()
 	}
 	if reduced {
 		t.Transition = gfx.Motion{}
+		t.Motion = gfx.MotionTokens{}
 	}
 	p.UI = t
 	return p

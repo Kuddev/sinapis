@@ -1,0 +1,7 @@
+diff --git a/hw/arm/apple-silicon/meson.build b/hw/arm/apple-silicon/meson.build
+index 8d0b0fa..1863df8 100644
+--- a/hw/arm/apple-silicon/meson.build
++++ b/hw/arm/apple-silicon/meson.build
+@@ -1 +1 @@
+-arm_common_ss.add(when: 'CONFIG_APPLE_SOC', if_true: tasn1)
++arm_common_ss.add(when: 'CONFIG_APPLE_SOC', if_true: [tasn1, liblzfse, nettle])

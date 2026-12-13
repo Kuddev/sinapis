@@ -16,7 +16,7 @@ func TestXMLAndBinaryPlist(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.BundleID != "dev.sinapis.example" || info.Name != "Example App" || info.MinimumOS != "17.0" || info.Bytes != int64(len(data)) {
+		if info.BundleID != "dev.sinapis.example" || info.Name != "Example App" || info.Executable != "Example" || info.MinimumOS != "17.0" || info.Bytes != int64(len(data)) {
 			t.Fatalf("incorrect metadata: %+v", info)
 		}
 	}

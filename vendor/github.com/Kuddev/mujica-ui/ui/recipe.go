@@ -45,6 +45,19 @@ func textEntryInsets(theme *Theme, k kind) (x, y float32) {
 func (f *frame) applyRecipes() {
 	for i := range f.nodes {
 		n := &f.nodes[i]
+		if n.kind == kindText && n.flags&flagMono == 0 {
+			n.weight = f.canvas.TextWeight(n.text, n.weight)
+		}
+		if n.flags&flagHasRadius == 0 {
+			switch n.kind {
+			case kindButton, kindSegmented:
+				n.radius = f.theme.Metrics.RadiusControl
+			case kindSelect:
+				if n.flags&flagThemed != 0 {
+					n.radius = f.theme.Metrics.RadiusControl
+				}
+			}
+		}
 		if n.flags&flagThemed == 0 {
 			continue
 		}

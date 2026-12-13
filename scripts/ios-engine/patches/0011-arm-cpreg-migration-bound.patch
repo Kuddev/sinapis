@@ -1,0 +1,15 @@
+diff --git a/target/arm/machine.c b/target/arm/machine.c
+index 7abd5ed..357ff86 100644
+--- a/target/arm/machine.c
++++ b/target/arm/machine.c
+@@ -919,6 +919,10 @@ static int cpu_pre_load(void *opaque)
+     ARMCPU *cpu = opaque;
+     CPUARMState *env = &cpu->env;
+
++    /* The incoming count is checked against this local capacity before
++     * either register array is loaded, including on repeated restores. */
++    cpu->cpreg_vmstate_array_len = cpu->cpreg_array_len;
++
+     /*
+      * In an inbound migration where on the source FPSCR/FPSR/FPCR are 0,
+      * there will be no fpcr_fpsr subsection so we won't call vfp_set_fpcr()

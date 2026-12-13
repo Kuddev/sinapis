@@ -1,0 +1,204 @@
+diff --git a/crates/reims-graphics/src/device.rs b/crates/reims-graphics/src/device.rs
+index e9f08d4..7507e8d 100644
+--- a/crates/reims-graphics/src/device.rs
++++ b/crates/reims-graphics/src/device.rs
+@@ -627,7 +627,7 @@ pub(crate) struct Shared {
+     /// Set at the device's end.
+     ending: AtomicBool,
+     /// The refresh thread, unparked when the device ends.
+-    refresh_sleeper: OnceLock<std::thread::Thread>,
++    refresh_sleeper: OnceLock<crate::refresh_wait::RefreshWait>,
+     /// The control thread's own wake.
+     wake: Wake,
+     /// The host's doorbell file for ring 0, once given.
+@@ -1295,7 +1295,7 @@ impl Shared {
+     fn end(&self) {
+         self.ending.store(true, Ordering::Release);
+         if let Some(thread) = self.refresh_sleeper.get() {
+-            thread.unpark();
++            thread.interrupt();
+         }
+         self.wake.wake();
+         for queue in self.queues.lock().by_obj.values() {
+@@ -2549,7 +2549,9 @@ impl Shared {
+     /// The refresh thread (the module doc): a refresh at each tick of its grid
+     /// ([`RefreshGrid`]), stamped with the tick's time however late the thread woke for it.
+     fn refresh_thread(&self) {
+-        let _ = self.refresh_sleeper.set(std::thread::current());
++        let sleeper = self
++            .refresh_sleeper
++            .get_or_init(crate::refresh_wait::RefreshWait::current);
+         let mut grid = RefreshGrid::new(now_ns());
+         while !self.ending() {
+             let now = now_ns();
+@@ -2559,7 +2561,7 @@ impl Shared {
+                 if now >= tick {
+                     break;
+                 }
+-                std::thread::park_timeout(Duration::from_nanos(tick - now));
++                sleeper.wait(Duration::from_nanos(tick - now));
+             }
+             if self.ending() {
+                 break;
+diff --git a/crates/reims-graphics/src/lib.rs b/crates/reims-graphics/src/lib.rs
+index ae32478..4985f4d 100644
+--- a/crates/reims-graphics/src/lib.rs
++++ b/crates/reims-graphics/src/lib.rs
+@@ -26,6 +26,7 @@ pub mod keep;
+ pub mod managed;
+ pub mod ops;
+ pub mod region;
++mod refresh_wait;
+ mod ring;
+ #[cfg(unix)]
+ mod wake;
+diff --git a/crates/reims-graphics/src/refresh_wait.rs b/crates/reims-graphics/src/refresh_wait.rs
+new file mode 100644
+index 0000000..59dddef
+--- /dev/null
++++ b/crates/reims-graphics/src/refresh_wait.rs
+@@ -0,0 +1,144 @@
++//! Interruptible waits on the panel refresh grid.
++use std::thread::{self, Thread};
++use std::time::Duration;
++
++#[derive(Debug)]
++pub(crate) struct RefreshWait {
++    thread: Thread,
++    #[cfg(windows)]
++    timer: Option<win::Timer>,
++}
++
++impl RefreshWait {
++    pub(crate) fn current() -> Self {
++        Self {
++            thread: thread::current(),
++            #[cfg(windows)]
++            timer: win::Timer::new(),
++        }
++    }
++
++    pub(crate) fn wait(&self, delay: Duration) {
++        #[cfg(windows)]
++        if self.timer.as_ref().is_some_and(|timer| timer.wait(delay)) {
++            return;
++        }
++        thread::park_timeout(delay);
++    }
++
++    pub(crate) fn interrupt(&self) {
++        #[cfg(windows)]
++        if let Some(timer) = &self.timer {
++            timer.interrupt();
++        }
++        self.thread.unpark();
++    }
++}
++
++#[cfg(windows)]
++mod win {
++    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++    use std::ptr::null;
++    use std::time::Duration;
++    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
++    use windows_sys::Win32::System::Threading::{
++        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, INFINITE,
++        SetEvent, SetWaitableTimerEx, TIMER_ALL_ACCESS, WaitForMultipleObjects,
++    };
++
++    #[derive(Debug)]
++    pub(super) struct Timer {
++        deadline: OwnedHandle,
++        stopped: OwnedHandle,
++    }
++
++    impl Timer {
++        pub(super) fn new() -> Option<Self> {
++            // SAFETY: unnamed private handles; success transfers ownership to this timer.
++            unsafe {
++                let deadline = CreateWaitableTimerExW(
++                    null(),
++                    null(),
++                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                    TIMER_ALL_ACCESS,
++                );
++                if deadline.is_null() {
++                    return None;
++                }
++                let deadline = OwnedHandle::from_raw_handle(deadline);
++                let stopped = CreateEventW(null(), 1, 0, null());
++                if stopped.is_null() {
++                    return None;
++                }
++                Some(Self {
++                    deadline,
++                    stopped: OwnedHandle::from_raw_handle(stopped),
++                })
++            }
++        }
++
++        pub(super) fn wait(&self, delay: Duration) -> bool {
++            // Negative 100 ns units are relative to the instant the timer is armed.
++            let due = -(delay.as_nanos().div_ceil(100).clamp(1, i64::MAX as u128) as i64);
++            let handles = [self.stopped.as_raw_handle(), self.deadline.as_raw_handle()];
++            // SAFETY: both handles live through this wait; no completion callback is registered.
++            unsafe {
++                if SetWaitableTimerEx(handles[1], &due, 0, None, null(), null(), 0) == 0 {
++                    return false;
++                }
++                let result = WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
++                result == WAIT_OBJECT_0 || result == WAIT_OBJECT_0 + 1
++            }
++        }
++
++        pub(super) fn interrupt(&self) {
++            // SAFETY: this event remains owned until the refresh worker has exited.
++            unsafe { SetEvent(self.stopped.as_raw_handle()) };
++        }
++    }
++}
++
++#[cfg(all(windows, test))]
++mod tests {
++    use super::*;
++    use std::time::Instant;
++
++    // Run on an idle native Windows host with --ignored --nocapture.
++    #[test]
++    #[ignore = "samples native scheduler timing"]
++    fn panel_refresh_precision() {
++        let sleeper = RefreshWait::current();
++        assert!(sleeper.timer.is_some(), "high-resolution timer unavailable");
++        let mut worst = 0;
++        for hz in [30, 60, 120] {
++            let period = Duration::from_nanos(1_000_000_000 / hz);
++            for high_res in [false, true] {
++                let mut errors = Vec::new();
++                let mut deadline = Instant::now();
++                for _ in 0..180 {
++                    deadline += period;
++                    while let Some(delay) = deadline.checked_duration_since(Instant::now()) {
++                        if high_res {
++                            assert!(
++                                sleeper.timer.as_ref().unwrap().wait(delay),
++                                "timer wait failed"
++                            );
++                        } else {
++                            thread::park_timeout(delay);
++                        }
++                    }
++                    errors.push(deadline.elapsed().as_nanos());
++                }
++                errors.sort_unstable();
++                println!(
++                    "{hz} Hz high_res={high_res} lateness (ns) p50={} p99={} max={}",
++                    errors[89], errors[178], errors[179]
++                );
++                if high_res {
++                    worst = worst.max(errors[179]);
++                }
++            }
++        }
++        assert!(worst <= 500_000, "worst deadline error {worst} ns");
++    }
++}

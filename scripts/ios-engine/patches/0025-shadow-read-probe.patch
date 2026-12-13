@@ -1,0 +1,52 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 8e35950..6d73956 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1869,6 +1869,11 @@ typedef struct MMULookupLocals {
+     int mmu_idx;
+ } MMULookupLocals;
+
++#include "qemu/sinapis-shadow-tcg.h"
++#ifdef SINAPIS_SHADOW_PROBE
++#include "sinapis-shadow.c.inc"
++#endif
++
+ /**
+  * mmu_lookup1: translate one page
+  * @cpu: generic cpu state
+@@ -2636,6 +2641,11 @@ static uint64_t do_ld8_mmu(CPUState *cpu, vaddr addr, MemOpIdx oi,
+     cpu_req_mo(cpu, TCG_MO_LD_LD | TCG_MO_ST_LD);
+     crosspage = mmu_lookup(cpu, addr, oi, ra, access_type, &l);
+     if (likely(!crosspage)) {
++#ifdef SINAPIS_SHADOW_PROBE
++        if (access_type == MMU_DATA_LOAD && sinapis_probe_ld8(cpu, &l, &ret)) {
++            return ret;
++        }
++#endif
+         return do_ld_8(cpu, &l.page[0], l.mmu_idx, access_type, l.memop, ra);
+     }
+
+diff --git a/hw/vmapple/vresearch101.c b/hw/vmapple/vresearch101.c
+index f9da669..5984bc2 100644
+--- a/hw/vmapple/vresearch101.c
++++ b/hw/vmapple/vresearch101.c
+@@ -55,6 +55,7 @@
+ #include "system/reset.h"
+ #include "system/runstate.h"
+ #include "system/system.h"
++#include "qemu/sinapis-shadow-tcg.h"
+ #include "system/block-backend-global-state.h"
+
+ struct VResearchMachineState {
+@@ -994,6 +995,11 @@ static void mach_vresearch_init(MachineState *machine)
+
+     memory_region_add_subregion(sysmem, vms->memmap[VR_MEM].base,
+                                 machine->ram);
++#ifdef SINAPIS_SHADOW_PROBE
++    if (smp_cpus == 1) {
++        sinapis_tcg_shadow_register(machine->ram);
++    }
++#endif
+
+     create_gic(vms);
+     create_gic_msi(vms);

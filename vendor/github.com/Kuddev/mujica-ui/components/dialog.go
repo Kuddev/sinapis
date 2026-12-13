@@ -408,13 +408,20 @@ func scrimPresence(theme gfx.Theme, duration time.Duration, easing gfx.Easing) g
 	if !moving(theme) {
 		return gfx.Presence{}
 	}
-	return gfx.Presence{Motion: gfx.Motion{Duration: duration, Easing: easing}, Fade: true}
+	motion := gfx.Motion{Duration: duration, Easing: easing}
+	if theme.Motion.Normal.Duration > 0 {
+		motion = theme.Motion.Normal
+	}
+	return gfx.Presence{Motion: motion, Fade: true}
 }
 
 // fadePresence is the dialog's `fade-in-0`, and its exit.
 func fadePresence(theme gfx.Theme) gfx.Presence {
 	if !moving(theme) {
 		return gfx.Presence{}
+	}
+	if theme.Motion.Slow.Duration > 0 {
+		return gfx.Presence{Motion: theme.Motion.Slow, ExitMotion: gfx.Motion{Duration: 140 * time.Millisecond, Easing: gfx.EaseIn}, Fade: true, Scale: .97}
 	}
 	return gfx.Presence{Motion: gfx.Motion{Duration: overlayDuration, Easing: gfx.EaseCSS}, Fade: true}
 }

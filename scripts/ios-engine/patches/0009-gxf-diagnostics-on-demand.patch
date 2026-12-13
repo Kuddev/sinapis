@@ -1,0 +1,14 @@
+diff --git a/target/arm/tcg/helper-a64.c b/target/arm/tcg/helper-a64.c
+--- a/target/arm/tcg/helper-a64.c
++++ b/target/arm/tcg/helper-a64.c
+@@ -815,7 +815,9 @@ void HELPER(gexit)(CPUARMState *env)
+     static unsigned gxf_sptm_text_count;
+     static unsigned gxf_exit_callback_count;
+ 
+-    if (env_cpu(env)->cpu_index == 0) {
++    /* 关闭诊断时不读取客体文本，避免每次 GEXIT 都做额外的地址翻译。 */
++    if (qemu_loglevel_mask(LOG_GUEST_ERROR) &&
++        env_cpu(env)->cpu_index == 0) {
+         char text[256] = { 0 };
+         unsigned n = __atomic_add_fetch(&gxf_exit_text_count, 1,
+                                         __ATOMIC_RELAXED);

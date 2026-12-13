@@ -1,0 +1,50 @@
+[
+  {
+    "name": "libplist",
+    "repo": "libimobiledevice/libplist",
+    "commit": "c403a05ce018e3606f943be8c1e66c471bc50ed8",
+    "url": "https://codeload.github.com/libimobiledevice/libplist/tar.gz/c403a05ce018e3606f943be8c1e66c471bc50ed8",
+    "sha256": "9c001a30896ecf0a8e54dbc41f93280fc63e52247eab9e2c5bc75aafc3909611",
+    "size": 275607
+  },
+  {
+    "name": "libimobiledevice-glue",
+    "repo": "libimobiledevice/libimobiledevice-glue",
+    "commit": "864943c7ad090ca1d90f49d1cd1321a84e9db617",
+    "url": "https://codeload.github.com/libimobiledevice/libimobiledevice-glue/tar.gz/864943c7ad090ca1d90f49d1cd1321a84e9db617",
+    "sha256": "f4a7ed316c6bf57e182765f4190a0b9f549ed7c728860d130aa94c4235647fe1",
+    "size": 61213
+  },
+  {
+    "name": "libusbmuxd",
+    "repo": "libimobiledevice/libusbmuxd",
+    "commit": "9e277ffea2f43d95e1c39af5a181958547b88592",
+    "url": "https://codeload.github.com/libimobiledevice/libusbmuxd/tar.gz/9e277ffea2f43d95e1c39af5a181958547b88592",
+    "sha256": "b3fb6b4febff45398348fb9e6df7a8a4138607fff56542084386bcdfb0c52c81",
+    "size": 48012
+  },
+  {
+    "name": "libimobiledevice",
+    "repo": "libimobiledevice/libimobiledevice",
+    "commit": "a7c6a134fec64be56bf689032d0487f728e22d84",
+    "url": "https://codeload.github.com/libimobiledevice/libimobiledevice/tar.gz/a7c6a134fec64be56bf689032d0487f728e22d84",
+    "sha256": "4e224465eb85463f7653a2268cea66fafab59f3e7cc44bceb8e117ef35c96901",
+    "size": 428803
+  },
+  {
+    "name": "libtatsu",
+    "repo": "libimobiledevice/libtatsu",
+    "commit": "5be0a015d293fe942833ea4bf5d14d98e539fd4f",
+    "url": "https://codeload.github.com/libimobiledevice/libtatsu/tar.gz/5be0a015d293fe942833ea4bf5d14d98e539fd4f",
+    "sha256": "53607ae099e75f75f3c977a22a130e801ea677243d41a1541d1fe36216188408",
+    "size": 29094
+  },
+  {
+    "name": "lzfse",
+    "repo": "lzfse/lzfse",
+    "commit": "e634ca58b4821d9f3d560cdc6df5dec02ffc93fd",
+    "url": "https://codeload.github.com/lzfse/lzfse/tar.gz/e634ca58b4821d9f3d560cdc6df5dec02ffc93fd",
+    "sha256": "ca98aa6644d44500e3315858daa747ce15bd06d49e3edb12a5458e5525e8ebdb",
+    "size": 50694
+  }
+]

@@ -146,7 +146,8 @@ func (b Box) dialogPart(fn func(), partKind int) Box {
 func (b Box) Dismissed() bool {
 	n := b.n()
 	if n.flags&flagPopover != 0 && b.f.canvas != nil {
-		return b.f.canvas.Clicked(b.f.widgets.popovers[n.aux].spec.DismissID)
+		d := b.f.widgets.popovers[n.aux]
+		return d.closed || b.f.canvas.Clicked(d.spec.DismissID)
 	}
 	if n.flags&flagDrawer != 0 && b.f.canvas != nil {
 		spec := &b.f.widgets.drawers[n.aux].spec

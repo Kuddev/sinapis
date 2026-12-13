@@ -5,6 +5,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"image"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -338,6 +339,21 @@ func (driver *Driver) SetMinimized(minimized bool) error {
 	driver.minimized = minimized
 	if driver.config.OnMinimize != nil {
 		driver.config.OnMinimize(minimized)
+	}
+	if driver.config.OnVisibility != nil {
+		driver.config.OnVisibility(!minimized)
+	}
+	return nil
+}
+
+// SetVisible reports native visibility independently of minimize, including a
+// covered window. It lets applications verify subscription lifetime headlessly.
+func (driver *Driver) SetVisible(visible bool) error {
+	if err := driver.Pump(); err != nil {
+		return err
+	}
+	if !driver.closed && driver.config.OnVisibility != nil {
+		driver.config.OnVisibility(visible)
 	}
 	return nil
 }
@@ -1049,15 +1065,20 @@ type Label struct {
 	Runs     []gfx.TextRun
 	// Clip is the region the label may paint into when Clipped (see
 	// platform.TextLabel.Clip).
-	Clip          gfx.Rect
-	Clipped       bool
-	Bitmap        []byte
-	BitmapWidth   int
-	BitmapHeight  int
-	BitmapStride  int
-	BitmapID      uint64
-	BitmapVersion uint32
-	BitmapUpload  bool
+	Clip              gfx.Rect
+	Clipped           bool
+	Bitmap            []byte
+	BitmapWidth       int
+	BitmapHeight      int
+	BitmapStride      int
+	BitmapID          uint64
+	BitmapVersion     uint32
+	BitmapStream      bool
+	BitmapOrigin      image.Point
+	BitmapDirty       image.Rectangle
+	BitmapBaseVersion uint32
+	BitmapNative      gfx.NativeBitmap
+	BitmapUpload      bool
 	// Quad, while HasQuad, is where the label's picture lands: four corners in
 	// logical pixels with the colour multiplied into each, as gfx.Canvas.LabelQuad
 	// draws it. Bounds stays the box the picture was rasterised in.
@@ -1150,6 +1171,16 @@ func (snapshot Snapshot) TextRuns(text gfx.Text) []gfx.TextRun {
 // Snapshot captures the current frame. The result is independent of later
 // driver calls.
 func (driver *Driver) Snapshot() Snapshot {
+	return driver.snapshot(false)
+}
+
+// BorrowFrame includes live bitmap sources for immediate rendering on the
+// driver thread. The frame must not outlive the next driver call.
+func (driver *Driver) BorrowFrame() Snapshot {
+	return driver.snapshot(true)
+}
+
+func (driver *Driver) snapshot(borrow bool) Snapshot {
 	painter := driver.painter
 	hits := painter.canvas.Hits()
 	hitTexts := make([]gfx.HitText, len(hits))
@@ -1219,6 +1250,8 @@ func (driver *Driver) Snapshot() Snapshot {
 			Clip: label.Clip, Clipped: label.Clipped,
 			BitmapWidth: label.BitmapWidth, BitmapHeight: label.BitmapHeight, BitmapStride: label.BitmapStride,
 			BitmapID: label.BitmapID, BitmapVersion: label.BitmapVersion,
+			BitmapStream: label.BitmapStream, BitmapOrigin: label.BitmapOrigin,
+			BitmapDirty: label.BitmapDirty, BitmapBaseVersion: label.BitmapBaseVersion,
 			BitmapUpload: label.BitmapUpload,
 			Quad:         label.Quad, HasQuad: label.HasQuad,
 		}
@@ -1228,7 +1261,12 @@ func (driver *Driver) Snapshot() Snapshot {
 				Blue: float32(tint.Blue), Alpha: float32(tint.Alpha),
 			}
 		}
-		captured.Bitmap = append([]byte(nil), label.Bitmap...)
+		if borrow {
+			captured.Bitmap = label.Bitmap
+			captured.BitmapNative = label.BitmapNative
+		} else {
+			captured.Bitmap = append([]byte(nil), label.Bitmap...)
+		}
 		snapshot.Labels = append(snapshot.Labels, captured)
 	}
 	if driver.editing() {

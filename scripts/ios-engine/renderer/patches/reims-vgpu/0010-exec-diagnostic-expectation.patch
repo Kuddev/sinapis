@@ -1,0 +1,14 @@
+diff --git a/crates/reims-vgpu-core/src/gpu_task/exec.rs b/crates/reims-vgpu-core/src/gpu_task/exec.rs
+--- a/crates/reims-vgpu-core/src/gpu_task/exec.rs
++++ b/crates/reims-vgpu-core/src/gpu_task/exec.rs
+@@ -949,6 +949,9 @@
+         assert_eq!(*got.lock(), vec![2]);
+         assert_eq!(
+             lines.take(),
+-            ["task 7: exec faulted: boom", "task 7: info faulted: boom"]
++            [
++                "task 7: exec faulted: boom (Platform at Boundary(\"commandBuffer\"))",
++                "task 7: info faulted: boom",
++            ]
+         );
+     }

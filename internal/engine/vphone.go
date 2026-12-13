@@ -3,16 +3,13 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"time"
 
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/vm"
@@ -33,6 +30,10 @@ func Validate(spec vm.Spec) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
+	if spec.Engine == "sinapis-ios" {
+		_, err := validateNative(spec)
+		return err
+	}
 	if spec.Engine == "vphone-cli" {
 		if runtime.GOOS != "darwin" {
 			return errors.New("vphone-cli VM 需要 macOS 宿主；Linux / WSL 请使用 vphone-linux")
@@ -51,8 +52,15 @@ func Validate(spec vm.Spec) error {
 }
 
 func Command(spec vm.Spec, qmp string) (*exec.Cmd, error) {
+	return CommandWithOptions(spec, qmp, 0)
+}
+
+func CommandWithOptions(spec vm.Spec, qmp string, translationThreads int) (*exec.Cmd, error) {
 	if err := Validate(spec); err != nil {
 		return nil, err
+	}
+	if spec.Engine == "sinapis-ios" {
+		return NativeCommand(spec, NativeOptions{QMP: qmp, TranslationThreads: translationThreads})
 	}
 	if spec.Engine == "vphone-cli" {
 		// The upstream library is the parent directory of the VM's bundle.
@@ -61,15 +69,26 @@ func Command(spec vm.Spec, qmp string) (*exec.Cmd, error) {
 	cmd := exec.Command("bash", filepath.Join(spec.Runtime, "run-vphone.sh"), spec.Directory, "-qmp", "unix:"+qmp+",server=on,wait=off")
 	cmd.Dir = spec.Runtime
 	cmd.Env = append(os.Environ(), "CID="+strconv.FormatUint(uint64(spec.CID), 10), "GFX=1", "WINDOW=1", "TOOLBAR=0", "VSOCK=vhost", "REIMS_VGPU_WINDOW_TITLE=Sinapis · "+spec.Name)
+	if translationThreads > 0 {
+		threads := strconv.Itoa(translationThreads)
+		cmd.Env = append(cmd.Env, "SMP="+threads, "LP_NUM_THREADS="+threads)
+	}
 	return cmd, nil
 }
 
 // Shutdown requests a guest shutdown. It does not kill a PID or signal unrelated VMs.
 func Shutdown(ctx context.Context, spec vm.Spec) error {
+	if spec.Engine == "sinapis-ios" && spec.NativeGuestID() != vm.IOSARM64 {
+		return errors.New("该客体需要通过原生代理请求关机")
+	}
 	if spec.Engine == "vphone-cli" {
 		return exec.CommandContext(ctx, spec.Runtime, "vm", "stop", "-l", filepath.Dir(spec.Directory), filepath.Base(spec.Directory)).Run()
 	}
-	client, err := guest.New(fmt.Sprintf("vsock://%d:1339", spec.CID))
+	endpoint := spec.Endpoint
+	if endpoint == "" {
+		endpoint = fmt.Sprintf("vsock://%d:1339", spec.CID)
+	}
+	client, err := guest.New(endpoint)
 	if err != nil {
 		return err
 	}
@@ -79,41 +98,12 @@ func Shutdown(ctx context.Context, spec vm.Spec) error {
 }
 
 // PowerDown uses ACPI's normal guest shutdown request, not QMP quit.
-func PowerDown(ctx context.Context, path string) error {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+func PowerDown(ctx context.Context, endpoint string) error {
+	m, err := openMonitor(ctx, endpoint)
 	if err != nil {
-		return err
+		return monitorError(ctx, err)
 	}
-	defer conn.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	conn.SetDeadline(deadline)
-	decoder, encoder := json.NewDecoder(conn), json.NewEncoder(conn)
-	var greeting map[string]json.RawMessage
-	if err := decoder.Decode(&greeting); err != nil {
-		return err
-	}
-	if _, ok := greeting["QMP"]; !ok {
-		return errors.New("控制通道没有返回 QMP greeting")
-	}
-	for _, command := range []string{"qmp_capabilities", "system_powerdown"} {
-		if err := encoder.Encode(map[string]string{"execute": command}); err != nil {
-			return err
-		}
-		for {
-			var response map[string]json.RawMessage
-			if err := decoder.Decode(&response); err != nil {
-				return err
-			}
-			if raw, ok := response["error"]; ok {
-				return fmt.Errorf("QMP %s：%s", command, raw)
-			}
-			if _, ok := response["return"]; ok {
-				break
-			}
-		}
-	}
-	return nil
+	defer m.close()
+	_, err = m.call("system_powerdown")
+	return monitorError(ctx, err)
 }

@@ -18,6 +18,7 @@ import "math"
 //	}
 //	canvas.DrawIcon(chevron, bounds, theme.Foreground)
 type Icon struct {
+	StrokeMode StrokeMode
 	// ViewBox is the source coordinate width, and the height too unless ViewHeight
 	// says otherwise (Lucide's square icons use 24).
 	ViewBox float32
@@ -36,6 +37,34 @@ type Icon struct {
 	// in order. They are what a multi-color glyph (a file-type icon, a brand
 	// mark) is made of; the tint contributes only its alpha to them.
 	Layers []IconLayer
+}
+
+type StrokeMode uint8
+
+const (
+	StrokeScale StrokeMode = iota
+	StrokeTheme
+	StrokeFixed
+)
+
+// SetIconStrokes installs the active theme's logical-pixel stroke scale.
+// A zero scale preserves Classic/Vega's source-scaled glyphs.
+func (canvas *Canvas) SetIconStrokes(strokes IconStrokes) IconStrokes {
+	old := canvas.iconStrokes
+	canvas.iconStrokes = strokes
+	return old
+}
+
+func (canvas *Canvas) resolveIconStroke(icon Icon, fit float32) Icon {
+	if icon.StrokeMode == StrokeTheme {
+		if canvas.iconStrokes != (IconStrokes{}) {
+			icon.Stroke = canvas.iconStrokes.At(fit)
+			icon.StrokeMode = StrokeFixed
+		} else {
+			icon.StrokeMode = StrokeScale
+		}
+	}
+	return icon
 }
 
 // IconLayer is one filled shape of a multi-color icon.
@@ -500,10 +529,14 @@ func (icon Icon) fitted(bounds Rect) (width, height float32) {
 // target. After each shape it calls shape, if given, with -1 for the icon's own and
 // the layer's index otherwise.
 func (canvas *Canvas) paintIconShapes(icon Icon, target Rect, tint Color, shape func(layer int)) {
+	icon = canvas.resolveIconStroke(icon, target.Width)
 	units := iconUnitsAt(icon, target)
 	if len(icon.Commands) > 0 {
 		strokeWidth := icon.Stroke * units.y
-		if strokeWidth > 0 {
+		if icon.StrokeMode == StrokeFixed {
+			strokeWidth = icon.Stroke
+		}
+		if strokeWidth > 0 && icon.StrokeMode == StrokeScale {
 			// A stroke never renders thinner than it was drawn: rounding to whole
 			// pixels turned a 1.33 point stroke into 1 point at 100% but 1.5 at 200%.
 			// Half a device pixel is the finest grid that keeps the weight steady.

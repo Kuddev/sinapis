@@ -1,0 +1,30 @@
+id = "ios-native-linux-amd64"
+name = "iOS · 原生引擎与引导 ROM (Linux x64)"
+kind = "ios"
+host = "linux"
+arch = "amd64"
+note = "下载并校验原生 Linux x64 iOS 引擎（含 libreims_vgpu_c.so）与 OpenAVB/OpenSEP 引导 ROM。不包含 Apple 系统镜像。"
+
+[[artifacts]]
+id = "ios-engine-linux-amd64"
+name = "sinapis-ios-engine-linux-amd64.tar.gz"
+version = "b766c36"
+urls = ["https://github.com/Kuddev/sinapis/releases/download/native-components/sinapis-ios-engine-linux-amd64.tar.gz"]
+sha256 = "78d2ae78ff286cefc0d537a92d86d5d296495cc4e03d351e45bcbdbc767da9b0"
+size = 111089394
+
+[[artifacts]]
+id = "ios-openavb"
+name = "OpenAVB.bin"
+version = "1316940"
+urls = ["https://raw.githubusercontent.com/Lakr233/vphone-cli/1316940501398ea279f960ee7d838f93885730d4/VPhoneExecutable/VPhoneVirtualization/Resources/OpenAVB/OpenAVB.bin"]
+sha256 = "bbcabe73fd39fb92b96fbb4c661c1a15b0f9e5d9411468f7954c4f433911cb9c"
+size = 460057
+
+[[artifacts]]
+id = "ios-opensep"
+name = "OpenSEP.bin"
+version = "1316940"
+urls = ["https://raw.githubusercontent.com/Lakr233/vphone-cli/1316940501398ea279f960ee7d838f93885730d4/VPhoneExecutable/VPhoneVirtualization/Resources/OpenSEP/OpenSEP.bin"]
+sha256 = "92690b9c7e900ec0054271dbbc0444ee2d8567c8d41d3a2e491ba011e2b08b12"
+size = 147512

@@ -1,0 +1,24 @@
+name: iOS acceptance app
+on:
+  workflow_dispatch:
+  push:
+    paths: ['tests/ios-app/**', '.github/workflows/ios-acceptance.yml']
+  pull_request:
+    paths: ['tests/ios-app/**', '.github/workflows/ios-acceptance.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ios-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  iphone:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: python3 tests/ios-app/build.py
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sinapis-ios-acceptance
+          path: |
+            build/ios-acceptance/*.ipa
+            build/ios-acceptance/SHA256SUMS.txt

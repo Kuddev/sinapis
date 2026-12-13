@@ -1,0 +1,99 @@
+name: Native iOS firmware helper
+
+on:
+  push:
+    branches: [sinapis/native-renderer]
+    paths:
+      - engine/firmware/**
+      - .github/workflows/ios-firmware.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-components:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.1-release
+          swift-build: 6.4.1-RELEASE
+          cache: true
+      - name: Build pinned native C dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone --filter=blob:none https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP/firmware-vcpkg"
+          git -C "$env:RUNNER_TEMP/firmware-vcpkg" checkout 82a12286b87933ba253617ab98a0494671317cc3
+          & "$env:RUNNER_TEMP/firmware-vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          & "$env:RUNNER_TEMP/firmware-vcpkg/vcpkg.exe" install --triplet x64-windows `
+            "--x-manifest-root=$env:GITHUB_WORKSPACE/engine/firmware/portable" `
+            "--x-install-root=$env:RUNNER_TEMP/firmware-deps"
+      - name: Build Windows component helper and exercise real transformations
+        shell: pwsh
+        run: |
+          ./engine/firmware/build-windows.ps1 -Work "$env:RUNNER_TEMP/firmware-native" `
+            -Dependencies "$env:RUNNER_TEMP/firmware-deps/x64-windows"
+      - name: Package and verify helper without the build environment
+        shell: pwsh
+        run: |
+          python engine/firmware/package-windows.py --work "$env:RUNNER_TEMP/firmware-native" `
+            --dependencies "$env:RUNNER_TEMP/firmware-deps/x64-windows" `
+            --vcpkg "$env:RUNNER_TEMP/firmware-vcpkg" --output "$env:RUNNER_TEMP/firmware-package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-firmware-windows-amd64
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/firmware-package/*.zip
+            ${{ runner.temp }}/firmware-package/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sinapis-firmware-windows-diagnostics
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/firmware-native/*.json
+            ${{ runner.temp }}/firmware-native/*.txt
+            ${{ runner.temp }}/firmware-vcpkg/buildtrees/**/*.log
+  linux-helper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld cmake ninja-build pkg-config autoconf automake libtool make libssl-dev libcurl4-openssl-dev libusb-1.0-0-dev libarchive-dev liblzma-dev zlib1g-dev libicu-dev libxml2-dev libsqlite3-dev libncurses-dev patchelf
+      - name: Test Linux package relocation and validation failures
+        run: python3 engine/firmware/test_package_linux.py -v
+      - name: Install pinned Swift toolchain
+        run: |
+          curl --fail --location --retry 3 https://download.swift.org/swift-6.4.1-release/ubuntu2404/swift-6.4.1-RELEASE/swift-6.4.1-RELEASE-ubuntu24.04.tar.gz -o "$RUNNER_TEMP/swift.tar.gz"
+          mkdir "$RUNNER_TEMP/swift"
+          tar -xzf "$RUNNER_TEMP/swift.tar.gz" -C "$RUNNER_TEMP/swift" --strip-components=1
+          echo "$RUNNER_TEMP/swift/usr/bin" >> "$GITHUB_PATH"
+      - name: Build native firmware patcher and validate CLI
+        env:
+          SINAPIS_FIRMWARE_BUILD: ${{ runner.temp }}/firmware-native
+        run: bash engine/firmware/build-linux.sh
+      - name: Package and verify relocated native helper
+        run: python3 engine/firmware/package-linux.py "$RUNNER_TEMP/firmware-native" "$RUNNER_TEMP/firmware-package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-firmware-linux-amd64
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/firmware-package/*.tar.gz
+            ${{ runner.temp }}/firmware-package/SHA256SUMS
+            ${{ runner.temp }}/firmware-native/portable-checks.json

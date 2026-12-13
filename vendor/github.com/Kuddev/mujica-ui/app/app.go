@@ -180,6 +180,10 @@ type Config struct {
 	// application stop work nobody can see, such as a remote desktop stream.
 	// Hide is the application's own request and is not reported here.
 	OnMinimize func(minimized bool)
+	// OnVisibility runs on the window thread when the platform reports that the
+	// window is visible or hidden/minimized/fully covered. Suspend subscriptions
+	// here; OnWake may still run while hidden. X11 reports map/unmap visibility.
+	OnVisibility func(visible bool)
 	// OnActivate runs on the window thread when the top-level window becomes
 	// the active window, including when the user switches back from another
 	// application. Moving focus between editors inside the window does not

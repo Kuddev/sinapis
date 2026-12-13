@@ -1,0 +1,12 @@
+{
+  "lkl": {
+    "url": "https://codeload.github.com/lkl/linux/tar.gz/642b93a78e92460fa95bb9fab0c9ed9565f3173d",
+    "commit": "642b93a78e92460fa95bb9fab0c9ed9565f3173d",
+    "sha256": "e58bd05e5f5956fa03a4a3a77385813c7b6e009678a767224f4538128aa21ddc"
+  },
+  "apfs": {
+    "url": "https://codeload.github.com/linux-apfs/linux-apfs-rw/tar.gz/e9bd164b346c1cfae8bf4cb199ee41eef3438e30",
+    "commit": "e9bd164b346c1cfae8bf4cb199ee41eef3438e30",
+    "sha256": "47d4ca2638a0cfe877ada26e0bb6315826fab793b5e194eedff422df7ce24256"
+  }
+}

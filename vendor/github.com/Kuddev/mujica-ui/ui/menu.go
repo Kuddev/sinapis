@@ -51,7 +51,23 @@ func Menu(c C, anchor Box, open *bool, body func(*MenuItems)) {
 	scope := p.boundScope(pkMenu, unsafe.Pointer(open))
 	menu := stateIn[MenuItems](p, scope, "menu")
 	menu.context = false
-	p.declareMenu(c, menu, scope, open, anchor.i, body)
+	index := int32(-1)
+	if anchor.Valid() && anchor.f == c.f {
+		index, menu.anchorID, menu.missing = anchor.i, anchor.n().id, 0
+		menu.anchorChain = c.f.anchorChain(anchor.i)
+	} else {
+		menu.missing++
+		if menu.missing >= 30 || menu.anchorRect.Width <= 0 {
+			*open = false
+			return
+		}
+		c.f.canvas.RequestFrame()
+	}
+	c.f.canvas.HoldHover(menu.anchorID)
+	for _, id := range menu.anchorChain {
+		c.f.canvas.HoldHover(id)
+	}
+	p.declareMenu(c, menu, scope, open, index, body)
 }
 
 // ContextMenu shows the items body declares at the pointer when target is pressed
@@ -79,7 +95,7 @@ func ContextMenu(c C, target Box, body func(*MenuItems)) {
 	menu.context = true
 	if canvas := c.f.canvas; canvas != nil {
 		if event, ok := canvas.PointerOn(id); ok && event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary {
-			menu.shown, menu.at = true, Rect{X: event.X, Y: event.Y}
+			menu.shown, menu.at = true, Rect{X: event.X + 2, Y: event.Y + 2}
 			canvas.Consume()
 		}
 	}
@@ -89,6 +105,7 @@ func ContextMenu(c C, target Box, body func(*MenuItems)) {
 		p.wheelRoute = (*Page).overlayWheel
 	}
 	if menu.shown {
+		c.f.canvas.HoldHover(id)
 		p.declareMenu(c, menu, scope, &menu.shown, -1, body)
 	}
 }
@@ -132,8 +149,17 @@ func (p *Page) declareMenu(c C, menu *MenuItems, scope gfx.Scope, open *bool, an
 		default:
 			popup.BelowBox(anchorBox, 4, Start)
 		}
-	} else {
+	} else if menu.context {
 		popup.At(menu.at.X, menu.at.Y)
+	} else {
+		switch menu.side {
+		case menuAbove:
+			popup.Above(menu.anchorRect, 4, Start)
+		case menuBeside:
+			popup.Beside(menu.anchorRect, 4, Start)
+		default:
+			popup.Below(menu.anchorRect, 4, Start)
+		}
 	}
 	popup.Size(width, height).Within(f.bounds.Inset(gfx.All(components.DropdownMenuPadding)))
 	popup.Draw(menu.paint)
@@ -254,17 +280,21 @@ const (
 // MenuItems is an open Menu or ContextMenu being declared: what its rows are, and,
 // between paints, where it is scrolled to.
 type MenuItems struct {
-	items     []menuRow
-	scroll    components.MenuScroll
-	typeahead components.MenuTypeahead // the letters typed to reach an item
-	paint     func(*DrawContext)
-	keys      [6]string // the keycaps of the row being measured or painted
-	page      *Page
-	f         *frame
-	open      *bool
-	anchor    int32 // the element a Menu hangs off; -1 for a ContextMenu
-	scope     gfx.Scope
-	layer     uint16
+	anchorChain [32]gfx.ID
+	anchorID    gfx.ID
+	anchorRect  Rect
+	missing     int
+	items       []menuRow
+	scroll      components.MenuScroll
+	typeahead   components.MenuTypeahead // the letters typed to reach an item
+	paint       func(*DrawContext)
+	keys        [6]string // the keycaps of the row being measured or painted
+	page        *Page
+	f           *frame
+	open        *bool
+	anchor      int32 // the element a Menu hangs off; -1 for a ContextMenu
+	scope       gfx.Scope
+	layer       uint16
 
 	context bool // a ContextMenu: its own look, and Tab does not close it
 	shown   bool // a ContextMenu is open
@@ -484,6 +514,9 @@ func (item MenuItem) Clicked() bool {
 
 // draw paints the open menu in the popup the page placed for it.
 func (m *MenuItems) draw(d *DrawContext) {
+	if m.anchor >= 0 {
+		m.anchorRect = m.f.nodes[m.anchor].rect
+	}
 	m.paintAt(d.Canvas, d.Theme, d.Rect, max(m.layer, m.f.popupLayer))
 }
 
@@ -521,7 +554,7 @@ func (m *MenuItems) paintAt(canvas *gfx.Canvas, theme *Theme, bounds Rect, layer
 	} else {
 		side := components.OverlayRight // the edge the menu slides in from, its anchor's
 		if m.parent == nil {
-			anchor := f.nodes[m.anchor].rect
+			anchor := m.anchorRect
 			switch {
 			case m.side == menuBeside:
 				if bounds.X+bounds.Width <= anchor.X+anchor.Width/2 {

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "vgpu": {
+    "url": "https://github.com/YahiaAngelo/reims-vgpu.git",
+    "commit": "3b74486dd6dd876625ac8985e7bb866b682f223a"
+  },
+  "metal2vulkan": {
+    "url": "https://github.com/YahiaAngelo/metal2vulkan.git",
+    "commit": "6adfad109541dcfe2a103569eabdfb34bc7c4cf0"
+  },
+  "rust": "nightly-2026-11-03",
+  "windows_platform_donor": {
+    "url": "https://github.com/steelbrain/reims-vgpu.git",
+    "commit": "b159fb00a1759ce6f8a4ca11f301c5225ddb8528",
+    "files": "crates/reims-vgpu-vulkan/src/os/{files.rs,windows.rs,windows/*.rs}",
+    "license": "GPL-2.0-or-later OR LGPL-3.0-or-later"
+  },
+  "windows_shader_runtime_donors": [
+    "steelbrain/metal2vulkan@4c6a29c40926a1a2bb6cdfa5d76c3bd37329d982",
+    "steelbrain/metal2vulkan@b8bb06bcacbe9c6fa6da6d598d198054a2464584"
+  ],
+  "graphics_verified": false
+}

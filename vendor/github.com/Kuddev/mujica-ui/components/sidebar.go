@@ -317,7 +317,7 @@ func (sidebar *Sidebar) AddMenuItem(item SidebarMenuItem) gfx.Rect {
 		sidebar.canvas.Rounded(itemBounds, radius, background)
 	}
 	weight := gfx.WeightRegular
-	if item.Active {
+	if item.Active && sidebar.theme.StateLayers == (gfx.StateLayerTokens{}) {
 		weight = gfx.WeightMedium
 	}
 	if sidebar.icon {

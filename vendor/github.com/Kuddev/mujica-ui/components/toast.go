@@ -443,7 +443,11 @@ func toastPresence(theme gfx.Theme, position ToastPosition, height float32) gfx.
 	if position >= ToastTopRight {
 		slide.Y = -slide.Y
 	}
-	return gfx.Presence{Motion: gfx.Motion{Duration: toastDuration, Easing: gfx.EaseEmphasized}, SlideIn: slide, SlideOut: slide}
+	motion := gfx.Motion{Duration: toastDuration, Easing: gfx.EaseEmphasized}
+	if theme.Motion.SpringGentle.Stiffness > 0 {
+		return gfx.Presence{Motion: theme.Motion.SpringGentle.Motion(), ExitMotion: theme.Motion.Normal, SlideIn: slide, SlideOut: gfx.Point{Y: 8}, Fade: true}
+	}
+	return gfx.Presence{Motion: motion, SlideIn: slide, SlideOut: slide}
 }
 
 // toastSpinnerStep is how long a loading toast's spinner holds each of its eight spokes.

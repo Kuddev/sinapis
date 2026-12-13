@@ -422,7 +422,11 @@ func popupPresence(theme gfx.Theme, duration time.Duration, side OverlaySide) gf
 	if !moving(theme) {
 		return gfx.Presence{}
 	}
-	presence := gfx.Presence{Motion: gfx.Motion{Duration: duration, Easing: gfx.EaseCSS}, Fade: true}
+	motion := gfx.Motion{Duration: duration, Easing: gfx.EaseCSS}
+	if theme.Motion.Normal.Duration > 0 {
+		motion = theme.Motion.Normal
+	}
+	presence := gfx.Presence{Motion: motion, Fade: true}
 	switch side {
 	case OverlayTop:
 		presence.SlideIn.Y = popupSlide

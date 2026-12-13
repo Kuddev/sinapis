@@ -434,7 +434,7 @@ func (session *Session) Image() (*image.RGBA, error) {
 	if session.renderer == nil {
 		session.renderer = newRenderer()
 	}
-	snapshot := session.driver.Snapshot()
+	snapshot := session.driver.BorrowFrame()
 	if session.showInput {
 		snapshot = session.drawInput(snapshot)
 	}

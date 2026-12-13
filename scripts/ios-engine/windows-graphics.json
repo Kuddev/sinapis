@@ -1,0 +1,17 @@
+{
+  "renderer": {
+    "run": "47347702459",
+    "artifact": "native-ios-renderer-windows-amd64",
+    "runtime": "sinapis-ios-renderer-windows-amd64.zip",
+    "runtime_sha256": "b498f995620fb84265bfd351e864da5791c79810932273576d17a7716d931374",
+    "source": "sinapis-ios-renderer-source.tar.gz",
+    "source_sha256": "81f588553887bf65ea74c7be518c26e944c68a6279c46821c4fe76cf1beb9fdc"
+  },
+  "test_driver": {
+    "name": "Mesa lavapipe",
+    "version": "26.3.1",
+    "url": "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z",
+    "sha256": "64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1",
+    "icd": "x64/lvp_icd.x86_64.json"
+  }
+}

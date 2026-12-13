@@ -1,14 +1,15 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"io"
 
-	"github.com/Kuddev/sinapis/internal/store"
+	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
-func runCache(args []string, out, errOut io.Writer) error {
+func runCache(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 || (args[0] != "list" && args[0] != "remove") {
 		return errors.New("用法：sinapis cache list|remove [--cache DIR] [SHA256]")
 	}
@@ -24,20 +25,5 @@ func runCache(args []string, out, errOut io.Writer) error {
 	if args[0] == "list" && flags.NArg() != 0 || args[0] == "remove" && flags.NArg() != 1 {
 		return errors.New("cache list 不接受位置参数；cache remove 需要一个 SHA256")
 	}
-	c, err := store.New(*root, "")
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	if args[0] == "list" {
-		entries, err := c.List()
-		if err != nil {
-			return err
-		}
-		return encode(out, entries)
-	}
-	if err := c.Remove(flags.Arg(0)); err != nil {
-		return err
-	}
-	return encode(out, map[string]string{"removed": flags.Arg(0)})
+	return apiRun(ctx, "", uiapi.Request{Action: "cache." + args[0], ID: flags.Arg(0), CacheDir: *root}, out, errOut)
 }

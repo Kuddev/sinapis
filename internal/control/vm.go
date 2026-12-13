@@ -16,7 +16,13 @@ import (
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
-type Options struct{ DataDir, WSLDistro, WSLHelper string }
+type Options struct {
+	DataDir, WSLDistro, WSLHelper string
+	TranslationThreads            int
+}
+
+// useWSL is an explicit compatibility route; native IPC is the Windows default.
+func (o Options) useWSL() bool { return runtime.GOOS == "windows" && o.WSLDistro != "" }
 
 func (o Options) native(ctx context.Context, operation string, spec vm.Spec, id string) (any, error) {
 	c, err := daemon.NewClient(o.DataDir)
@@ -36,6 +42,8 @@ func (o Options) native(ctx context.Context, operation string, spec vm.Spec, id 
 		return c.Start(ctx, id)
 	case "stop":
 		return c.Stop(ctx, id)
+	case "pause", "resume":
+		return c.SetPaused(ctx, id, operation == "pause")
 	case "log":
 		return c.Log(ctx, id)
 	}
@@ -74,7 +82,7 @@ func (o Options) wsl(ctx context.Context, operation string, spec vm.Spec, id str
 		args = append(args, "--data-dir", o.DataDir)
 	}
 	if operation == "create" {
-		args = append(args, "--directory", spec.Directory, "--runtime", spec.Runtime, "--name", spec.Name, "--engine", "vphone-linux", "--cid", fmt.Sprint(spec.CID))
+		args = append(args, "--directory", spec.Directory, "--runtime", spec.Runtime, "--name", spec.Name, "--engine", "vphone-linux", "--cid", fmt.Sprint(spec.CID), "--endpoint", spec.Endpoint)
 	}
 	if id != "" {
 		args = append(args, id)
@@ -92,7 +100,7 @@ func (o Options) wsl(ctx context.Context, operation string, spec vm.Spec, id str
 }
 
 func (o Options) List(ctx context.Context) ([]vm.Record, error) {
-	if runtime.GOOS != "windows" {
+	if !o.useWSL() {
 		value, err := o.native(ctx, "list", vm.Spec{}, "")
 		if err != nil {
 			return nil, err
@@ -108,7 +116,7 @@ func (o Options) List(ctx context.Context) ([]vm.Record, error) {
 	return result, err
 }
 func (o Options) Create(ctx context.Context, spec vm.Spec) (vm.Spec, error) {
-	if runtime.GOOS != "windows" {
+	if !o.useWSL() {
 		value, err := o.native(ctx, "create", spec, "")
 		if err != nil {
 			return vm.Spec{}, err
@@ -124,10 +132,10 @@ func (o Options) Create(ctx context.Context, spec vm.Spec) (vm.Spec, error) {
 	return result, err
 }
 func (o Options) Action(ctx context.Context, operation, id string) (vm.Record, error) {
-	if operation != "start" && operation != "stop" {
+	if operation != "start" && operation != "stop" && operation != "pause" && operation != "resume" {
 		return vm.Record{}, errors.New("未知设备操作")
 	}
-	if runtime.GOOS != "windows" {
+	if !o.useWSL() {
 		value, err := o.native(ctx, operation, vm.Spec{}, id)
 		if err != nil {
 			return vm.Record{}, err
@@ -143,7 +151,7 @@ func (o Options) Action(ctx context.Context, operation, id string) (vm.Record, e
 	return result, err
 }
 func (o Options) Log(ctx context.Context, id string) (string, error) {
-	if runtime.GOOS != "windows" {
+	if !o.useWSL() {
 		value, err := o.native(ctx, "log", vm.Spec{}, id)
 		if err != nil {
 			return "", err

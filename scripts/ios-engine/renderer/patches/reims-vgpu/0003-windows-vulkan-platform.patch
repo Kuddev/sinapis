@@ -1,0 +1,68 @@
+diff --git a/crates/reims-vgpu-vulkan/Cargo.toml b/crates/reims-vgpu-vulkan/Cargo.toml
+index c31e3c9..4332299 100644
+--- a/crates/reims-vgpu-vulkan/Cargo.toml
++++ b/crates/reims-vgpu-vulkan/Cargo.toml
+@@ -40,3 +40,6 @@ reims-vgpu-core = { workspace = true, features = ["testkit"] }
+ 
+ [lints]
+ workspace = true
++
++[target.'cfg(windows)'.dependencies]
++windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/writes.rs b/crates/reims-vgpu-vulkan/src/gpu/writes.rs
+index 7387e4c..be5c84b 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu/writes.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/writes.rs
+@@ -305,11 +305,11 @@ pub(crate) fn set_kept(flag: &AtomicBool, kept: bool) {
+ 
+ /// One surface counted in [`KEPT_NOW`] while this lives: one whose GPU writes never reach its
+ /// memory ([`surface_kept`]), which every object made on it holds.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", windows))]
+ #[derive(Debug)]
+ pub(crate) struct Keeping(());
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", windows))]
+ impl Keeping {
+     /// A count of one, from now on.
+     pub(crate) fn new() -> Keeping {
+@@ -318,7 +318,7 @@ impl Keeping {
+     }
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", windows))]
+ impl Drop for Keeping {
+     fn drop(&mut self) {
+         KEPT_NOW.fetch_sub(1, Ordering::SeqCst);
+diff --git a/crates/reims-vgpu-vulkan/src/os.rs b/crates/reims-vgpu-vulkan/src/os.rs
+index db31022..f84d467 100644
+--- a/crates/reims-vgpu-vulkan/src/os.rs
++++ b/crates/reims-vgpu-vulkan/src/os.rs
+@@ -20,6 +20,14 @@ mod macos;
+ /// The dirty log's kept resolutions of an import's ranges, Linux's alone but measured anywhere.
+ #[cfg(any(target_os = "linux", test))]
+ pub(crate) mod resolutions;
++#[cfg(windows)]
++mod windows;
++#[cfg(windows)]
++pub(crate) mod files;
++#[cfg(windows)]
++use windows as host_os;
++#[cfg(windows)]
++pub type HostFile = std::os::windows::io::OwnedHandle;
+ mod surface;
+ mod wsi;
+ 
+@@ -28,7 +36,10 @@ use linux as host_os;
+ #[cfg(target_os = "macos")]
+ use macos as host_os;
+ 
++#[cfg(unix)]
+ use std::os::fd::OwnedFd;
++#[cfg(windows)]
++use std::os::windows::io::OwnedHandle as OwnedFd;
+ use std::sync::Arc;
+ 
+ /// The dirty source's side on Linux: the device's log, the harvester's interface, and the

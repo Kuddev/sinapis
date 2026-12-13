@@ -1,0 +1,11 @@
+--- !tapi-tbd-v3
+archs: [ arm64 ]
+platform: ios
+install-name: /System/Library/Frameworks/UIKit.framework/UIKit
+current-version: 1.0.0
+compatibility-version: 1.0.0
+exports:
+  - archs: [ arm64 ]
+    symbols: [ _UIApplicationMain, _UIFontTextStyleBody, _UIFontTextStyleLargeTitle, _UIFontTextStyleTitle2 ]
+    objc-classes: [ UIButton, UIColor, UIFont, UILabel, UIResponder, UIScreen, UIScrollView, UIStackView, UITextField, UIViewController, UIWindow ]
+...

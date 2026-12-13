@@ -1,0 +1,249 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/Kuddev/sinapis/internal/apiv1"
+	"github.com/Kuddev/sinapis/internal/guest"
+	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/vm"
+	"github.com/Kuddev/sinapis/internal/workflow"
+)
+
+// LocalBackend connects MCP tool calls directly to the local Sinapis daemon
+// and guest vphoned endpoints on Windows and Linux.
+type LocalBackend struct {
+	DataDir string
+	NoStart bool
+}
+
+func (b *LocalBackend) client() *apiv1.Client {
+	c := apiv1.NewClient(b.DataDir)
+	c.NoStart = b.NoStart
+	return c
+}
+
+func (b *LocalBackend) ListVMs(ctx context.Context) ([]uiapi.Device, error) {
+	c := b.client()
+	defer c.Close()
+	res, err := c.Run(ctx, uiapi.Request{Action: "refresh"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res.Snapshot == nil || res.Snapshot.Devices == nil {
+		return []uiapi.Device{}, nil
+	}
+	return res.Snapshot.Devices, nil
+}
+
+func (b *LocalBackend) StartVM(ctx context.Context, id string, force bool) (uiapi.Device, error) {
+	return b.vmAction(ctx, uiapi.Request{Action: "start", ID: id, Force: force})
+}
+
+func (b *LocalBackend) StopVM(ctx context.Context, id string) (uiapi.Device, error) {
+	return b.vmAction(ctx, uiapi.Request{Action: "stop", ID: id})
+}
+
+func (b *LocalBackend) vmAction(ctx context.Context, req uiapi.Request) (uiapi.Device, error) {
+	c := b.client()
+	defer c.Close()
+	res, err := c.Run(ctx, req, nil)
+	if err != nil {
+		return uiapi.Device{}, err
+	}
+	if res.Snapshot != nil {
+		for _, d := range res.Snapshot.Devices {
+			if d.ID == req.ID {
+				return d, nil
+			}
+		}
+	}
+	return uiapi.Device{}, fmt.Errorf("未找到设备 %s", req.ID)
+}
+
+func (b *LocalBackend) snapshot(ctx context.Context, id, op, name string, result any) error {
+	c := b.client()
+	defer c.Close()
+	event, err := c.Run(ctx, uiapi.Request{Action: op, ID: id, Name: name}, nil)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(event.ResultJSON, result)
+}
+
+func (b *LocalBackend) CreateSnapshot(ctx context.Context, vmID, name string) (vm.SnapshotRecord, error) {
+	var rec vm.SnapshotRecord
+	err := b.snapshot(ctx, vmID, "snapshot.create", name, &rec)
+	return rec, err
+}
+
+func (b *LocalBackend) RestoreSnapshot(ctx context.Context, vmID, name string) (vm.SnapshotRecord, error) {
+	var rec vm.SnapshotRecord
+	err := b.snapshot(ctx, vmID, "snapshot.restore", name, &rec)
+	return rec, err
+}
+
+func (b *LocalBackend) ListSnapshots(ctx context.Context, vmID string) ([]vm.SnapshotRecord, error) {
+	var records []vm.SnapshotRecord
+	err := b.snapshot(ctx, vmID, "snapshot.list", "", &records)
+	return records, err
+}
+
+func (b *LocalBackend) DeleteSnapshot(ctx context.Context, vmID, name string) error {
+	var result struct{ Deleted string }
+	if err := b.snapshot(ctx, vmID, "snapshot.delete", name, &result); err != nil {
+		return err
+	}
+	if result.Deleted != name {
+		return fmt.Errorf("daemon 未确认删除快照 %q", name)
+	}
+	return nil
+}
+
+func (b *LocalBackend) guestClient(ctx context.Context, endpoint string) (*guest.Client, error) {
+	if endpoint == "" {
+		vms, err := b.ListVMs(ctx)
+		if err == nil {
+			for _, d := range vms {
+				if d.State == "running" && d.Endpoint != "" {
+					endpoint = d.Endpoint
+					break
+				}
+			}
+		}
+	}
+	if endpoint == "" {
+		endpoint = "vsock://3:1339"
+	}
+	return guest.New(endpoint)
+}
+
+func (b *LocalBackend) IOSHealth(ctx context.Context, endpoint string) (json.RawMessage, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	return g.Health(ctx)
+}
+
+func (b *LocalBackend) IOSApps(ctx context.Context, endpoint, filter, cursor string, limit int) (guest.AppsPage, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return guest.AppsPage{}, err
+	}
+	defer g.Close()
+	return g.Apps(ctx, filter, cursor, limit)
+}
+
+func (b *LocalBackend) IOSInstall(ctx context.Context, endpoint, ipaPath string, launch bool) (map[string]any, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	result, err := workflow.Install(ctx, g, ipaPath, launch, nil)
+	if !result.Installed {
+		return nil, err
+	}
+	out := map[string]any{
+		"bundle_id": result.App.BundleID,
+		"installed": result.GuestInstall,
+	}
+	if result.Launched {
+		out["launched"] = result.GuestLaunch
+	}
+	if result.Warning != "" {
+		out["warning"] = result.Warning
+	}
+	return out, err
+}
+
+func (b *LocalBackend) IOSLaunch(ctx context.Context, endpoint, bundleID string) (guest.LaunchResult, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return guest.LaunchResult{}, err
+	}
+	defer g.Close()
+	return g.Launch(ctx, bundleID)
+}
+
+func (b *LocalBackend) IOSTerminate(ctx context.Context, endpoint, bundleID string) (json.RawMessage, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	return g.Terminate(ctx, bundleID)
+}
+
+func (b *LocalBackend) IOSScreenshot(ctx context.Context, endpoint string, maxDimension int) (guest.Screenshot, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return guest.Screenshot{}, err
+	}
+	defer g.Close()
+	return g.Screenshot(ctx, maxDimension)
+}
+
+func (b *LocalBackend) IOSTap(ctx context.Context, endpoint string, x, y float64) (json.RawMessage, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	return g.RPC(ctx, "input.tap", map[string]any{"x": x, "y": y})
+}
+
+func (b *LocalBackend) IOSSwipe(ctx context.Context, endpoint string, x1, y1, x2, y2 float64, durationMS int) (json.RawMessage, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	return g.RPC(ctx, "input.swipe", map[string]any{
+		"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration_ms": durationMS,
+	})
+}
+
+func (b *LocalBackend) IOSType(ctx context.Context, endpoint, text string) error {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return err
+	}
+	defer g.Close()
+	return g.TypeText(ctx, text)
+}
+
+func (b *LocalBackend) IOSLogs(ctx context.Context, endpoint string, opts guest.LogOptions) (json.RawMessage, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	return g.Logs(ctx, opts)
+}
+
+func (b *LocalBackend) IOSCrashes(ctx context.Context, endpoint, bundleID, cursor string, limit int) (json.RawMessage, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	return g.CrashReports(ctx, bundleID, cursor, limit)
+}
+
+func (b *LocalBackend) IOSUITree(ctx context.Context, endpoint string) (json.RawMessage, error) {
+	g, err := b.guestClient(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	if g == nil {
+		return nil, errors.New("guest client unavailable")
+	}
+	return g.RPC(ctx, "ui.tree", map[string]any{})
+}

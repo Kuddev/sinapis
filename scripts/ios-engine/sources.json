@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "name": "sinapis-engine-ios-native",
+  "platform": "windows-amd64",
+  "qemu": {
+    "url": "https://github.com/YahiaAngelo/qemu-vphone.git",
+    "commit": "74a7cda52b41843da77fc1091c439c03dd56104d",
+    "license": "GPL-2.0-or-later and per-file licenses"
+  },
+  "lzfse": {
+    "url": "https://github.com/lzfse/lzfse.git",
+    "commit": "e634ca58b4821d9f3d560cdc6df5dec02ffc93fd",
+    "license": "BSD-3-Clause"
+  },
+  "nettle": {
+    "version": "3.10.2",
+    "url": "https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz",
+    "sha256": "fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5",
+    "license": "LGPL-3.0-or-later OR GPL-2.0-or-later"
+  },
+  "vphone_linux_reference": "5c4e0ec33c0189ee10d484d965848b3b9d37e39f",
+  "display_target_hz": 120,
+  "capability_status": {
+    "native_board": {"state": "implemented", "verification": "synthetic A64 board/QMP gate"},
+    "guest_transport": {"state": "implemented", "verification": "synthetic A64 virtqueue gate"},
+    "pause_resume": {"state": "implemented", "verification": "QMP query-status confirms stop/cont"},
+    "ios_boot": {"state": "waiting", "reason": "Native firmware restore and iOS end-to-end validation are pending."},
+    "graphics": {"state": "waiting", "reason": "Apple PV protocol renderer requires Windows host-memory and presentation adapters."},
+    "save_restore": {"state": "waiting", "reason": "Full snapshots require snapshot-capable writable drives and verified iOS device-state restore. The native layout still uses writable raw storage."}
+  },
+  "capabilities": {
+    "board": "vresearch101",
+    "cpu": "apple-gxf",
+    "accelerator": "tcg",
+    "qmp": true,
+    "usb_restore_chardev": true,
+    "ios_boot_verified": false,
+    "graphics": false,
+    "memory_snapshot": false
+  }
+}

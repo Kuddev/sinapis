@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"runtime"
 	"strings"
 	"time"
@@ -62,6 +63,10 @@ type ListState struct {
 	// Box.ScrollWith. Use RowWidth or Box.Sideways, not both: together they carry
 	// two independent horizontal offsets.
 	RowWidth float32
+	// EstimatedRowHeight seeds the first visible range before any row is measured.
+	// A positive finite value avoids over-declaring tall cards on the first paint.
+	// Measured rows and their average take precedence; zero keeps the 32px estimate.
+	EstimatedRowHeight float32
 
 	heights []float32 // the measured height of each row, zero when not measured
 	tree    listTree
@@ -607,6 +612,9 @@ func (s *ListState) scrollTarget(kind listScroll, row int, viewport float32, scr
 // the measured ones, or a line of text before any is.
 func (s *ListState) estimate() float32 {
 	if s.count == 0 {
+		if s.EstimatedRowHeight > 0 && !math.IsInf(float64(s.EstimatedRowHeight), 0) {
+			return s.EstimatedRowHeight
+		}
 		return 32
 	}
 	return float32(s.total / float64(s.count))
@@ -879,6 +887,10 @@ func (p *Page) listArea(c C, state *ListState, n int, horizontal bool, row func(
 	// Follow is declared on the area the List returns, after its rows: whether the area
 	// keeps to its end is what the paint before left it, as ScrollState.Pinned says.
 	pinned := c.f.scrolls.get(id).pinned()
+	paintInset := c.f.scrolls.get(id).paintInset
+	if c.f.scrolls.get(id).Viewport <= 0 {
+		paintInset = c.f.theme.Metrics.PaintInset
+	}
 	area := c.f.ScrollArea(id)
 	p.setNode(area.i, at)
 	in := &state.list
@@ -905,11 +917,11 @@ func (p *Page) listArea(c C, state *ListState, n int, horizontal bool, row func(
 	// applies them, so a label's native texture survives a fractional scroll.
 	offset := snapScroll(scroll.Offset)
 	c.f.nodes[area.i].scroll = offset
-	first := max(state.rowAt(offset)-listOverscan, 0)
+	first := max(state.rowAt(max(offset-paintInset, 0))-listOverscan, 0)
 	if in.n == 0 {
 		first = 0
 	}
-	bottom := offset + viewport
+	bottom := offset + viewport + paintInset
 	last := first
 	for i := first; i < in.n; i++ {
 		last = i + 1

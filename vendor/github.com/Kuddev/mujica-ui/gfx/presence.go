@@ -11,6 +11,8 @@ type Presence struct {
 	// Motion is the duration and curve of entering and of leaving. A zero
 	// duration disables the transition.
 	Motion Motion
+	// ExitMotion overrides the leaving segment when its duration is positive.
+	ExitMotion Motion
 	// Fade multiplies the opacity of everything in the overlay by its progress.
 	Fade bool
 	// Scale is the size of the overlay at the start of entering and the end of
@@ -167,11 +169,14 @@ func (canvas *Canvas) BeginPresence(id ID, slot uint8, presence Presence, pivot 
 		entry.seen = state.frame
 		entry.presence, entry.pivot = presence, pivot
 		if entry.to != 1 {
+			speed := entry.speed(now)
 			entry.from = entry.value(now)
+			entry.velocity = speed
 			entry.to = 1
 			entry.start = now
 			entry.duration = presence.Motion.Duration
 			entry.easing = presence.Motion.Easing
+			entry.stiffness, entry.damping = presence.Motion.Stiffness, presence.Motion.Damping
 		}
 		open.entry = index
 	}
@@ -299,11 +304,17 @@ func (state *motionState) leave(canvas *Canvas) {
 				continue
 			}
 			if entry.to != 0 {
+				speed := entry.speed(now)
 				entry.from = entry.value(now)
+				entry.velocity = speed
 				entry.to = 0
 				entry.start = now
-				entry.duration = entry.presence.Motion.Duration
-				entry.easing = entry.presence.Motion.Easing
+				motion := entry.presence.Motion
+				if entry.presence.ExitMotion.Duration > 0 {
+					motion = entry.presence.ExitMotion
+				}
+				entry.duration, entry.easing = motion.Duration, motion.Easing
+				entry.stiffness, entry.damping = motion.Stiffness, motion.Damping
 			}
 			if entry.settled(now) {
 				continue
@@ -543,9 +554,12 @@ func reverseTriangles(triangles []Triangle) {
 // is not worth one per frame, so a label moves with the overlay but keeps its size.
 func (presence Presence) apply(canvas *Canvas, open presenceOpen, pivot Point, progress float32, leaving bool) {
 	transform := presence.transform(pivot, progress, leaving)
+	transform.apply(canvas, open, presence.Fade, false)
+}
+
+func (transform presenceTransform) apply(canvas *Canvas, open presenceOpen, fade, textQuad bool) {
 	moving := transform.scale != 1 || transform.offset != (Point{})
-	fade := presence.Fade
-	if fade && progress < 1 {
+	if fade && transform.alpha < 1 {
 		vectorizeBorderBackings(canvas, open.rectangles)
 	}
 	for index := open.rectangles; index < len(canvas.rectangles); index++ {
@@ -600,6 +614,10 @@ func (presence Presence) apply(canvas *Canvas, open presenceOpen, pivot Point, p
 	}
 	for index := open.texts; index < len(canvas.texts); index++ {
 		text := &canvas.texts[index]
+		if textQuad {
+			transform.placeText(text, fade)
+			continue
+		}
 		oldCenter := Point{X: text.Bounds.X + text.Bounds.Width/2, Y: text.Bounds.Y + text.Bounds.Height/2}
 		center := transform.point(oldCenter)
 		text.Bounds.X, text.Bounds.Y = center.X-text.Bounds.Width/2, center.Y-text.Bounds.Height/2
@@ -630,7 +648,7 @@ func (presence Presence) apply(canvas *Canvas, open presenceOpen, pivot Point, p
 			text.ClipOf = transform.rect(text.ClipOf)
 		}
 	}
-	if fade {
+	if fade && !textQuad {
 		for index := open.runs; index < len(canvas.runs); index++ {
 			canvas.runs[index].Color = transform.color(canvas.runs[index].Color)
 		}

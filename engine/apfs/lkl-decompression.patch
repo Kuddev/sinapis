@@ -1,0 +1,36 @@
+diff --git a/compress.c b/compress.c
+--- a/compress.c
++++ b/compress.c
+@@ -8,1 +8,2 @@
+-#include <linux/mutex.h>
++#include <linux/mutex.h>
++#include <asm/host_ops.h>
+@@ -118,1 +119,7 @@
+-	fd->buf = kvmalloc(APFS_COMPRESS_BLOCK, GFP_KERNEL);
++	/*
++	 * LKL NOMMU cannot fall back to scattered pages for 64 KiB blocks.
++	 * Reserve output, decoder workspace and input once per open file.
++	 * fd->mtx serializes access to all three regions during readahead.
++	 */
++	fd->buf = lkl_ops->mem_alloc(2 * APFS_COMPRESS_BLOCK + 1 +
++				     lzfse_decode_scratch_size());
+@@ -140,1 +147,1 @@
+-		kvfree(fd->buf);
++		lkl_ops->mem_free(fd->buf);
+@@ -229,3 +236,4 @@
+-	cdata = kvmalloc(csize, GFP_KERNEL);
+-	if (!cdata)
+-		return -ENOMEM;
++	/* Stored blocks carry a one-byte tag before the uncompressed data. */
++	if (!csize || csize > APFS_COMPRESS_BLOCK + 1)
++		return -EFSCORRUPTED;
++	cdata = fd->buf + APFS_COMPRESS_BLOCK + lzfse_decode_scratch_size();
+@@ -295,1 +303,2 @@
+-			res = lzfse_decode_buffer(tmp, bsize, cdata, csize, NULL);
++			res = lzfse_decode_buffer(tmp, bsize, cdata, csize,
++						  fd->buf + APFS_COMPRESS_BLOCK);
+@@ -322,1 +331,0 @@
+-	kvfree(cdata);
+@@ -332,1 +340,1 @@
+-		kvfree(fd->buf);
++		lkl_ops->mem_free(fd->buf);

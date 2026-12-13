@@ -18,6 +18,8 @@ const (
 
 // DrawerOptions contains caller-owned modal identities and side geometry.
 type DrawerOptions struct {
+	// ScrimBounds separates the window overlay from the panel's viewport.
+	ScrimBounds   gfx.Rect
 	Layer         uint16
 	Scope         gfx.ID
 	DismissID     gfx.ID
@@ -184,10 +186,14 @@ func (drawer Drawer) Begin(title, description string) DrawerLayout {
 	if extent := drawer.extent(content); drawer.options.Offset > 0 && extent > 0 {
 		scrim.Alpha *= max(1-drawer.options.Offset/extent, 0)
 	}
-	drawer.canvas.Fill(drawer.viewport, scrim)
+	scrimBounds := drawer.options.ScrimBounds
+	if scrimBounds.Width <= 0 || scrimBounds.Height <= 0 {
+		scrimBounds = drawer.viewport
+	}
+	drawer.canvas.Fill(scrimBounds, scrim)
 	drawer.canvas.EndPresence()
 	if !drawer.options.DismissID.IsZero() {
-		drawer.canvas.HitWithOptions(drawer.options.DismissID, drawer.viewport, "Dismiss drawer", gfx.HitOptions{Role: gfx.RoleButton, Disabled: drawer.disabled, SkipFocus: true, Backdrop: true})
+		drawer.canvas.HitWithOptions(drawer.options.DismissID, scrimBounds, "Dismiss drawer", gfx.HitOptions{Role: gfx.RoleButton, Disabled: drawer.disabled, SkipFocus: true, Backdrop: true})
 	}
 	look := dialogRecipe(&drawer.theme)
 	radius := look.Radius
@@ -301,7 +307,11 @@ func (drawer Drawer) presence(content gfx.Rect) gfx.Presence {
 	case DrawerLeft:
 		slide = gfx.Point{X: -(content.Width + 2)}
 	}
-	return gfx.Presence{Motion: gfx.Motion{Duration: drawerDuration, Easing: gfx.EaseCSS}, SlideIn: slide, SlideOut: slide}
+	motion := gfx.Motion{Duration: drawerDuration, Easing: gfx.EaseCSS}
+	if drawer.theme.Motion.SpringGentle.Stiffness > 0 {
+		motion = drawer.theme.Motion.SpringGentle.Motion()
+	}
+	return gfx.Presence{Motion: motion, SlideIn: slide, SlideOut: slide}
 }
 
 // End closes the layer and installs modal focus and Escape routing. It also ends

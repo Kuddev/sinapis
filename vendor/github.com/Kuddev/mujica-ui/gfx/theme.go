@@ -19,15 +19,19 @@ const (
 // Metrics carries the size tokens every component consumes. Derived themes
 // replace these wholesale; components never hardcode geometry.
 type Metrics struct {
-	ControlHeight float32 // buttons, inputs, toggles
-	RadiusControl float32 // control corner radius
-	RadiusSurface float32 // card and container radius
-	FontSizeS     float32 // captions, badges
-	FontSizeM     float32 // body and controls
-	FontSizeL     float32 // page titles
-	PadControlX   float32 // horizontal control padding
-	PadSurface    float32 // card interior padding
-	GapItem       float32 // row-to-row spacing inside lists
+	ControlHeight  float32 // buttons, inputs, toggles
+	RadiusControl  float32 // control corner radius
+	RadiusSurface  float32 // card and container radius
+	FontSizeS      float32 // captions, badges
+	FontSizeM      float32 // body and controls
+	FontSizeL      float32 // page titles
+	PadControlX    float32 // horizontal control padding
+	PadSurface     float32 // card interior padding
+	GapItem        float32 // row-to-row spacing inside lists
+	CompactHeight  float32 // optional small-button height; zero keeps the legacy size
+	LargeHeight    float32 // optional large-button height; zero keeps the legacy size
+	PaintInset     float32
+	SelectMinWidth float32
 }
 
 // RadiusItem is the corner radius of a row inside a menu, list or popup: two
@@ -118,6 +122,21 @@ type Theme struct {
 	// Transition is the default state-change motion for controls. A zero
 	// value disables animation for hand-built themes.
 	Transition Motion
+	// Extended tokens are opt-in. Zero values preserve the original component recipes.
+	Sidebar, Placeholder, PrimaryHover                                  Color
+	Tonal, TonalForeground                                              Color
+	SuccessForeground, Warning, WarningForeground, Info, InfoForeground Color
+	Typography                                                          TypographyTokens
+	Spacing                                                             SpacingTokens
+	Radii                                                               RadiusTokens
+	Elevation                                                           ElevationTokens
+	StateLayers                                                         StateLayerTokens
+	Motion                                                              MotionTokens
+	Focus                                                               FocusTokens
+	SwitchTrackOff                                                      Color
+	SwitchThumbShadow                                                   ShadowToken
+	Choice                                                              ChoiceTokens
+	Icons                                                               IconTokens
 }
 
 // WithRadius is the theme with another corner radius for its controls
@@ -175,6 +194,9 @@ func (theme Theme) WithOpacity(opacity float32) Theme {
 		&theme.Hover, &theme.Input, &theme.Primary, &theme.PrimaryForeground, &theme.Selection,
 		&theme.SelectionForeground, &theme.Secondary, &theme.SecondaryForeground, &theme.Accent,
 		&theme.AccentForeground, &theme.Ring, &theme.Success, &theme.Danger, &theme.DangerForeground,
+		&theme.Sidebar, &theme.Placeholder, &theme.PrimaryHover, &theme.Tonal, &theme.TonalForeground,
+		&theme.SuccessForeground, &theme.Warning, &theme.WarningForeground, &theme.Info, &theme.InfoForeground,
+		&theme.SwitchTrackOff, &theme.Choice.Selected, &theme.Choice.Border,
 	} {
 		color.Alpha *= opacity
 	}
