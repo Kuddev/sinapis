@@ -1,0 +1,12 @@
+diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
+--- a/hw/usb/dev-hid.c
++++ b/hw/usb/dev-hid.c
+@@ -967,6 +967,8 @@
+ {
+     qemu_input_event_send_key_qcode(NULL, Q_KEY_CODE_META_L, true);
+     qemu_input_event_send_key_qcode(NULL, Q_KEY_CODE_H, true);
++    /* Hold Cmd+H across USB polls without delaying the initial press. */
++    qemu_input_event_send_key_delay(80);
+     qemu_input_event_send_key_qcode(NULL, Q_KEY_CODE_H, false);
+     qemu_input_event_send_key_qcode(NULL, Q_KEY_CODE_META_L, false);
+ }
