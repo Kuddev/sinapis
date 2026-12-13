@@ -89,8 +89,10 @@ func macOSGuestProfile(spec vm.Spec) (GuestProfile, error) {
 				return guestBoot{}, err
 			}
 			boot := guestBoot{
-				// QEMU's keyval parser unescapes doubled commas.
-				vsockArgs:      []string{"-fw_cfg", "name=opt/org.sinapis/agent,string=" + strings.ReplaceAll(string(agent), ",", ",,")},
+				// QEMU's virt PCIe root ports require modern-only virtio-vsock,
+				// and QEMU's keyval parser unescapes doubled commas.
+				vsockDeviceOptions: ",disable-legacy=on",
+				vsockArgs:          []string{"-fw_cfg", "name=opt/org.sinapis/agent,string=" + strings.ReplaceAll(string(agent), ",", ",,")},
 				smp:            strconv.Itoa(cpus),
 				firmwareArgs:   []string{"-cpu", "max"},
 				machineOptions: ",gic-version=3",

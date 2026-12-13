@@ -24,10 +24,11 @@ type guestBoot struct {
 	firmwareArgs   []string
 	machineOptions string // QEMU machine properties, including the leading comma.
 	flashBase      bool
-	beforeRoot     []string
-	afterRoot      []string
-	vsockArgs      []string
-	usbGlobal      string
+	beforeRoot         []string
+	afterRoot          []string
+	vsockDeviceOptions string
+	vsockArgs          []string
+	usbGlobal          string
 	engineEnv      []string
 	displayEnv     []string
 }

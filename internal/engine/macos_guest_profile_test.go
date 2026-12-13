@@ -50,6 +50,7 @@ func TestGuestProfileMacOSARM64(t *testing.T) {
 	t.Setenv("QEMU_TLB_UNSYNCED", "2")
 	t.Setenv("REIMS_VGPU_WINDOW", "1")
 	t.Setenv("SINAPIS_PIPELINE_CACHE_DIR", "off")
+	t.Setenv("SINAPIS_TCG_NEON", "1")
 	for _, headless := range []bool{true, false} {
 		options := NativeOptions{Headless: headless, GuestTransport: "127.0.0.1:9000", TBSizeMB: 512}
 		root := "Disk.img,if=none,id=root-pci,format=raw"
@@ -67,6 +68,9 @@ func TestGuestProfileMacOSARM64(t *testing.T) {
 		if slices.Contains(cmd.Environ(), "SINAPIS_VIRTIO_SCANOUT=1") == headless {
 			t.Fatal("scanout environment disagrees with display mode")
 		}
+		if !slices.Contains(cmd.Environ(), "SINAPIS_TCG_NEON=1") {
+			t.Fatal("dropped caller SINAPIS_TCG_NEON override")
+		}
 		args := strings.Join(cmd.Args[1:], "\n")
 		for _, want := range []string{
 			"-accel\ntcg,thread=multi,tb-size=512\n-smp\n4\n-m\n4G\n-cpu\nmax\n",
@@ -74,7 +78,7 @@ func TestGuestProfileMacOSARM64(t *testing.T) {
 				"-drive\nfile=" + vars + ",if=pflash,unit=1,format=raw,readonly=off\n",
 			"-M\nvirt,gic-version=3", "-drive\nfile=" + filepath.Join(spec.Directory, root),
 			"-device\nvirtio-blk-pci,drive=root-pci,bootindex=1", "socket,id=vsock,host=127.0.0.1,port=9000,server=off",
-			"sinapis-vsock-pci,guest-cid=42,chardev=vsock",
+			"sinapis-vsock-pci,guest-cid=42,chardev=vsock,disable-legacy=on",
 			`name=opt/org.sinapis/agent,string={"protocol":"sinapis.agent.v1",,"transport":"vsock",,"port":6201,,"cid":42}`,
 		} {
 			if !strings.Contains(args, want) {
