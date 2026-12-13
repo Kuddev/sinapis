@@ -74,11 +74,20 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 			return nil, errors.New("设备正在处理另一项控制操作")
 		}
 		defer p.control.Unlock()
+	} else if p.channels != nil {
+		if !p.channels.displayGate.TryRLock() {
+			m.mu.Unlock()
+			return nil, engine.ErrSnapshotBusy
+		}
+		defer p.channels.displayGate.RUnlock()
 	}
 	qmp, done := p.qmp, p.done
 	var guestClient *guest.Client
 	if p.channels != nil {
 		guestClient = p.channels.client
+		if p.channels.displayQMP != "" {
+			qmp = p.channels.displayQMP
+		}
 	}
 	m.mu.Unlock()
 	sessionCtx, cancel := context.WithCancel(ctx)
@@ -106,17 +115,11 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 	}
 	if desktop {
 		p.desktop = s
+	} else if p.channels != nil {
+		p.channels.phones[r.Display] = s
 	}
 	m.mu.Unlock()
 	if desktop {
-		go func() {
-			<-s.done
-			m.mu.Lock()
-			if p.desktop == s {
-				p.desktop = nil
-			}
-			m.mu.Unlock()
-		}()
 		go s.resolveDesktop(m, p)
 	} else {
 		s.guestReady = func() bool {
@@ -130,6 +133,14 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 		case <-done:
 			cancel()
 		case <-sessionCtx.Done():
+		}
+		<-s.done
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if p.desktop == s {
+			p.desktop = nil
+		} else if p.channels != nil && p.channels.phones[r.Display] == s {
+			p.channels.phones[r.Display] = nil
 		}
 	}()
 	go s.forward()
@@ -164,13 +175,10 @@ func (s *displaySession) Send(ctx context.Context, input uiapi.DisplayInput) err
 	}
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
-	if s.desktop {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return s.native.SendInput(ctx, input.Events)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if !s.inputReady {
+	if !s.desktop && !s.inputReady {
 		if s.guest == nil {
 			return errors.New("客体触屏通道尚未就绪")
 		}

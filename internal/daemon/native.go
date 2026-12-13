@@ -18,17 +18,21 @@ import (
 
 // nativeChannels lives with the engine process, independent of any UI window.
 type nativeChannels struct {
-	mu       sync.Mutex
-	listener net.Listener
-	http     *http.Server
-	client   *guest.Client
-	probe    guestProbe
-	ram      *os.File
-	mux      *nativevsock.Mux
-	ready    chan struct{}
-	closed   chan struct{}
-	once     sync.Once
-	wg       sync.WaitGroup
+	// Opening a phone display and freezing existing input must not overlap.
+	displayQMP  string
+	displayGate sync.RWMutex
+	phones      [16]*displaySession // protected by Manager.mu
+	mu          sync.Mutex
+	listener    net.Listener
+	http        *http.Server
+	client      *guest.Client
+	probe       guestProbe
+	ram         *os.File
+	mux         *nativevsock.Mux
+	ready       chan struct{}
+	closed      chan struct{}
+	once        sync.Once
+	wg          sync.WaitGroup
 }
 
 func prepareNative(spec *vm.Spec, qmp string, translationThreads int) (*exec.Cmd, *nativeChannels, error) {
@@ -57,6 +61,19 @@ func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first 
 	if err != nil {
 		s.Close()
 		return nil, nil, err
+	}
+	if qmp != "" {
+		s.displayQMP, err = nativeMonitorAddress()
+		if err == nil && s.displayQMP == qmp {
+			err = errors.New("显示与控制端口冲突，请重试启动")
+		}
+		if err == nil {
+			err = engine.ConfigureDisplayMonitor(cmd, s.displayQMP)
+		}
+		if err != nil {
+			s.Close()
+			return nil, nil, err
+		}
 	}
 	engine.ConfigureFrameTextures(cmd)
 	if ram != nil {

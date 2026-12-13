@@ -72,10 +72,44 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 		return nil, engine.ErrSnapshotBusy
 	}
 	defer p.control.Unlock()
+	state, endpoint := p.record.State, p.qmp
+	restore := request.Action == "snapshot.restore"
+	var screens []*displaySession
+	if restore || request.Action == "snapshot.create" {
+		if p.desktop != nil {
+			screens = append(screens, p.desktop)
+		}
+		if profile == vm.IOSARM64 && p.channels != nil {
+			if !p.channels.displayGate.TryLock() {
+				m.mu.Unlock()
+				return nil, engine.ErrSnapshotBusy
+			}
+			defer p.channels.displayGate.Unlock()
+			for _, screen := range p.channels.phones {
+				if screen != nil {
+					screens = append(screens, screen)
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+	if state != "running" && state != "paused" {
+		return nil, fmt.Errorf("设备状态 %s 不支持热快照", state)
+	}
+	if endpoint == "" || (spec.Engine != "sinapis-ios" && spec.Engine != "vphone-linux") {
+		return nil, engine.ErrLiveSnapshotUnsupported
+	}
+	for _, screen := range screens {
+		end, err := screen.quiesce(ctx, restore)
+		if err != nil {
+			return nil, err
+		}
+		defer end()
+	}
 	var retire func()
-	state, endpoint, desktop := p.record.State, p.qmp, p.desktop
-	if request.Action == "snapshot.restore" && p.channels != nil && (state == "paused" || state == "running") && endpoint != "" {
-		if p.readiness != nil {
+	if restore && p.channels != nil {
+		m.mu.Lock()
+		if !m.canProbe(p) || p.readiness != nil {
 			m.mu.Unlock()
 			return nil, engine.ErrSnapshotBusy
 		}
@@ -86,22 +120,9 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 		if m.OnState != nil {
 			m.OnState(p.record)
 		}
+		m.mu.Unlock()
 		// A lost QMP response may still mean that the guest rolled back.
 		defer m.finishRestore(p)
-	}
-	m.mu.Unlock()
-	if state != "running" && state != "paused" {
-		return nil, fmt.Errorf("设备状态 %s 不支持热快照", state)
-	}
-	if endpoint == "" || (spec.Engine != "sinapis-ios" && spec.Engine != "vphone-linux") {
-		return nil, engine.ErrLiveSnapshotUnsupported
-	}
-	if desktop != nil && (request.Action == "snapshot.create" || request.Action == "snapshot.restore") {
-		end, err := desktop.quiesce(ctx, request.Action == "snapshot.restore")
-		if err != nil {
-			return nil, err
-		}
-		defer end()
 	}
 	result, err := engine.GuestLiveSnapshot(ctx, endpoint, request.Action, request.Name, profile)
 	if err == nil && retire != nil {

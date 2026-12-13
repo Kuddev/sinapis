@@ -68,10 +68,10 @@ func TestVirtioRestoreRefreshesStaticScanout(t *testing.T) {
 	if err := s.SendInput(t.Context(), []*pb.InputEvent{{Sequence: 1, Event: &pb.InputEvent_Key{Key: &pb.Key{Code: 0xe3, UsagePage: 7, Pressed: true}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.QuiesceDesktop(t.Context()); err != nil {
+	if err := s.QuiesceInput(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	s.RefreshDesktop()
+	s.RefreshAfterRestore()
 	fresh := receiveNativeFrame(t, s)
 	defer fresh.Frame.Release()
 	f.mu.Lock()

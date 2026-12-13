@@ -98,6 +98,15 @@ func OpenGuestDisplay(ctx context.Context, profile vm.GuestProfileID, endpoint, 
 func (s *NativeDisplay) Updates() <-chan NativeDisplayUpdate { return s.updates }
 func (s *NativeDisplay) Close() error                        { s.cancel(); <-s.done; return s.cleanupErr }
 
+// RefreshAfterRestore rebinds even a static, same-size scanout. A lease on
+// the last pre-restore frame may outlive the control operation.
+func (s *NativeDisplay) RefreshAfterRestore() {
+	select {
+	case s.refresh <- struct{}{}:
+	default:
+	}
+}
+
 func (s *NativeDisplay) bind(ctx context.Context) error {
 	// A mode event has detached the old producer. Keep at most one old
 	// mapping pinned alongside the new one, even during a resize storm.
