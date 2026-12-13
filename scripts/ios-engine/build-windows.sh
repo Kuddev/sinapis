@@ -55,4 +55,9 @@ python "$native_repo/scripts/ios-engine/smoke.py" --qemu "$native_work/build/qem
 python "$native_repo/scripts/ios-engine/smoke.py" --graphics --qemu "$native_work/build/qemu-system-aarch64.exe" --out "$native_work/apple-pv-smoke.json"
 python "$native_repo/scripts/ios-engine/vsock-smoke.py" --qemu "$native_work/build/qemu-system-aarch64.exe" --out "$native_work/vsock-smoke.json"
 python "$native_repo/scripts/ios-engine/vsock-smoke.py" --qemu "$native_work/build/qemu-system-aarch64.exe" --malformed-rx --out "$native_work/vsock-malformed-rx.json"
+if [[ ${SINAPIS_BUILD_FASTMEM:-0} == 1 ]]; then
+    # 同一引擎切换模式只校验读写与失效语义，不用 CI 耗时判断性能。
+    qemu="$native_work/build/qemu-system-aarch64.exe"
+    python "$native_repo/scripts/ios-engine/tests/tcg-shadow.py" "$qemu" "$qemu" --pairs 1 --smp 2 --auto --indexed
+fi
 python "$native_repo/scripts/ios-engine/package.py" --repo "$native_repo" --work "$native_work" --prefix "$native_prefix" --renderer "$native_renderer" --renderer-artifact "$renderer_artifact" --out "$native_repo/build/ios-engine"
