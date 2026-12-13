@@ -72,12 +72,14 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 		return nil, engine.ErrSnapshotBusy
 	}
 	defer p.control.Unlock()
+	var retire func()
 	state, endpoint, desktop := p.record.State, p.qmp, p.desktop
 	if request.Action == "snapshot.restore" && p.channels != nil && (state == "paused" || state == "running") && endpoint != "" {
 		if p.readiness != nil {
 			m.mu.Unlock()
 			return nil, engine.ErrSnapshotBusy
 		}
+		retire = p.channels.beforeRestore()
 		p.restoring = true
 		p.record.GuestReady = false
 		p.record.Detail = "正在恢复客体，等待重新确认就绪"
@@ -101,13 +103,18 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 		}
 		defer end()
 	}
-	return engine.GuestLiveSnapshot(ctx, endpoint, request.Action, request.Name, profile)
+	result, err := engine.GuestLiveSnapshot(ctx, endpoint, request.Action, request.Name, profile)
+	if err == nil && retire != nil {
+		retire()
+	}
+	return result, err
 }
 
 func (m *Manager) finishRestore(p *process) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p.restoring = false
+	p.warmStart = true
 	if m.canProbe(p) && p.record.State == "running" {
 		p.record.State = "starting"
 		go m.awaitNativeReady(p)

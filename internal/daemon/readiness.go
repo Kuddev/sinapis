@@ -123,7 +123,9 @@ func (check *readyCheck) probe(ctx context.Context, p *process, resume vm.GuestP
 		}
 	}()
 	select {
-	case <-p.channels.ready:
+	case <-p.channels.bindingReady():
+	case <-p.channels.closed:
+		return errors.New("引擎客体通道已关闭")
 	case <-ctx.Done():
 		return ctx.Err()
 	}

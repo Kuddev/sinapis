@@ -32,7 +32,7 @@ func TestNativeAcceptLoopReplacesStaleConnectionWithoutWaitingForEOF(t *testing.
 	}
 	defer stale.Close()
 	select {
-	case <-s.ready:
+	case <-s.bindingReady():
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for first vsock connection")
 	}
@@ -43,6 +43,7 @@ func TestNativeAcceptLoopReplacesStaleConnectionWithoutWaitingForEOF(t *testing.
 		t.Fatal("first mux missing")
 	}
 
+	retire := s.beforeRestore()
 	// Simulate QEMU reconnecting after a virtio reset while the first socket
 	// stays open without sending EOF.
 	fresh, err := net.DialTimeout("tcp", l.Addr().String(), 2*time.Second)
@@ -59,6 +60,14 @@ func TestNativeAcceptLoopReplacesStaleConnectionWithoutWaitingForEOF(t *testing.
 		if current != nil && current != firstMux {
 			select {
 			case <-firstMux.Done():
+				retire()
+				select {
+				case <-current.Done():
+					t.Fatal("loadvm retired the replacement")
+				case <-s.bindingReady():
+				default:
+					t.Fatal("lost new binding")
+				}
 				return
 			case <-time.After(2 * time.Second):
 				t.Fatal("stale mux was not closed when replaced")
