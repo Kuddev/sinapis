@@ -59,5 +59,6 @@ if [[ ${SINAPIS_BUILD_FASTMEM:-0} == 1 ]]; then
     # 同一引擎切换模式只校验读写与失效语义，不用 CI 耗时判断性能。
     qemu="$native_work/build/qemu-system-aarch64.exe"
     python "$native_repo/scripts/ios-engine/tests/tcg-shadow.py" "$qemu" "$qemu" --pairs 1 --smp 2 --auto --indexed
+    python "$native_repo/scripts/ios-engine/tests/tcg-shadow.py" "$qemu" "$qemu" --pairs 1 --smp 2 --auto --fault --rw
 fi
 python "$native_repo/scripts/ios-engine/package.py" --repo "$native_repo" --work "$native_work" --prefix "$native_prefix" --renderer "$native_renderer" --renderer-artifact "$renderer_artifact" --out "$native_repo/build/ios-engine"
