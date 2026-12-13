@@ -39,6 +39,58 @@ func TestFrameSampleSeparatesRepeatedPublicationsFromPixelChanges(t *testing.T) 
 	}
 }
 
+func TestFrameSampleTimesVisibleChangesWithPublisherClock(t *testing.T) {
+	start := time.Unix(100, 0)
+	s := newFrameSample(start, time.Second, 60, 1, 1, 1)
+	frame := &framebus.Frame{Width: 1, Height: 1, Stride: 4, Pixels: make([]byte, 4)}
+	s.observePixels(frame)
+	publish := func(deltaMS int, changed bool) {
+		if changed {
+			frame.Pixels[0]++
+		}
+		s.observe(1, s.sequence+1, s.LastTimestampNS+uint64(deltaMS)*uint64(time.Millisecond))
+		s.observePixels(frame)
+	}
+	publish(200, true) // Time to first response is separate.
+	publish(17, false)
+	publish(16, true) // Exactly 33 ms, including the repeat.
+	publish(90, true)
+	publish(35, true)
+	for range 17 {
+		publish(16, true)
+	}
+	s.finish(start.Add(time.Second))
+	want := contentIntervals{Count: 20, P50MS: 16, P95MS: 35, MaxMS: 90, Over33MS: 2}
+	if s.ContentIntervals == nil || *s.ContentIntervals != want {
+		t.Fatalf("visible frame intervals = %+v, want %+v", s.ContentIntervals, want)
+	}
+}
+
+func TestFrameSampleBreaksIntervalsAtDiscontinuities(t *testing.T) {
+	start := time.Unix(100, 0)
+	s := newFrameSample(start, time.Second, 60, 1, 1, 1)
+	frame := &framebus.Frame{Width: 1, Height: 1, Stride: 4, Pixels: make([]byte, 4)}
+	s.observePixels(frame)
+	change := func(generation, seq, ms uint64) {
+		if s.observe(generation, seq, ms*uint64(time.Millisecond)) {
+			frame.Pixels[0]++
+			s.observePixels(frame)
+		}
+	}
+	change(1, 2, 16)
+	change(1, 4, 80)  // sequence gap
+	change(2, 1, 128) // rebind
+	change(2, 2, 128)
+	change(2, 3, 100) // clock reset
+	change(2, 4, 116)
+	change(1, 5, 1000) // stale updates leave the current series intact
+	change(2, 5, 132)
+	s.finish(start.Add(time.Second))
+	if s.ContentIntervals == nil || s.ContentIntervals.Count != 2 || s.ContentIntervals.MaxMS != 16 {
+		t.Fatalf("intervals span a discontinuity: %+v", s.ContentIntervals)
+	}
+}
+
 func TestFrameSampleCountsPublicationsAcrossCoalescingAndRebinds(t *testing.T) {
 	start := time.Unix(100, 0)
 	s := newFrameSample(start, 2*time.Second, 120, 1, 10, 1000)
@@ -66,7 +118,8 @@ func TestCaptureSamplingIdleGuestCompletesWithZeroUpdates(t *testing.T) {
 	report := readReport(t, output)
 	s := report.Sampling
 	if !report.FrameObserved || s == nil || !s.Complete || s.RequestedFPS != 120 ||
-		s.FramesReceived != 1 || s.PublisherUpdates != 0 || s.UpdatesPerSecond != 0 || s.ObservedSeconds < 0.05 {
+		s.FramesReceived != 1 || s.PublisherUpdates != 0 || s.UpdatesPerSecond != 0 || s.ObservedSeconds < 0.05 ||
+		s.ContentIntervals != nil {
 		t.Fatalf("idle snapshot inflated FPS or prevented completion: %+v, %+v", report, s)
 	}
 	if unbound.Load() != 1 {

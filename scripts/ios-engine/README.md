@@ -144,6 +144,15 @@ render before the publisher's cap. Use an animated guest scene for a throughput
 measurement. Engine timestamps are also retained. Interrupted sampling retains
 the screenshot and partial metrics with `complete: false` and the error.
 
+`sampling.content_intervals` summarizes the time between successive visible
+RGB changes using the publisher's monotonic timestamps. It reports the count,
+nearest-rank p50 and p95, maximum in milliseconds and the number of intervals
+over 33 ms. Repeated images contribute elapsed time. A skipped sequence,
+mapping change or non-increasing timestamp breaks the series. The field is
+absent when there are no measurable intervals. Use a continuous swipe and
+check `sequence_gaps` alongside the timing data. Pauses between separate
+animations also contribute to long intervals.
+
 Add `--tap 0.5,0.6` to send a single touch at normalized guest coordinates after
 the screenshot. It holds the touch for 80 ms, releases it, and saves the first
 visibly changed frame as `after.png`. The report distinguishes QMP acknowledgement
