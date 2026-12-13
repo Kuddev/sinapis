@@ -89,7 +89,15 @@ func restoreColdFiles(ctx context.Context, dir string, rec SnapshotRecord, meta 
 	} else if err := stageColdFiles(ctx, dir, rec, files, identity); err != nil {
 		return err
 	}
-	return publishColdFiles(dir, pending, files)
+	if err := publishColdFiles(dir, pending, files); err != nil {
+		return err
+	}
+	if !efi {
+		// Drop any derived live-snapshot companion qcow2 images so the next
+		// start regenerates them from the restored raw nvram.bin / SEPStorage.
+		return RemoveIOSLiveStorage(dir)
+	}
+	return nil
 }
 
 func stageColdFiles(ctx context.Context, dir string, rec SnapshotRecord, files []string, identity []byte) error {
