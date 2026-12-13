@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
+	"github.com/Kuddev/sinapis/internal/audit"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -21,6 +22,10 @@ func (b *captureBackend) Run(_ context.Context, req uiapi.Request, _ func(uiapi.
 	return uiapi.Event{Stage: "ok", Finished: true}, nil
 }
 
+type noopAudit struct{}
+
+func (noopAudit) Append(audit.Entry) error { return nil }
+
 type noopUpdateStream struct {
 	grpc.ServerStream
 	ctx context.Context
@@ -36,17 +41,18 @@ func TestStartColdAndForceValidation(t *testing.T) {
 	}
 
 	b := &captureBackend{}
-	srv := &Server{Backend: b}
-	stream := &noopUpdateStream{ctx: context.Background()}
+	srv := &Server{Backend: b, Audit: noopAudit{}}
+	ctx := context.WithValue(context.Background(), principalKey{}, Principal{Scopes: []string{"operate"}})
+	stream := &noopUpdateStream{ctx: ctx}
 
-	if err := srv.execute(&pb.Operation{Action: "start.cold", Id: "vm-1", Force: true}, stream, "Vms"); err != nil {
+	if err := srv.run("Vms", &pb.Operation{Action: "start.cold", Id: "vm-1", Force: true}, stream); err != nil {
 		t.Fatalf("start.cold with Force=true rejected: %v", err)
 	}
 	if b.got.Action != "start.cold" || !b.got.Force || b.got.ID != "vm-1" {
 		t.Fatalf("captured request = %+v", b.got)
 	}
 
-	if err := srv.execute(&pb.Operation{Action: "start.warm", Id: "vm-1", Name: "1", Force: true}, stream, "Vms"); status.Code(err) != codes.InvalidArgument {
+	if err := srv.run("Vms", &pb.Operation{Action: "start.warm", Id: "vm-1", Name: "1", Force: true}, stream); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("start.warm with Force=true = %v, want InvalidArgument", err)
 	}
 }
