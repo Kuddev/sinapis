@@ -42,8 +42,30 @@ _start:
     mov x13, #0x30010000
     mov w14, #0x58
     bl roundtrip
-    /* Map two zeroed 16 KiB pages and enable the Apple-PV root FIFO. */
+    /* 256x256 BGRA8 EFI scanout. The first two pixels mark red and green.
+     * The third carries the running AP counter, including after restore. */
     mov x16, #0x30200000
+    mov x19, #0x71000000
+    mov w20, #0xffff0000
+    mov w21, #0xff00ff00
+    stp w20, w21, [x19]
+    dsb sy
+    mov w17, #245
+    str w17, [x16, #0x1034]
+    mov w17, #1
+    str w17, [x16, #0x1200]
+    lsr x17, x19, #14
+    str w17, [x16, #0x1210]
+    mov w17, #0x40000
+    str w17, [x16, #0x1214]
+    mov w17, #32
+    str w17, [x16, #0x1218]
+    mov w17, #1024
+    str w17, [x16, #0x1228]
+    mov w17, #256
+    movk w17, #256, lsl #16
+    str w17, [x16, #0x121c]
+    /* Map two zeroed 16 KiB pages and enable the Apple-PV root FIFO. */
     mov w17, #0xc001
     movk w17, #1, lsl #16
     str w17, [x16, #0x101c]
@@ -82,6 +104,8 @@ _start:
     cmp w10, w14
     b.ne error
     add x2, x2, #1
+    orr w20, w2, #0xff000000
+    str w20, [x19, #8]
     b 1b
 roundtrip:
     str w14, [x11]

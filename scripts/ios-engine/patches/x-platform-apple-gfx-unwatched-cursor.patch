@@ -1,0 +1,80 @@
+diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
+--- a/hw/display/apple-gfx.h
++++ b/hw/display/apple-gfx.h
+@@ -52,6 +52,7 @@
+     /* Until then, on QEMU_CLOCK_REALTIME, a listener shows the surface */
+     int64_t watched_until_ms;
+     bool cursor_show;
++    bool cursor_pending;
+ } AppleGFXDisplay;
+
+ /* Callbacks' work for the BQL, in the order the callbacks came. */
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -272,6 +272,25 @@
+     }
+ }
+
++static void update_cursor(AppleGFXDisplay *d)
++{
++    RvgDisplayCoord position;
++
++    assert(bql_locked());
++    /*
++     * The position query takes the guest display lock, which a present
++     * can hold while waiting for the GPU. F7 has no console cursor.
++     * The library also forbids querying a linked page during pause.
++     */
++    if (d->state->quiescing || !qemu_console_is_visible(d->con)) {
++        d->cursor_pending = true;
++        return;
++    }
++    d->cursor_pending = false;
++    position = rvg_display_cursor_position(d->pgdisp);
++    dpy_mouse_set(d->con, position.x, position.y, d->cursor_show);
++}
++
+ /*
+  * QEMU's display system asks for the surface: a display change listener's
+  * refresh, or a screendump. The surface has the newest frame unless the guest
+@@ -283,6 +302,9 @@
+     AppleGFXDisplay *d = opaque;
+
+     assert(bql_locked());
++    if (d->cursor_pending) {
++        update_cursor(d);
++    }
+     if (!apple_gfx_console_watched(d)) {
+         /* Native-only readback does not copy into QEMU's console surface. */
+         d->frame_dirty = true;
+@@ -393,7 +415,12 @@
+ {
+     s->quiescing = false;
+     for (unsigned port = 0; port < s->num_displays; port++) {
+-        new_frame_handler_bh(&s->displays[port]);
++        AppleGFXDisplay *d = &s->displays[port];
++
++        if (d->cursor_pending) {
++            update_cursor(d);
++        }
++        new_frame_handler_bh(d);
+     }
+ }
+
+@@ -542,15 +569,6 @@
+         VMSTATE_END_OF_LIST()
+     },
+ };
+-
+-static void update_cursor(AppleGFXDisplay *d)
+-{
+-    RvgDisplayCoord position;
+-
+-    assert(bql_locked());
+-    position = rvg_display_cursor_position(d->pgdisp);
+-    dpy_mouse_set(d->con, position.x, position.y, d->cursor_show);
+-}
+
+ /* A copy of the RvgCursorGlyph, which is borrowed for its callback. */
+ typedef struct AppleGFXCursorGlyph {

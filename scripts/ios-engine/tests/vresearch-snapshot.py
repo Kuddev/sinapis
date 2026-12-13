@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -53,11 +54,51 @@ def counters(stream):
     return values
 
 
+def check_scanout(stream):
+    # Bind a fresh F7 reader. A restored surface or a repeated stale frame
+    # cannot satisfy two different AP stamps with the red and green markers.
+    deadline = time.monotonic() + 12
+    while True:
+        mode = call(stream, 'x-sinapis-display-info', display=0)
+        if (mode['width'], mode['height']) == (256, 256):
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'Expected EFI mode 256x256, got {mode}')
+        time.sleep(.02)
+    size = 1024 * 256
+    with tempfile.NamedTemporaryFile(prefix='sni-f7-') as buf:
+        buf.truncate(4096 + 3 * size)
+        buf.write(struct.pack('<QIIQIIIIIIQ', 0x31304d5246504e53, 1, 4096,
+                              0, 0, 1, 256, 256, 1024, 1, size))
+        buf.flush()
+        call(stream, 'x-sinapis-display-bind', display=0, path=buf.name, fps=60, scale=1)
+        try:
+            first = pixels = None
+            while True:
+                header = os.pread(buf.fileno(), 4096, 0)
+                seq, slot = struct.unpack_from('<QI', header, 16)
+                if seq and slot < 3 and struct.unpack_from('<Q', header, 136 + 320 * slot)[0] == seq:
+                    pixels = struct.unpack('<III', os.pread(buf.fileno(), 12, 4096 + size * slot))
+                    # Reject a concurrent publish during the sample.
+                    if (pixels[:2] == (0xffff0000, 0xff00ff00) and
+                            os.pread(buf.fileno(), 12, 16) == header[16:28]):
+                        if first is None:
+                            first = pixels[2]
+                        elif pixels[2] != first:
+                            print('F7 AP stamps', hex(first), '->', hex(pixels[2]))
+                            return
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f'Stale EFI scanout: seq={seq}, pixels={pixels}')
+                time.sleep(.02)
+        finally:
+            call(stream, 'x-sinapis-display-unbind', display=0)
+
+
 def advance(stream, previous):
     deadline = time.monotonic() + 5
     while True:
         call(stream, 'cont')
-        time.sleep(.1)
+        check_scanout(stream)
         call(stream, 'stop')
         current = counters(stream)
         if all(new > old for new, old in zip(current, previous)):
@@ -155,7 +196,7 @@ def main():
             build_roms(directory)
         roms = (args.roms or directory).resolve()
         cmd = [args.qemu.resolve(), '-machine', f'vresearch101,ecid=1,sep-rom={roms}/sep.bin,'
-               'memory-backend=ram0,gfx-device=apple-gfx-mmio,gfx-modes=393x852@30',
+               'memory-backend=ram0,gfx-device=apple-gfx-mmio,gfx-modes=256x256@60',
                '-accel', 'tcg,thread=multi,tb-size=64', '-smp', '2,maxcpus=3', '-cpu', 'apple-gxf',
                '-m', '256M', '-object', 'memory-backend-memfd,id=ram0,size=256M,share=on',
                '-bios', roms / 'ap.bin', '-monitor', 'none', '-display', 'none', '-serial', 'none',
