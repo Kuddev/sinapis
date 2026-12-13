@@ -502,6 +502,17 @@ var english = map[string]string{
 	"设备运行中：修改分辨率、刷新率或计算资源请先关机后应用": "Device is running: shut down before applying display or hardware changes",
 	"显示与分辨率预设": "Display & Resolution Presets",
 	"按实际像素分辨率与刷新率配置显示输出；修改后自动锁定 NVRAM 并备份客体显示缓存": "Configure display output by pixel resolution and refresh rate; locks NVRAM and backs up guest display cache",
+
+	"已自动保存":                      "Auto-saved",
+	"快捷键":                        "Keyboard Shortcuts",
+	"快速打开新建 iOS 设备向导":            "Open the New iOS Device wizard",
+	"收起或展开侧栏":                    "Toggle sidebar",
+	"在完整侧栏与紧凑图标栏之间切换":            "Switch between full and compact sidebar",
+	"打开设置":                       "Open settings",
+	"随时跳转到应用设置页面":                "Jump to application settings anytime",
+	"并发连接数越高下载越快，建议 4–8":         "More parallel streams speed up downloads (4–8 recommended)",
+	"仅影响需要 ARM64 转译的设备（本机 %d 核）": "Only affects ARM64 translation devices (%d host cores)",
+
 	"刷新率":            "Refresh rate",
 	"应用分辨率":          "Apply resolution",
 	"计算资源":           "Compute Resources",
