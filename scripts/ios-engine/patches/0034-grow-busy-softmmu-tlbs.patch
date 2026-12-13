@@ -1,0 +1,170 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -178,10 +178,9 @@
+  *
+  * Called with tlb_lock_held.
+  *
+- * We have two main constraints when resizing a TLB: (1) we only resize it
+- * on a TLB flush (otherwise we'd have to take a perf hit by either rehashing
+- * the array or unnecessarily flushing it), which means we do not control how
+- * frequently the resizing can occur; (2) we don't have access to the guest's
++ * The normal policy has two main constraints: (1) we resize on a TLB
++ * flush (apart from sustained conflicts on 16 KiB guests), so we do not
++ * control its timing; (2) we don't have access to the guest's
+  * future scheduling decisions, and therefore have to decide the magnitude of
+  * the resize based on past observations.
+  *
+@@ -724,6 +723,76 @@
+     return te->addr_read == -1 && te->addr_write == -1 && te->addr_code == -1;
+ }
+
++/* Run on the owning vCPU after leaving translated code. A fill can be
++ * nested inside a page walk or split access holding a fulltlb pointer.
++ * Queue only the index, never a pointer borrowed from a previous fill. */
++static void tlb_grow_busy_index(CPUState *cpu, run_on_cpu_data data)
++{
++    int idx = data.host_int;
++    CPUTLBDescFast *f = cpu_tlb_fast(cpu, idx);
++    CPUTLBDesc *d = &cpu->neg.tlb.d[idx];
++    size_t size = tlb_n_entries(f);
++    CPUTLBEntry *table, *old;
++    CPUTLBEntryFull *full, *old_full;
++    size_t used = 0;
++
++    assert_cpu_is_self(cpu);
++    /* An intervening flush resets vindex. Limit only live growth; normal
++     * resizes at a flush keep their own bounds and shrinking policy. */
++    if (d->vindex < 2 * size || d->n_used_entries * 10 <= size * 7 ||
++        size >= 8192 || size >= (1u << CPU_TLB_DYN_MAX_BITS)) {
++        return;
++    }
++    table = g_try_new(CPUTLBEntry, 2 * size);
++    full = g_try_new0(CPUTLBEntryFull, 2 * size);
++    if (!table || !full) {
++        g_free(table);
++        g_free(full);
++        return;
++    }
++    memset(table, -1, 2 * size * sizeof(*table));
++
++    /* The remote dirty reset is the only other writer. Preserve the
++     * fast tags and full metadata as a pair, including NOTDIRTY flags.
++     * Doubling splits each bucket without collisions. Victims are fully
++     * associative and still belong to the same MMU mode. */
++    qemu_spin_lock(&cpu->neg.tlb.c.lock);
++    old = f->table;
++    old_full = d->fulltlb;
++    for (size_t i = 0; i < size; i++) {
++        CPUTLBEntry *te = &old[i];
++        /* All present tags have identical page bits. Absent tags are -1. */
++        uintptr_t va = te->addr_read & te->addr_write & te->addr_code;
++        if (va != UINTPTR_MAX) {
++            size_t j = i | ((va >> TARGET_PAGE_BITS) & size);
++            table[j] = *te;
++            full[j] = old_full[i];
++            used++;
++        }
++    }
++    if (DEBUG_TLB_GATE) {
++        assert(used == d->n_used_entries);
++    }
++    f->table = table;
++    d->fulltlb = full;
++    f->mask = (2 * size - 1) << CPU_TLB_ENTRY_BITS;
++    tlb_window_reset(d, get_clock_realtime(), used);
++    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
++    g_free(old);
++    g_free(old_full);
++    if (!g_strcmp0(getenv("VPHONE_TLB_GROW_STATS"), "1")) {
++        info_report("TLB live grow cpu=%d idx=%d entries=%zu->%zu used=%zu",
++                    cpu->cpu_index, idx, size, size * 2, used);
++    }
++}
++
++static bool tlb_live_growth_enabled(void)
++{
++    const char *v = getenv("VPHONE_TLB_LIVE_GROW");
++    return TARGET_PAGE_BITS == 14 &&
++           (v && *v ? !strcmp(v, "1") : vphone_tcg_defaults());
++}
++
+ /* Called with tlb_c.lock held */
+ static bool tlb_flush_entry_mask_locked(CPUTLBEntry *tlb_entry,
+                                         vaddr page,
+@@ -751,9 +820,8 @@
+
+     assert_cpu_is_self(cpu);
+     for (k = 0; k < CPU_VTLB_SIZE; k++) {
+-        if (tlb_flush_entry_mask_locked(&d->vtable[k], page, mask)) {
+-            tlb_n_used_entries_dec(cpu, mmu_idx);
+-        }
++        /* Occupancy counts direct slots only. */
++        tlb_flush_entry_mask_locked(&d->vtable[k], page, mask);
+     }
+ }
+
+@@ -1331,7 +1399,7 @@
+     hwaddr iotlb, xlat, sz, paddr_page;
+     vaddr addr_page;
+     int asidx, wp_flags, prot;
+-    bool is_ram, is_romd;
++    bool is_ram, is_romd, check_growth = false;
+
+     assert_cpu_is_self(cpu);
+
+@@ -1427,14 +1495,17 @@
+      * Only evict the old entry to the victim tlb if it's for a
+      * different page; otherwise just overwrite the stale data.
+      */
+-    if (!tlb_hit_page_anyprot(te, addr_page) && !tlb_entry_is_empty(te)) {
++    bool was_empty = tlb_entry_is_empty(te);
++    if (!was_empty && !tlb_hit_page_anyprot(te, addr_page)) {
+         unsigned vidx = desc->vindex++ % CPU_VTLB_SIZE;
+         CPUTLBEntry *tv = &desc->vtable[vidx];
+
+         /* Evict the old entry into the victim tlb.  */
+         copy_tlb_helper_locked(tv, te);
+         desc->vfulltlb[vidx] = desc->fulltlb[index];
+-        tlb_n_used_entries_dec(cpu, mmu_idx);
++        /* One opportunity per size between flushes. */
++        size_t n = tlb_n_entries(cpu_tlb_fast(cpu, mmu_idx));
++        check_growth = n < 8192 && desc->vindex == 2 * n;
+     }
+
+     /* refill the tlb */
+@@ -1479,8 +1550,13 @@
+                     MMU_DATA_STORE, prot & PAGE_WRITE);
+
+     copy_tlb_helper_locked(te, &tn);
+-    tlb_n_used_entries_inc(cpu, mmu_idx);
++    desc->n_used_entries += was_empty;
++    desc->n_used_entries -= tlb_entry_is_empty(&tn);
+     qemu_spin_unlock(&tlb->c.lock);
++    if (unlikely(check_growth) && current_cpu == cpu &&
++        tlb_live_growth_enabled()) {
++        async_run_on_cpu(cpu, tlb_grow_busy_index, RUN_ON_CPU_HOST_INT(mmu_idx));
++    }
+ }
+
+ void tlb_set_page_with_attrs(CPUState *cpu, vaddr addr,
+@@ -1620,15 +1696,18 @@
+             qemu_spin_lock(&cpu->neg.tlb.c.lock);
+             sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), tlb->addr_read);
+             sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), page);
++            if (tlb_entry_is_empty(tlb)) {
++                tlb_n_used_entries_inc(cpu, mmu_idx);
++            }
+             copy_tlb_helper_locked(&tmptlb, tlb);
+             copy_tlb_helper_locked(tlb, vtlb);
+             copy_tlb_helper_locked(vtlb, &tmptlb);
+-            qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+
+             CPUTLBEntryFull *f1 = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
+             CPUTLBEntryFull *f2 = &cpu->neg.tlb.d[mmu_idx].vfulltlb[vidx];
+             CPUTLBEntryFull tmpf;
+             tmpf = *f1; *f1 = *f2; *f2 = tmpf;
++            qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+             return true;
+         }
+     }

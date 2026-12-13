@@ -1,0 +1,85 @@
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 0e118aa..5c0c207 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -23,6 +23,7 @@
+ #include "hw/irq.h"
+ #include "system/cpu-timers.h"
+ #include "exec/icount.h"
++#include "exec/replay-core.h"
+ #include "system/kvm.h"
+ #include "system/tcg.h"
+ #include "qapi/error.h"
+@@ -9266,6 +9267,35 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
+                   new_el, env->pc, pstate_read(env));
+ }
+ 
++#ifdef CONFIG_TCG
++void HELPER(genter)(CPUARMState *env, uint64_t next_pc, uint32_t rd)
++{
++    ARMCPU *cpu = env_archcpu(env);
++    CPUState *cs = env_cpu(env);
++    uint32_t syndrome = syn_aa64_genter(rd);
++
++    env->pc = next_pc;
++    /* Only an unobserved EL1 -> GL1 entry is local to the vCPU. */
++    if (unlikely(arm_feature(env, ARM_FEATURE_EL2) ||
++                 arm_feature(env, ARM_FEATURE_EL3) ||
++                 arm_pre_el_change_hooks_needed(cpu) ||
++                 arm_el_change_hooks_needed(cpu) ||
++                 icount_enabled() || replay_mode != REPLAY_MODE_NONE ||
++                 qemu_loglevel_mask(CPU_LOG_INT | LOG_GUEST_ERROR) ||
++                 cs->singlestep_enabled || cpu_test_interrupt(cs, ~0) ||
++                 qatomic_load_acquire(&cs->exit_request))) {
++        raise_exception(env, EXCP_GENTER, syndrome, exception_target_el(env));
++    }
++
++    /* Share all PSTATE, banked register and hflags handling with exceptions. */
++    cs->exception_index = EXCP_GENTER;
++    env->exception.syndrome = syndrome;
++    env->exception.target_el = 1;
++    arm_cpu_do_interrupt_aarch64(cs);
++    cs->exception_index = -1;
++}
++#endif
++
+ /*
+  * Do semihosting call and set the appropriate return value. All the
+  * permission and validity checks have been done at translate time.
+diff --git a/target/arm/tcg/helper.h b/target/arm/tcg/helper.h
+index f96ac70..435137d 100644
+--- a/target/arm/tcg/helper.h
++++ b/target/arm/tcg/helper.h
+@@ -49,6 +49,7 @@ DEF_HELPER_FLAGS_3(sel_flags, TCG_CALL_NO_RWG_SE,
+ DEF_HELPER_2(exception_internal, noreturn, env, i32)
+ DEF_HELPER_3(exception_with_syndrome, noreturn, env, i32, i32)
+ DEF_HELPER_4(exception_with_syndrome_el, noreturn, env, i32, i32, i32)
++DEF_HELPER_3(genter, void, env, i64, i32)
+ DEF_HELPER_2(exception_bkpt_insn, noreturn, env, i32)
+ DEF_HELPER_2(exception_swstep, noreturn, env, i32)
+ DEF_HELPER_2(exception_pc_alignment, noreturn, env, vaddr)
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 028e6c2..40dc39e 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -12877,6 +12877,20 @@ static bool disas_apple_insn(DisasContext *s, uint32_t insn)
+                     qemu_log_mask(LOG_UNIMP, "%s: used GENTER while still guarded.\n", __func__);
+                     return false;
+                 }
++#ifndef CONFIG_USER_ONLY
++                if (s->current_el == 1 && !s->ss_active &&
++                    !(tb_cflags(s->base.tb) & (CF_SINGLE_STEP | CF_NOIRQ |
++                      CF_BP_PAGE | CF_USE_ICOUNT | CF_NO_GOTO_PTR))) {
++                    TCGv_i64 next_pc = tcg_temp_new_i64();
++
++                    gen_pc_plus_diff(s, next_pc, 4);
++                    gen_helper_genter(tcg_env, next_pc, tcg_constant_i32(rd));
++                    /* The new GL changes the TB key. Re-read the CPU state. */
++                    tcg_gen_lookup_and_goto_ptr();
++                    s->base.is_jmp = DISAS_NORETURN;
++                    return true;
++                }
++#endif
+                 gen_a64_update_pc(s, 0);
+                 gen_ss_advance(s);
+                 gen_exception_insn(s, 4, EXCP_GENTER, syn_aa64_genter(rd));

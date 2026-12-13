@@ -1,0 +1,137 @@
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -276,6 +276,7 @@
+ #define OPC_ARITH_EbIb	(0x80)
+ #define OPC_ARITH_EvIz	(0x81)
+ #define OPC_ARITH_EvIb	(0x83)
++#define OPC_ARITH_EvGv	(0x01)		/* ... plus (ARITH_FOO << 3) */
+ #define OPC_ARITH_GvEv	(0x03)		/* ... plus (ARITH_FOO << 3) */
+ #define OPC_ANDN        (0xf2 | P_EXT38)
+ #define OPC_ADD_GvEv	(OPC_ARITH_GvEv | (ARITH_ADD << 3))
+@@ -2311,42 +2312,45 @@
+  * stacked MemOpIdx for CAS) intact until both TLB checks have succeeded.
+  * Return a label beyond the call, keeping GETPC inside this guest insn.
+  */
+-static TCGLabel *tcg_out_inline_atomic(TCGContext *s, TCGOp *op)
++static TCGLabel *tcg_out_inline_atomic(TCGContext *s, TCGOp *op, bool discard)
+ {
+     const TCGReg addr = tcg_target_call_iarg_regs[1];
++    const TCGReg val = tcg_target_call_iarg_regs[2];
+     const TCGReg entry = TCG_REG_R10;
+     const TCGReg tag = TCG_REG_R11;
+     void *func = tcg_call_func(op);
+-    TCGLabel *slow, *done;
++    TCGLabel *slow, *done, *retry = NULL;
+     TCGTemp *oi;
+     TCGType type;
+     MemOp mop;
+     unsigned align;
+-    int opc, ofs, mask;
++    int opc = 0, ofs, mask, logic = -1;
+     TCGReg src;
+
+     if (TCGOP_CALLO(op) != 1 || s->addr_type != TCG_TYPE_I64 ||
+         (s->gen_tb->cflags & (CF_PARALLEL | CF_MEMI_ONLY)) != CF_PARALLEL) {
+         return NULL;
+     }
+-    if (func == HELPER(atomic_cmpxchgb) ||
+-        func == HELPER(atomic_cmpxchgw_le) ||
+-        func == HELPER(atomic_cmpxchgl_le) ||
+-        func == HELPER(atomic_cmpxchgq_le)) {
++#define IS_ATOMIC(name) (func == HELPER(atomic_##name##b) || \
++                         func == HELPER(atomic_##name##w_le) || \
++                         func == HELPER(atomic_##name##l_le) || \
++                         func == HELPER(atomic_##name##q_le))
++    if (IS_ATOMIC(cmpxchg)) {
+         opc = OPC_CMPXCHG_EvGv;
+-    } else if (func == HELPER(atomic_fetch_addb) ||
+-               func == HELPER(atomic_fetch_addw_le) ||
+-               func == HELPER(atomic_fetch_addl_le) ||
+-               func == HELPER(atomic_fetch_addq_le)) {
++    } else if (IS_ATOMIC(fetch_add)) {
+         opc = OPC_XADD_EvGv;
+-    } else if (func == HELPER(atomic_xchgb) ||
+-               func == HELPER(atomic_xchgw_le) ||
+-               func == HELPER(atomic_xchgl_le) ||
+-               func == HELPER(atomic_xchgq_le)) {
++    } else if (IS_ATOMIC(xchg)) {
+         opc = OPC_XCHG_EvGv;
++    } else if (IS_ATOMIC(fetch_and)) {
++        logic = ARITH_AND;
++    } else if (IS_ATOMIC(fetch_or)) {
++        logic = ARITH_OR;
++    } else if (IS_ATOMIC(fetch_xor)) {
++        logic = ARITH_XOR;
+     } else {
+         return NULL;
+     }
++#undef IS_ATOMIC
+
+     /* One result followed by the arguments; MemOpIdx is the last input. */
+     oi = arg_temp(op->args[TCGOP_CALLI(op)]);
+@@ -2388,14 +2392,31 @@
+                          offsetof(CPUTLBEntry, addr_read));
+     tcg_out_jxx(s, JCC_JNE, slow, true);
+
+-    /* CMPXCHG uses EAX/RAX as expected; XADD and XCHG return in src. */
+     tcg_out_ld(s, TCG_TYPE_PTR, entry, entry, offsetof(CPUTLBEntry, addend));
+-    tcg_out_mov(s, type, TCG_REG_RAX, tcg_target_call_iarg_regs[2]);
+-    src = opc == OPC_CMPXCHG_EvGv ? tcg_target_call_iarg_regs[3] : TCG_REG_RAX;
++    if (logic < 0) {
++        tcg_out_mov(s, type, TCG_REG_RAX, val);
++        src = opc == OPC_CMPXCHG_EvGv ? tcg_target_call_iarg_regs[3] : TCG_REG_RAX;
++    } else if (discard) {
++        /* STCLR/STSET/STEOR: no live or pending synced copy of the old value. */
++        opc = OPC_ARITH_EvGv | (logic << 3);
++        src = val;
++    } else {
++        /* A failed CMPXCHG supplies the next expected value in the accumulator.
++         * Only the low operand bits of the new value are written back. */
++        int load = size == MO_8 ? OPC_MOVZBL : size == MO_16 ? OPC_MOVZWL :
++                   OPC_MOVL_GvEv | (size == MO_64 ? P_REXW : 0);
++        tcg_out_modrm_sib_offset(s, load, TCG_REG_RAX, addr, entry, 0, 0);
++        retry = gen_new_label();
++        tcg_out_label(s, retry);
++        tcg_out_mov(s, type, tag, TCG_REG_RAX);
++        tgen_arithr(s, logic | (size == MO_64 ? P_REXW : 0), tag, val);
++        opc = OPC_CMPXCHG_EvGv;
++        src = tag;
++    }
+     if (opc != OPC_XCHG_EvGv) {
+         tcg_out8(s, 0xf0); /* LOCK; memory XCHG is already locked. */
+     }
+-    /* All three instructions encode their byte form one opcode lower.
++    /* These instructions encode their byte form one opcode lower.
+      * Force low-byte registers on both SysV and Win64 (CAS uses R9B). */
+     if (size == MO_8) {
+         opc = (opc - 1) | P_REXB_R;
+@@ -2405,10 +2426,13 @@
+         opc |= P_REXW;
+     }
+     tcg_out_modrm_sib_offset(s, opc, src, addr, entry, 0, 0);
+-    /* XADD, XCHG and both CMPXCHG outcomes leave high bits untouched. */
+-    if (size == MO_8) {
++    if (retry) {
++        tcg_out_jxx(s, JCC_JNE, retry, true);
++    }
++    /* The logic loop already zero-extended its initial narrow load. */
++    if (logic < 0 && size == MO_8) {
+         tcg_out_ext8u(s, TCG_REG_RAX, TCG_REG_RAX);
+-    } else if (size == MO_16) {
++    } else if (logic < 0 && size == MO_16) {
+         tcg_out_ext16u(s, TCG_REG_RAX, TCG_REG_RAX);
+     }
+     tcg_out_jxx(s, JCC_JMP, done, true);
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -6270,7 +6270,7 @@
+     }
+
+ #ifdef TCG_TARGET_HAS_inline_atomic
+-    done = tcg_out_inline_atomic(s, op);
++    done = tcg_out_inline_atomic(s, op, IS_DEAD_ARG(0) && !NEED_SYNC_ARG(0));
+ #endif
+     tcg_out_call(s, tcg_call_func(op), info);
+     if (done) {

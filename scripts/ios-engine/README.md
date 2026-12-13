@@ -45,14 +45,42 @@ enumeration nor a successful initialization is a real iOS-frame measurement.
 
 ## Build
 
-Run `.github/workflows/ios-engine.yml`, or install its MSYS2 CLANG64 packages and
-execute `scripts/ios-engine/build-windows.sh` with `SINAPIS_ENGINE_BUILD` pointing
+Run `.github/workflows/ios-engine.yml` to build the Windows renderer and engine
+from the same checkout. CI compares both renderer archives with the SHA-256
+digests from the producing job and records the run ID and hashes in the packaged
+build inputs. CI compiles Fastmem support. Its runtime setting remains off
+unless explicitly enabled as described in [Windows Fastmem](../../docs/architecture/windows-fastmem.md).
+
+For a local build, install the workflow's MSYS2 CLANG64 packages and execute
+`scripts/ios-engine/build-windows.sh` with `SINAPIS_ENGINE_BUILD` pointing
 to a new directory without spaces. Set `SINAPIS_RENDERER_ARTIFACT` to the verified
 download from the pinned run and `SINAPIS_RENDERER_PREFIX` to its extracted runtime.
 The engine links its MinGW import library and reuses the separately built DLL.
 Artifacts contain native DLL dependencies,
 their license files, the QEMU source, build inputs and SHA-256 sums. The workflow
 uploads CI artifacts and does not create a public release.
+
+Linux builds select GCC's target-specific `gcc-ar` and `gcc-ranlib` wrappers
+when available. They load the GCC plugin when indexing LTO archives.
+For a standalone cross-build, export `CC` and source
+`scripts/ios-engine/gcc-lto.sh` before QEMU configure. Existing `AR` and
+`RANLIB` settings take precedence. If changing tools in a configured build,
+regenerate Meson's tool definitions and rebuild the affected archives.
+
+## AArch64 NEON on x86-64
+
+TCG uses packed integer sums for byte ADDV, UADDLV and SADDLV. With AVX2
+it also accelerates TBL, TBX, EXT.16B, ZIP, UZP and TRN by default.
+Set `SINAPIS_TCG_NEON=table` to keep sums and table lookups including EXT
+while using the original ZIP, UZP and TRN translations. Set it to `0` to
+disable all these optimizations. The value `1` selects the default paths.
+
+For a paired comparison on one host, pass the same emulator twice. The
+runner alternates modes 0 and 1 and checks the guest workload signature.
+
+```sh
+python3 scripts/ios-engine/tests/tcg-compare.py neon-permute "$QEMU" "$QEMU" --apple --no-pmu
+```
 
 ## Remaining integration
 

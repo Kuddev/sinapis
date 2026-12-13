@@ -1,0 +1,88 @@
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -643,8 +643,6 @@
+  * is exactly as without it). Needs the jump cache helper path
+  * (VPHONE_INLINE_LOOKUP >= 1) and position-independent TBs.
+  */
+-static int vphone_inline_lookup(void);
+-
+ static bool vphone_ras(DisasContext *s)
+ {
+     static int mode = -1;
+@@ -733,6 +731,33 @@
+     tcg_gen_st_i64(t, e, VPHONE_RAS_E(stamp));
+ }
+
++/* Test the complete translation context before using a predicted TB. */
++static void vphone_gen_check_keys(TranslationBlock *tb, TCGv_ptr rtb,
++                                  uint32_t cflags, TCGLabel *miss)
++{
++    TCGv_i64 t = tcg_temp_new_i64();
++#if defined(__x86_64__) && !defined(__ILP32__)
++    /* A single aligned x64 load includes CF_INVALID, even when another
++     * vCPU invalidates a block with a 32-bit write to cflags. */
++    QEMU_BUILD_BUG_ON(offsetof(TranslationBlock, flags) % 8);
++    QEMU_BUILD_BUG_ON(offsetof(TranslationBlock, cflags) !=
++                      offsetof(TranslationBlock, flags) + 4);
++    uint64_t key = ((uint64_t)cflags << 32) | tb->flags;
++    tcg_gen_ld_i64(t, rtb, offsetof(TranslationBlock, flags));
++    tcg_gen_brcondi_i64(TCG_COND_NE, t, key, miss);
++#else
++    TCGv_i32 w = tcg_temp_new_i32();
++
++    /* cflags first: CF_INVALID makes it differ */
++    tcg_gen_ld_i32(w, rtb, offsetof(TranslationBlock, cflags));
++    tcg_gen_brcondi_i32(TCG_COND_NE, w, cflags, miss);
++    tcg_gen_ld_i32(w, rtb, offsetof(TranslationBlock, flags));
++    tcg_gen_brcondi_i32(TCG_COND_NE, w, tb->flags, miss);
++#endif
++    tcg_gen_ld_i64(t, rtb, offsetof(TranslationBlock, cs_base));
++    tcg_gen_brcondi_i64(TCG_COND_NE, t, tb->cs_base, miss);
++}
++
+ /*
+  * A return: pop the top entry; when it is for this target, in this stamp,
+  * with a valid TB of this TB's flags, cs_base and cflags (a return changes
+@@ -745,7 +770,7 @@
+     TCGLabel *miss = gen_new_label();
+     TCGv_ptr jc = vphone_gen_jc();
+     TCGv_ptr e, rtb, code;
+-    TCGv_i32 top = tcg_temp_new_i32(), w = tcg_temp_new_i32();
++    TCGv_i32 top = tcg_temp_new_i32();
+     TCGv_i64 t = tcg_temp_new_i64(), t2 = tcg_temp_new_i64();
+
+     tcg_gen_ld_i32(top, jc, VPHONE_JC(ras_top));
+@@ -761,13 +786,7 @@
+     rtb = tcg_temp_new_ptr();
+     tcg_gen_ld_ptr(rtb, e, VPHONE_RAS_E(tb));
+     tcg_gen_brcondi_ptr(TCG_COND_EQ, rtb, 0, miss);
+-    /* cflags first: CF_INVALID makes it differ */
+-    tcg_gen_ld_i32(w, rtb, offsetof(TranslationBlock, cflags));
+-    tcg_gen_brcondi_i32(TCG_COND_NE, w, cflags, miss);
+-    tcg_gen_ld_i32(w, rtb, offsetof(TranslationBlock, flags));
+-    tcg_gen_brcondi_i32(TCG_COND_NE, w, tb->flags, miss);
+-    tcg_gen_ld_i64(t, rtb, offsetof(TranslationBlock, cs_base));
+-    tcg_gen_brcondi_i64(TCG_COND_NE, t, tb->cs_base, miss);
++    vphone_gen_check_keys(tb, rtb, cflags, miss);
+     if (vphone_ras_stats_on()) {
+         tcg_gen_vphone_ras_hit();
+     }
+@@ -850,16 +869,8 @@
+                                    uint32_t cflags, TCGLabel *miss)
+ {
+     TCGv_ptr code = tcg_temp_new_ptr();
+-    TCGv_i64 t = tcg_temp_new_i64();
+-    TCGv_i32 w = tcg_temp_new_i32();
+
+-    /* cflags first: CF_INVALID makes it differ */
+-    tcg_gen_ld_i32(w, rtb, offsetof(TranslationBlock, cflags));
+-    tcg_gen_brcondi_i32(TCG_COND_NE, w, cflags, miss);
+-    tcg_gen_ld_i32(w, rtb, offsetof(TranslationBlock, flags));
+-    tcg_gen_brcondi_i32(TCG_COND_NE, w, tb->flags, miss);
+-    tcg_gen_ld_i64(t, rtb, offsetof(TranslationBlock, cs_base));
+-    tcg_gen_brcondi_i64(TCG_COND_NE, t, tb->cs_base, miss);
++    vphone_gen_check_keys(tb, rtb, cflags, miss);
+     if (vphone_ibc_stats_on()) {
+         tcg_gen_vphone_ibc_hit();
+     }

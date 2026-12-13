@@ -1,0 +1,116 @@
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -288,6 +288,7 @@
+ #define OPC_CALL_Jz	(0xe8)
+ #define OPC_CMOVCC      (0x40 | P_EXT)  /* ... plus condition code */
+ #define OPC_CMPXCHG_EvGv (0xb1 | P_EXT)
++#define OPC_CMPXCHG16B   (0xc7 | P_EXT | P_REXW)
+ #define OPC_CMP_GvEv	(OPC_ARITH_GvEv | (ARITH_CMP << 3))
+ #define OPC_DEC_r32	(0x48)
+ #define OPC_IMUL_GvEv	(0xaf | P_EXT)
+@@ -2296,6 +2297,39 @@
+     defined(CONFIG_SOFTMMU) && defined(CONFIG_ATOMIC64) && !defined(CONFIG_PLUGIN)
+ #define TCG_TARGET_HAS_inline_atomic 1
+
++/* The helper arguments are still intact on both miss branches. On a hit,
++ * R11 is free after the tag checks. Use it to preserve the allocator's
++ * live RBX across the implicit RCX:RBX input to CMPXCHG16B. */
++static void tcg_out_atomic_pair(TCGContext *s, TCGReg addr, TCGReg entry,
++                                TCGReg tag, TCGLabel *slow)
++{
++    tgen_arithr(s, ARITH_ADD | P_REXW, entry, addr);
++    /* CMPXCHG16B requires a 16-byte aligned host operand too. */
++    tcg_out_modrm(s, OPC_GRP3_Eb | P_REXB_RM, EXT3_TESTi, entry);
++    tcg_out8(s, 15);
++    tcg_out_jxx(s, JCC_JNE, slow, true);
++    tcg_out_mov(s, TCG_TYPE_I64, tag, TCG_REG_RBX);
++#ifdef _WIN64
++    /* Win64 passes copies of the two pairs by reference, returning XMM0. */
++    tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_RAX, TCG_REG_R8, 0);
++    tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_RDX, TCG_REG_R8, 8);
++    tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_RBX, TCG_REG_R9, 0);
++    tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_RCX, TCG_REG_R9, 8);
++#else
++    /* SysV passes the comparison in RCX:RDX and replacement in R9:R8. */
++    tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_RAX, TCG_REG_RDX);
++    tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_RDX, TCG_REG_RCX);
++    tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_RBX, TCG_REG_R8);
++    tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_RCX, TCG_REG_R9);
++#endif
++    tcg_out8(s, 0xf0); /* LOCK */
++    tcg_out_modrm_offset(s, OPC_CMPXCHG16B, 1, entry, 0);
++    tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_RBX, tag);
++#ifdef _WIN64
++    tcg_out_pair_to_vec(s, TCG_TYPE_I64, TCG_REG_XMM0, TCG_REG_RAX, TCG_REG_RDX);
++#endif
++}
++
+ /*
+  * The allocator has prepared the original helper call. R10, R11 and RAX
+  * are scratch on both x64 ABIs; leave all arguments (including Win64's
+@@ -2316,10 +2350,21 @@
+     unsigned align;
+     int opc = 0, ofs, mask, logic = -1, select_cc = 0;
+     TCGReg src;
+-
+-    if (TCGOP_CALLO(op) != 1 || s->addr_type != TCG_TYPE_I64 ||
+-        (TCGOP_CALLI(op) != 4 && TCGOP_CALLI(op) != 5) ||
++    bool pair = false;
++
++    if (s->addr_type != TCG_TYPE_I64 ||
+         (s->gen_tb->cflags & (CF_PARALLEL | CF_MEMI_ONLY)) != CF_PARALLEL) {
++        return NULL;
++    }
++#if HAVE_CMPXCHG128 && defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
++    pair = func == HELPER(atomic_cmpxchgo_le) &&
++           TCGOP_CALLO(op) == 2 && TCGOP_CALLI(op) == 7;
++#ifdef _WIN64
++    pair = pair && have_avx1;
++#endif
++#endif
++    if (!pair && (TCGOP_CALLO(op) != 1 ||
++                  (TCGOP_CALLI(op) != 4 && TCGOP_CALLI(op) != 5))) {
+         return NULL;
+     }
+ #define IS_ATOMIC(name) (func == HELPER(atomic_##name##b) || \
+@@ -2346,13 +2391,13 @@
+         select_cc = JCC_JA;
+     } else if (IS_ATOMIC(fetch_umax)) {
+         select_cc = JCC_JB;
+-    } else {
++    } else if (!pair) {
+         return NULL;
+     }
+ #undef IS_ATOMIC
+
+-    /* One result followed by the arguments; MemOpIdx is the last input. */
+-    oi = arg_temp(op->args[TCGOP_CALLI(op)]);
++    /* MemOpIdx follows the last word of the replacement value. */
++    oi = arg_temp(op->args[TCGOP_CALLO(op) + TCGOP_CALLI(op) - 1]);
+     if (oi->kind != TEMP_CONST) {
+         return NULL;
+     }
+@@ -2360,7 +2405,8 @@
+     mop = get_memop(oi->val);
+     MemOp size = mop & MO_SIZE;
+     if ((mop & (MO_BSWAP | MO_SIGN)) ||
+-        (type == TCG_TYPE_I64 ? size != MO_64 : size > MO_32)) {
++        (pair ? size != MO_128 :
++         type == TCG_TYPE_I64 ? size != MO_64 : size > MO_32)) {
+         return NULL;
+     }
+     ofs = tlb_mask_table_ofs(s, get_mmuidx(oi->val));
+@@ -2392,6 +2438,12 @@
+     tcg_out_jxx(s, JCC_JNE, slow, true);
+
+     tcg_out_ld(s, TCG_TYPE_PTR, entry, entry, offsetof(CPUTLBEntry, addend));
++    if (pair) {
++        tcg_out_atomic_pair(s, addr, entry, tag, slow);
++        tcg_out_jxx(s, JCC_JMP, done, true);
++        tcg_out_label(s, slow);
++        return done;
++    }
+     if (opc) {
+         tcg_out_mov(s, type, TCG_REG_RAX, val);
+         src = opc == OPC_CMPXCHG_EvGv ? tcg_target_call_iarg_regs[3] : TCG_REG_RAX;

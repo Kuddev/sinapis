@@ -1,0 +1,102 @@
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -1530,10 +1530,17 @@
+     tcg_gen_movi_i32(cpu_VF, 0);
+ }
+
++typedef enum {
++    A64_SET_FLAGS,
++    A64_CARRY_SET_FLAGS,
++    A64_CARRY_KEEP_FLAGS,
++} A64CarryMode;
++
+ static bool gen_addsub_cv(TCGv_i64 dst, TCGv_i64 a, TCGv_i64 b,
+-                          bool wide, bool sub, bool with_carry)
++                          bool wide, bool sub, A64CarryMode mode)
+ {
+ #ifdef TCG_TARGET_HAS_addsub_cv
++    bool with_carry = mode != A64_SET_FLAGS;
+     static __thread int enabled = -1, carry_enabled;
+     if (unlikely(enabled < 0)) {
+         const char *v = getenv("SINAPIS_TCG_ADDSUB_CV");
+@@ -1543,6 +1550,13 @@
+     }
+     /* Leave compare against zero to constant folding. */
+     if (with_carry ? carry_enabled : enabled && b != tcg_constant_i64(0)) {
++        if (mode == A64_CARRY_KEEP_FLAGS) {
++            /* ADC/SBC consume C without replacing the guest flags. Dead
++             * outputs let the allocator forward the last limb's carry. */
++            tcg_gen_addsub_cv(dst, tcg_temp_new_i32(), tcg_temp_new_i32(),
++                              a, b, cpu_CF, wide, sub);
++            return true;
++        }
+         tcg_gen_addsub_cv(dst, cpu_CF, cpu_VF, a, b,
+                           with_carry ? cpu_CF : tcg_constant_i32(sub),
+                           wide, sub);
+@@ -1561,7 +1575,7 @@
+ /* dest = T0 + T1; compute C, N, V and Z flags */
+ static void gen_add64_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    if (gen_addsub_cv(dest, t0, t1, true, false, false)) {
++    if (gen_addsub_cv(dest, t0, t1, true, false, A64_SET_FLAGS)) {
+         return;
+     }
+     TCGv_i64 result, flag, tmp;
+@@ -1585,7 +1599,7 @@
+
+ static void gen_add32_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    if (gen_addsub_cv(dest, t0, t1, false, false, false)) {
++    if (gen_addsub_cv(dest, t0, t1, false, false, A64_SET_FLAGS)) {
+         return;
+     }
+     TCGv_i32 t0_32 = tcg_temp_new_i32();
+@@ -1615,7 +1629,7 @@
+ /* dest = T0 - T1; compute C, N, V and Z flags */
+ static void gen_sub64_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    if (gen_addsub_cv(dest, t0, t1, true, true, false)) {
++    if (gen_addsub_cv(dest, t0, t1, true, true, A64_SET_FLAGS)) {
+         return;
+     }
+     /* 64 bit arithmetic */
+@@ -1640,7 +1654,7 @@
+
+ static void gen_sub32_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    if (gen_addsub_cv(dest, t0, t1, false, true, false)) {
++    if (gen_addsub_cv(dest, t0, t1, false, true, A64_SET_FLAGS)) {
+         return;
+     }
+     /* 32 bit arithmetic */
+@@ -10807,8 +10821,8 @@
+     tcg_rn = cpu_reg(s, a->rn);
+
+     tcg_y = cpu_reg(s, a->rm);
+-    if (setflags &&
+-        gen_addsub_cv(tcg_rd, tcg_rn, tcg_y, a->sf, is_sub, true)) {
++    if (gen_addsub_cv(tcg_rd, tcg_rn, tcg_y, a->sf, is_sub,
++                      setflags ? A64_CARRY_SET_FLAGS : A64_CARRY_KEEP_FLAGS)) {
+         return true;
+     }
+     if (is_sub) {
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -5619,6 +5619,15 @@
+         /* satisfy the output constraints */
+         for (k = 0; k < nb_oargs; k++) {
+             i = args_ct[k].sort_index;
++#ifdef TCG_TARGET_HAS_addsub_cv
++            /* The emitter omits dead C and V outputs, including C forwarded
++             * in host flags. Do not evict live registers for unused SETcc. */
++            if (op->opc == INDEX_op_addsub_cv && i != 0 &&
++                IS_DEAD_ARG(i) && !NEED_SYNC_ARG(i)) {
++                new_args[i] = 0;
++                continue;
++            }
++#endif
+             arg = op->args[i];
+             arg_ct = &args_ct[i];
+             ts = arg_temp(arg);

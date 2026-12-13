@@ -1,0 +1,90 @@
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -5870,7 +5870,7 @@
+         int len = (a->len + 1) * 16;
+
+ #ifdef SINAPIS_X64_NEON
+-        if (sinapis_neon_available(false)) {
++        if (sinapis_neon_available(SINAPIS_NEON_TABLE)) {
+             TCGArg regs[4];
+
+             for (unsigned i = 0; i <= a->len; i++) {
+@@ -5908,7 +5908,7 @@
+     }
+
+ #ifdef SINAPIS_X64_NEON
+-    if (sinapis_neon_available(true)) {
++    if (sinapis_neon_available(SINAPIS_NEON_ALL)) {
+         sinapis_neon_permute(op, vec_full_reg_offset(s, a->rd),
+                              vec_full_reg_offset(s, a->rn),
+                              vec_full_reg_offset(s, a->rm), esz, part, a->q);
+@@ -9014,7 +9014,7 @@
+     }
+
+ #ifdef SINAPIS_X64_NEON
+-    if (sinapis_neon_available(false)) {
++    if (sinapis_neon_available(SINAPIS_NEON_TABLE)) {
+         sinapis_neon_ext(vec_full_reg_offset(s, a->rd),
+                          vec_full_reg_offset(s, a->rn),
+                          vec_full_reg_offset(s, a->rm), a->imm);
+@@ -9192,6 +9192,46 @@
+  * Advanced SIMD Across Lanes
+  */
+
++#ifdef SINAPIS_X64_NEON
++/* Sum each adjacent byte pair in a separate halfword. The combined sum
++ * of both 64-bit halves is at most 4 * 255 per halfword. */
++static TCGv_i64 neon_byte_pairs(DisasContext *s, int rn, int half, bool sign)
++{
++    const uint64_t mask = UINT64_C(0x00ff00ff00ff00ff);
++    TCGv_i64 even = tcg_temp_new_i64();
++    TCGv_i64 odd = tcg_temp_new_i64();
++
++    read_vec_element(s, even, rn, half, MO_64);
++    if (sign) {
++        tcg_gen_xori_i64(even, even, UINT64_C(0x8080808080808080));
++    }
++    tcg_gen_shri_i64(odd, even, 8);
++    tcg_gen_andi_i64(even, even, mask);
++    tcg_gen_andi_i64(odd, odd, mask);
++    tcg_gen_add_i64(even, even, odd);
++    return even;
++}
++
++static void neon_byte_sum(DisasContext *s, arg_qrr_e *a, bool widen, bool sign)
++{
++    TCGv_i64 sum = neon_byte_pairs(s, a->rn, 0, sign);
++
++    if (a->q) {
++        TCGv_i64 high = neon_byte_pairs(s, a->rn, 1, sign);
++        tcg_gen_add_i64(sum, sum, high);
++    }
++    /* The top halfword of the product is the sum of all four partials.
++     * Even 16 * 255 cannot carry out of any halfword. */
++    tcg_gen_muli_i64(sum, sum, UINT64_C(0x0001000100010001));
++    tcg_gen_shri_i64(sum, sum, 48);
++    if (sign) {
++        tcg_gen_subi_i64(sum, sum, (a->q ? 16 : 8) * 128);
++    }
++    tcg_gen_ext_i64(sum, sum, widen ? MO_16 : MO_8);
++    write_fp_dreg(s, a->rd, sum);
++}
++#endif
++
+ static bool do_int_reduction(DisasContext *s, arg_qrr_e *a, bool widen,
+                              MemOp src_sign, NeonGenTwo64OpFn *fn)
+ {
+@@ -9207,5 +9247,12 @@
+         return true;
+     }
+
++#ifdef SINAPIS_X64_NEON
++    if (a->esz == MO_8 && fn == tcg_gen_add_i64 &&
++        sinapis_neon_available(SINAPIS_NEON_INTEGER)) {
++        neon_byte_sum(s, a, widen, src_sign != 0);
++        return true;
++    }
++#endif
+     tcg_res = tcg_temp_new_i64();
+     tcg_elt = tcg_temp_new_i64();

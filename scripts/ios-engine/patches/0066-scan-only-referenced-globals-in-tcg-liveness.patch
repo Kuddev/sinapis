@@ -1,0 +1,258 @@
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -3844,18 +3844,18 @@
+
+ /* liveness analysis: end of function: all temps are dead, and globals
+    should be in memory. */
+-static void la_func_end(TCGContext *s, int ng, int nt)
++static void la_func_end(TCGTemp **temps, int ng, int nt)
+ {
+     int i;
+     TCGTemp *ts;
+
+     for (i = 0; i < ng; ++i) {
+-        ts = &s->temps[i];
++        ts = temps[i];
+         ts->state = TS_DEAD | TS_MEM;
+         la_live_pref(ts);
+     }
+     for (i = ng; i < nt; ++i) {
+-        ts = &s->temps[i];
++        ts = temps[i];
+         ts->state = TS_DEAD;
+         la_dead_pref(ts);
+     }
+@@ -3863,12 +3863,12 @@
+
+ /* liveness analysis: end of basic block: all temps are dead, globals
+    and local temps should be in memory. */
+-static void la_bb_end(TCGContext *s, int ng, int nt)
++static void la_bb_end(TCGTemp **temps, int ng, int nt)
+ {
+     int i;
+
+     for (i = 0; i < nt; ++i) {
+-        TCGTemp *ts = &s->temps[i];
++        TCGTemp *ts = temps[i];
+
+         switch (ts->kind) {
+         case TEMP_FIXED:
+@@ -3889,13 +3889,13 @@
+ }
+
+ /* liveness analysis: sync globals back to memory.  */
+-static void la_global_sync(TCGContext *s, int ng)
++static void la_global_sync(TCGTemp **temps, int ng)
+ {
+     int i;
+     TCGTemp *ts;
+
+     for (i = 0; i < ng; ++i) {
+-        ts = &s->temps[i];
++        ts = temps[i];
+         uintptr_t state = ts->state;
+         ts->state = state | TS_MEM;
+         if (state == TS_DEAD) {
+@@ -3910,12 +3910,12 @@
+  * explicitly live-across-conditional-branch, globals and local temps
+  * should be synced.
+  */
+-static void la_bb_sync(TCGContext *s, int ng, int nt)
++static void la_bb_sync(TCGTemp **temps, int ng, int nt)
+ {
+-    la_global_sync(s, ng);
++    la_global_sync(temps, ng);
+
+     for (int i = ng; i < nt; ++i) {
+-        TCGTemp *ts = &s->temps[i];
++        TCGTemp *ts = temps[i];
+         int state;
+
+         switch (ts->kind) {
+@@ -3937,26 +3937,26 @@
+ }
+
+ /* liveness analysis: sync globals back to memory and kill.  */
+-static void la_global_kill(TCGContext *s, int ng)
++static void la_global_kill(TCGTemp **temps, int ng)
+ {
+     int i;
+     TCGTemp *ts;
+
+     for (i = 0; i < ng; i++) {
+-        ts = &s->temps[i];
++        ts = temps[i];
+         ts->state = TS_DEAD | TS_MEM;
+         la_live_pref(ts);
+     }
+ }
+
+ /* liveness analysis: note live globals crossing calls.  */
+-static void la_cross_call(TCGContext *s, int nt)
++static void la_cross_call(TCGTemp **temps, int nt)
+ {
+     TCGRegSet mask = ~tcg_target_call_clobber_regs;
+     int i;
+
+     for (i = 0; i < nt; i++) {
+-        TCGTemp *ts = &s->temps[i];
++        TCGTemp *ts = temps[i];
+         if (!(ts->state & TS_DEAD)) {
+             TCGRegSet *pset = la_temp_pref(ts);
+             TCGRegSet set = *pset;
+@@ -3982,7 +3982,7 @@
+     int nb_temps = s->nb_temps;
+     TCGOp *op, *ebb;
+
+-    for (int i = s->nb_globals; i < nb_temps; ++i) {
++    for (int i = 0; i < nb_temps; ++i) {
+         s->temps[i].state_ptr = NULL;
+     }
+
+@@ -4002,6 +4002,10 @@
+             ebb = op;
+             continue;
+         case INDEX_op_discard:
++            /* A discard references a global but does not extend a local. */
++            if (arg_temp(op->args[0])->kind >= TEMP_GLOBAL) {
++                arg_temp(op->args[0])->state_ptr = op;
++            }
+             continue;
+         case INDEX_op_call:
+             nb_oargs = TCGOP_CALLO(op);
+@@ -4017,6 +4021,10 @@
+         for (int i = 0; i < nb_oargs + nb_iargs; ++i) {
+             TCGTemp *ts = arg_temp(op->args[i]);
+
++            /* Also mark referenced globals for the reverse walk. */
++            if (ts->kind >= TEMP_GLOBAL) {
++                ts->state_ptr = op;
++            }
+             if (ts->kind != TEMP_TB) {
+                 continue;
+             }
+@@ -4057,18 +4065,39 @@
+ static void __attribute__((noinline))
+ liveness_pass_1(TCGContext *s)
+ {
+-    int nb_globals = s->nb_globals;
+-    int nb_temps = s->nb_temps;
++    int nb_globals = 0, nb_temps;
+     TCGOp *op, *op_prev;
+     TCGRegSet *prefs;
++    TCGTemp **temps;
+
+-    prefs = tcg_malloc(sizeof(TCGRegSet) * nb_temps);
+-    for (int i = 0; i < nb_temps; ++i) {
+-        s->temps[i].state_ptr = prefs + i;
++    /*
++     * Most short TBs touch only a few of the guest registers.  Keep globals
++     * first, but only visit those referenced by this TB at each sync, exit
++     * and helper call.  Indirect lowering can introduce new base operands
++     * before a second pass, so retain all globals on those targets.
++     * Reserve space for constants introduced while lowering dead carries.
++     */
++    temps = tcg_malloc(sizeof(*temps) * TCG_MAX_TEMPS);
++    prefs = tcg_malloc(sizeof(*prefs) * s->nb_temps);
++    for (int i = 0; i < s->nb_globals; i++) {
++        TCGTemp *ts = &s->temps[i];
++        if (ts->state_ptr || s->nb_indirects) {
++            ts->state_ptr = prefs + nb_globals;
++            temps[nb_globals++] = ts;
++        }
++    }
++    nb_temps = nb_globals;
++    for (int i = s->nb_globals; i < s->nb_temps; i++) {
++        TCGTemp *ts = &s->temps[i];
++        ts->state_ptr = prefs + nb_temps;
++        temps[nb_temps++] = ts;
+     }
+
+-    /* ??? Should be redundant with the exit_tb that ends the TB.  */
+-    la_func_end(s, nb_globals, nb_temps);
++    /* The terminal exit initializes liveness before examining its inputs. */
++    op = QTAILQ_LAST(&s->ops);
++    if (!op || !(tcg_op_defs[op->opc].flags & TCG_OPF_BB_EXIT)) {
++        la_func_end(temps, nb_globals, nb_temps);
++    }
+
+     s->carry_live = false;
+     QTAILQ_FOREACH_REVERSE_SAFE(op, &s->ops, link, op_prev) {
+@@ -4120,9 +4149,9 @@
+
+                 if (!(call_flags & (TCG_CALL_NO_WRITE_GLOBALS |
+                                     TCG_CALL_NO_READ_GLOBALS))) {
+-                    la_global_kill(s, nb_globals);
++                    la_global_kill(temps, nb_globals);
+                 } else if (!(call_flags & TCG_CALL_NO_READ_GLOBALS)) {
+-                    la_global_sync(s, nb_globals);
++                    la_global_sync(temps, nb_globals);
+                 }
+
+                 /* Record arguments that die in this helper.  */
+@@ -4134,7 +4163,7 @@
+                 }
+
+                 /* For all live registers, remove call-clobbered prefs.  */
+-                la_cross_call(s, nb_temps);
++                la_cross_call(temps, nb_temps);
+
+                 /*
+                  * Input arguments are live for preceding opcodes.
+@@ -4258,8 +4287,8 @@
+             if (ts->kind == TEMP_CONST) {
+                 ts = tcg_constant_internal(ts->type, -ts->val);
+                 if (ts->state_ptr == NULL) {
+-                    tcg_debug_assert(temp_idx(ts) == nb_temps);
+-                    nb_temps++;
++                    tcg_debug_assert(temp_idx(ts) == s->nb_temps - 1);
++                    temps[nb_temps++] = ts;
+                     ts->state_ptr = tcg_malloc(sizeof(TCGRegSet));
+                     ts->state = TS_DEAD;
+                     la_dead_pref(ts);
+@@ -4290,8 +4319,8 @@
+             ts = arg_temp(op->args[0]);
+             ts = tcg_constant_internal(ts->type, 1);
+             if (ts->state_ptr == NULL) {
+-                tcg_debug_assert(temp_idx(ts) == nb_temps);
+-                nb_temps++;
++                tcg_debug_assert(temp_idx(ts) == s->nb_temps - 1);
++                temps[nb_temps++] = ts;
+                 ts->state_ptr = tcg_malloc(sizeof(TCGRegSet));
+                 ts->state = TS_DEAD;
+                 la_dead_pref(ts);
+@@ -4314,8 +4343,8 @@
+             ts = arg_temp(op->args[0]);
+             ts = tcg_constant_internal(ts->type, -1);
+             if (ts->state_ptr == NULL) {
+-                tcg_debug_assert(temp_idx(ts) == nb_temps);
+-                nb_temps++;
++                tcg_debug_assert(temp_idx(ts) == s->nb_temps - 1);
++                temps[nb_temps++] = ts;
+                 ts->state_ptr = tcg_malloc(sizeof(TCGRegSet));
+                 ts->state = TS_DEAD;
+                 la_dead_pref(ts);
+@@ -4373,17 +4402,17 @@
+             /* If end of basic block, update.  */
+             if (def->flags & TCG_OPF_BB_EXIT) {
+                 assert_carry_dead(s);
+-                la_func_end(s, nb_globals, nb_temps);
++                la_func_end(temps, nb_globals, nb_temps);
+             } else if (def->flags & TCG_OPF_COND_BRANCH) {
+                 assert_carry_dead(s);
+-                la_bb_sync(s, nb_globals, nb_temps);
++                la_bb_sync(temps, nb_globals, nb_temps);
+             } else if (def->flags & TCG_OPF_BB_END) {
+                 assert_carry_dead(s);
+-                la_bb_end(s, nb_globals, nb_temps);
++                la_bb_end(temps, nb_globals, nb_temps);
+             } else if (def->flags & TCG_OPF_SIDE_EFFECTS) {
+                 assert_carry_dead(s);
+-                la_global_sync(s, nb_globals);
++                la_global_sync(temps, nb_globals);
+                 if (def->flags & TCG_OPF_CALL_CLOBBER) {
+-                    la_cross_call(s, nb_temps);
++                    la_cross_call(temps, nb_temps);
+                 }
+             }

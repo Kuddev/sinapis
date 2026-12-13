@@ -1,0 +1,211 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -853,7 +853,7 @@
+     if (TARGET_PAGE_BITS != 14 || size >= 8192) {
+         return false;
+     }
+-    uintptr_t old = te->addr_read & te->addr_write & te->addr_code;
++    uintptr_t old = te->addr_read & tlb_addr_write(te) & te->addr_code;
+     unsigned diff = ((old ^ page) >> 14) & (8192 - 1);
+     /* The lowest differing page bit gives the smallest useful table.
+      * An index beyond 8K cannot be separated within the live budget. */
+@@ -1792,23 +1792,86 @@
+     }
+ }
+
+-/* Return true if ADDR is present in the victim tlb, and has been copied
+-   back to the main tlb.  */
+-static bool victim_tlb_hit(CPUState *cpu, size_t mmu_idx, size_t index,
+-                           MMUAccessType access_type, vaddr page)
++/* A hint only: never retain a translation, permission or CPU pointer.
++ * Four consecutive swaps in the same pair of slots indicate ping-pong.
++ * Promote every eighth subsequent hit so a new hot page reaches the JIT
++ * direct table even if the old page is never used again. */
++static bool tlb_defer_promotion(CPUState *cpu, size_t mmu_idx, size_t index,
++                                size_t vidx, size_t generation)
++{
++    static __thread struct {
++        int mode, cpu_index;
++        size_t mmu_idx, index, vidx, generation;
++        unsigned hits;
++        bool report;
++    } hint;
++
++    if (unlikely(!hint.mode)) {
++        const char *v = getenv("VPHONE_TLB_VICTIM_REUSE");
++        bool enable = v && *v ? !strcmp(v, "1") : vphone_tcg_defaults();
++        hint.mode = enable ? 1 : -1;
++        hint.report = !g_strcmp0(getenv("VPHONE_TLB_GROW_STATS"), "1");
++    }
++    if (hint.mode < 0) {
++        return false;
++    }
++    if (hint.cpu_index != cpu->cpu_index || hint.mmu_idx != mmu_idx ||
++        hint.index != index || hint.vidx != vidx ||
++        hint.generation != generation) {
++        hint.cpu_index = cpu->cpu_index;
++        hint.mmu_idx = mmu_idx;
++        hint.index = index;
++        hint.vidx = vidx;
++        hint.generation = generation;
++        hint.hits = 0;
++    }
++    if (++hint.hits <= 4) {
++        return false;
++    }
++    if (hint.hits == 12) {
++        hint.hits = 4;
++        return false;
++    }
++    if (unlikely(hint.report)) {
++        hint.report = false;
++        info_report("TLB victim reuse cpu=%d idx=%zu slot=%zu victim=%zu",
++                    cpu->cpu_index, mmu_idx, index, vidx);
++    }
++    return true;
++}
++
++/* Return the matching entry. Probes, split accesses and atomic helpers
++ * require the translation to be promoted into the direct table. */
++static CPUTLBEntry *victim_tlb_lookup(CPUState *cpu, size_t mmu_idx, size_t index,
++                                      MMUAccessType access_type, vaddr page,
++                                      bool allow_reuse)
+ {
+     size_t vidx;
++    CPUTLBDesc *d = &cpu->neg.tlb.d[mmu_idx];
+
+     assert_cpu_is_self(cpu);
+     for (vidx = 0; vidx < CPU_VTLB_SIZE; ++vidx) {
+-        CPUTLBEntry *vtlb = &cpu->neg.tlb.d[mmu_idx].vtable[vidx];
++        CPUTLBEntry *vtlb = &d->vtable[vidx];
+         uint64_t cmp = tlb_read_idx(vtlb, access_type);
+
+         if (cmp == page) {
+-            /* Found entry in victim tlb, swap tlb and iotlb.  */
+             CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
+             CPUTLBEntry tmptlb, *tlb = &fast->table[index];
+             bool split = false;
++
++            /* Only this CPU moves entries. Remote dirty reset updates
++             * addr_write atomically in both tables. The bare tag above
++             * excludes MMIO, watchpoints, slow flags and NOTDIRTY. */
++            if (allow_reuse && TARGET_PAGE_BITS == 14 &&
++                tlb->addr_read != UINTPTR_MAX &&
++                !d->vfulltlb[vidx].slow_flags[access_type] &&
++                tlb_defer_promotion(cpu, mmu_idx, index, vidx, d->vindex)) {
++                if (!tlb_note_conflict(d, tlb, page, tlb_n_entries(fast))) {
++                    return vtlb;
++                }
++                /* The threshold hit must still schedule live growth. */
++                split = true;
++            }
+
+             qemu_spin_lock(&cpu->neg.tlb.c.lock);
+             sinapis_shadow_forget(fast, tlb->addr_read);
+@@ -1816,9 +1879,8 @@
+             if (tlb_entry_is_empty(tlb)) {
+                 tlb_record_fill(&cpu->neg.tlb.d[mmu_idx], index);
+                 tlb_n_used_entries_inc(cpu, mmu_idx);
+-            } else {
+-                split = tlb_note_conflict(&cpu->neg.tlb.d[mmu_idx], tlb, page,
+-                                          tlb_n_entries(fast));
++            } else if (!split) {
++                split = tlb_note_conflict(d, tlb, page, tlb_n_entries(fast));
+             }
+             copy_tlb_helper_locked(&tmptlb, tlb);
+             copy_tlb_helper_locked(tlb, vtlb);
+@@ -1835,10 +1897,17 @@
+                 async_run_on_cpu(cpu, tlb_grow_conflicts,
+                                  RUN_ON_CPU_HOST_INT(mmu_idx));
+             }
+-            return true;
+-        }
+-    }
+-    return false;
++            return tlb;
++        }
++    }
++    return NULL;
++}
++
++static bool victim_tlb_hit(CPUState *cpu, size_t mmu_idx, size_t index,
++                           MMUAccessType access_type, vaddr page)
++{
++    return victim_tlb_lookup(cpu, mmu_idx, index, access_type,
++                             page, false) != NULL;
+ }
+
+ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
+@@ -2120,6 +2189,7 @@
+  * @mmu_idx: virtual address context
+  * @access_type: load/store/code
+  * @ra: return address into tcg generated code, or 0
++ * @first: first page of the access, with the original size and MemOp
+  *
+  * Resolve the translation for the one page at @data.addr, filling in
+  * the rest of @data with the results.  If the translation fails,
+@@ -2127,7 +2197,8 @@
+  * @mmu_idx may have resized.
+  */
+ static bool mmu_lookup1(CPUState *cpu, MMULookupPageData *data, MemOp memop,
+-                        int mmu_idx, MMUAccessType access_type, uintptr_t ra)
++                        int mmu_idx, MMUAccessType access_type, uintptr_t ra,
++                        bool first)
+ {
+     vaddr addr = data->addr;
+     uintptr_t index = tlb_index(cpu, mmu_idx, addr);
+@@ -2139,18 +2210,33 @@
+
+     /* If the TLB entry is for a different page, reload and try again.  */
+     if (!tlb_hit(tlb_addr, addr)) {
+-        if (!victim_tlb_hit(cpu, mmu_idx, index, access_type,
+-                            addr & TARGET_PAGE_MASK)) {
++        bool reuse = first && access_type != MMU_INST_FETCH &&
++                     !(addr & (data->size - 1));
++#ifdef SINAPIS_SHADOW_PROBE
++        /* Shadow fills require a direct entry for this VA. */
++        reuse &= !sinapis_shadow.probes;
++#endif
++        CPUTLBEntry *hit = victim_tlb_lookup(cpu, mmu_idx, index, access_type,
++                                             addr & TARGET_PAGE_MASK, reuse);
++        if (!hit) {
+             tlb_fill_align(cpu, addr, access_type, mmu_idx,
+                            memop, data->size, false, ra);
+             maybe_resized = true;
+             index = tlb_index(cpu, mmu_idx, addr);
+             entry = tlb_entry(cpu, mmu_idx, addr);
++        } else if (hit != entry) {
++            CPUTLBDesc *d = &cpu->neg.tlb.d[mmu_idx];
++            full = &d->vfulltlb[hit - d->vtable];
++            entry = hit;
++            /* Recheck remote dirty protection like a direct hit. */
++            tlb_addr = tlb_read_idx(entry, access_type);
++            goto check_flags;
+         }
+         tlb_addr = tlb_read_idx(entry, access_type) & ~TLB_INVALID_MASK;
+     }
+
+     full = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
++ check_flags:
+     flags = tlb_addr & (TLB_FLAGS_MASK & ~TLB_FORCE_SLOW);
+     flags |= full->slow_flags[access_type];
+
+@@ -2244,7 +2330,7 @@
+     l->page[1].size = 0;
+
+     /* Lookup and recognize exceptions from the first page. */
+-    mmu_lookup1(cpu, &l->page[0], l->memop, l->mmu_idx, type, ra);
++    mmu_lookup1(cpu, &l->page[0], l->memop, l->mmu_idx, type, ra, true);
+
+     last = addr + l->page[0].size - 1;
+     crosspage = (addr ^ last) & TARGET_PAGE_MASK;
+@@ -2279,7 +2365,7 @@
+          * If the lookup potentially resized the table, refresh the
+          * first CPUTLBEntryFull pointer.
+          */
+-        if (mmu_lookup1(cpu, &l->page[1], 0, l->mmu_idx, type, ra)) {
++        if (mmu_lookup1(cpu, &l->page[1], 0, l->mmu_idx, type, ra, false)) {
+             uintptr_t index = tlb_index(cpu, l->mmu_idx, addr);
+             l->page[0].full = &cpu->neg.tlb.d[l->mmu_idx].fulltlb[index];
+         }

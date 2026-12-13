@@ -1,0 +1,136 @@
+diff --git a/hw/arm/apple-silicon/a13_gxf.c b/hw/arm/apple-silicon/a13_gxf.c
+index bbe7db0..a8569c7 100644
+--- a/hw/arm/apple-silicon/a13_gxf.c
++++ b/hw/arm/apple-silicon/a13_gxf.c
+@@ -154,7 +154,8 @@ static void sprr_perm_el0_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                                                 : env->sprr.mprr_el_br_el1[0][0];
+     static unsigned logged;
+ 
+-    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
++    if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++        __atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
+         qemu_log_mask(LOG_GUEST_ERROR,
+                       "sprr: C1_5 write cpu%d el=%d pc=%016" PRIx64
+                       " value=%016" PRIx64 " old=%016" PRIx64
+@@ -221,7 +222,8 @@ static void sprr_c1_6_write(CPUARMState *env, const ARMCPRegInfo *ri,
+ {
+     static unsigned logged;
+ 
+-    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
++    if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++        __atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
+         qemu_log_mask(LOG_GUEST_ERROR,
+                       "sprr: C1_6 write cpu%d pc=%016" PRIx64
+                       " value=%016" PRIx64 " unified=%d guarded=%d\n",
+@@ -265,7 +267,8 @@ static void sprr_c3_0_write(CPUARMState *env, const ARMCPRegInfo *ri,
+ {
+     static unsigned logged;
+ 
+-    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
++    if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++        __atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
+         qemu_log_mask(LOG_GUEST_ERROR,
+                       "sprr: C3_0 write cpu%d pc=%016" PRIx64
+                       " value=%016" PRIx64 " unified=%d guarded=%d\n",
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 2ce85ef..58edbdd 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -8934,7 +8934,8 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
+         addr += 0x200;
+     }
+ 
+-    if (cs->cpu_index > 0 && cs->cpu_index < current_machine->smp.cpus) {
++    if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++        cs->cpu_index > 0 && cs->cpu_index < current_machine->smp.cpus) {
+         /* Diagnostic: secondary AP cores' first exceptions (SMP bring-up) */
+         static unsigned ap2_exc_log;
+         if (__atomic_fetch_add(&ap2_exc_log, 1, __ATOMIC_RELAXED) < 60) {
+@@ -8948,7 +8949,8 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
+                           env->cp15.sctlr_el[1], env->xregs[30]);
+         }
+     }
+-    if (cs->cpu_index == current_machine->smp.cpus) {
++    if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++        cs->cpu_index == current_machine->smp.cpus) {
+         /* Diagnostic: every exception the vresearch101 SEP core takes */
+         static unsigned sep_exc_log;
+         if (__atomic_fetch_add(&sep_exc_log, 1, __ATOMIC_RELAXED) < 200000) {
+@@ -8965,7 +8967,8 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
+                           env->xregs[20]);
+         }
+     }
+-    if (cs->exception_index == EXCP_UDEF &&
++    if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++        cs->exception_index == EXCP_UDEF &&
+         env->pc >= 0xffffffff00000000ULL && cs->cpu_index != 0) {
+         /* Diagnostic: sepOS undefined instruction; dump its x20 struct */
+         static unsigned sepos_udef_log;
+@@ -8998,7 +9001,8 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
+     case EXCP_GXF_ABORT:
+         addr = env->gxf.gxf_abort_el[new_el];
+         genter = true;
+-        if (cs->cpu_index == 0 &&
++        if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++            cs->cpu_index == 0 &&
+             __atomic_fetch_add(&gxf_abort_event_log, 1,
+                                __ATOMIC_RELAXED) < 32) {
+             qemu_log_mask(LOG_GUEST_ERROR,
+@@ -9012,7 +9016,8 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
+     EXC_ABORT:
+     case EXCP_PREFETCH_ABORT:
+     case EXCP_DATA_ABORT:
+-        if (env->pc >= 0x02000000 && env->pc < 0x02080000) {
++        if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++            env->pc >= 0x02000000 && env->pc < 0x02080000) {
+             /* Diagnostic: aborts in the vresearch101 SEP ROM */
+             MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
+             hwaddr pa = cpu_get_phys_page_attrs_debug(
+@@ -9024,7 +9029,8 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
+                           env->pc, env->exception.vaddress, pa,
+                           env->exception.syndrome);
+         }
+-        if (cs->exception_index == EXCP_DATA_ABORT &&
++        if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++            cs->exception_index == EXCP_DATA_ABORT &&
+             cs->cpu_index == 0 && env->exception.vaddress >= 0xfffffe0000000000ULL) {
+             static unsigned high_va_abort_log;
+             if (__atomic_fetch_add(&high_va_abort_log, 1,
+@@ -9128,7 +9134,8 @@ static void arm_cpu_do_interrupt_aarch64(CPUState *cs)
+         addr = env->gxf.gxf_enter_el[new_el];
+         genter = true;
+         env->gxf.esr_gl[new_el] = env->exception.syndrome;
+-        if (cs->cpu_index == 0 && (env->xregs[16] >> 48) != 0 &&
++        if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++            cs->cpu_index == 0 && (env->xregs[16] >> 48) != 0 &&
+             __atomic_fetch_add(&gxf_enter_event_log, 1,
+                                __ATOMIC_RELAXED) < 32) {
+             uint32_t insn = 0;
+diff --git a/target/arm/ptw.c b/target/arm/ptw.c
+index c4329fc..47d6a0b 100644
+--- a/target/arm/ptw.c
++++ b/target/arm/ptw.c
+@@ -2380,7 +2380,8 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
+         result->cacheattrs.shareability = extract32(attrs, 8, 2);
+     }
+ 
+-    if (address >= 0xfffffe7000000000ULL &&
++    if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++        address >= 0xfffffe7000000000ULL &&
+         address < 0xfffffe8000000000ULL) {
+         static unsigned high_va_log_count;
+         if (__atomic_fetch_add(&high_va_log_count, 1,
+diff --git a/target/arm/tcg/tlb_helper.c b/target/arm/tcg/tlb_helper.c
+index 670c73d..6818fe9 100644
+--- a/target/arm/tcg/tlb_helper.c
++++ b/target/arm/tcg/tlb_helper.c
+@@ -353,7 +353,8 @@ bool arm_cpu_tlb_fill_align(CPUState *cs, CPUTLBEntryFull *out, vaddr address,
+                               &res, fi)) {
+         res.f.extra.arm.pte_attrs = res.cacheattrs.attrs;
+         res.f.extra.arm.shareability = res.cacheattrs.shareability;
+-        if (cs->cpu_index == current_machine->smp.cpus &&
++        if (unlikely(qemu_loglevel_mask(LOG_GUEST_ERROR)) &&
++            cs->cpu_index == current_machine->smp.cpus &&
+             arm_current_el(&cpu->env) == 0 && access_type != MMU_INST_FETCH) {
+             /* Diagnostic: SEP-core EL0 data translations */
+             static unsigned sep_tlb_log;

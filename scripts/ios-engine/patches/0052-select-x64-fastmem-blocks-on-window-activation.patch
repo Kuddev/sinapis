@@ -1,0 +1,71 @@
+diff --git a/include/exec/translation-block.h b/include/exec/translation-block.h
+--- a/include/exec/translation-block.h
++++ b/include/exec/translation-block.h
+@@ -67,6 +67,7 @@
+ #define CF_NOIRQ         0x00010000 /* Generate an uninterruptible TB */
+ #define CF_PCREL         0x00020000 /* Opcodes in TB are PC-relative */
+ #define CF_BP_PAGE       0x00040000 /* Breakpoint present in code page */
++#define CF_SINAPIS_WINDOW 0x00080000 /* Emit checked automatic Fastmem accesses */
+ #define CF_CLUSTER_MASK  0xff000000 /* Top 8 bits are cluster ID */
+ #define CF_CLUSTER_SHIFT 24
+
+diff --git a/accel/tcg/cpu-exec-common.c b/accel/tcg/cpu-exec-common.c
+--- a/accel/tcg/cpu-exec-common.c
++++ b/accel/tcg/cpu-exec-common.c
+@@ -26,7 +26,7 @@
+
+ bool tcg_cflags_has(CPUState *cpu, uint32_t flags)
+ {
+-    return cpu->tcg_cflags & flags;
++    return qatomic_read(&cpu->tcg_cflags) & flags;
+ }
+
+ void tcg_cflags_set(CPUState *cpu, uint32_t flags)
+@@ -36,7 +36,7 @@
+
+ uint32_t curr_cflags(CPUState *cpu)
+ {
+-    uint32_t cflags = cpu->tcg_cflags;
++    uint32_t cflags = qatomic_read(&cpu->tcg_cflags);
+
+     /*
+      * Record gdb single-step.  We should be exiting the TB by raising
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -985,6 +985,12 @@
+ {
+     uintptr_t old, host = tb_next->vphone_host;
+
++#ifdef SINAPIS_SHADOW_INLINE
++    /* A one-shot cflags override may still select a pre-switch block. */
++    if ((tb_cflags(tb) ^ tb_cflags(tb_next)) & CF_SINAPIS_WINDOW) {
++        return;
++    }
++#endif
+     qemu_thread_jit_write();
+     assert(n < ARRAY_SIZE(tb->jmp_list_next));
+     qemu_spin_lock(&tb_next->jmp_lock);
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2488,16 +2488,18 @@
+ {
+     enum { SH_OFF = 1, SH_READ, SH_RW, SH_COUNT = 4 };
+     static __thread unsigned mode;
+-    static __thread bool indexed;
++    static __thread bool indexed, automatic;
+     if (!mode) {
+         const char *v = g_getenv("SINAPIS_TCG_SHADOW");
+         indexed = !g_strcmp0(g_getenv("SINAPIS_TCG_SHADOW_LAYOUT"), "indexed");
++        automatic = !g_strcmp0(g_getenv("SINAPIS_TCG_SHADOW_BASE"), "auto");
+         mode = !g_strcmp0(v, "fastverify") ? SH_READ | SH_COUNT :
+                !g_strcmp0(v, "fastread") ? SH_READ :
+                !g_strcmp0(v, "fastrwverify") ? SH_RW | SH_COUNT :
+                !g_strcmp0(v, "fastrw") ? SH_RW : SH_OFF;
+     }
+     if (mode == SH_OFF || (!is_ld && (mode & ~SH_COUNT) != SH_RW) ||
++        (automatic && !(s->gen_tb->cflags & CF_SINAPIS_WINDOW)) ||
+         s->addr_type != TCG_TYPE_I64 || TARGET_PAGE_BITS != 14 ||
+         (s->gen_tb->cflags & (CF_SINGLE_STEP | CF_MEMI_ONLY | CF_USE_ICOUNT))) {
+         return NULL;

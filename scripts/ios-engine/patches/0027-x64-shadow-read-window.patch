@@ -1,0 +1,176 @@
+diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
+--- a/include/exec/tlb-common.h
++++ b/include/exec/tlb-common.h
+@@ -51,6 +51,30 @@
+     uintptr_t mask;
+     /* The array of tlb entries itself. */
+     CPUTLBEntry *table;
++#if defined(SINAPIS_TCG_SHADOW) && defined(__x86_64__) && !defined(__ILP32__)
++#define SINAPIS_SHADOW_INLINE
++    /* A derived read-only translation. Never shared across CPUs or MMU modes. */
++    uintptr_t shadow_base, shadow_addend;
++    uint64_t shadow_valid[8];
++    uintptr_t shadow_checks, shadow_hits;
++#endif
+ } CPUTLBDescFast QEMU_ALIGNED(2 * sizeof(void *));
+
++static inline void sinapis_shadow_invalidate(CPUTLBDescFast *fast)
++{
++#ifdef SINAPIS_SHADOW_INLINE
++    memset(fast->shadow_valid, 0, sizeof(fast->shadow_valid));
++#endif
++}
++
++static inline void sinapis_shadow_forget(CPUTLBDescFast *fast, uint64_t va)
++{
++#ifdef SINAPIS_SHADOW_INLINE
++    uint64_t slot = (va - fast->shadow_base) >> 14;
++    if (slot < 512) {
++        fast->shadow_valid[slot / 64] &= ~(UINT64_C(1) << (slot & 63));
++    }
++#endif
++}
++
+ #endif /* EXEC_TLB_COMMON_H */
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -288,6 +288,7 @@
+
+ static void tlb_mmu_flush_locked(CPUTLBDesc *desc, CPUTLBDescFast *fast)
+ {
++    sinapis_shadow_invalidate(fast);
+     desc->n_used_entries = 0;
+     desc->large_page_addr = -1;
+     desc->large_page_mask = -1;
+@@ -440,6 +441,12 @@
+ void tlb_flush_asid_switch(CPUState *cpu, uint32_t asid, MMUIdxMap keep)
+ {
+     assert_cpu_is_self(cpu);
++#ifdef SINAPIS_SHADOW_INLINE
++    /* The global-only TTBR1 optimisation does not extend to the alias. */
++    for (int i = 0; i < NB_MMU_MODES; i++) {
++        sinapis_shadow_invalidate(cpu_tlb_fast(cpu, i));
++    }
++#endif
+     tlb_flush_mmuidx_work(cpu, ALL_MMUIDX_BITS & ~keep, asid);
+ }
+
+@@ -749,6 +756,7 @@
+     vaddr lp_addr = cpu->neg.tlb.d[midx].large_page_addr;
+     vaddr lp_mask = cpu->neg.tlb.d[midx].large_page_mask;
+
++    sinapis_shadow_forget(cpu_tlb_fast(cpu, midx), page);
+     /* Check if we need to flush due to large pages.  */
+     if ((page & lp_mask) == lp_addr) {
+         tlb_debug("forcing full flush midx %d (%016"
+@@ -966,6 +974,8 @@
+         vaddr page = addr + i;
+         CPUTLBEntry *entry = tlb_entry(cpu, midx, page);
+
++        /* A partial VA mask may match a different high-address alias. */
++        sinapis_shadow_forget(f, entry->addr_read);
+         if (tlb_flush_entry_mask_locked(entry, page, mask)) {
+             tlb_n_used_entries_dec(cpu, midx);
+         }
+@@ -1381,6 +1391,8 @@
+
+     index = tlb_index(cpu, mmu_idx, addr_page);
+     te = tlb_entry(cpu, mmu_idx, addr_page);
++    sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), te->addr_read);
++    sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), addr_page);
+
+     /*
+      * Hold the TLB lock for the rest of the function. We could acquire/release
+@@ -1592,6 +1604,8 @@
+             CPUTLBEntry tmptlb, *tlb = &cpu_tlb_fast(cpu, mmu_idx)->table[index];
+
+             qemu_spin_lock(&cpu->neg.tlb.c.lock);
++            sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), tlb->addr_read);
++            sinapis_shadow_forget(cpu_tlb_fast(cpu, mmu_idx), page);
+             copy_tlb_helper_locked(&tmptlb, tlb);
+             copy_tlb_helper_locked(tlb, vtlb);
+             copy_tlb_helper_locked(vtlb, &tmptlb);
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2417,6 +2417,53 @@
+ }
+ #endif
+
++#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++/* Choose once per translation thread. A shared TB does not contain a CPU,
++ * a RAM address or a window base. The descriptor belongs to the running CPU. */
++static TCGLabel *sinapis_out_shadow_read(TCGContext *s, TCGReg addr, int ofs)
++{
++    static __thread int mode;
++    if (!mode) {
++        const char *v = g_getenv("SINAPIS_TCG_SHADOW");
++        mode = !g_strcmp0(v, "fastverify") ? 3 :
++               !g_strcmp0(v, "fastread") ? 2 : 1;
++    }
++    if (mode == 1 || s->addr_type != TCG_TYPE_I64 || TARGET_PAGE_BITS != 14 ||
++        (s->gen_tb->cflags & (CF_SINGLE_STEP | CF_MEMI_ONLY | CF_USE_ICOUNT))) {
++        return NULL;
++    }
++
++    TCGLabel *normal = gen_new_label(), *done = gen_new_label();
++    if (mode == 3) {
++        tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
++                             ofs + offsetof(CPUTLBDescFast, shadow_checks));
++    }
++    /* Check full VA range and natural alignment before masking the slot.
++     * BT indexes 512 bits in the current MMU descriptor, never guest RAM. */
++    tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_L0, addr);
++    tcg_out_modrm_offset(s, OPC_ARITH_GvEv | (ARITH_SUB << 3) | P_REXW,
++                         TCG_REG_L0, TCG_AREG0,
++                         ofs + offsetof(CPUTLBDescFast, shadow_base));
++    tcg_out_modrm(s, OPC_GRP3_Ev | P_REXW, EXT3_TESTi, TCG_REG_L0);
++    tcg_out32(s, ~((512u << 14) - 8));
++    tcg_out_jxx(s, JCC_JNE, normal, true);
++    tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L0, 14);
++    tgen_arithi(s, ARITH_AND, TCG_REG_L0, 511, 0);
++    tcg_out_modrm_offset(s, 0xa3 | P_EXT | P_REXW, TCG_REG_L0, TCG_AREG0,
++                         ofs + offsetof(CPUTLBDescFast, shadow_valid));
++    tcg_out_jxx(s, JCC_JAE, normal, true);
++    if (mode == 3) {
++        tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
++                             ofs + offsetof(CPUTLBDescFast, shadow_hits));
++    }
++    tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
++               ofs + offsetof(CPUTLBDescFast, shadow_addend));
++    tcg_out_jxx(s, JCC_JMP, done, true);
++    tcg_out_label(s, normal);
++    return done;
++}
++#endif
++
+ /*
+  * Perform the TLB load and compare.
+  * Return a TCGLabelQemuLdst structure if the slow path
+@@ -2463,6 +2510,13 @@
+         }
+     }
+
++#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++    TCGLabel *shadow_done = NULL;
++    if (is_ld && (opc & (MO_SIZE | MO_BSWAP | MO_SIGN)) == MO_LEUQ &&
++        h->aa.align <= MO_64) {
++        shadow_done = sinapis_out_shadow_read(s, addr, fast_ofs);
++    }
++#endif
+     tcg_out_mov(s, tlbtype, TCG_REG_L0, addr);
+     tcg_out_shifti(s, SHIFT_SHR + tlbrexw, TCG_REG_L0,
+                     TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
+@@ -2499,6 +2553,11 @@
+     /* TLB Hit.  */
+     tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_REG_L0,
+                 offsetof(CPUTLBEntry, addend));
++#if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++    if (shadow_done) {
++        tcg_out_label(s, shadow_done);
++    }
++#endif
+
+     return ldst;
+ }

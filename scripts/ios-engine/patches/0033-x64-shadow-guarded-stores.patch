@@ -1,0 +1,154 @@
+diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
+--- a/include/exec/tlb-common.h
++++ b/include/exec/tlb-common.h
+@@ -19,6 +19,8 @@
+ #ifndef EXEC_TLB_COMMON_H
+ #define EXEC_TLB_COMMON_H 1
+
++#include "qemu/atomic.h"
++
+ #define CPU_TLB_ENTRY_BITS (HOST_LONG_BITS == 32 ? 4 : 5)
+
+ /* Minimalized TLB entry for use by TCG fast path. */
+@@ -53,17 +55,29 @@
+     CPUTLBEntry *table;
+ #if defined(SINAPIS_TCG_SHADOW) && defined(__x86_64__) && !defined(__ILP32__)
+ #define SINAPIS_SHADOW_INLINE
+-    /* A derived read-only translation. Never shared across CPUs or MMU modes. */
++    /* Derived translations. Never shared across CPUs or MMU modes. */
+     uintptr_t shadow_base, shadow_addend;
+-    uint64_t shadow_valid[8];
+-    uintptr_t shadow_checks, shadow_hits;
++    uint64_t shadow_valid[8], shadow_write[8];
++    uintptr_t shadow_checks, shadow_hits, shadow_st_checks, shadow_st_hits;
+ #endif
+ } CPUTLBDescFast QEMU_ALIGNED(2 * sizeof(void *));
+
++/* tlb_reset_dirty can revoke write access from a different vCPU.
++ * New grants take the TLB lock; the JIT reads one aligned word. */
++static inline void sinapis_shadow_reset_write(CPUTLBDescFast *fast)
++{
++#ifdef SINAPIS_SHADOW_INLINE
++    for (int i = 0; i < 8; i++) {
++        qatomic_set(&fast->shadow_write[i], 0);
++    }
++#endif
++}
++
+ static inline void sinapis_shadow_invalidate(CPUTLBDescFast *fast)
+ {
+ #ifdef SINAPIS_SHADOW_INLINE
+     memset(fast->shadow_valid, 0, sizeof(fast->shadow_valid));
++    sinapis_shadow_reset_write(fast);
+ #endif
+ }
+
+@@ -72,7 +86,11 @@
+ #ifdef SINAPIS_SHADOW_INLINE
+     uint64_t slot = (va - fast->shadow_base) >> 14;
+     if (slot < 512) {
+-        fast->shadow_valid[slot / 64] &= ~(UINT64_C(1) << (slot & 63));
++        uint64_t bit = UINT64_C(1) << (slot & 63);
++        fast->shadow_valid[slot / 64] &= ~bit;
++        if (qatomic_read(&fast->shadow_write[slot / 64]) & bit) {
++            qatomic_and(&fast->shadow_write[slot / 64], ~bit);
++        }
+     }
+ #endif
+ }
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1222,6 +1222,8 @@
+         unsigned int n = tlb_n_entries(fast);
+         unsigned int i;
+
++        /* Serialize with shadow write grants even for physical aliases. */
++        sinapis_shadow_reset_write(fast);
+         for (i = 0; i < n; i++) {
+             tlb_reset_dirty_range_locked(&desc->fulltlb[i], &fast->table[i],
+                                          start, length);
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2469,24 +2469,30 @@
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+ /* Choose once per translation thread. A shared TB does not contain a CPU,
+  * a RAM address or a window base. The descriptor belongs to the running CPU. */
+-static TCGLabel *sinapis_out_shadow_read(TCGContext *s, TCGReg addr, int ofs,
+-                                         unsigned width)
++static TCGLabel *sinapis_out_shadow_access(TCGContext *s, TCGReg addr, int ofs,
++                                          unsigned width, bool is_ld)
+ {
+-    static __thread int mode;
++    enum { SH_OFF = 1, SH_READ, SH_RW, SH_COUNT = 4 };
++    static __thread unsigned mode;
+     if (!mode) {
+         const char *v = g_getenv("SINAPIS_TCG_SHADOW");
+-        mode = !g_strcmp0(v, "fastverify") ? 3 :
+-               !g_strcmp0(v, "fastread") ? 2 : 1;
++        mode = !g_strcmp0(v, "fastverify") ? SH_READ | SH_COUNT :
++               !g_strcmp0(v, "fastread") ? SH_READ :
++               !g_strcmp0(v, "fastrwverify") ? SH_RW | SH_COUNT :
++               !g_strcmp0(v, "fastrw") ? SH_RW : SH_OFF;
+     }
+-    if (mode == 1 || s->addr_type != TCG_TYPE_I64 || TARGET_PAGE_BITS != 14 ||
++    if (mode == SH_OFF || (!is_ld && (mode & ~SH_COUNT) != SH_RW) ||
++        s->addr_type != TCG_TYPE_I64 || TARGET_PAGE_BITS != 14 ||
+         (s->gen_tb->cflags & (CF_SINGLE_STEP | CF_MEMI_ONLY | CF_USE_ICOUNT))) {
+         return NULL;
+     }
+
+     TCGLabel *normal = gen_new_label(), *done = gen_new_label();
+-    if (mode == 3) {
++    if (mode & SH_COUNT) {
++        int checks = is_ld ? offsetof(CPUTLBDescFast, shadow_checks) :
++                     offsetof(CPUTLBDescFast, shadow_st_checks);
+         tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
+-                             ofs + offsetof(CPUTLBDescFast, shadow_checks));
++                             ofs + checks);
+     }
+     /* The window size is a power of two. Test both high bits and alignment
+      * before extracting the bitmap word and the bit within it. */
+@@ -2502,20 +2508,23 @@
+     tcg_out_mov(s, TCG_TYPE_I32, TCG_REG_L1, TCG_REG_L0);
+     tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L1, 14 + 6);
+     tgen_arithi(s, ARITH_AND, TCG_REG_L1, 7, 0);
++    int bitmap = is_ld ? offsetof(CPUTLBDescFast, shadow_valid) :
++                 offsetof(CPUTLBDescFast, shadow_write);
+     tcg_out_modrm_sib_offset(s, OPC_MOVL_GvEv | P_REXW, TCG_REG_L1,
+-                             TCG_AREG0, TCG_REG_L1, 3,
+-                             ofs + offsetof(CPUTLBDescFast, shadow_valid));
++                             TCG_AREG0, TCG_REG_L1, 3, ofs + bitmap);
+     tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L0, 14);
+     tcg_out_modrm(s, 0xa3 | P_EXT | P_REXW, TCG_REG_L0, TCG_REG_L1);
+-    if (mode == 3) {
++    if (mode & SH_COUNT) {
++        int hits = is_ld ? offsetof(CPUTLBDescFast, shadow_hits) :
++                   offsetof(CPUTLBDescFast, shadow_st_hits);
+         tcg_out_jxx(s, JCC_JAE, normal, true);
+         tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
+-                             ofs + offsetof(CPUTLBDescFast, shadow_hits));
++                             ofs + hits);
+     }
+     /* MOV preserves the carry bit tested by JB. */
+     tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
+                ofs + offsetof(CPUTLBDescFast, shadow_addend));
+-    tcg_out_jxx(s, mode == 3 ? JCC_JMP : JCC_JB, done, true);
++    tcg_out_jxx(s, mode & SH_COUNT ? JCC_JMP : JCC_JB, done, true);
+     tcg_out_label(s, normal);
+     return done;
+ }
+@@ -2569,9 +2578,9 @@
+
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+     TCGLabel *shadow_done = NULL;
+-    if (is_ld && !(opc & MO_BSWAP) && s_bits <= MO_64 &&
+-        h->aa.align <= s_bits) {
+-        shadow_done = sinapis_out_shadow_read(s, addr, fast_ofs, 1u << s_bits);
++    if (!(opc & MO_BSWAP) && s_bits <= MO_64 && h->aa.align <= s_bits) {
++        shadow_done = sinapis_out_shadow_access(s, addr, fast_ofs,
++                                                1u << s_bits, is_ld);
+     }
+ #endif
+     tcg_out_mov(s, tlbtype, TCG_REG_L0, addr);

@@ -15,7 +15,8 @@
 #include <sys/wait.h>
 #endif
 
-enum { PAGE_BYTES = SINAPIS_SHADOW_PAGE, SECTOR = 4096, BYTES = 4 * PAGE_BYTES };
+enum { PAGE_BYTES = SINAPIS_SHADOW_PAGE, SECTOR = 4096,
+       GROUP = SINAPIS_SHADOW_GROUP * PAGE_BYTES, BYTES = 2 * GROUP };
 
 #define CHECK(expr) do {                                                    \
     if (!(expr)) {                                                          \
@@ -23,6 +24,34 @@ enum { PAGE_BYTES = SINAPIS_SHADOW_PAGE, SECTOR = 4096, BYTES = 4 * PAGE_BYTES }
         return 1;                                                           \
     }                                                                       \
 } while (0)
+
+/* Compare every lookup with a linear scan as a window fills in three
+ * orders, including the last boundary just past the highest slot. */
+static int check_boundaries(void)
+{
+    enum { n = SINAPIS_SHADOW_SLOTS + 1 };
+    const unsigned steps[] = { 1, n - 1, 127 };
+    for (unsigned k = 0; k < sizeof(steps) / sizeof(steps[0]); k++) {
+        SinapisShadowBoundaries b = { 0 };
+        bool marks[n] = { false };
+        for (unsigned i = 0; i <= n; i++) {
+            int last = -1;
+            for (unsigned j = 0; j < n; j++) {
+                if (marks[j]) {
+                    last = j;
+                }
+                CHECK(sinapis_shadow_floor(&b, j) == last);
+            }
+            if (i < n) {
+                unsigned at = ((i + 1) * steps[k]) % n;
+                CHECK(!marks[at]);
+                marks[at] = true;
+                sinapis_shadow_mark(&b, at);
+            }
+        }
+    }
+    return 0;
+}
 
 #ifdef SINAPIS_SHADOW_WINDOWS
 static LONG seen;
@@ -159,9 +188,157 @@ static int expect_segv(SinapisShadow *s, bool write_access)
 }
 #endif
 
-int main(void)
+/* Link this probe with -Wl,--wrap=mmap -DTEST_GROUP_ONLY on Linux to
+ * emulate a host that rejects 16 KiB section views. */
+#if defined(TEST_GROUP_ONLY) && !defined(SINAPIS_SHADOW_WINDOWS)
+void *__real_mmap(void *, size_t, int, int, int, off_t);
+void *__wrap_mmap(void *addr, size_t size, int prot, int flags, int fd, off_t off)
+{
+    if (size == PAGE_BYTES && (flags & MAP_SHARED) && (flags & MAP_FIXED)) {
+        return MAP_FAILED;
+    }
+    return __real_mmap(addr, size, prot, flags, fd, off);
+}
+#endif
+
+static int permission_cycle(intptr_t file, uint8_t *base, bool grouped)
+{
+    unsigned count = grouped ? SINAPIS_SHADOW_GROUP : 1;
+    unsigned slot = SINAPIS_SHADOW_SLOTS - count;
+    SinapisShadow s = { .group64 = grouped };
+    CHECK(sinapis_shadow_platform_init(&s, false));
+    uint8_t *view = s.base + slot * PAGE_BYTES;
+    CHECK(!sinapis_shadow_protect_view(&s, slot, true));
+    CHECK(!sinapis_shadow_protect_view(&s, SINAPIS_SHADOW_SLOTS, false));
+    CHECK(sinapis_shadow_map_view(&s, slot, file, GROUP, true));
+    if (grouped) {
+        CHECK(!sinapis_shadow_protect_view(&s, slot + 1, false));
+    }
+    for (unsigned i = 0; i < 8; i++) {
+        bool writable = i & 1;
+        CHECK(sinapis_shadow_protect_view(&s, slot, writable));
+        for (unsigned j = 0; j < count * PAGE_BYTES; j += SECTOR) {
+#ifdef SINAPIS_SHADOW_WINDOWS
+            MEMORY_BASIC_INFORMATION mem;
+            CHECK(VirtualQuery(view + j, &mem, sizeof(mem)) &&
+                  mem.Protect == (writable ? PAGE_READWRITE : PAGE_READONLY));
+#endif
+            volatile uint64_t *alias = (volatile uint64_t *)(view + j);
+            volatile uint64_t *backing = (volatile uint64_t *)(base + GROUP + j);
+            uint64_t value = i * GROUP + j;
+            if (writable) {
+                *alias = value;
+            } else {
+                *backing = value;
+            }
+            CHECK(*alias == value && *backing == value);
+        }
+    }
+    CHECK(sinapis_shadow_map_view(&s, slot, file, 0, false));
+    CHECK(!sinapis_shadow_protect_view(&s, slot, true));
+    CHECK(sinapis_shadow_revoke(&s, slot));
+    CHECK(!sinapis_shadow_protect_view(&s, slot, false));
+    sinapis_shadow_release(&s);
+    return 0;
+}
+
+static int grouped_window(intptr_t file, uint8_t *base)
+{
+    static const unsigned slots[] = { 508, 0, 4, 252, 256, 252, 508 };
+    SinapisShadow s = { .group64 = true };
+    CHECK(sinapis_shadow_platform_init(&s, false));
+    CHECK(!sinapis_shadow_map_view(&s, 1, file, 0, true));
+    for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
+        unsigned slot = slots[i], off = (i & 1) * GROUP;
+        uint8_t *view = s.base + slot * PAGE_BYTES;
+        CHECK(sinapis_shadow_map_view(&s, slot, file, off, true));
+        CHECK(!sinapis_shadow_revoke(&s, slot + 1));
+        for (unsigned j = 0; j < GROUP; j += SECTOR) {
+            *(volatile uint64_t *)(view + j) = i * GROUP + j;
+            CHECK(*(volatile uint64_t *)(base + off + j) == i * GROUP + j);
+        }
+        off ^= GROUP;
+        CHECK(sinapis_shadow_map_view(&s, slot, file, off, false));
+        for (unsigned j = SECTOR - 8; j < GROUP; j += SECTOR) {
+            *(volatile uint64_t *)(base + off + j) = i * GROUP + j;
+            CHECK(*(volatile uint64_t *)(view + j) == i * GROUP + j);
+        }
+#ifdef SINAPIS_SHADOW_WINDOWS
+        MEMORY_BASIC_INFORMATION mem;
+        CHECK(sinapis_shadow_floor(&s.boundaries, slot + 3) == (int)slot);
+        CHECK(sinapis_shadow_floor(&s.boundaries, slot + 4) == (int)slot + 4);
+        CHECK(VirtualQuery(view + GROUP - 1, &mem, sizeof(mem)) &&
+              mem.Protect == PAGE_READONLY);
+#endif
+    }
+    CHECK(!sinapis_shadow_map_view(&s, 508, file, PAGE_BYTES, true));
+    CHECK(s.state[508] == SINAPIS_SHADOW_EMPTY && !s.disabled);
+    CHECK(!sinapis_shadow_map_view(&s, 508, file, BYTES, false));
+    sinapis_shadow_release(&s);
+#ifdef SINAPIS_SHADOW_WINDOWS
+    MEMORY_BASIC_INFORMATION mem;
+    CHECK(VirtualQuery(s.reservation, &mem, sizeof(mem)) && mem.State == MEM_FREE);
+    for (unsigned slot = 0; slot <= SINAPIS_SHADOW_SLOTS; slot += 4) {
+        CHECK(VirtualQuery(s.base + slot * PAGE_BYTES, &mem, sizeof(mem)) &&
+              mem.State == MEM_FREE);
+    }
+#endif
+    return 0;
+}
+
+static int sparse_window(intptr_t file, uint8_t *base)
+{
+    static const unsigned slots[] = { 511, 127, 0, 128, 126, 510, 127 };
+    SinapisShadow s = { 0 };
+    CHECK(sinapis_shadow_platform_init(&s, false));
+    CHECK(sinapis_shadow_map_view(&s, 127, file, PAGE_BYTES, true));
+    *(volatile uint64_t *)(s.base + 127 * PAGE_BYTES) = 0xfeed;
+    CHECK(*(volatile uint64_t *)(base + PAGE_BYTES) == 0xfeed);
+#ifdef SINAPIS_SHADOW_WINDOWS
+    HANDLE proc = GetCurrentProcess(), ro;
+    CHECK(!s.veh);
+    CHECK(DuplicateHandle(proc, (HANDLE)file, proc, &ro, SECTION_MAP_READ,
+                          FALSE, 0));
+    file = (intptr_t)ro;
+#endif
+    for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
+        unsigned offset = (i % 4) * PAGE_BYTES;
+        uint64_t value;
+        *(uint64_t *)(base + offset) = i + 1;
+        CHECK(sinapis_shadow_map_view(&s, slots[i], file, offset, false));
+        CHECK(sinapis_shadow_load64(s.base + slots[i] * PAGE_BYTES, &value));
+        CHECK(value == i + 1);
+    }
+    CHECK(!sinapis_shadow_map_view(&s, 37, file, BYTES, false));
+#ifdef SINAPIS_SHADOW_WINDOWS
+    CHECK(CloseHandle(ro));
+    CHECK(sinapis_shadow_floor(&s.boundaries, 37) == 37);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 39) == 38);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 126) == 126);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 130) == 129);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 509) == 129);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 510) == 510);
+    CHECK(sinapis_shadow_floor(&s.boundaries, 512) == 512);
+#endif
+    sinapis_shadow_release(&s);
+#ifdef SINAPIS_SHADOW_WINDOWS
+    MEMORY_BASIC_INFORMATION mem;
+    CHECK(VirtualQuery(s.reservation, &mem, sizeof(mem)) && mem.State == MEM_FREE);
+    for (unsigned i = 0; i <= SINAPIS_SHADOW_SLOTS; i++) {
+        CHECK(VirtualQuery(s.base + i * PAGE_BYTES, &mem, sizeof(mem)) &&
+              mem.State == MEM_FREE);
+    }
+#endif
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     SinapisShadow s = { 0 }, other = { 0 };
+    bool groups_only = argc == 2 && !strcmp(argv[1], "--group64");
+    bool automatic = argc == 2 && !strcmp(argv[1], "--auto");
+    CHECK(argc == 1 || groups_only || automatic);
+    CHECK(!check_boundaries());
     uint64_t value = 42;
     CHECK(!sinapis_shadow_read(&s, 0, 0, &value));
 #ifdef SINAPIS_SHADOW_WINDOWS
@@ -186,6 +363,39 @@ int main(void)
     uint8_t *base = mmap(NULL, BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
     CHECK(base != MAP_FAILED);
 #endif
+    if (automatic) {
+        memset(base, 0x5a, BYTES);
+        CHECK(!sinapis_shadow_view_size(file, 0, GROUP - 1, 0, false));
+        CHECK(!sinapis_shadow_view_size(file, UINT64_MAX, BYTES, 0, false));
+        CHECK(!sinapis_shadow_view_size(-1, 0, BYTES, 0, false));
+        for (int rw = 0; rw <= 1; rw++) {
+            unsigned size = sinapis_shadow_view_size(file, 0, BYTES, 0, rw);
+            CHECK(size == PAGE_BYTES || size == GROUP);
+#ifdef TEST_GROUP_ONLY
+            CHECK(size == GROUP);
+#endif
+            unsigned unaligned = sinapis_shadow_view_size(file, 0, BYTES,
+                                                          PAGE_BYTES, rw);
+            CHECK(unaligned == (size == GROUP ? 0 : PAGE_BYTES));
+            printf("tcg-shadow: rw=%d view_kib=%u\n", rw, size / 1024);
+            groups_only = size == GROUP;
+        }
+        for (unsigned i = 0; i < BYTES; i++) {
+            CHECK(base[i] == 0x5a);
+        }
+    }
+    CHECK(!grouped_window(file, base));
+    CHECK(!permission_cycle(file, base, true));
+    puts("tcg-shadow: grouped 64 KiB views, replacement and revocation passed");
+    if (groups_only) {
+#ifdef SINAPIS_SHADOW_WINDOWS
+        CHECK(RemoveVectoredExceptionHandler(first));
+        CHECK(UnmapViewOfFile(base) && CloseHandle(section));
+#else
+        CHECK(!munmap(base, BYTES) && !close(file));
+#endif
+        return 0;
+    }
     if (!sinapis_shadow_init(&s)) {
         fprintf(stderr, "tcg-shadow: unsupported window or existing handler\n");
         return 77;
@@ -259,6 +469,8 @@ int main(void)
     CHECK(!sinapis_shadow_map(&s, 1, file, UINT64_MAX - PAGE_BYTES + 1));
     CHECK(!sinapis_shadow_read(&s, 1, 0, &value));
     CHECK(value == 42 && s.faults == 512);
+    CHECK(!sparse_window(file, base));
+    CHECK(!permission_cycle(file, base, false));
     CHECK(sinapis_shadow_map(&s, 511, file, 0));
 #ifdef SINAPIS_SHADOW_WINDOWS
     uint8_t *last = s.base + 511 * PAGE_BYTES;

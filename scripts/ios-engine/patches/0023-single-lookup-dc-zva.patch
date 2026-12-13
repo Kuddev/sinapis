@@ -1,0 +1,83 @@
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 028e6c2..d9163d3 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -3138,11 +3138,10 @@ static bool vphone_fast_cnt(DisasContext *s, const ARMCPRegInfo *ri, bool isread
+  * page with DC ZVA, 64 bytes at a time (256 per 16 KiB page, millions a
+  * second when a process touches fresh memory), and each one called the
+  * access-check helper and helper_dc_zva (a TLB lookup in C and a memset).
+- * 1 (the default): the block is zeroed by stores in the generated code
+- * through the softmmu fast path: first one byte at the operand's own
+- * address, so that a fault reports that address as the helper's probe did,
+- * then the aligned block in 16-byte stores; the slow path handles faults,
+- * watchpoints, code pages and I/O. At EL1 on a core without EL2 the access
++ * 1 (the default): inline the block stores. On x86-64, a 64-byte block
++ * can use one TLB check; the generic sequence first stores one byte at
++ * the operand's own address so that a fault reports the original VA,
++ * then clears the block in 16-byte stores. At EL1 without EL2 the access
+  * check (aa64_zva_access) cannot trap and is left out. Not with MTE.
+  * 0: QEMU's helpers.
+  */
+@@ -3164,8 +3163,61 @@ static void vphone_gen_zva(DisasContext *s, TCGv_i64 va)
+     TCGv_i64 zero = tcg_constant_i64(0);
+     TCGv_i64 base = tcg_temp_new_i64();
+     TCGv_i64 addr = tcg_temp_new_i64();
+-    TCGv_i128 z = tcg_temp_new_i128();
++    TCGv_i128 z;
++
++#if defined(__x86_64__) && !defined(CONFIG_PLUGIN) && \
++    !defined(CONFIG_TCG_INTERPRETER) && !defined(CONFIG_USER_ONLY)
++    if (len == 64 && !s->ata[0] && !s->ss_active &&
++        !(tb_cflags(s->base.tb) &
++          (CF_USE_ICOUNT | CF_MEMI_ONLY | CF_SINGLE_STEP))) {
++        int fi = mmuidx_to_fast_index(midx);
++        intptr_t f = offsetof(CPUNegativeOffsetState, tlb.f[fi]) -
++                     sizeof(CPUNegativeOffsetState);
++        TCGv_ptr table = tcg_temp_new_ptr();
++        TCGv_ptr entry = tcg_temp_new_ptr();
++        TCGLabel *slow = gen_new_label();
++        TCGLabel *done = gen_new_label();
+ 
++        /*
++         * The aligned block fits in one target page (checked at realize).
++         * Require a bare write tag: even one flag, including NOTDIRTY,
++         * FORCE_SLOW, INVALID or MMIO, excludes direct host stores.
++         */
++        tcg_gen_shri_i64(addr, va, TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
++        tcg_gen_ld_i64(base, tcg_env, f + offsetof(CPUTLBDescFast, mask));
++        tcg_gen_and_i64(addr, addr, base);
++        tcg_gen_ld_ptr(table, tcg_env, f + offsetof(CPUTLBDescFast, table));
++        tcg_gen_trunc_i64_ptr(entry, addr);
++        tcg_gen_add_ptr(entry, entry, table);
++        tcg_gen_ld_i64(addr, entry, offsetof(CPUTLBEntry, addr_write));
++        tcg_gen_andi_i64(base, va, TARGET_PAGE_MASK);
++        tcg_gen_brcond_i64(TCG_COND_NE, addr, base, slow);
++
++        tcg_gen_ld_i64(addr, entry, offsetof(CPUTLBEntry, addend));
++        tcg_gen_andi_i64(base, va, -64);
++        tcg_gen_add_i64(addr, addr, base);
++        tcg_gen_trunc_i64_ptr(entry, addr);
++        if (tcg_op_supported(INDEX_op_st_vec, TCG_TYPE_V256, 0)) {
++            TCGv_vec zeros = tcg_constant_vec(TCG_TYPE_V256, MO_64, 0);
++
++            tcg_gen_st_vec(zeros, entry, 0);
++            tcg_gen_st_vec(zeros, entry, 32);
++        } else {
++            for (int i = 0; i < 64; i += 8) {
++                tcg_gen_st_i64(zero, entry, i);
++            }
++        }
++        tcg_gen_br(done);
++
++        gen_set_label(slow);
++        /* Probe the original VA for faults and the block for watchpoints. */
++        gen_helper_dc_zva(tcg_env, va);
++        gen_set_label(done);
++        return;
++    }
++#endif
++
++    z = tcg_temp_new_i128();
+     tcg_gen_qemu_st_i64(zero, va, midx, MO_UB);
+     tcg_gen_andi_i64(base, va, -(int64_t)len);
+     tcg_gen_concat_i64_i128(z, zero, zero);

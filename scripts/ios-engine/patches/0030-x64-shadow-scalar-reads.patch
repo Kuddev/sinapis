@@ -1,0 +1,96 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -2036,6 +2036,11 @@
+         if (unlikely(flags & TLB_BSWAP)) {
+             l->memop ^= MO_BSWAP;
+         }
++#ifdef SINAPIS_SHADOW_PROBE
++        if (type == MMU_DATA_LOAD && !flags && l->page[0].size <= 8) {
++            sinapis_shadow_redirect_load(cpu, l);
++        }
++#endif
+     } else {
+         /* Finish compute of page crossing. */
+         vaddr addr1 = last & TARGET_PAGE_MASK;
+@@ -2659,11 +2664,6 @@
+     cpu_req_mo(cpu, TCG_MO_LD_LD | TCG_MO_ST_LD);
+     crosspage = mmu_lookup(cpu, addr, oi, ra, access_type, &l);
+     if (likely(!crosspage)) {
+-#ifdef SINAPIS_SHADOW_PROBE
+-        if (access_type == MMU_DATA_LOAD && sinapis_probe_ld8(cpu, &l, &ret)) {
+-            return ret;
+-        }
+-#endif
+         return do_ld_8(cpu, &l.page[0], l.mmu_idx, access_type, l.memop, ra);
+     }
+
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2444,7 +2444,8 @@
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+ /* Choose once per translation thread. A shared TB does not contain a CPU,
+  * a RAM address or a window base. The descriptor belongs to the running CPU. */
+-static TCGLabel *sinapis_out_shadow_read(TCGContext *s, TCGReg addr, int ofs)
++static TCGLabel *sinapis_out_shadow_read(TCGContext *s, TCGReg addr, int ofs,
++                                         unsigned width)
+ {
+     static __thread int mode;
+     if (!mode) {
+@@ -2462,27 +2463,34 @@
+         tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
+                              ofs + offsetof(CPUTLBDescFast, shadow_checks));
+     }
+-    /* Check full VA range and natural alignment before masking the slot.
+-     * BT indexes 512 bits in the current MMU descriptor, never guest RAM. */
++    /* The window size is a power of two. Test both high bits and alignment
++     * before extracting the bitmap word and the bit within it. */
+     tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_L0, addr);
+     tcg_out_modrm_offset(s, OPC_ARITH_GvEv | (ARITH_SUB << 3) | P_REXW,
+                          TCG_REG_L0, TCG_AREG0,
+                          ofs + offsetof(CPUTLBDescFast, shadow_base));
+     tcg_out_modrm(s, OPC_GRP3_Ev | P_REXW, EXT3_TESTi, TCG_REG_L0);
+-    tcg_out32(s, ~((512u << 14) - 8));
++    tcg_out32(s, ~((512u << 14) - width));
+     tcg_out_jxx(s, JCC_JNE, normal, true);
++    /* Avoid the microcoded memory form of BT. The index into the descriptor
++     * stays bounded even on a mispredicted range check. */
++    tcg_out_mov(s, TCG_TYPE_I32, TCG_REG_L1, TCG_REG_L0);
++    tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L1, 14 + 6);
++    tgen_arithi(s, ARITH_AND, TCG_REG_L1, 7, 0);
++    tcg_out_modrm_sib_offset(s, OPC_MOVL_GvEv | P_REXW, TCG_REG_L1,
++                             TCG_AREG0, TCG_REG_L1, 3,
++                             ofs + offsetof(CPUTLBDescFast, shadow_valid));
+     tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L0, 14);
+-    tgen_arithi(s, ARITH_AND, TCG_REG_L0, 511, 0);
+-    tcg_out_modrm_offset(s, 0xa3 | P_EXT | P_REXW, TCG_REG_L0, TCG_AREG0,
+-                         ofs + offsetof(CPUTLBDescFast, shadow_valid));
+-    tcg_out_jxx(s, JCC_JAE, normal, true);
++    tcg_out_modrm(s, 0xa3 | P_EXT | P_REXW, TCG_REG_L0, TCG_REG_L1);
+     if (mode == 3) {
++        tcg_out_jxx(s, JCC_JAE, normal, true);
+         tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
+                              ofs + offsetof(CPUTLBDescFast, shadow_hits));
+     }
++    /* MOV preserves the carry bit tested by JB. */
+     tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
+                ofs + offsetof(CPUTLBDescFast, shadow_addend));
+-    tcg_out_jxx(s, JCC_JMP, done, true);
++    tcg_out_jxx(s, mode == 3 ? JCC_JMP : JCC_JB, done, true);
+     tcg_out_label(s, normal);
+     return done;
+ }
+@@ -2536,9 +2544,9 @@
+
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+     TCGLabel *shadow_done = NULL;
+-    if (is_ld && (opc & (MO_SIZE | MO_BSWAP | MO_SIGN)) == MO_LEUQ &&
+-        h->aa.align <= MO_64) {
+-        shadow_done = sinapis_out_shadow_read(s, addr, fast_ofs);
++    if (is_ld && !(opc & MO_BSWAP) && s_bits <= MO_64 &&
++        h->aa.align <= s_bits) {
++        shadow_done = sinapis_out_shadow_read(s, addr, fast_ofs, 1u << s_bits);
+     }
+ #endif
+     tcg_out_mov(s, tlbtype, TCG_REG_L0, addr);

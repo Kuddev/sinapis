@@ -1,0 +1,25 @@
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2509,6 +2509,8 @@
+ #endif
+
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
++#include "qemu/sinapis-shadow-tcg.h"
++
+ static void sinapis_out_page_index(TCGContext *s, TCGReg addr)
+ {
+     tcg_out_mov(s, TCG_TYPE_I32, TCG_REG_L0, addr);
+@@ -2536,7 +2538,11 @@
+     static __thread bool indexed, automatic;
+     if (!mode) {
+         const char *v = g_getenv("SINAPIS_TCG_SHADOW");
+-        indexed = !g_strcmp0(g_getenv("SINAPIS_TCG_SHADOW_LAYOUT"), "indexed");
++        const char *layout = g_getenv("SINAPIS_TCG_SHADOW_LAYOUT");
++        /* An automatic layout may reprobe the section after a VM pause.
++         * Cached TBs must handle either outcome without recompilation. */
++        indexed = !g_strcmp0(layout, "indexed") ||
++                  sinapis_shadow_auto_layout(layout);
+         automatic = !g_strcmp0(g_getenv("SINAPIS_TCG_SHADOW_BASE"), "auto");
+         mode = !g_strcmp0(v, "fastverify") ? SH_READ | SH_COUNT :
+                !g_strcmp0(v, "fastread") ? SH_READ :

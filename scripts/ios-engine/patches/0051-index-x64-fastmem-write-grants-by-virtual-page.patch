@@ -1,0 +1,76 @@
+diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
+--- a/include/exec/tlb-common.h
++++ b/include/exec/tlb-common.h
+@@ -103,20 +103,19 @@
+ static inline void sinapis_shadow_forget(CPUTLBDescFast *fast, uint64_t va)
+ {
+ #ifdef SINAPIS_SHADOW_INLINE
+-    uint64_t slot = (va - fast->shadow_base) >> 14;
+-    if (slot < 512) {
++    if (((va - fast->shadow_base) >> 14) < 512) {
+         /* A 64 KiB host view is authorized as one unit. Any leaf
+          * invalidation removes all four grants before remapping. */
+-        uint64_t bit = fast->shadow_group64 ? UINT64_C(15) << (slot & 60) :
+-                       UINT64_C(1) << (slot & 63);
+         unsigned index = (va >> 14) & 511;
++        uint64_t bit = fast->shadow_group64 ? UINT64_C(15) << (index & 60) :
++                       UINT64_C(1) << (index & 63);
+         if (fast->shadow_group64) {
+             memset(&fast->shadow_read_tag[index & ~3u], -1, 4 * sizeof(uint64_t));
+         } else {
+             fast->shadow_read_tag[index] = UINT64_MAX;
+         }
+-        if (qatomic_read(&fast->shadow_write[slot / 64]) & bit) {
+-            qatomic_and(&fast->shadow_write[slot / 64], ~bit);
++        if (qatomic_read(&fast->shadow_write[index / 64]) & bit) {
++            qatomic_and(&fast->shadow_write[index / 64], ~bit);
+         }
+     }
+ #endif
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2546,35 +2546,30 @@
+     tcg_out_modrm(s, OPC_GRP3_Ev | P_REXW, EXT3_TESTi, TCG_REG_L0);
+     tcg_out32(s, ~((512u << 14) - width));
+     tcg_out_jxx(s, JCC_JNE, normal, true);
+-    /* Avoid the microcoded memory form of BT. The index into the descriptor
+-     * stays bounded even on a mispredicted range check. */
++    /* Use the same bounded VA index for the bit and the RAM addend, even
++     * if a fixed window is not aligned to its size. BT uses the low six
++     * bits of L0. L1 selects one of the eight permission words. */
++    sinapis_out_page_index(s, addr);
+     tcg_out_mov(s, TCG_TYPE_I32, TCG_REG_L1, TCG_REG_L0);
+-    tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L1, 14 + 6);
+-    tgen_arithi(s, ARITH_AND, TCG_REG_L1, 7, 0);
++    tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L1, 6);
+     int bitmap = offsetof(CPUTLBDescFast, shadow_write);
+     tcg_out_modrm_sib_offset(s, OPC_MOVL_GvEv | P_REXW, TCG_REG_L1,
+                              TCG_AREG0, TCG_REG_L1, 3, ofs + bitmap);
+-    tcg_out_shifti(s, SHIFT_SHR, TCG_REG_L0, 14);
+     tcg_out_modrm(s, 0xa3 | P_EXT | P_REXW, TCG_REG_L0, TCG_REG_L1);
+-    if (indexed || (mode & SH_COUNT)) {
+-        tcg_out_jxx(s, JCC_JAE, normal, true);
+-    }
+     if (mode & SH_COUNT) {
+         int hits = offsetof(CPUTLBDescFast, shadow_st_hits);
++        tcg_out_jxx(s, JCC_JAE, normal, true);
+         tcg_out_modrm_offset(s, OPC_GRP5 | P_REXW, EXT5_INC_Ev, TCG_AREG0,
+                              ofs + hits);
+     }
++    /* Both forms of MOV preserve the carry from BT. */
+     if (indexed) {
+-        /* Write bits are window relative. The shared load/store addend
+-         * table is indexed by VA even for an unaligned window start. */
+-        sinapis_out_page_index(s, addr);
+         sinapis_out_page_addend(s, ofs);
+     } else {
+-        /* MOV preserves the carry bit tested by JB. */
+         tcg_out_ld(s, TCG_TYPE_PTR, TCG_REG_L0, TCG_AREG0,
+                    ofs + offsetof(CPUTLBDescFast, shadow_addend));
+     }
+-    tcg_out_jxx(s, indexed || (mode & SH_COUNT) ? JCC_JMP : JCC_JB, done, true);
++    tcg_out_jxx(s, mode & SH_COUNT ? JCC_JMP : JCC_JB, done, true);
+     tcg_out_label(s, normal);
+     return done;
+ }

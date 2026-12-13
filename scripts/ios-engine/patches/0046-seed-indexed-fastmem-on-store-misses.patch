@@ -1,0 +1,19 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -2171,8 +2171,13 @@
+             l->memop ^= MO_BSWAP;
+         }
+ #ifdef SINAPIS_SHADOW_PROBE
+-        if (type == MMU_DATA_LOAD && !flags && l->page[0].size <= 16) {
+-            sinapis_shadow_redirect_load(cpu, l);
++        /* Keep the original flags. In particular, a first dirty or
++         * code-protected write must not authorize the following stores. */
++        if (!flags && l->page[0].size <= 16 &&
++            (type == MMU_DATA_LOAD ||
++             (type == MMU_DATA_STORE && sinapis_shadow.indexed &&
++              sinapis_shadow.rw))) {
++            sinapis_shadow_lookup(cpu, l, type);
+         }
+ #endif
+     } else {

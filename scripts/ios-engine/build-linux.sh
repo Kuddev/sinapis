@@ -23,9 +23,13 @@ Cflags: -I\${includedir}
 EOF
 export PKG_CONFIG_PATH="$work/deps/lib/pkgconfig:$renderer/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cd "$work/build"
+source "$repo/scripts/ios-engine/gcc-lto.sh"
 arch_flags=""
 if [[ $(${CC:-cc} -dumpmachine) == x86_64-* ]]; then
     arch_flags="-march=${SINAPIS_X86_ARCH:-x86-64-v3}"
+    if [[ ${SINAPIS_BUILD_FASTMEM:-0} == 1 ]]; then
+        arch_flags+=" -DSINAPIS_TCG_SHADOW"
+    fi
 fi
 "$work/qemu/configure" --target-list=aarch64-softmmu \
     -Doptimization=3 --disable-debug-tcg --disable-debug-info --enable-lto -Db_lto_threads="${SINAPIS_BUILD_JOBS:-2}" \
