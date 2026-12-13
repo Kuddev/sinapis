@@ -59,7 +59,7 @@ func signingOrder(targets []string) []string {
 	return order
 }
 
-func (a *archive) sign(ctx context.Context, root *os.Root, signer string, before Info) (*signedTree, error) {
+func (a *archive) sign(ctx context.Context, root *os.Root, signer string, before Info, zw *zip.Writer, buf []byte) (*signedTree, error) {
 	if !filepath.IsAbs(signer) {
 		return nil, errors.New("rcodesign 需要本地可执行文件的绝对路径")
 	}
@@ -83,13 +83,8 @@ func (a *archive) sign(ctx context.Context, root *os.Root, signer string, before
 			targets[b.Path] = b
 		}
 	}
-	for _, f := range a.zip.File {
-		if !strings.HasPrefix(f.Name, a.root) || a.removed(f.Name) || t.staleSeal(f.Name) {
-			continue
-		}
-		if err := t.stage(ctx, f); err != nil {
-			return nil, fmt.Errorf("准备签名文件 %s: %w", f.Name, err)
-		}
+	if err := a.copyMembers(ctx, zw, t, buf); err != nil {
+		return nil, err
 	}
 	order := signingOrder(a.targets)
 	settings := make(map[string][]string)
@@ -111,6 +106,7 @@ func (a *archive) sign(ctx context.Context, root *os.Root, signer string, before
 		name := strings.TrimSuffix(target, "/")
 		args := append([]string{"-C", "/dev/null", "sign", "--shallow", "--timestamp-url", "none"}, extra...)
 		cmd := exec.CommandContext(ctx, signer, append(args, filepath.FromSlash(name))...)
+		hideProcessWindow(cmd)
 		cmd.Dir = root.Name()
 		cmd.Env = []string{"RAYON_NUM_THREADS=2", "TEMP=.", "TMP=.", "TMPDIR=."}
 		cmd.WaitDelay = 2 * time.Second
@@ -121,7 +117,7 @@ func (a *archive) sign(ctx context.Context, root *os.Root, signer string, before
 	return t, nil
 }
 
-func (t *signedTree) stage(ctx context.Context, f *zip.File) error {
+func (t *signedTree) stage(ctx context.Context, f *zip.File, buf []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -148,7 +144,7 @@ func (t *signedTree) stage(ctx context.Context, f *zip.File) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, contextReader{ctx, in})
+	_, err = io.CopyBuffer(struct{ io.Writer }{out}, contextReader{ctx, in}, buf)
 	return errors.Join(err, out.Close())
 }
 
@@ -169,7 +165,7 @@ func (t *signedTree) open(name string) (*os.File, error) {
 
 // Only replace known executables and regenerated resource seals. Arbitrary
 // files created by a tool must never enter the output archive.
-func (t *signedTree) write(ctx context.Context, zw *zip.Writer) error {
+func (t *signedTree) write(ctx context.Context, zw *zip.Writer, buf []byte) error {
 	for _, name := range slices.Sorted(maps.Keys(t.outputs)) {
 		h := &zip.FileHeader{Name: name, Method: zip.Deflate}
 		h.SetMode(t.outputs[name])
@@ -181,7 +177,7 @@ func (t *signedTree) write(ctx context.Context, zw *zip.Writer) error {
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(w, contextReader{ctx, f})
+		_, err = io.CopyBuffer(w, contextReader{ctx, f}, buf)
 		if err = errors.Join(err, f.Close()); err != nil {
 			return err
 		}

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"sync"
 )
 
@@ -87,17 +88,62 @@ func (p packet) encodeHeader(h []byte) {
 	le.PutUint32(h[40:44], p.forwarded)
 }
 
-func appendPacket(w *bufio.Writer, p packet) error {
-	size := headerSize + len(p.payload)
-	if size > w.Available() {
-		if err := w.Flush(); err != nil {
-			return err
+// Every outbound data packet owns a frame with room for the header.
+// Control packets need only a header. Keep frames until WriteTo returns,
+// since it consumes and clears the buffer descriptors even on short writes.
+type wireBatch struct {
+	headers [32][headerSize]byte
+	frames  [32]*wireFrame
+	parts   [32][]byte
+	vec     net.Buffers
+}
+
+func (b *wireBatch) wire(i int, p packet) []byte {
+	wire := b.headers[i][:]
+	if p.owned != nil {
+		wire = p.owned[:headerSize+len(p.payload)]
+	}
+	p.encodeHeader(wire)
+	return wire
+}
+
+func (b *wireBatch) write(w io.Writer, first packet, queued <-chan packet) error {
+	count := min(1+len(queued), len(b.parts))
+	if count == 1 {
+		err := writeAll(w, b.wire(0, first))
+		first.releaseOutput()
+		return err
+	}
+	for i := range count {
+		p := first
+		if i != 0 {
+			p = <-queued
+		}
+		b.parts[i], b.frames[i] = b.wire(i, p), p.owned
+	}
+	// TCP uses writev on Unix and WSASend on Windows. A partial socket
+	// write leaves the unconsumed suffix in vec.
+	var err error
+	b.vec = b.parts[:count]
+	for len(b.vec) != 0 {
+		var n int64
+		n, err = b.vec.WriteTo(w)
+		if err != nil {
+			break
+		}
+		if n == 0 {
+			err = io.ErrShortWrite
+			break
 		}
 	}
-	wire := w.AvailableBuffer()[:size]
-	p.encodeHeader(wire)
-	copy(wire[headerSize:], p.payload)
-	_, err := w.Write(wire)
+	b.vec = nil
+	for i, frame := range b.frames[:count] {
+		if frame != nil {
+			outputPool.Put(frame)
+			b.frames[i] = nil
+		}
+		b.parts[i] = nil
+	}
 	return err
 }
 

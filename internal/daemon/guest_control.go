@@ -11,9 +11,20 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/vm"
 )
 
 const guestFileLimit = 8 << 30
+
+// An active process holds the validated spec and package lock. Only legacy
+// aliases need a disk lookup. Callers must still check the live generation.
+func (m *Manager) activeID(id string) (string, error) {
+	if vm.ValidID(id) {
+		return id, nil
+	}
+	spec, err := m.library.Read(id)
+	return spec.ID, err
+}
 
 // GuestControl only uses a native channel owned by this process generation.
 func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Event, error) {
@@ -35,18 +46,18 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 		}
 		return guestResult(map[string]string{"state": record.State})
 	}
-	spec, err := m.library.Read(r.ID)
+	id, err := m.activeID(r.ID)
 	if err != nil {
 		return uiapi.Event{}, err
 	}
 	if r.Action == "vm.guest.health" {
-		if _, err := m.WaitReady(ctx, spec.ID); err != nil {
+		if _, err := m.WaitReady(ctx, id); err != nil {
 			return uiapi.Event{}, err
 		}
 		return guestResult(map[string]bool{"ready": true})
 	}
 	m.mu.Lock()
-	p := m.active[spec.ID]
+	p := m.active[id]
 	if p == nil || p.channels == nil || p.channels.probe == nil || p.restoring || !p.record.GuestReady || p.record.State != "running" {
 		m.mu.Unlock()
 		return uiapi.Event{}, errors.New("设备未运行或客体尚未就绪")
@@ -67,7 +78,7 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 	current := func() error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if m.active[spec.ID] != p || p.record.State != "running" || !p.record.GuestReady {
+		if m.active[id] != p || p.record.State != "running" || !p.record.GuestReady {
 			return errors.New("操作期间客体已退出或重启")
 		}
 		return ctx.Err()

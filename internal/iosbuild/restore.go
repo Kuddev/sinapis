@@ -74,6 +74,7 @@ func RestoreCommand(ctx context.Context, o RestoreOptions) (*exec.Cmd, error) {
 		args = append(args, "--boot-ramdisk")
 	}
 	cmd := exec.CommandContext(ctx, o.Helper, args...)
+	hideProcessWindow(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	return cmd, nil
 }

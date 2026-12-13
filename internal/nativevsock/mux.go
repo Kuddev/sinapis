@@ -58,6 +58,12 @@ func (m *Mux) fail(err error) {
 
 func (m *Mux) send(p packet) error {
 	m.mu.Lock()
+	return m.sendAndUnlock(p)
+}
+
+// Enqueue under the lock used to reserve stream credit. A racing Close
+// cannot queue a reset between the reservation and its data packet.
+func (m *Mux) sendAndUnlock(p packet) error {
 	if m.err != nil {
 		err := m.err
 		m.mu.Unlock()
@@ -91,7 +97,7 @@ func (m *Mux) writeLoop() {
 			p.releaseOutput()
 		}
 	}()
-	w := bufio.NewWriterSize(m.transport, transportBuffer)
+	var batch wireBatch
 	var refresh time.Time
 	for {
 		var p packet
@@ -109,29 +115,7 @@ func (m *Mux) writeLoop() {
 			}
 			refresh = now.Add(time.Second)
 		}
-		// Bound each batch and flush immediately when nothing else is queued.
-		pending := min(len(m.out), 31)
-		for {
-			var err error
-			if p.owned != nil && w.Buffered() == 0 && pending == 0 {
-				wire := p.owned[:headerSize+len(p.payload)]
-				p.encodeHeader(wire)
-				err = writeAll(m.transport, wire)
-			} else {
-				err = appendPacket(w, p)
-			}
-			p.releaseOutput()
-			if err != nil {
-				m.fail(err)
-				return
-			}
-			if pending == 0 {
-				break
-			}
-			p = <-m.out
-			pending--
-		}
-		if err := w.Flush(); err != nil {
+		if err := batch.write(m.transport, p, m.out); err != nil {
 			m.fail(err)
 			return
 		}
@@ -384,8 +368,7 @@ func (s *Conn) Read(b []byte) (int, error) {
 			s.used -= n
 			s.forwarded += uint32(n)
 			p := s.packet(creditUpdate)
-			m.mu.Unlock()
-			if err := m.send(p); err != nil {
+			if err := m.sendAndUnlock(p); err != nil {
 				return n, err
 			}
 			return n, nil
@@ -517,8 +500,7 @@ func (s *Conn) write(b []byte, owned *wireFrame) (int, error) {
 				copy(p.payload, b[:n])
 			}
 			s.sent += uint32(n)
-			m.mu.Unlock()
-			if err := m.send(p); err != nil {
+			if err := m.sendAndUnlock(p); err != nil {
 				return written, err
 			}
 			b = b[n:]

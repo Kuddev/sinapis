@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,4 +149,75 @@ func TestMissingDaemonDoesNotStartOnCancellationOrNoStart(t *testing.T) {
 			t.Fatalf("created a daemon root with NoStart=%t: %v", noStart, err)
 		}
 	}
+}
+
+func TestSessionDialRetriesOnlyDuringStartup(t *testing.T) {
+	root, err := os.MkdirTemp("", "sp-dial-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	path, err := address(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starting atomic.Bool
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := dialSession(ctx, path, &starting); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("initial probe should fail fast: %v", err)
+	}
+	starting.Store(true)
+	wait, stop := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer stop()
+	if _, err := dialSession(wait, path, &starting); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("startup probe lost its deadline: %v", err)
+	}
+	starting.Store(false)
+	if _, err := dialSession(ctx, path, &starting); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("normal reconnect retained startup policy: %v", err)
+	}
+}
+
+// Measure the wait left after a cold daemon binds its local endpoint.
+// Vary the simulated process startup to sample different retry phases.
+func BenchmarkColdLocalSession(b *testing.B) {
+	root, err := os.MkdirTemp("", "sp-cold-")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	owner, err := filelock.Acquire(filepath.Join(root, "startup.lock"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer owner.Close()
+	var lag time.Duration
+	for i := 0; i < b.N; i++ {
+		ctx, cancel := context.WithTimeout(b.Context(), 3*time.Second)
+		c := NewClient(root)
+		result := make(chan error, 1)
+		go func() {
+			_, err := c.Load(ctx)
+			result <- err
+		}()
+		time.Sleep(time.Duration(20+(i*53)%300) * time.Millisecond)
+		l, err := Listen(root)
+		if err != nil {
+			cancel()
+			c.Close()
+			b.Fatal(err)
+		}
+		start := time.Now()
+		done := make(chan error, 1)
+		go func() { done <- Serve(ctx, l, &Server{Backend: &backendFixture{}, Tokens: &Tokens{}}) }()
+		err = <-result
+		lag += time.Since(start)
+		c.Close()
+		cancel()
+		if serveErr := <-done; serveErr != nil || err != nil {
+			b.Fatal(serveErr, err)
+		}
+	}
+	b.ReportMetric(float64(lag.Microseconds())/float64(b.N), "us/listen-to-load")
 }

@@ -119,7 +119,7 @@ func testResign(t *testing.T, fat bool) {
 	tree := signedTree{root: root}
 	for _, z := range a.zip.File {
 		if strings.HasPrefix(z.Name, a.root) {
-			if err := tree.stage(t.Context(), z); err != nil {
+			if err := tree.stage(t.Context(), z, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

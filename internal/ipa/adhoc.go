@@ -14,7 +14,7 @@ import (
 
 // Ad-hoc signatures have no CMS identity. Validate the CodeDirectory page
 // hashes and the two external bundle slots, using offsets from ZIP readback.
-func (t *signedTree) verify(ctx context.Context, info Info, output *archive) error {
+func (t *signedTree) verify(ctx context.Context, info Info, output *archive, buf []byte) error {
 	if !info.CodeSigned || len(info.Binaries) != len(t.binaries) {
 		return errors.New("重签名后主应用未签名或组件数量变化")
 	}
@@ -32,14 +32,14 @@ func (t *signedTree) verify(ctx context.Context, info Info, output *archive) err
 				return fmt.Errorf("重签名后动态库依赖或搜索路径变化：%s", b.Path)
 			}
 		}
-		if err := t.verifyBinary(ctx, b, output); err != nil {
+		if err := t.verifyBinary(ctx, b, output, buf); err != nil {
 			return fmt.Errorf("校验 ad-hoc 签名 %s: %w", b.Path, err)
 		}
 	}
 	return nil
 }
 
-func (t *signedTree) verifyBinary(ctx context.Context, b Binary, output *archive) error {
+func (t *signedTree) verifyBinary(ctx context.Context, b Binary, output *archive, buf []byte) error {
 	f, err := t.open(b.Path)
 	if err != nil {
 		return err
@@ -58,7 +58,7 @@ func (t *signedTree) verifyBinary(ctx context.Context, b Binary, output *archive
 				return err
 			}
 			h := sha256.New()
-			_, err = io.Copy(h, contextReader{ctx, resource})
+			_, err = io.CopyBuffer(h, contextReader{ctx, resource}, buf)
 			if err = errors.Join(err, resource.Close()); err != nil {
 				return err
 			}
@@ -82,7 +82,7 @@ func (t *signedTree) verifyBinary(ctx context.Context, b Binary, output *archive
 			return err
 		}
 		code := io.NewSectionReader(f, int64(s.start), int64(s.sigOffset))
-		if err := checkCodeHashes(ctx, code, cd, bound); err != nil {
+		if err := checkCodeHashes(ctx, code, cd, bound, buf); err != nil {
 			return fmt.Errorf("%s: %w", s.Arch, err)
 		}
 	}
@@ -121,7 +121,7 @@ func adHocDirectory(blob []byte) ([]byte, error) {
 	return nil, invalid
 }
 
-func checkCodeHashes(ctx context.Context, code *io.SectionReader, cd []byte, slots map[int][]byte) error {
+func checkCodeHashes(ctx context.Context, code *io.SectionReader, cd []byte, slots map[int][]byte, buf []byte) error {
 	be := binary.BigEndian
 	hashes := int(be.Uint32(cd[16:]))
 	special, pages := int(be.Uint32(cd[24:])), int(be.Uint32(cd[28:]))
@@ -137,20 +137,31 @@ func checkCodeHashes(ctx context.Context, code *io.SectionReader, cd []byte, slo
 			return fmt.Errorf("资源签名槽 %d 哈希不匹配", slot)
 		}
 	}
-	buf := make([]byte, 1<<shift)
-	for i := range pages {
+	// Fetch contiguous pages together. Each digest still covers exactly
+	// one CodeDirectory page, including the short final page.
+	pageSize := 1 << shift
+	perRead := len(buf) / pageSize
+	if perRead == 0 {
+		return io.ErrShortBuffer
+	}
+	for i := 0; i < pages; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		page := buf[:min(len(buf), int(code.Size())-i*len(buf))]
-		if _, err := io.ReadFull(code, page); err != nil {
+		block := buf[:min(perRead*pageSize, int(code.Size())-i*pageSize)]
+		if _, err := io.ReadFull(code, block); err != nil {
 			return err
 		}
-		got := sha256.Sum256(page)
-		if !bytes.Equal(cd[hashes:hashes+sha256.Size], got[:]) {
-			return fmt.Errorf("代码页 %d 哈希不匹配", i)
+		for len(block) > 0 {
+			n := min(pageSize, len(block))
+			got := sha256.Sum256(block[:n])
+			if !bytes.Equal(cd[hashes:hashes+sha256.Size], got[:]) {
+				return fmt.Errorf("代码页 %d 哈希不匹配", i)
+			}
+			block = block[n:]
+			hashes += sha256.Size
+			i++
 		}
-		hashes += sha256.Size
 	}
 	return nil
 }

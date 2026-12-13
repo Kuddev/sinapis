@@ -199,13 +199,7 @@ func (v *deviceView) canInput(capability string) bool {
 }
 
 func (m *Model) openDevice(id string) {
-	var device *uiapi.Device
-	for index := range m.state.Devices {
-		if m.state.Devices[index].ID == id {
-			device = &m.state.Devices[index]
-			break
-		}
-	}
+	device := m.deviceByID(id)
 	if !m.canDisplay(device) {
 		return
 	}

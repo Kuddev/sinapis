@@ -100,3 +100,42 @@ func TestDiskUsageIgnoresSymlinks(t *testing.T) {
 		t.Fatal("symlink counted as private disk")
 	}
 }
+
+// A running engine can hold a backing file open for reads. Windows cannot
+// then reopen that name with exclusive sharing just to compare file IDs.
+func TestDiskUsageOpenBackingAlias(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, PackedBase)
+	clone := filepath.Join(dir, CloneBase)
+	if err := os.WriteFile(base, make([]byte, 64<<10), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(base, clone); err != nil {
+		t.Fatal(err)
+	}
+	want := diskFileUsage(base)
+	if want.bytes == nil || !want.linked {
+		t.Fatal("missing backing allocation")
+	}
+	f, err := os.Open(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := MeasureDiskUsage(dir)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if u.SharedBaseBytes == nil || *u.SharedBaseBytes != *want.bytes || u.PrivateLayerBytes != nil {
+		t.Fatal("double-counted open hard link", u)
+	}
+
+	if err := os.Remove(clone); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(clone, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if u := MeasureDiskUsage(dir); u.SharedBaseBytes != nil {
+		t.Fatal("directory treated as absent clone")
+	}
+}

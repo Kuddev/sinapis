@@ -43,6 +43,7 @@ func (d CommandDecryptor) Decrypt(ctx context.Context, in io.Reader, out io.Writ
 		return errors.New("AEA helper requires an absolute executable path")
 	}
 	cmd := exec.CommandContext(ctx, d.Path, d.Args...)
+	hideProcessWindow(cmd)
 	cmd.Stdin, cmd.Stdout = in, out
 	cmd.WaitDelay = 2 * time.Second
 	return cmd.Run()

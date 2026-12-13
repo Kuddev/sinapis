@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http/httptrace"
 	"testing"
+	"testing/synctest"
 )
 
 func TestLaunchTiming(t *testing.T) {
@@ -50,9 +51,36 @@ func TestLaunchTiming(t *testing.T) {
 				*got.SendUS+*got.WaitUS+*got.ReceiveUS != got.RPCUS {
 				t.Fatal(reports, got, err)
 			}
-			if got.Guest != nil && *got.Guest != (GuestLaunchTiming{0, 200, 8}) {
+			if got.Guest != nil && *got.Guest != (GuestLaunchTiming{LaunchAppUS: 200, ForegroundUS: 8}) {
 				t.Fatal(*got.Guest)
 			}
 		})
 	}
+}
+
+func TestLaunchStageEvidence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for i, stages := range []string{
+			`{"ls_query":17.25,"rbs_before":21,"spawn":450,"pid_queries":32,"pid_ready":111,"foreground_confirm":29995,"total":30500,"secret":"ignored"}`,
+			`{"ls_query":1,"rbs_before":1,"spawn":1,"pid_queries":1,"total":30,"pid_ready":31}`, `{"total":30,"spawn":-2}`, `{"total":"bad"}`, `{"total":30}`,
+		} {
+			var result LaunchTiming
+			ctx, finish := result.trace(t.Context())
+			trace := httptrace.ContextClientTrace(ctx)
+			trace.WroteRequest(httptrace.WroteRequestInfo{})
+			trace.GotFirstResponseByte()
+			finish(json.RawMessage(`{"sinapis_timing":{"preflight_us":38250,"launch_app_us":450000,"foreground_us":30011750,"stages_ms":` + stages + `}}`))
+			if result.Guest == nil || result.Guest.LaunchAppUS != 450000 || result.SendUS == nil || *result.SendUS != 0 || result.WaitUS == nil || result.ReceiveUS == nil {
+				t.Fatal(result)
+			}
+			s := result.Guest.StagesMS
+			if i == 0 {
+				if s == nil || s.LSQuery != 17.25 || s.PIDReady == nil || *s.PIDReady != 111 || s.ForegroundConfirm == nil || *s.ForegroundConfirm != 29995 {
+					t.Fatal(s)
+				}
+			} else if s != nil {
+				t.Fatal("invalid timing retained", s)
+			}
+		}
+	})
 }

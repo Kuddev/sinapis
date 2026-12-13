@@ -2,6 +2,10 @@ package uiapi
 
 const NativeIOSEngine = "sinapis-ios"
 
+// DoctorEnvironmentOnly in Request.Name requests just the checked environment
+// and its data directory. Consumers must not replace their device inventory.
+const DoctorEnvironmentOnly = "environment-only"
+
 func (c Check) Clone() Check {
 	c.Engines = append([]string(nil), c.Engines...)
 	if c.Repair != nil {

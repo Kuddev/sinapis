@@ -73,6 +73,7 @@ func openAPFSImage(ctx context.Context, helper, image string, writable bool, par
 		args = append(args, fmt.Sprintf("part=%d", part), fmt.Sprintf("vol=%d", vol))
 	}
 	cmd := exec.CommandContext(child, helper, args...)
+	hideProcessWindow(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	s := &APFSImage{cmd: cmd, cancel: cancel, log: &imageLog{}, writable: writable}
 	cmd.Stderr = s.log

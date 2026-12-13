@@ -36,7 +36,7 @@ func TestDisplayServerAllowsRecoveryOnlyOnFirstInput(t *testing.T) {
 	inputs := make(chan *pb.DisplayInput, 2)
 	results := make(chan displayInputResult, 2)
 	done := make(chan struct{})
-	go runDisplayInputs(ctx, &recoveringDisplaySession{}, inputs, results, done)
+	go runDisplayInputs(ctx, &recoveringDisplaySession{}, inputs, results, done, func() error { return nil })
 	t.Cleanup(func() { cancel(); <-done })
 	inputs <- &pb.DisplayInput{RequestId: 1}
 	select {

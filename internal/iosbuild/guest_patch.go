@@ -57,6 +57,7 @@ func GuestPatchCommand(ctx context.Context, o GuestPatchOptions) (*exec.Cmd, err
 	}
 	args = append(args, "--target-os", o.Version, "--input", o.Input, "--output", o.Output)
 	cmd := exec.CommandContext(ctx, o.Helper, args...)
+	hideProcessWindow(cmd)
 	cmd.Dir = filepath.Dir(o.Output)
 	cmd.WaitDelay = 2 * time.Second
 	return cmd, nil

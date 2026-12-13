@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +24,12 @@ import (
 )
 
 func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
+	return b.load(ctx, false)
+}
+
+// Daemon loads and explicit desktop refreshes each need one authoritative
+// inventory. Standalone cold loads must not start an engine controller.
+func (b *Backend) load(ctx context.Context, refresh bool) (uiapi.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return uiapi.Snapshot{}, err
 	}
@@ -34,14 +41,24 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 		if err != nil {
 			return uiapi.Snapshot{}, err
 		}
-		records, err := controller.List(ctx)
+	}
+	var records []vm.Record
+	confirmed := refresh || b.ControllerFor != nil
+	if confirmed {
+		var err error
+		records, err = controller.List(ctx)
 		if err != nil {
 			return uiapi.Snapshot{}, err
 		}
-		b.setRecords(records)
 	}
 	b.mu.Lock()
-	records, confirmed := append([]vm.Record(nil), b.records...), b.confirmed
+	if confirmed {
+		if b.Options == options {
+			b.records, b.confirmed = append([]vm.Record(nil), records...), true
+		}
+	} else {
+		records, confirmed = append([]vm.Record(nil), b.records...), b.confirmed
+	}
 	tasks := make([]uiapi.Task, 0, len(b.tasks))
 	for _, task := range b.tasks {
 		tasks = append(tasks, cloneTask(task))
@@ -80,32 +97,37 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 		return uiapi.Snapshot{}, err
 	}
 	environment := uiapi.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
-	if report := host.Inspect(); len(report.Checks) > 0 {
-		for _, check := range report.Checks {
-			if check.Resource == "memory" {
-				environment.MemoryGiB = check.Bytes >> 30
-			}
-			if check.Resource == "disk" {
-				environment.FreeDiskGiB = check.Bytes >> 30
-			}
-		}
-	}
+	memory, free := host.Capacity(options.DataDir)
+	environment.MemoryGiB, environment.FreeDiskGiB = memory>>30, free>>30
 	snapshot := uiapi.Snapshot{Revision: revision, Systems: systemRoutes(), Tasks: tasks, Environment: environment}
-	registeredDirs := make(map[string]struct{}, len(records))
+	if len(records) != 0 {
+		snapshot.Devices = make([]uiapi.Device, 0, len(records))
+	}
+	// Cache immutable engine capabilities for this inventory only. Each
+	// device applies its own lifecycle gates to an independent copy.
+	runtimes := make(map[string]map[string]uiapi.Capability)
 	snapshots, _ := controller.(snapshotController)
 	inventoryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	for _, record := range records {
-		item := device(record, confirmed)
+		var item uiapi.Device
+		if len(records) > 1 && record.Engine == uiapi.NativeIOSEngine {
+			caps := runtimes[record.Runtime]
+			if caps == nil {
+				caps = engine.Capabilities(record.Engine, record.Runtime)
+				runtimes[record.Runtime] = caps
+			}
+			item = projectDevice(record, confirmed, maps.Clone(caps))
+		} else {
+			item = device(record, confirmed)
+		}
 		if confirmed && snapshots != nil && (record.Engine == uiapi.NativeIOSEngine || record.Engine == "vphone-linux") {
 			item.Capabilities["vm.compact"] = compactCapability(record)
 			loadSnapshotInfo(inventoryCtx, snapshots, &item)
 		}
 		snapshot.Devices = append(snapshot.Devices, item)
-		if key := normalizedDeviceDir(record.Directory); key != "" {
-			registeredDirs[key] = struct{}{}
-		}
 	}
+	var registeredDirs map[string]struct{}
 	taskStore := b.taskStore()
 	prepared, err := taskStore.List()
 	if err != nil {
@@ -125,6 +147,14 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 		}
 		snapshot.Tasks = append(snapshot.Tasks, task)
 		if task.State != "completed" && task.State != "cancelled" {
+			if registeredDirs == nil {
+				registeredDirs = make(map[string]struct{}, len(records))
+				for i := range records {
+					if key := normalizedDeviceDir(records[i].Directory); key != "" {
+						registeredDirs[key] = struct{}{}
+					}
+				}
+			}
 			if _, exists := registeredDirs[normalizedDeviceDir(record.Request.Directory)]; exists {
 				continue
 			}
@@ -166,6 +196,10 @@ func (b *Backend) Load(ctx context.Context) (uiapi.Snapshot, error) {
 }
 
 func device(record vm.Record, confirmed bool) uiapi.Device {
+	return projectDevice(record, confirmed, engine.Capabilities(record.Engine, record.Runtime))
+}
+
+func projectDevice(record vm.Record, confirmed bool, capabilities map[string]uiapi.Capability) uiapi.Device {
 	state := record.State
 	switch state {
 	case "starting", "running", "paused", "stopping", "stopped", "failed", "needs_attention", "unknown":
@@ -175,7 +209,6 @@ func device(record vm.Record, confirmed bool) uiapi.Device {
 	if !confirmed {
 		state = "unknown"
 	}
-	capabilities := engine.Capabilities(record.Engine, record.Runtime)
 	for _, action := range []string{"start", "stop", "pause", "resume"} {
 		capability := capabilities[action]
 		allowed := false

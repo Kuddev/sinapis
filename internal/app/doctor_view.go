@@ -15,6 +15,7 @@ import (
 )
 
 type doctorViewState struct {
+	startup             bool
 	expanded            map[string]bool
 	scroll              *ui.ScrollState
 	err, meta, language string
@@ -23,16 +24,45 @@ type doctorViewState struct {
 	revealedAt          time.Duration
 }
 
-func (m *Model) checkEnvironmentIfStale() {
+func (m *Model) environmentStale() bool {
 	report := m.state.Environment
-	if !report.Checked || (!report.CheckedAt.IsZero() && time.Since(report.CheckedAt) > design.DoctorReportLifetime) {
-		m.run(uiapi.Request{Action: "doctor", Engine: uiapi.NativeIOSEngine})
+	return !report.Checked || (!report.CheckedAt.IsZero() && time.Since(report.CheckedAt) > design.DoctorReportLifetime)
+}
+
+func (m *Model) startEnvironmentCheck() {
+	if m.backend == nil || m.doctorBusy() || !m.environmentStale() {
+		return
 	}
+	m.doctorUI.startup = true
+	m.doctorUI.err = ""
+	m.runBackground(uiapi.Request{Action: "doctor", Name: uiapi.DoctorEnvironmentOnly, Engine: uiapi.NativeIOSEngine})
+}
+
+func (m *Model) acceptStartupDoctor(e uiapi.Event) {
+	m.doctorUI.startup = false
+	if e.Err != nil {
+		m.doctorUI.err = e.Err.Error()
+		return
+	}
+	// Older daemons may return the entire library. It can predate a
+	// concurrent start or a settings change. Only merge this host report.
+	if e.Snapshot == nil || e.Snapshot.Settings.DataDir != m.state.Settings.DataDir {
+		return
+	}
+	next, current := e.Snapshot.Environment, m.state.Environment
+	if !next.Checked || next.OS != current.OS || next.Arch != current.Arch || next.CheckedAt.Before(current.CheckedAt) {
+		return
+	}
+	m.state.Environment = next.Clone()
+	m.doctorUI.revealedAt = m.now
+	m.refreshHostValues()
 }
 
 func (m *Model) openDoctor() {
 	m.doctorOpen = true
-	m.checkEnvironmentIfStale()
+	if m.environmentStale() {
+		m.run(uiapi.Request{Action: "doctor", Engine: uiapi.NativeIOSEngine})
+	}
 }
 
 func retainEnvironmentReport(previous, incoming uiapi.Environment) uiapi.Environment {
@@ -95,7 +125,9 @@ func (m *Model) environmentCounts() (warnings, failures, visible int) {
 	return
 }
 
-func (m *Model) doctorBusy() bool { return m.busy && m.lastRequest.Action == "doctor" }
+func (m *Model) doctorBusy() bool {
+	return m.doctorUI.startup || m.busy && m.lastRequest.Action == "doctor"
+}
 
 func (m *Model) environmentLabel() string {
 	if m.doctorBusy() {
@@ -168,7 +200,7 @@ func (m *Model) doctorDrawer(c ui.C) {
 	ui.Drawer(c, &m.doctorOpen, "", ui.DrawerSpec{Size: design.SheetWidth, TopInset: design.TitlebarHeight, NoClose: true}, func() {
 		ui.Row(c).FillWidth().Height(design.DoctorHeaderHeight).PadX(design.S24).Gap(design.S8).Items(ui.Center).Children(func() {
 			ui.Text(c, m.tr("环境检测")).FontSize(design.FontH2).Bold().Grow(1)
-			if ui.Button(c, m.tr("重新检测")).Icon(lucide.RefreshCw).Ghost().Small().Disabled(m.busy).Clicked() {
+			if ui.Button(c, m.tr("重新检测")).Icon(lucide.RefreshCw).Ghost().Small().Disabled(m.busy || m.doctorUI.startup).Clicked() {
 				m.call(c, "doctor", "")
 			}
 			if ui.Button(c, m.tr("关闭环境检测")).Icon(lucide.X).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM).Clicked() {
@@ -188,7 +220,7 @@ func (m *Model) doctor(c ui.C) {
 	ui.Scroll(c).Fill().Gap(design.S12).Children(func() {
 		m.doctorSummary(c)
 		m.doctorResults(c)
-		if ui.Button(c, m.tr("重新检测")).Outline().Small().Disabled(m.busy).Clicked() {
+		if ui.Button(c, m.tr("重新检测")).Outline().Small().Disabled(m.busy || m.doctorUI.startup).Clicked() {
 			m.call(c, "doctor", "")
 		}
 	})
@@ -236,7 +268,7 @@ func (m *Model) doctorResults(c ui.C) {
 	if m.doctorUI.err != "" {
 		ui.Wrap(c, m.doctorUI.err).FillWidth().FontSize(design.FontSmall).Color(m.palette.ErrorText)
 		ui.Row(c).Gap(design.S8).Children(func() {
-			if ui.Button(c, m.tr("重试此步")).Solid().Small().Disabled(m.busy).Clicked() {
+			if ui.Button(c, m.tr("重试此步")).Solid().Small().Disabled(m.busy || m.doctorUI.startup).Clicked() {
 				m.call(c, "doctor", "")
 			}
 			if ui.Button(c, m.tr("导出诊断包")).Outline().Small().Disabled(m.busy).Clicked() {

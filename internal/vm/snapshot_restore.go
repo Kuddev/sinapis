@@ -98,8 +98,9 @@ func stageColdFiles(ctx context.Context, dir string, rec SnapshotRecord, files [
 		return err
 	}
 	defer os.RemoveAll(stage)
+	buf := new(snapshotBuffer)
 	for _, name := range files {
-		n, digest, err := copyFileHashed(ctx, filepath.Join(rec.Directory, name), filepath.Join(stage, name))
+		n, digest, err := buf.copyFileHashed(ctx, filepath.Join(rec.Directory, name), filepath.Join(stage, name))
 		if err != nil {
 			return fmt.Errorf("准备快照文件 %s 失败：%w", name, err)
 		}
@@ -134,14 +135,17 @@ func stageColdFiles(ctx context.Context, dir string, rec SnapshotRecord, files [
 // Verify the bytes at their actual location before continuing the switch.
 func verifyInterruptedRestore(ctx context.Context, dir, pending string, rec SnapshotRecord, files []string) ([]string, error) {
 	var remaining []string
+	buf := new(snapshotBuffer)
 	for _, name := range files {
 		path := filepath.Join(pending, name)
-		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
 			path = filepath.Join(dir, name)
+			info, err = os.Lstat(path)
 		} else {
 			remaining = append(remaining, name)
 		}
-		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		if err != nil || !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("恢复中断后文件缺失或无效：%s", name)
 		}
 		if err := CheckPrivateDisk(path); err != nil {
@@ -156,13 +160,13 @@ func verifyInterruptedRestore(ctx context.Context, dir, pending string, rec Snap
 		} else if d := rec.bootDigest(name); d != "" {
 			want = d
 		} else if name != "Disk.qcow2" {
-			_, digest, err := hashFile(ctx, filepath.Join(rec.Directory, name))
+			_, digest, err := buf.hashFile(ctx, filepath.Join(rec.Directory, name))
 			if err != nil {
 				return nil, err
 			}
 			want = digest
 		}
-		_, got, err := hashFile(ctx, path)
+		_, got, err := buf.hashFile(ctx, path)
 		if err != nil {
 			return nil, err
 		}

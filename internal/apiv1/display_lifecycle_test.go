@@ -4,15 +4,92 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 
 	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
 	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
+	"github.com/Kuddev/sinapis/internal/audit"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+type delayedDisplayAudit struct {
+	started, resume chan struct{}
+	err             error
+}
+
+func (a delayedDisplayAudit) Append(entry audit.Entry) error {
+	if entry.Action == "display.input" && entry.Result == "accepted" {
+		close(a.started)
+		<-a.resume
+		return a.err
+	}
+	return nil
+}
+
+func TestDisplayFramesProgressDuringInputAudit(t *testing.T) {
+	for _, mode := range []string{"accepted", "failed", "revoked"} {
+		t.Run(mode, func(t *testing.T) {
+			path, owner := sharedFixture(t)
+			a := delayedDisplayAudit{started: make(chan struct{}), resume: make(chan struct{})}
+			if mode == "failed" {
+				a.err = errors.New("audit storage unavailable")
+			}
+			c, server, backend := startDisplayAPI(t, false, func(s *Server) { s.Audit = a })
+			token, err := server.Tokens.Issue("operator", "read", "operate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, cancel := rawDisplay(t, c, token)
+			defer cancel()
+			unblock := sync.OnceFunc(func() { close(a.resume) })
+			defer unblock()
+			if _, err := stream.Recv(); err != nil {
+				t.Fatal(err)
+			}
+			engine := receive(t, backend.opened)
+			if err := stream.Send(&pb.DisplayClientMessage{Message: &pb.DisplayClientMessage_Input{Input: touchBatch(1)}}); err != nil {
+				t.Fatal(err)
+			}
+			awaitClosed(t, a.started)
+			frame := leaseFixture(t, path, owner, 1, 1, 1)
+			engine.updates <- uiapi.DisplayUpdate{Frame: frame.frame}
+			message, err := stream.Recv()
+			if err != nil || message.GetFrame() == nil {
+				t.Fatal("frame blocked behind audit", message, err)
+			}
+			if err := stream.Send(&pb.DisplayClientMessage{Message: &pb.DisplayClientMessage_Release{Release: &pb.DisplayRelease{LeaseId: message.GetFrame().LeaseId}}}); err != nil {
+				t.Fatal(err)
+			}
+			receive(t, frame.released)
+			if len(engine.inputs) != 0 {
+				t.Fatal("input delivered before audit completed")
+			}
+			if mode == "revoked" {
+				server.Tokens.Revoke(token)
+			}
+			unblock()
+			if mode == "accepted" {
+				receive(t, engine.inputs)
+				if reply, err := stream.Recv(); err != nil || reply.GetInputResult().GetRequestId() != 1 {
+					t.Fatal(reply, err)
+				}
+				return
+			}
+			want := codes.Internal
+			if mode == "revoked" {
+				want = codes.Unauthenticated
+			}
+			expectDisplayClosed(t, stream, want)
+			if len(engine.inputs) != 0 {
+				t.Fatal("rejected input reached backend")
+			}
+		})
+	}
+}
 
 func TestDisplayReleaseProgressesWhileInputIsBlocked(t *testing.T) {
 	path, owner := sharedFixture(t)

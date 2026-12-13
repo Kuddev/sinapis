@@ -23,9 +23,38 @@ type LaunchTiming struct {
 }
 
 type GuestLaunchTiming struct {
-	PreflightUS  int64 `json:"preflight_us"`
-	LaunchAppUS  int64 `json:"launch_app_us"`
-	ForegroundUS int64 `json:"foreground_us"`
+	PreflightUS  int64              `json:"preflight_us"`
+	LaunchAppUS  int64              `json:"launch_app_us"`
+	ForegroundUS int64              `json:"foreground_us"`
+	StagesMS     *GuestLaunchStages `json:"stages_ms,omitempty"`
+}
+
+// PIDReady and ForegroundConfirm are elapsed times since acceptance. They
+// may overlap each other and PIDQueries. Missing evidence stays absent.
+type GuestLaunchStages struct {
+	LSQuery           float64  `json:"ls_query"`
+	RBSBefore         float64  `json:"rbs_before"`
+	Spawn             float64  `json:"spawn"`
+	PIDQueries        float64  `json:"pid_queries"`
+	PIDReady          *float64 `json:"pid_ready,omitempty"`
+	ForegroundConfirm *float64 `json:"foreground_confirm,omitempty"`
+	Total             float64  `json:"total"`
+}
+
+func launchStages(data json.RawMessage) *GuestLaunchStages {
+	s := GuestLaunchStages{LSQuery: -1, RBSBefore: -1, Spawn: -1, PIDQueries: -1}
+	if len(data) == 0 || json.Unmarshal(data, &s) != nil || s.Total <= 0 || s.Total > float64(maxOperationTimeout.Milliseconds()) {
+		return nil
+	}
+	for _, v := range []*float64{&s.LSQuery, &s.RBSBefore, &s.Spawn, &s.PIDQueries, s.PIDReady, s.ForegroundConfirm} {
+		if v != nil && (*v < 0 || *v > s.Total) {
+			return nil
+		}
+	}
+	if s.LSQuery+s.RBSBefore+s.Spawn > s.Total+0.001 {
+		return nil
+	}
+	return &s
 }
 
 type launchTimingKey struct{}
@@ -61,7 +90,8 @@ func (t *LaunchTiming) trace(ctx context.Context) (context.Context, func(json.Ra
 	start := time.Now()
 	// net/http may call hooks from different goroutines, even after cancellation.
 	var wrote, first atomic.Int64
-	// Windows 上两个回调可处于同一时钟刻度，零耗时也属于有效观测。
+	// A complete exchange can take zero ticks on Windows. Keep that
+	// measurement distinct from a callback that never ran.
 	wrote.Store(-1)
 	first.Store(-1)
 	ctx = context.WithValue(ctx, launchRequestKey{}, t)
@@ -89,9 +119,10 @@ func (t *LaunchTiming) trace(ctx context.Context) (context.Context, func(json.Ra
 		// Missing, partial or faulty telemetry cannot change launch evidence.
 		var reply struct {
 			Timing struct {
-				Preflight  *int64 `json:"preflight_us"`
-				Launch     *int64 `json:"launch_app_us"`
-				Foreground *int64 `json:"foreground_us"`
+				Preflight  *int64          `json:"preflight_us"`
+				Launch     *int64          `json:"launch_app_us"`
+				Foreground *int64          `json:"foreground_us"`
+				Stages     json.RawMessage `json:"stages_ms"`
 			} `json:"sinapis_timing"`
 		}
 		if json.Unmarshal(data, &reply) != nil {
@@ -103,6 +134,6 @@ func (t *LaunchTiming) trace(ctx context.Context) (context.Context, func(json.Ra
 				return
 			}
 		}
-		t.Guest = &GuestLaunchTiming{*g.Preflight, *g.Launch, *g.Foreground}
+		t.Guest = &GuestLaunchTiming{PreflightUS: *g.Preflight, LaunchAppUS: *g.Launch, ForegroundUS: *g.Foreground, StagesMS: launchStages(g.Stages)}
 	}
 }

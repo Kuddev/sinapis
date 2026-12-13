@@ -135,6 +135,10 @@ func (c *Client) Ensure(ctx context.Context) error {
 		return err
 	}
 	startup, err := filelock.Acquire(filepath.Join(c.Root, "startup.lock"))
+	if errors.Is(err, filelock.ErrBusy) {
+		// Another client owns the spawn. Wait for its health response.
+		return waitForDaemon(ctx, c.Health)
+	}
 	if err != nil {
 		return fmt.Errorf("daemon 正在启动，请重试：%w", err)
 	}
@@ -144,6 +148,9 @@ func (c *Client) Ensure(ctx context.Context) error {
 	cancel()
 	if err == nil {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -161,23 +168,31 @@ func (c *Client) Ensure(ctx context.Context) error {
 		return err
 	}
 	go cmd.Wait()
-	timer := time.NewTimer(5 * time.Second)
+	return waitForDaemon(ctx, c.Health)
+}
+
+func waitForDaemon(ctx context.Context, health func(context.Context) error) error {
+	wait, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	delay := 10 * time.Millisecond
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
+		case <-wait.Done():
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return errors.New("daemon 未在 5 秒内就绪，请查看 daemon.log")
-		case <-ticker.C:
-			probe, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-			err := c.Health(probe)
+		case <-timer.C:
+			probe, cancel := context.WithTimeout(wait, 250*time.Millisecond)
+			err := health(probe)
 			cancel()
 			if err == nil {
 				return nil
 			}
+			delay = min(2*delay, 50*time.Millisecond)
+			timer.Reset(delay)
 		}
 	}
 }

@@ -122,8 +122,9 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 			return result, err
 		}
 	}
+	buf := make([]byte, firmwareChunk)
 	for name, source := range map[string]string{"OpenAVB.bin": o.OpenAVB, "OpenSEP.bin": o.OpenSEP} {
-		if err := copyROM(ctx, source, filepath.Join(staging, name)); err != nil {
+		if err := copyROM(ctx, source, filepath.Join(staging, name), buf); err != nil {
 			return result, fmt.Errorf("%s：%w", name, err)
 		}
 	}
@@ -161,7 +162,7 @@ func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 	return result, nil
 }
 
-func copyROM(ctx context.Context, source, destination string) error {
+func copyROM(ctx context.Context, source, destination string, buf []byte) error {
 	if !filepath.IsAbs(source) {
 		return errors.New("ROM 必须来自已验证运行时的绝对路径")
 	}
@@ -182,11 +183,19 @@ func copyROM(ctx context.Context, source, destination string) error {
 		return err
 	}
 	defer out.Close()
-	_, err = io.CopyBuffer(out, &contextReader{ctx: ctx, r: f}, make([]byte, 64<<10))
+	_, err = copyFirmware(ctx, out, f, buf)
 	if err != nil {
 		return err
 	}
 	return out.Sync()
+}
+
+const firmwareChunk = 256 << 10
+
+// Hide File.ReadFrom so CopyBuffer uses the caller's scratch space even
+// when the context reader prevents the OS from copying between handles.
+func copyFirmware(ctx context.Context, dst io.Writer, src io.Reader, buf []byte) (int64, error) {
+	return io.CopyBuffer(struct{ io.Writer }{dst}, &contextReader{ctx: ctx, r: src}, buf)
 }
 
 type contextReader struct {

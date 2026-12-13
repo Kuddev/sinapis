@@ -128,8 +128,8 @@ func (c controller) WaitReady(ctx context.Context, id string) (vm.Record, error)
 	return c.manager.WaitReady(ctx, id)
 }
 
-func (c controller) ActiveDisplayDevice(id string) *uiapi.Device {
-	return c.manager.ActiveDisplayDevice(id)
+func (c controller) ActiveDisplayTarget(id string) (uiapi.DisplayBackend, *uiapi.Device) {
+	return c.manager.ActiveDisplayTarget(id)
 }
 
 func (c controller) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiapi.DisplaySession, error) {

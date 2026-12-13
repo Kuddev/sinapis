@@ -269,6 +269,7 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			buf := make([]byte, 128<<10)
 			for j := range jobs {
 				if ctx.Err() != nil {
 					return
@@ -276,9 +277,9 @@ func (rz *RemoteZIP) ExtractSelected(ctx context.Context, destDir string, match 
 				var rec RemoteExtractedFile
 				var err error
 				if resume != nil && j.entry.Method == zip.Store && j.entry.UncompressedSize64 > uint64(chunkBytes) {
-					rec, err = rz.resumeStored(ctx, resume, j.entry, prefixes[j.entry], progress)
+					rec, err = rz.resumeStored(ctx, resume, j.entry, prefixes[j.entry], buf, progress)
 				} else {
-					rec, err = rz.extractOne(ctx, destDir, j.entry, workers/workerCount, chunkBytes, progress)
+					rec, err = rz.extractOne(ctx, destDir, j.entry, workers/workerCount, chunkBytes, buf, progress)
 				}
 				if err != nil {
 					setErr(err)
@@ -325,7 +326,7 @@ dispatch:
 	return results, nil
 }
 
-func (rz *RemoteZIP) extractOne(ctx context.Context, destDir string, entry *zip.File, workers int, chunkBytes int64, progress func(string, int64)) (RemoteExtractedFile, error) {
+func (rz *RemoteZIP) extractOne(ctx context.Context, destDir string, entry *zip.File, workers int, chunkBytes int64, buf []byte, progress func(string, int64)) (RemoteExtractedFile, error) {
 	target := filepath.Join(destDir, filepath.FromSlash(entry.Name))
 	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return RemoteExtractedFile{}, err
@@ -350,12 +351,12 @@ func (rz *RemoteZIP) extractOne(ctx context.Context, destDir string, entry *zip.
 		if err := rz.downloadStoreParallel(ctx, entry.Name, dataOffset, size, tmp, workers, chunkBytes, progress); err != nil {
 			return RemoteExtractedFile{}, err
 		}
-		digest, err = hashStoredEntry(ctx, tmp, entry)
+		digest, err = hashStoredEntry(ctx, tmp, entry, buf)
 		if err != nil {
 			return RemoteExtractedFile{}, err
 		}
 	} else {
-		digest, err = extractStream(ctx, entry, tmp, progress)
+		digest, err = extractStream(ctx, entry, tmp, buf, progress)
 		if err != nil {
 			return RemoteExtractedFile{}, err
 		}
@@ -372,7 +373,7 @@ func (rz *RemoteZIP) extractOne(ctx context.Context, destDir string, entry *zip.
 	return RemoteExtractedFile{Name: entry.Name, Path: target, Bytes: size, SHA256: digest}, nil
 }
 
-func extractStream(ctx context.Context, entry *zip.File, f *os.File, progress func(string, int64)) (string, error) {
+func extractStream(ctx context.Context, entry *zip.File, f *os.File, buf []byte, progress func(string, int64)) (string, error) {
 	rc, err := entry.Open()
 	if err != nil {
 		return "", err
@@ -381,7 +382,6 @@ func extractStream(ctx context.Context, entry *zip.File, f *os.File, progress fu
 	size := int64(entry.UncompressedSize64)
 	h := sha256.New()
 	var written int64
-	buf := make([]byte, 128<<10)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -477,12 +477,12 @@ dispatch:
 	return nil
 }
 
-func hashStoredEntry(ctx context.Context, f *os.File, entry *zip.File) (string, error) {
+func hashStoredEntry(ctx context.Context, f *os.File, entry *zip.File, buf []byte) (string, error) {
 	// WriteAt leaves the sequential file offset at zero. Reuse this pass
 	// to validate the CRC bypassed by direct parallel range downloads.
 	h := sha256.New()
 	crc := crc32.NewIEEE()
-	n, err := io.Copy(io.MultiWriter(h, crc), &contextReader{ctx: ctx, r: f})
+	n, err := copyFirmware(ctx, io.MultiWriter(h, crc), f, buf)
 	if err != nil {
 		return "", err
 	}

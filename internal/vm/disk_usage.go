@@ -15,10 +15,11 @@ type DiskUsage struct {
 }
 
 type diskFile struct {
-	info    os.FileInfo
-	bytes   *int64
-	linked  bool
-	missing bool
+	identity diskIdentity
+	info     os.FileInfo
+	bytes    *int64
+	linked   bool
+	missing  bool
 }
 
 func diskFileUsage(path string) diskFile {
@@ -29,11 +30,7 @@ func diskFileUsage(path string) diskFile {
 	if !info.Mode().IsRegular() {
 		return diskFile{}
 	}
-	n, linked, ok := diskAllocation(path, info)
-	if !ok {
-		return diskFile{}
-	}
-	return diskFile{info: info, bytes: &n, linked: linked}
+	return diskAllocation(path, info)
 }
 
 // MeasureDiskUsage reads only bundle metadata, including while QEMU is running.
@@ -43,10 +40,10 @@ func MeasureDiskUsage(dir string) DiskUsage {
 	if !filepath.IsAbs(dir) {
 		return usage
 	}
-	layer := diskFileUsage(filepath.Join(dir, overlayName))
-	raw := diskFileUsage(filepath.Join(dir, "Disk.img"))
-	packed := diskFileUsage(filepath.Join(dir, PackedBase))
-	clone := diskFileUsage(filepath.Join(dir, CloneBase))
+	layer := inventoryDisk(filepath.Join(dir, overlayName))
+	raw := inventoryDisk(filepath.Join(dir, "Disk.img"))
+	packed := inventoryDisk(filepath.Join(dir, PackedBase))
+	clone := inventoryDisk(filepath.Join(dir, CloneBase))
 	if layer.missing && packed.missing && clone.missing && raw.bytes != nil && !raw.linked {
 		// A missing required overlay must not turn its backing file into a
 		// private raw disk in the inventory.
@@ -73,7 +70,7 @@ func MeasureDiskUsage(dir string) DiskUsage {
 		if clone.bytes == nil {
 			return usage
 		}
-		if !os.SameFile(base.info, clone.info) {
+		if !sameDisk(base, clone) {
 			if shared > math.MaxInt64-*clone.bytes {
 				return usage
 			}

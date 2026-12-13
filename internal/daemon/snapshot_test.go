@@ -203,3 +203,110 @@ func TestRestoreRechecksProfileAgent(t *testing.T) {
 		t.Fatal(p.record)
 	}
 }
+
+func TestRestoreWaitsForFreshIOSBinding(t *testing.T) {
+	m := NewManager(t.TempDir())
+	spec, err := m.library.Create(vm.Spec{Name: "phone", Engine: uiapi.NativeIOSEngine, Directory: t.TempDir(), Runtime: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := func() net.Listener {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	qmp := listen()
+	go func() {
+		for {
+			c, err := qmp.Accept()
+			if err != nil {
+				return
+			}
+			go serveSnapshotMonitor(c)
+		}
+	}()
+	s := &nativeChannels{listener: listen(), ready: make(chan struct{}), closed: make(chan struct{})}
+	s.wg.Add(1)
+	go func() { defer s.wg.Done(); s.acceptLoop(3) }()
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	connect := func() {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", s.listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		select {
+		case <-s.bindingReady():
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	connect()
+	s.mu.Lock()
+	old := s.mux
+	s.mu.Unlock()
+	health := make(chan struct{}, 2)
+	s.probe = warmHealthProbe{health: func(ctx context.Context) error {
+		health <- struct{}{}
+		return nil
+	}}
+	p := &process{record: vm.Record{Spec: spec, State: "paused", GuestReady: true}, channels: s, done: make(chan struct{}), qmp: "tcp://" + qmp.Addr().String()}
+	defer close(p.done)
+	m.active[spec.ID] = p
+	req := uiapi.Request{Action: "snapshot.restore", ID: spec.ID, Name: "disk"}
+	if _, err := m.Snapshot(ctx, req); err == nil {
+		t.Fatal("restored disk-only snapshot")
+	}
+	select {
+	case <-old.Done():
+		t.Fatal("rejected restore disconnected live guest")
+	default:
+	}
+	p.record.State = "running"
+	req.Name = "warm"
+	if _, err := m.Snapshot(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-old.Done():
+	default:
+		t.Fatal("old vsock not retired")
+	}
+	m.mu.Lock()
+	waiting := p.warmStart && !p.record.GuestReady && p.record.State == "starting"
+	m.mu.Unlock()
+	if !waiting {
+		t.Fatal("restore did not enter warm probe")
+	}
+	select {
+	case <-s.bindingReady():
+		t.Fatal("stale transport signalled readiness")
+	case <-health:
+		t.Fatal("probed before reconnect")
+	default:
+	}
+	connect()
+	select {
+	case <-health:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	for {
+		m.mu.Lock()
+		ready := p.record.GuestReady && p.record.State == "running" && p.readiness == nil
+		m.mu.Unlock()
+		if ready {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+}

@@ -590,3 +590,21 @@ func TestDisplaySubscriptionCancellationKeepsReleasePath(t *testing.T) {
 	receive(t, tracked.released)
 	awaitClosed(t, s.done)
 }
+
+// Construct the two immutable gRPC messages sent per delivered F7 lease.
+func BenchmarkDisplayWireLease(b *testing.B) {
+	d := &uiapi.FrameDescriptor{Path: "pixels", Generation: 1, Sequence: 1, Revision: 1,
+		Width: 393, Height: 852, Stride: 1600, TimestampNS: 100, ABIVersion: 1, Format: 1}
+	var frame *pb.DisplayServerMessage
+	var release *pb.DisplayClientMessage
+	b.ReportAllocs()
+	for b.Loop() {
+		frame = displayFrameMessage(d.Sequence, d)
+		release = displayReleaseMessage(d.Sequence)
+		d.Sequence++
+	}
+	if frame.GetFrame().GetLeaseId() != d.Sequence-1 || frame.GetFrame().GetDescriptor_().GetSequence() != d.Sequence-1 ||
+		release.GetRelease().GetLeaseId() != d.Sequence-1 {
+		b.Fatal("incorrect lease identity")
+	}
+}

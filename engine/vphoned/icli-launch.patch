@@ -1,10 +1,8 @@
 --- a/Sources/IcliKit/Apps/Apps.swift
 +++ b/Sources/IcliKit/Apps/Apps.swift
-@@ -13,4 +13,41 @@
-     }
-     return ["query": query, "apps": hits]
-+}
-+
+@@ -15,4 +15,41 @@ public func searchApps(_ query: String) throws -> [String: Any] {
+ }
+
 +/// Keep compatibility with older RunningBoard versions without using
 +/// LaunchServices enumeration or inspecting Mach-O signatures.
 +private func liveApplicationPIDs(_ bundleID: String, registration: [String: Any]? = nil) throws -> [Int] {
@@ -40,9 +38,11 @@
 +
 +public func runningAppPID(_ bundleID: String) throws -> Int? {
 +    try liveApplicationPIDs(bundleID).first
- }
-
-@@ -112,7 +149,9 @@
++}
++
+ public func runningApps() throws -> [String: Any] {
+     let apps = try listApps()["apps"] as? [[String: Any]] ?? []
+@@ -112,7 +149,9 @@ public func killApp(_ bundleID: String, force: Bool) throws -> [String: Any] {
          throw IcliError.forceRequired("kill \(bundleID)")
      }
 -    let app = try appInfo(bundleID)
@@ -55,17 +55,16 @@
 +    }
      for pid in pids {
          if Darwin.kill(Int32(pid), SIGTERM) != 0, errno != ESRCH {
-@@ -122,9 +161,10 @@
+@@ -122,9 +161,10 @@ public func killApp(_ bundleID: String, force: Bool) throws -> [String: Any] {
      let deadline = ProcessInfo.processInfo.systemUptime + 5
      repeat {
 -        let remaining = try listProcesses(filter: nil)["processes"] as? [[String: Any]] ?? []
 -        if appPIDs(app, in: remaining).isEmpty {
 -            return ["killed": bundleID, "pids": pids, "already_stopped": pids.isEmpty]
--        }
--        Thread.sleep(forTimeInterval: 0.1)
 +        if try liveApplicationPIDs(bundleID, registration: app).isEmpty {
 +            return ["killed": bundleID, "pids": pids, "already_stopped": false]
-+        }
+         }
+-        Thread.sleep(forTimeInterval: 0.1)
 +        let remaining = deadline - ProcessInfo.processInfo.systemUptime
 +        if remaining <= 0 { break }
 +        Thread.sleep(forTimeInterval: min(remaining, 0.1))
@@ -73,7 +72,39 @@
      throw IcliError.failed("app is still running: \(bundleID)")
 --- a/Sources/IcliLaunch/Launch.swift
 +++ b/Sources/IcliLaunch/Launch.swift
-@@ -27,9 +27,15 @@
+@@ -13,5 +13,31 @@ public func lockState() -> [String: Any] {
+ }
+
++// RunningBoard IPC is synchronous and may never return after a restore.
++// Keep at most one outstanding scan and never reuse late focus evidence.
++private final class FocusRead: @unchecked Sendable {
++    static let available = DispatchSemaphore(value: 1)
++    let done = DispatchSemaphore(value: 0)
++    var result: [String: Any] = [:]
++
++    func read(_ timeout: DispatchTimeInterval, query: @escaping @Sendable () -> [String: Any]) -> [String: Any] {
++        let missing: [String: Any] = ["bundle_id": "", "verified": false, "source": "focus_busy"]
++        guard Self.available.wait(timeout: .now()) == .success else { return missing }
++        Foundation.Thread.detachNewThread { [self] in
++            result = query()
++            Self.available.signal()
++            done.signal()
++        }
++        guard done.wait(timeout: .now() + timeout) == .success else {
++            return ["bundle_id": "", "verified": false, "source": "focus_timeout"]
++        }
++        return result
++    }
++}
++
+ public func frontmostApp() -> [String: Any] {
++    FocusRead().read(.seconds(3)) { rawFrontmostApp() }
++}
++
++private func rawFrontmostApp() -> [String: Any] {
+     (try? decodeBridgeJSON(takeCString(icli_frontmost_app_json()), "frontmost application"))
+         ?? ["bundle_id": SystemShell.bundleID, "verified": false, "source": "unavailable"]
+@@ -27,9 +53,15 @@ public func frontmostApp() -> [String: Any] {
  /// `IcliError.failed`.
  public func launchApp(_ bundleID: String) throws -> [String: Any] {
 -    let apps = try listApps()["apps"] as? [[String: Any]] ?? []
@@ -86,24 +117,25 @@
 +/// Synchronous hooks keep the launch and its focal observation in the same request.
 +public func launchAppObserving(
 +    _ bundleID: String, willRequest: () throws -> Void, accepted: () -> Void,
-+    matched: ([String: Any]) -> Void
++    observing: () -> Void = {}, matched: ([String: Any]) -> Void
 +) throws -> [String: Any] {
 +    _ = try registeredApplication(bundleID)
      var refusal: UnsafeMutablePointer<CChar>?
 +    try willRequest()
      let result = icli_launch_app(bundleID, &refusal)
      let reason = refusal.map { String(cString: $0) }
-@@ -37,5 +43,5 @@
+@@ -37,5 +69,5 @@ public func launchApp(_ bundleID: String) throws -> [String: Any] {
      switch result {
      case IcliLaunchAccepted:
 -        break
 +        accepted()
      case IcliLaunchLocked:
          throw IcliError.locked
-@@ -45,8 +51,12 @@
+@@ -45,8 +77,13 @@ public func launchApp(_ bundleID: String) throws -> [String: Any] {
      let deadline = ProcessInfo.processInfo.systemUptime + 5
      repeat {
 -        if frontmostApp()["bundle_id"] as? String == bundleID {
++        observing()
 +        let front = frontmostApp()
 +        if front["bundle_id"] as? String == bundleID {
 +            matched(front)
@@ -117,10 +149,9 @@
      throw IcliError.failed("app did not become frontmost: \(bundleID)")
 --- a/Sources/IcliSystem/Apps.swift
 +++ b/Sources/IcliSystem/Apps.swift
-@@ -2,4 +2,22 @@
- import Foundation
+@@ -3,4 +3,22 @@ import Foundation
  import IcliSystemPrivate
-+
+
 +/// One LaunchServices registration. No directory walk, entitlements or signing metadata.
 +public func registeredApplication(_ bundleID: String, includeName: Bool = false) throws -> [String: Any] {
 +    guard !bundleID.isEmpty, !bundleID.utf8.contains(0),
@@ -138,8 +169,9 @@
 +    else { return nil }
 +    return reply["pids"] as? [Int]
 +}
-
++
  /// LaunchServices' registrations, plus the application directories of every
+ /// bootstrap layout. Read-only: bundle identifier, name, paths (a `data_path`
 --- /dev/null
 +++ b/Sources/IcliSystemPrivate/TargetApplication.m
 @@ -0,0 +1,97 @@
@@ -242,12 +274,9 @@
 +}
 --- a/Sources/IcliSystemPrivate/include/IcliSystemPrivate.h
 +++ b/Sources/IcliSystemPrivate/include/IcliSystemPrivate.h
-@@ -39,6 +39,8 @@
- const char *icli_launchd_strerror(int error);
+@@ -40,3 +40,5 @@ const char *icli_launchd_strerror(int error);
 
  char *icli_apps_json(void);
 +char *icli_application_json(const char *identifier, bool include_name);
 +char *icli_application_pids_json(const char *identifier);
  char *icli_jetsam_json(void);
-
- #ifdef __OBJC__

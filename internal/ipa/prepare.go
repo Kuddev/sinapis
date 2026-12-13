@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -83,89 +82,18 @@ func PrepareFile(ctx context.Context, src *os.File, output string, opts Options)
 	if _, err := os.Lstat(output); !errors.Is(err, os.ErrNotExist) {
 		return result, errors.New("IPA 输出路径必须为新文件")
 	}
-	stat, err := src.Stat()
-	if err != nil {
-		return result, err
-	}
-	if !stat.Mode().IsRegular() {
-		return result, errors.New("IPA 必须是普通文件")
-	}
-	a, err := openArchive(ctx, src, stat.Size())
-	if err != nil {
-		return result, err
-	}
-	before, err := a.scan(ctx, opts)
-	if err != nil {
-		return result, err
-	}
-	if err := a.requireBundles(before, opts.RequiredBundles); err != nil {
-		return result, err
-	}
-	plan := before.buildPlan(opts.Device, a.remove, opts.Signer != "")
-	var signed *signedTree
-	if opts.Signer != "" {
-		dir, err := os.MkdirTemp(filepath.Dir(output), ".ipa-sign-*")
-		if err != nil {
-			return result, err
-		}
-		defer os.RemoveAll(dir)
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			return result, err
-		}
-		defer root.Close()
-		signed, err = a.sign(ctx, root, opts.Signer, before)
-		if err != nil {
-			return result, err
-		}
-	} else if len(a.remove) == 0 {
-		return result, errors.New("没有符合条件的可移除扩展，源文件未改变")
-	}
 	tmp, err := os.CreateTemp(filepath.Dir(output), ".ipa-*.partial")
 	if err != nil {
 		return result, err
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	zw := zip.NewWriter(tmp)
-	for _, f := range a.zip.File {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		if a.removed(f.Name) || strings.HasPrefix(f.Name, a.root+"_CodeSignature/") {
-			continue
-		}
-		if signed != nil && signed.replaces(f.Name) {
-			continue
-		}
-		if err := copyMember(ctx, zw, f); err != nil {
-			return result, fmt.Errorf("%s: %w", f.Name, err)
-		}
-	}
-	if signed != nil {
-		if err := signed.write(ctx, zw); err != nil {
-			return result, err
-		}
-	}
-	if err := errors.Join(zw.Close(), tmp.Sync()); err != nil {
+	dst := InstallArchive{file: tmp}
+	if err := dst.build(ctx, src, opts); err != nil {
 		return result, err
 	}
-	size, err := tmp.Seek(0, io.SeekEnd)
-	if err != nil {
+	if err := tmp.Sync(); err != nil {
 		return result, err
-	}
-	outputArchive, err := openArchive(ctx, tmp, size)
-	if err != nil {
-		return result, err
-	}
-	info, err := outputArchive.scan(ctx, Options{Device: opts.Device})
-	if err != nil {
-		return result, err
-	}
-	if signed != nil {
-		if err := signed.verify(ctx, info, outputArchive); err != nil {
-			return result, err
-		}
 	}
 	if err := tmp.Close(); err != nil {
 		return result, err
@@ -176,7 +104,126 @@ func PrepareFile(ctx context.Context, src *os.File, output string, opts Options)
 	if err := os.Link(tmp.Name(), output); err != nil {
 		return result, err
 	}
-	result = Prepared{Output: output, Removed: a.remove, RequiresResigning: signed == nil, AdHocSigned: signed != nil}
+	dst.Prepared.Output = output
+	return dst.Prepared, nil
+}
+
+// InstallArchive holds the verified readback and its original file handle.
+// The caller must close it after the last upload, including any retries.
+type InstallArchive struct {
+	Prepared   Prepared
+	App        Info
+	file       *os.File
+	privateDir string
+}
+
+func (a *InstallArchive) ReadAt(p []byte, off int64) (int, error) {
+	return a.file.ReadAt(p, off)
+}
+
+func (a *InstallArchive) Close() error {
+	if a.privateDir == "" {
+		return nil
+	}
+	dir := a.privateDir
+	a.privateDir = ""
+	return errors.Join(a.file.Close(), os.RemoveAll(dir))
+}
+
+// PrepareForInstall produces a private, disposable upload. Only exported
+// archives need a durable sync and a link to a persistent destination.
+func PrepareForInstall(ctx context.Context, src *os.File, opts Options) (*InstallArchive, error) {
+	if opts.Signer == "" {
+		return nil, errors.New("临时安装副本需要指定签名器")
+	}
+	dir, err := os.MkdirTemp("", "sinapis-install-")
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.OpenFile(filepath.Join(dir, "prepared.ipa"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	dst := &InstallArchive{file: tmp, privateDir: dir}
+	if err := dst.build(ctx, src, opts); err != nil {
+		return nil, errors.Join(err, dst.Close())
+	}
+	dst.App.File = "prepared.ipa"
+	return dst, nil
+}
+
+func (dst *InstallArchive) build(ctx context.Context, src *os.File, opts Options) error {
+	tmp := dst.file
+	stat, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !stat.Mode().IsRegular() {
+		return errors.New("IPA 必须是普通文件")
+	}
+	a, err := openArchive(ctx, src, stat.Size())
+	if err != nil {
+		return err
+	}
+	before, err := a.scan(ctx, opts)
+	if err != nil {
+		return err
+	}
+	if err := a.requireBundles(before, opts.RequiredBundles); err != nil {
+		return err
+	}
+	plan := before.buildPlan(opts.Device, a.remove, opts.Signer != "")
+	var root *os.Root
+	if opts.Signer != "" {
+		dir, err := os.MkdirTemp(filepath.Dir(tmp.Name()), ".ipa-sign-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		root, err = os.OpenRoot(dir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+	} else if len(a.remove) == 0 {
+		return errors.New("没有符合条件的可移除扩展，源文件未改变")
+	}
+	zw := zip.NewWriter(tmp)
+	var signed *signedTree
+	buf := make([]byte, 128<<10)
+	if root != nil {
+		signed, err = a.sign(ctx, root, opts.Signer, before, zw, buf)
+		if err != nil {
+			return err
+		}
+		if err := signed.write(ctx, zw, buf); err != nil {
+			return err
+		}
+	} else if err := a.copyMembers(ctx, zw, nil, buf); err != nil {
+		return err
+	}
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	size, err := tmp.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	outputArchive, err := openArchive(ctx, tmp, size)
+	if err != nil {
+		return err
+	}
+	info, err := outputArchive.scan(ctx, Options{Device: opts.Device})
+	if err != nil {
+		return err
+	}
+	if signed != nil {
+		if err := signed.verify(ctx, info, outputArchive, buf); err != nil {
+			return err
+		}
+	}
+	result := Prepared{Removed: a.remove, RequiresResigning: signed == nil, AdHocSigned: signed != nil}
 	if signed != nil {
 		result.Entitlements = signed.changes
 		plan.Applied, plan.Repairs = plan.Repairs, nil
@@ -185,32 +232,22 @@ func PrepareFile(ctx context.Context, src *os.File, output string, opts Options)
 		plan.Repairs = plan.Repairs[len(a.remove):]
 	}
 	result.Plan = plan
-	return result, nil
+	dst.Prepared, dst.App = result, info
+	return ctx.Err()
 }
 
 func (a *archive) removed(name string) bool {
-	parts := strings.SplitN(strings.TrimPrefix(name, a.root), "/", 3)
-	if len(parts) != 3 || !strings.HasPrefix(name, a.root) {
+	if len(a.remove) == 0 || !strings.HasPrefix(name, a.root) {
 		return false
 	}
-	_, ok := a.remove[a.root+parts[0]+"/"+parts[1]+"/"]
+	_, rest, ok := strings.Cut(name[len(a.root):], "/")
+	if !ok {
+		return false
+	}
+	_, tail, ok := strings.Cut(rest, "/")
+	if !ok {
+		return false
+	}
+	_, ok = a.remove[name[:len(name)-len(tail)]]
 	return ok
-}
-
-func copyMember(ctx context.Context, zw *zip.Writer, f *zip.File) error {
-	h := &zip.FileHeader{Name: f.Name, Method: f.Method, Modified: f.Modified}
-	h.SetMode(f.Mode())
-	w, err := zw.CreateHeader(h)
-	if err != nil {
-		return err
-	}
-	if f.FileInfo().IsDir() {
-		return nil
-	}
-	r, err := f.Open()
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(w, contextReader{ctx, r})
-	return errors.Join(copyErr, r.Close())
 }

@@ -239,3 +239,82 @@ func TestRenderDoctorViews(t *testing.T) {
 		}
 	}
 }
+
+type startupDoctorBackend struct {
+	immediateBackend
+	requests chan uiapi.Request
+	report   chan uiapi.Snapshot
+}
+
+func (b *startupDoctorBackend) Run(ctx context.Context, req uiapi.Request, _ func(uiapi.Event)) (uiapi.Event, error) {
+	b.requests <- req
+	if req.Action != "doctor" {
+		return uiapi.Event{}, nil
+	}
+	select {
+	case snapshot := <-b.report:
+		return uiapi.Event{Snapshot: &snapshot}, nil
+	case <-ctx.Done():
+		return uiapi.Event{}, ctx.Err()
+	}
+}
+
+func TestStartupDoctorDoesNotBlockStartOrRewindDevice(t *testing.T) {
+	b := &startupDoctorBackend{requests: make(chan uiapi.Request, 4), report: make(chan uiapi.Snapshot, 1)}
+	m := New(b)
+	defer m.Close()
+	s := fixture(1)
+	s.Environment.Checked = false
+	m.accept(message{event: uiapi.Event{Snapshot: &s, Finished: true}})
+	request := func() uiapi.Request {
+		t.Helper()
+		select {
+		case req := <-b.requests:
+			return req
+		case <-time.After(time.Second):
+			t.Fatal("request blocked")
+		}
+		return uiapi.Request{}
+	}
+	complete := func() {
+		t.Helper()
+		select {
+		case msg := <-m.inbox:
+			m.accept(msg)
+		case <-time.After(time.Second):
+			t.Fatal("request did not finish")
+		}
+	}
+	if req := request(); req.Action != "doctor" || req.Name != uiapi.DoctorEnvironmentOnly || !m.doctorBusy() || m.busy {
+		t.Fatalf("startup blocked: %+v", req)
+	}
+	m.openDoctor()
+	m.run(uiapi.Request{Action: "start", ID: "device-0"})
+	if req := request(); req.Action != "start" {
+		t.Fatalf("start delayed by duplicate doctor: %+v", req)
+	}
+	complete()
+	newer := fixture(1)
+	newer.Revision = 2
+	newer.Devices[0].State = "starting"
+	newer.Environment.Checked = false
+	m.accept(message{observation: true, event: uiapi.Event{Snapshot: &newer}})
+	s.Environment = nativeDoctorFixture()
+	b.report <- s
+	complete()
+	if !m.state.Environment.Checked || m.doctorBusy() || m.busy || len(m.bgOps) != 0 || m.state.Revision != 2 || m.state.Devices[0].State != "starting" || m.deviceView.autoOpen != "device-0" {
+		t.Fatal("late startup report overwrote foreground state")
+	}
+}
+
+func TestStartupDoctorIgnoresChangedVolume(t *testing.T) {
+	m := configured(1)
+	defer m.Close()
+	old := fixture(1)
+	old.Settings.DataDir = "old"
+	old.Environment = nativeDoctorFixture()
+	m.acceptStartupDoctor(uiapi.Event{Snapshot: &old})
+	if m.state.Environment.CheckedAt == old.Environment.CheckedAt {
+		t.Fatal("report from another volume was applied")
+	}
+}

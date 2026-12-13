@@ -169,6 +169,11 @@ func TestDaemonKeepsExplicitExistingDataRoot(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	report, err := client.Run(ctx, uiapi.Request{Action: "doctor", Engine: uiapi.NativeIOSEngine, Name: uiapi.DoctorEnvironmentOnly}, nil)
+	if err != nil || report.Snapshot == nil || report.Snapshot.Settings.DataDir != root || !report.Snapshot.Environment.Checked ||
+		len(report.Snapshot.Environment.Checks) == 0 || len(report.Snapshot.Devices) != 0 {
+		t.Fatal("startup doctor did not return an isolated report for this library", report, err)
+	}
 	event, err := client.Run(ctx, uiapi.Request{Action: "refresh"}, nil)
 	if err != nil || len(event.Snapshot.Devices) != 1 {
 		t.Fatal(event, err)

@@ -47,15 +47,29 @@ func RequireDiskBytes(directory string, minimum uint64) error {
 }
 
 func requireSpace(directory string, minimum uint64, label string) error {
-	for _, check := range InspectDirectory(directory).Checks {
-		if check.Resource == "disk" {
-			if check.Bytes < minimum {
-				return fmt.Errorf("磁盘空间不足：%s 所在分区剩余 %.1f GiB，当前准备阶段至少需要 %s；请选择其他位置或释放空间后继续", directory, float64(check.Bytes)/(1<<30), label)
-			}
-			return nil
-		}
+	free, err := freeDiskBytes(volumeDirectory(directory))
+	if err != nil {
+		return fmt.Errorf("无法读取 %s 所在分区的可用空间，请检查路径和访问权限：%w", directory, err)
 	}
-	return fmt.Errorf("无法读取 %s 所在分区的可用空间，请检查路径和访问权限", directory)
+	if free < minimum {
+		return fmt.Errorf("磁盘空间不足：%s 所在分区剩余 %.1f GiB，当前准备阶段至少需要 %s；请选择其他位置或释放空间后继续", directory, float64(free)/(1<<30), label)
+	}
+	return nil
+}
+
+// Capacity supplies sidebar counters without loading GPU or hypervisor
+// libraries. Unavailable counters stay zero until an explicit doctor check.
+func Capacity(directory string) (memory, free uint64) {
+	memory = physicalMemory()
+	free, _ = freeDiskBytes(volumeDirectory(directory))
+	return
+}
+
+func volumeDirectory(directory string) string {
+	if directory == "" {
+		directory, _ = os.UserHomeDir()
+	}
+	return existingDirectory(directory)
 }
 
 // SameVolume accounts for combined allocations even before the destination
@@ -96,10 +110,7 @@ func InspectDirectory(directory string) Report {
 	available := runtime.GOARCH == "amd64" && (runtime.GOOS == "linux" || runtime.GOOS == "windows")
 	r.Checks = append(r.Checks, Check{Name: "宿主平台", Available: available, Blocking: !available,
 		Detail: fmt.Sprintf("%s / %s；当前原生引擎产物面向 Windows 和 Linux x64", runtime.GOOS, runtime.GOARCH)})
-	if directory == "" {
-		directory, _ = os.UserHomeDir()
-	}
-	r.Checks = append(r.Checks, platformChecks(existingDirectory(directory))...)
+	r.Checks = append(r.Checks, platformChecks(volumeDirectory(directory))...)
 	for i := range r.Checks {
 		c := &r.Checks[i]
 		if c.Resource == "memory" {

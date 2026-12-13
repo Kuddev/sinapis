@@ -21,13 +21,14 @@ type displayReceived struct {
 }
 
 type displayInputResult struct {
-	id  uint64
-	err error
+	id     uint64
+	err    error
+	denied bool
 }
 
 // A single worker preserves input order while the stream continues to receive
-// Close and Release during a slow or canceled backend Send.
-func runDisplayInputs(ctx context.Context, session uiapi.DisplaySession, inputs <-chan *pb.DisplayInput, results chan<- displayInputResult, done chan<- struct{}) {
+// Close and Release during the audit fsync and a slow backend Send.
+func runDisplayInputs(ctx context.Context, session uiapi.DisplaySession, inputs <-chan *pb.DisplayInput, results chan<- displayInputResult, done chan<- struct{}, admit func() error) {
 	defer close(done)
 	inputTimeout := uiapi.DisplayFirstInputTimeout
 	for {
@@ -38,16 +39,24 @@ func runDisplayInputs(ctx context.Context, session uiapi.DisplaySession, inputs 
 			if ctx.Err() != nil {
 				return
 			}
-			inputCtx, cancel := context.WithTimeout(ctx, inputTimeout)
-			err := session.Send(inputCtx, uiapi.DisplayInput{Events: input.Events, Button: input.Button})
-			cancel()
-			inputTimeout = uiapi.DisplayInputTimeout
+			result := displayInputResult{id: input.RequestId}
+			if err := admit(); err != nil {
+				result.err, result.denied = err, true
+			} else {
+				if ctx.Err() != nil {
+					return
+				}
+				inputCtx, cancel := context.WithTimeout(ctx, inputTimeout)
+				result.err = session.Send(inputCtx, uiapi.DisplayInput{Events: input.Events, Button: input.Button})
+				cancel()
+				inputTimeout = uiapi.DisplayInputTimeout
+			}
 			select {
-			case results <- displayInputResult{input.RequestId, err}:
+			case results <- result:
 			case <-ctx.Done():
 				return
 			}
-			if err != nil {
+			if result.err != nil {
 				return
 			}
 		}
@@ -68,9 +77,11 @@ func (s *Server) displayTarget(ctx context.Context, id string) (uiapi.DisplayBac
 		if err != nil {
 			return nil, nil, err
 		}
-		if live, ok := resolved.(interface{ ActiveDisplayDevice(string) *uiapi.Device }); ok {
-			if device := live.ActiveDisplayDevice(id); device != nil {
-				return resolved, device, nil
+		if live, ok := resolved.(interface {
+			ActiveDisplayTarget(string) (uiapi.DisplayBackend, *uiapi.Device)
+		}); ok {
+			if target, device := live.ActiveDisplayTarget(id); device != nil {
+				return target, device, nil
 			}
 		}
 	}
@@ -138,13 +149,28 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 	inputs := make(chan *pb.DisplayInput, 16)
 	inputResults := make(chan displayInputResult)
 	inputDone := make(chan struct{})
-	go runDisplayInputs(runCtx, session, inputs, inputResults, inputDone)
+	principal, _ := ctx.Value(principalKey{}).(Principal)
+	authorize := func(scope string) error {
+		return s.Tokens.reauthorize(principal, scope)
+	}
+	// Only the input worker writes audited. Teardown reads it after inputDone.
+	// Recheck the grant after the first durable append and any queue delay.
+	audited := false
+	go runDisplayInputs(runCtx, session, inputs, inputResults, inputDone, func() error {
+		if !audited {
+			if err := s.record(ctx, "display.input", open.Id, "accepted"); err != nil {
+				return err
+			}
+			audited = true
+		}
+		return authorize("operate")
+	})
 	caps := device.Capabilities
 	leases := make(map[uint64]*uiapi.DisplayFrame, uiapi.DisplayMaxInFlight)
 	var pending *uiapi.DisplayFrame
 	var nextLease, lastInput, lastRequest uint64
 	var lastFrame uiapi.FrameDescriptor
-	closed, audited := false, false
+	closed := false
 	var closeErr, failure error
 	closeBackend := func() error {
 		if !closed {
@@ -172,9 +198,13 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 			}
 		}
 	}()
+	// The grant may have changed during the native producer handshake.
+	if err := authorize("read"); err != nil {
+		return err
+	}
 	// One audit pair records this ordered input session, never keystrokes or
 	// coordinates. Disk writes are outside the per-event input path.
-	if err := stream.Send(&pb.DisplayServerMessage{Message: &pb.DisplayServerMessage_Opened{Opened: &pb.DisplayOpened{MaxInFlight: uiapi.DisplayMaxInFlight, InputAllowed: require(ctx, "operate") == nil}}}); err != nil {
+	if err := stream.Send(&pb.DisplayServerMessage{Message: &pb.DisplayServerMessage_Opened{Opened: &pb.DisplayOpened{MaxInFlight: uiapi.DisplayMaxInFlight, InputAllowed: authorize("operate") == nil}}}); err != nil {
 		return err
 	}
 	commands := make(chan displayReceived, 1)
@@ -192,20 +222,12 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 		}
 	}()
 	updates := session.Updates()
-	principal, _ := ctx.Value(principalKey{}).(Principal)
 	revoked := principal.revoked
 	var expiry <-chan time.Time
 	if !principal.Expires.IsZero() {
 		timer := time.NewTimer(time.Until(principal.Expires))
 		defer timer.Stop()
 		expiry = timer.C
-	}
-	authorize := func(scope string) error {
-		current, err := s.Tokens.authenticate(ctx, "/sinapis.v1.Devices/Display")
-		if err != nil {
-			return err
-		}
-		return require(current, scope)
 	}
 	sendPending := func() error {
 		if pending == nil || len(leases) >= uiapi.DisplayMaxInFlight {
@@ -218,7 +240,7 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 		frame := pending
 		pending = nil
 		leases[nextLease] = frame
-		return stream.Send(&pb.DisplayServerMessage{Message: &pb.DisplayServerMessage_Frame{Frame: &pb.DisplayFrame{LeaseId: nextLease, Descriptor_: frameDescriptor(frame.Descriptor)}}})
+		return stream.Send(displayFrameMessage(nextLease, frame.Descriptor))
 	}
 	finish := func(reason error) error {
 		if err := closeBackend(); reason == nil {
@@ -257,7 +279,10 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 			expiry = nil
 		case input := <-inputResults:
 			if input.err != nil {
-				if err := finish(status.Error(codes.Unavailable, input.err.Error())); err != nil {
+				if !input.denied {
+					input.err = status.Error(codes.Unavailable, input.err.Error())
+				}
+				if err := finish(input.err); err != nil {
 					return err
 				}
 				continue
@@ -322,15 +347,6 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 						return err
 					}
 					continue
-				}
-				if !audited {
-					if err := s.record(ctx, "display.input", open.Id, "accepted"); err != nil {
-						if err := finish(err); err != nil {
-							return err
-						}
-						continue
-					}
-					audited = true
 				}
 				select {
 				case inputs <- value.Input:

@@ -22,6 +22,10 @@ func setEnginePowerPolicy(child *os.Process, active bool) {
 	})
 }
 
+func setDaemonPowerPolicy(active bool) {
+	applyWindowsPowerPolicy(windows.CurrentProcess(), active)
+}
+
 func applyWindowsPowerPolicy(handle windows.Handle, active bool) bool {
 	if handle == 0 || procSetProcessInformation.Find() != nil {
 		return false

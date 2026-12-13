@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,15 +14,21 @@ import (
 	"howett.net/plist"
 )
 
-func firmwareFixture(t *testing.T, extra string) string {
+func fixtureManifest(t testing.TB) []byte {
 	t.Helper()
-	var buffer bytes.Buffer
-	writer := zip.NewWriter(&buffer)
 	manifest := map[string]any{"ProductVersion": "26.4", "ProductBuildVersion": "23E5207q", "SupportedProductTypes": []string{"iPhone99,11"}, "BuildIdentities": []any{map[string]any{"Info": map[string]any{"DeviceClass": "vphone600ap"}}}}
 	data, err := plist.Marshal(manifest, plist.BinaryFormat)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return data
+}
+
+func firmwareFixture(t *testing.T, extra string) string {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	data := fixtureManifest(t)
 	f, _ := writer.Create("BuildManifest.plist")
 	f.Write(data)
 	if extra != "" {
@@ -97,5 +104,46 @@ func TestIPSWCancellationRemovesIncompleteOutput(t *testing.T) {
 	}
 	if _, err := os.Stat(destination); !os.IsNotExist(err) {
 		t.Fatal("cancelled output retained as complete")
+	}
+}
+
+func BenchmarkExtractStoredFirmware(b *testing.B) {
+	root := b.TempDir()
+	archive := filepath.Join(root, "test.ipsw")
+	f, err := os.Create(archive)
+	if err != nil {
+		b.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	add := func(name string, data []byte) {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err = w.Write(data); err != nil {
+			b.Fatal(err)
+		}
+	}
+	add("BuildManifest.plist", fixtureManifest(b))
+	block := make([]byte, 256<<10)
+	for i := 0; i < 64; i++ {
+		add(fmt.Sprintf("Firmware/components/%02d.im4p", i), block)
+	}
+	if err := zw.Close(); err != nil {
+		b.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		b.Fatal(err)
+	}
+	dst := filepath.Join(root, "restore")
+	b.SetBytes(64 * int64(len(block)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ExtractIPSW(b.Context(), archive, dst, "iPhone99,11", "vphone600ap", "", nil); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.RemoveAll(dst); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

@@ -122,6 +122,11 @@ func TestInstallResignOnce(t *testing.T) {
 		if (err != nil) != (n == 2) || result.Installed != (n == 1) || result.FallbackReason != reject.Code || result.Prepared == nil || result.Prepared.Output != "" || !result.Prepared.AdHocSigned || g.installs != 2 || len(g.uploads) != 2 || g.lookups != 1 {
 			t.Fatal(result, err, g.installs, g.lookups)
 		}
+		signed := g.uploads[1]
+		app, err := ipa.Read(bytes.NewReader(signed), int64(len(signed)))
+		if err != nil || !app.CodeSigned || app.BundleID != info.BundleID || result.App.Bytes != int64(len(signed)) {
+			t.Fatal("wrong signed upload", app, err)
+		}
 	}
 }
 

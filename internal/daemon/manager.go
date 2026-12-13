@@ -46,6 +46,8 @@ type Manager struct {
 	library            vm.Library
 	active             map[string]*process
 	reclaiming         sync.Mutex
+	daemonPowerActive  bool
+	applyDaemonPower   func(bool)
 }
 
 func NewManager(root string) *Manager {
@@ -269,6 +271,7 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	p.warmStart = warmTag != ""
 	p.record.CaptureMemoryBudget(cmd)
 	m.active[id] = p
+	m.syncDaemonPowerPolicyLocked()
 	launched = true
 	if channels != nil {
 		go m.awaitNativeReady(p)
@@ -298,6 +301,7 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		if p.migrationPlugin != "" {
 			p.markMigrationFailure()
 		}
+		m.syncDaemonPowerPolicyLocked()
 		if m.OnState != nil {
 			m.OnState(p.record)
 		}
@@ -497,6 +501,7 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 			go m.awaitNativeReady(p)
 		}
 	}
+	m.syncDaemonPowerPolicyLocked()
 	p.record.Detail = "引擎已确认运行状态：" + state.Status
 	if m.OnState != nil {
 		m.OnState(p.record)

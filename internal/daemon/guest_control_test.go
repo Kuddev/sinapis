@@ -175,3 +175,53 @@ func TestGuestControlAgent(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkGuestControlHealth(b *testing.B) {
+	m := NewManager(b.TempDir())
+	spec, err := m.library.Create(vm.Spec{Name: "phone", System: "ios", Engine: "sinapis-ios", Directory: b.TempDir(), Runtime: b.TempDir()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	ready := make(chan struct{})
+	close(ready)
+	m.active[spec.ID] = &process{record: vm.Record{Spec: spec, State: "running", GuestReady: true}, done: make(chan struct{}),
+		channels: &nativeChannels{ready: ready, probe: warmHealthProbe{health: func(context.Context) error { return nil }}}}
+	req := uiapi.Request{ID: spec.ID, Action: "vm.guest.health"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := m.GuestControl(b.Context(), req); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestGuestControlUsesLiveGeneration(t *testing.T) {
+	m := NewManager(t.TempDir()) // No vm.toml read is needed for an active UUID.
+	const id = "019acfa1-65a0-7000-8000-000000000001"
+	ready := make(chan struct{})
+	close(ready)
+	calls := 0
+	p := &process{record: vm.Record{Spec: vm.Spec{ID: id}, State: "starting"}, done: make(chan struct{}),
+		channels: &nativeChannels{ready: ready, probe: warmHealthProbe{health: func(context.Context) error { calls++; return nil }}}}
+	m.active[id] = p
+	req := uiapi.Request{ID: id, Action: "vm.guest.health"}
+	if _, err := m.GuestControl(t.Context(), req); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	p.control.Lock()
+	if _, err := m.GuestControl(t.Context(), uiapi.Request{ID: id, Action: "vm.guest.launch"}); err == nil || !strings.Contains(err.Error(), "另一项控制") {
+		t.Fatal("launch bypassed exclusive control", err)
+	}
+	p.control.Unlock()
+	m.active[id] = &process{record: p.record}
+	if _, err := m.GuestControl(t.Context(), req); err == nil || calls != 1 {
+		t.Fatal("reused health from replaced process", err, calls)
+	}
+	for _, name := range []string{"../bad", strings.Repeat("0", 32)} {
+		m.active[name] = p
+		req.ID = name
+		if _, err := m.GuestControl(t.Context(), req); err == nil || calls != 1 {
+			t.Fatal("noncanonical ID bypassed library validation", err, calls)
+		}
+	}
+}

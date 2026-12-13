@@ -41,6 +41,26 @@ func appleReturnPrefetch(arch, ras, lookup string) string {
 	return "2"
 }
 
+// Windows probes the shared RAM section for 16 KiB views and falls back
+// to indexed mappings. Window placement is a separate per-CPU decision.
+func windowsShadowDefaults(goos, arch string, getenv func(string) string) []string {
+	if goos != "windows" || arch != "amd64" {
+		return nil
+	}
+	switch getenv("SINAPIS_TCG_SHADOW") {
+	case "fastread", "fastverify", "fastrw", "fastrwverify":
+	default:
+		return nil
+	}
+	var defaults []string
+	for _, key := range []string{"SINAPIS_TCG_SHADOW_LAYOUT", "SINAPIS_TCG_SHADOW_BASE"} {
+		if getenv(key) == "" {
+			defaults = append(defaults, key+"=auto")
+		}
+	}
+	return defaults
+}
+
 func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, error) {
 	var cfg ARM64TCGConfig
 	switch profile {
@@ -59,6 +79,7 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 				cfg.Env = append(cfg.Env, setting)
 			}
 		}
+		cfg.Env = append(cfg.Env, windowsShadowDefaults(runtime.GOOS, runtime.GOARCH, os.Getenv)...)
 	case ARM64Generic:
 		// Use QEMU's native page size and TLB synchronization defaults.
 	default:

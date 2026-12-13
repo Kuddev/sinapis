@@ -22,6 +22,7 @@ type Principal struct {
 	Scopes  []string
 	Expires time.Time
 	revoked chan struct{}
+	key     [sha256.Size]byte
 }
 type Tokens struct {
 	mu      sync.RWMutex
@@ -78,8 +79,7 @@ func (t *Tokens) Revoke(token string) {
 }
 
 func (t *Tokens) authenticate(ctx context.Context, method string) (context.Context, error) {
-	md, _ := metadata.FromIncomingContext(ctx)
-	values := md.Get("authorization")
+	values := metadata.ValueFromIncomingContext(ctx, "authorization")
 	if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") {
 		return nil, status.Error(codes.Unauthenticated, "client token required")
 	}
@@ -87,13 +87,36 @@ func (t *Tokens) authenticate(ctx context.Context, method string) (context.Conte
 	if len(token) > 256 {
 		return nil, status.Error(codes.Unauthenticated, "invalid client token")
 	}
-	t.mu.RLock()
-	principal, ok := t.entries[sha256.Sum256([]byte(token))]
-	t.mu.RUnlock()
-	if !ok || time.Now().After(principal.Expires) {
-		return nil, status.Error(codes.Unauthenticated, "invalid client token")
+	key := sha256.Sum256([]byte(token))
+	principal, err := t.lookup(key)
+	if err != nil {
+		return nil, err
 	}
+	principal.key = key
 	return context.WithValue(context.WithValue(ctx, principalKey{}, principal), methodKey{}, method), nil
+}
+
+func (t *Tokens) lookup(key [sha256.Size]byte) (Principal, error) {
+	t.mu.RLock()
+	p, ok := t.entries[key]
+	t.mu.RUnlock()
+	if !ok || !time.Now().Before(p.Expires) {
+		return Principal{}, status.Error(codes.Unauthenticated, "invalid client token")
+	}
+	return p, nil
+}
+
+// Stream metadata is immutable. Recheck the live grant on every frame and
+// input without copying metadata, rehashing the token or creating a context.
+func (t *Tokens) reauthorize(stream Principal, scope string) error {
+	p, err := t.lookup(stream.key)
+	if err != nil {
+		return err
+	}
+	if p.revoked != stream.revoked {
+		return status.Error(codes.Unauthenticated, "client session changed")
+	}
+	return p.require(scope)
 }
 
 func require(ctx context.Context, scope string) error {
@@ -101,6 +124,10 @@ func require(ctx context.Context, scope string) error {
 	if !ok {
 		return status.Error(codes.Unauthenticated, "client identity missing")
 	}
+	return p.require(scope)
+}
+
+func (p Principal) require(scope string) error {
 	for _, value := range p.Scopes {
 		if value == "admin" || value == scope {
 			return nil

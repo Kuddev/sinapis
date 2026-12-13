@@ -286,11 +286,19 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 	switch method {
 	case "apps.install", "apps.launch":
 		timeout = maxOperationTimeout
-	case "setup.status", "setup.skip", "screen.unlock", "screen.screenshot", "device.info",
+	case "device.info", "device.screen":
+		timeout = deviceReadTimeout
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > timeout {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+	case "setup.status", "setup.skip", "screen.unlock", "screen.screenshot",
 		"apps.foreground", "apps.list", "apps.terminate", "logs.syslog", "logs.crashes", "logs.crash":
 		timeout = 2 * time.Minute
 	}
-	if c.transport != nil && timeout > c.transport.ResponseHeaderTimeout {
+	// Keep full snapshots off the single connection used by health and HID.
+	if c.transport != nil && (method == "device.info" || timeout > c.transport.ResponseHeaderTimeout) {
 		requestClient = c.withHeaderTimeout(timeout)
 		defer requestClient.Close()
 	}

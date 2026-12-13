@@ -117,8 +117,8 @@ func openArchive(ctx context.Context, reader io.ReaderAt, size int64) (*archive,
 	if len(z.File) > 250000 {
 		return nil, errors.New("IPA 文件数量超出检查上限")
 	}
-	a := &archive{zip: z, size: size, files: make(map[string]*zip.File), remove: make(map[string]string)}
-	directories := make(map[string]bool)
+	a := &archive{zip: z, size: size, files: make(map[string]*zip.File, len(z.File)), remove: make(map[string]string)}
+	directories := make(map[string]bool, len(z.File))
 	var total uint64
 	for _, f := range z.File {
 		if err := ctx.Err(); err != nil {
@@ -168,14 +168,19 @@ func openArchive(ctx context.Context, reader io.ReaderAt, size int64) (*archive,
 		if !ok {
 			continue
 		}
-		parts := strings.Split(rel, "/")
-		for i := 1; i < len(parts); i++ {
-			folder, child := parts[i-1], parts[i]
+		var folder string
+		for rel != "" {
+			child, tail, slash := strings.Cut(rel, "/")
 			if folder == "Frameworks" && strings.HasSuffix(child, ".framework") ||
 				(folder == "PlugIns" || folder == "Extensions") && strings.HasSuffix(child, ".appex") ||
 				(folder == "Watch" || folder == "AppClips") && strings.HasSuffix(child, ".app") {
-				targets[a.root+strings.Join(parts[:i+1], "/")+"/"] = true
+				if slash {
+					targets[name[:len(name)-len(tail)]] = true
+				} else {
+					targets[name+"/"] = true
+				}
 			}
+			folder, rel = child, tail
 		}
 		if strings.HasSuffix(name, ".dylib") {
 			targets[name] = true
@@ -242,6 +247,7 @@ func (m metadata) checkPlatform(watch bool) error {
 func (a *archive) scan(ctx context.Context, opts Options) (Info, error) {
 	result := Info{Bytes: a.size}
 	var budget libraryBudget
+	var buffered bool
 	for _, target := range a.targets {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -290,7 +296,16 @@ func (a *archive) scan(ctx context.Context, opts Options) (Info, error) {
 				return result, fmt.Errorf("%sInfo.plist MinimumOSVersion: %w", target, err)
 			}
 		}
-		meta, err := inspectExecutable(ctx, a.files[file], kind, watch)
+		member := a.files[file]
+		// The Mach-O parser walks load commands and skips to signature
+		// offsets. Coalesce small reads only once we encounter large code.
+		if !buffered && member != nil && member.CompressedSize64 >= 128<<10 {
+			stream := &memberStream{ctx: ctx}
+			a.zip.RegisterDecompressor(zip.Store, stream.store)
+			a.zip.RegisterDecompressor(zip.Deflate, stream.deflate)
+			buffered = true
+		}
+		meta, err := inspectExecutable(ctx, member, kind, watch)
 		b := Binary{Path: file, Families: families, BundleID: m.BundleID, Required: required, MinimumOS: m.MinimumOS, Slices: meta.slices, Watch: watch}
 		if err == nil {
 			err = m.checkPlatform(watch)

@@ -72,3 +72,49 @@ func TestDeviceDockSortsAndBoundsVisibleRows(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkDeviceInventoryRefresh(b *testing.B) {
+	for _, sortOrder := range []string{"recent", "name"} {
+		b.Run(sortOrder, func(b *testing.B) {
+			m := configured(1000)
+			defer m.Close()
+			m.sortOrder = sortOrder
+			for i := range m.state.Devices {
+				m.state.Devices[i].LastUsed = time.Unix(int64(i*137%1000), 0)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				m.reindex()
+				for _, i := range m.visibleDevices[:6] {
+					_ = m.labels(&m.state.Devices[i])
+				}
+			}
+		})
+	}
+}
+
+func TestInventoryReindexKeepsStableDockAndFreshLabels(t *testing.T) {
+	m := configured(1000)
+	defer m.Close()
+	if m.dockCount != 999 || len(m.dockDevices) != design.SidebarLimit || len(m.deviceLabels) != 0 {
+		t.Fatal(m.dockCount, len(m.dockDevices), len(m.deviceLabels))
+	}
+	m.selected = "device-999"
+	d := m.currentDevice()
+	before := m.labels(d)
+	d.State = "running"
+	d.Name = "Renamed"
+	d.Resources.CPUs++
+	m.state.Devices[2], m.state.Devices[999] = m.state.Devices[999], m.state.Devices[2]
+	m.reindex()
+	if m.dockDevices[0] != 2 || m.dockDevices[1] != 0 || m.dockDevices[2] != 3 || m.currentDevice() != &m.state.Devices[2] {
+		t.Fatalf("stale device or unstable rank: %v", m.dockDevices)
+	}
+	if after := m.labels(m.currentDevice()); after.CPU == before.CPU || after.DockHint == before.DockHint {
+		t.Fatal("stale labels", after)
+	}
+	m.state.Devices = m.state.Devices[:1]
+	if m.currentDevice() != nil {
+		t.Fatal("retained deleted selection")
+	}
+}

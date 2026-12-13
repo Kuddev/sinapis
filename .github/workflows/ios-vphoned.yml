@@ -1,0 +1,29 @@
+name: iOS guest runtime
+on:
+  workflow_dispatch:
+  push:
+    branches: [sni/perf60]
+    paths:
+      - .github/workflows/ios-vphoned.yml
+      - engine/vphoned/**
+      - '!engine/vphoned/README.md'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-device:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test and build pinned iPhoneOS tools
+        run: bash engine/vphoned/build.sh "$RUNNER_TEMP/guest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sinapis-guest-ios-arm64
+          if-no-files-found: error
+          retention-days: 7
+          path: ${{ runner.temp }}/guest/sinapis-guest-ios-arm64.tar.gz

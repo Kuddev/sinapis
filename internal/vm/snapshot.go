@@ -105,6 +105,10 @@ func FindQEMUImg(runtimeDir, explicit, goos string) (string, error) {
 // If Disk.qcow2 does not yet exist, it initializes a thin qcow2 overlay backed
 // by Disk.img via qemu-img so Disk.img stays read-only and shared.
 func CreateSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOptions) (SnapshotRecord, error) {
+	return createSnapshot(ctx, vmDir, name, opts, "", nil)
+}
+
+func createSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOptions, taskID string, buf *snapshotBuffer) (SnapshotRecord, error) {
 	var rec SnapshotRecord
 	if err := ValidateSnapshotName(name); err != nil {
 		return rec, err
@@ -155,6 +159,7 @@ func CreateSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOption
 		// Use relative backing path "Disk.img" with cmd.Dir = absDir so the VM
 		// bundle remains movable on both Windows and Linux.
 		cmd := exec.CommandContext(ctx, qemuImg, "create", "-f", "qcow2", "-F", "raw", "-b", "Disk.img", "Disk.qcow2")
+		hideProcessWindow(cmd)
 		cmd.Dir = absDir
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -180,7 +185,10 @@ func CreateSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOption
 	if err := CheckPrivateDisk(overlayPath); err != nil {
 		return rec, err
 	}
-	overlayBytes, overlayHash, err := copyFileHashed(ctx, overlayPath, filepath.Join(tmpDir, "Disk.qcow2"))
+	if buf == nil {
+		buf = new(snapshotBuffer)
+	}
+	overlayBytes, overlayHash, err := buf.copyFileHashed(ctx, overlayPath, filepath.Join(tmpDir, "Disk.qcow2"))
 	if err != nil {
 		return rec, fmt.Errorf("复制 Disk.qcow2 快照失败：%w", err)
 	}
@@ -191,7 +199,7 @@ func CreateSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOption
 		if err != nil {
 			return rec, err
 		}
-		n, digest, err := copyFileHashed(ctx, filepath.Join(absDir, ARM64EFIVars), filepath.Join(tmpDir, ARM64EFIVars))
+		n, digest, err := buf.copyFileHashed(ctx, filepath.Join(absDir, ARM64EFIVars), filepath.Join(tmpDir, ARM64EFIVars))
 		if err != nil {
 			return rec, err
 		}
@@ -202,16 +210,15 @@ func CreateSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOption
 	} else {
 		for _, file := range []string{"nvram.bin", "SEPStorage", "gfx-res"} {
 			path := filepath.Join(absDir, file)
-			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			if err := regularCloneFile(path); errors.Is(err, os.ErrNotExist) {
 				continue
-			}
-			if err := regularCloneFile(path); err != nil {
+			} else if err != nil {
 				return rec, err
 			}
 			if err := CheckPrivateDisk(path); err != nil {
 				return rec, err
 			}
-			_, digest, err := copyFileHashed(ctx, path, filepath.Join(tmpDir, file))
+			_, digest, err := buf.copyFileHashed(ctx, path, filepath.Join(tmpDir, file))
 			if err != nil {
 				return rec, err
 			}
@@ -220,6 +227,7 @@ func CreateSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOption
 	}
 
 	rec = SnapshotRecord{
+		CloneTaskID:   taskID,
 		Profile:       profile,
 		NVRAMSHA256:   boot["nvram.bin"],
 		SEPSHA256:     boot["SEPStorage"],
@@ -479,9 +487,12 @@ func (r SnapshotRecord) bootDigest(file string) string {
 	return ""
 }
 
-var zeroChunk [256 << 10]byte
+// Each operation owns one scratch buffer across the disk and boot files.
+type snapshotBuffer [256 << 10]byte
 
-func copyFileHashed(ctx context.Context, src, dst string) (int64, string, error) {
+var zeroChunk snapshotBuffer
+
+func (buf *snapshotBuffer) copyFileHashed(ctx context.Context, src, dst string) (int64, string, error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return 0, "", err
@@ -492,7 +503,6 @@ func copyFileHashed(ctx context.Context, src, dst string) (int64, string, error)
 		return 0, "", err
 	}
 	hasher := sha256.New()
-	buf := make([]byte, len(zeroChunk))
 	var total, writtenEnd int64
 	var triedSparse, canSkip bool
 	for {
@@ -500,7 +510,7 @@ func copyFileHashed(ctx context.Context, src, dst string) (int64, string, error)
 			out.Close()
 			return 0, "", err
 		}
-		n, rerr := in.Read(buf)
+		n, rerr := in.Read(buf[:])
 		if n > 0 {
 			zero := bytes.Equal(buf[:n], zeroChunk[:n])
 			if zero && !triedSparse {
@@ -508,7 +518,15 @@ func copyFileHashed(ctx context.Context, src, dst string) (int64, string, error)
 				canSkip = sparse.Enable(out) == nil
 			}
 			if !zero || !canSkip {
-				if _, werr := out.WriteAt(buf[:n], total); werr != nil {
+				// A blocking Windows WriteAt saves and restores the file
+				// pointer. Only seek when the preceding run was sparse.
+				if writtenEnd != total {
+					if _, err := out.Seek(total, io.SeekStart); err != nil {
+						out.Close()
+						return 0, "", err
+					}
+				}
+				if _, werr := out.Write(buf[:n]); werr != nil {
 					out.Close()
 					return 0, "", werr
 				}
@@ -543,19 +561,22 @@ func copyFileHashed(ctx context.Context, src, dst string) (int64, string, error)
 }
 
 func hashFile(ctx context.Context, path string) (int64, string, error) {
+	return new(snapshotBuffer).hashFile(ctx, path)
+}
+
+func (buf *snapshotBuffer) hashFile(ctx context.Context, path string) (int64, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, "", err
 	}
 	defer f.Close()
 	hasher := sha256.New()
-	buf := make([]byte, 256<<10)
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, "", err
 		}
-		n, rerr := f.Read(buf)
+		n, rerr := f.Read(buf[:])
 		if n > 0 {
 			_, _ = hasher.Write(buf[:n])
 			total += int64(n)

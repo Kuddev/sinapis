@@ -229,13 +229,7 @@ func (m *Model) syncDisplay() {
 	if id == "" {
 		return
 	}
-	var device *uiapi.Device
-	for index := range m.state.Devices {
-		if m.state.Devices[index].ID == id {
-			device = &m.state.Devices[index]
-			break
-		}
-	}
+	device := m.deviceByID(id)
 	if !m.canDisplay(device) {
 		m.stopDisplay()
 		return

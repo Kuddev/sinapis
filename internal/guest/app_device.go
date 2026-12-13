@@ -5,7 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 )
+
+// Reserve five seconds beyond the patched daemon's 15 s snapshot deadline.
+// Legacy agents can stall even after sending a successful HTTP status.
+const deviceReadTimeout = 20 * time.Second
 
 // Vphoned2171SHA256 identifies the unmodified version whose device.info adds
 // no install facts beyond the OS version already supplied by /v1/health.
@@ -15,6 +20,8 @@ const Vphoned2171SHA256 = "fa91a7b5ab4b6caa2b2f25bb83d234b54bf73b10527ed0d7638bd
 // known agents. Read a fresh report per operation: a loopback port, vsock CID
 // and even a restored agent instance can all be reused by a different guest.
 func (c *Client) AppDeviceInfo(ctx context.Context) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, deviceReadTimeout)
+	defer cancel()
 	report, err := c.Health(ctx)
 	if err != nil {
 		var status *httpStatusError

@@ -47,6 +47,8 @@ func TestInstallProtocolAndFailures(t *testing.T) {
 		installed, launched, wantErr bool
 	}{
 		{"success", "", []string{"health", "device.info", "upload", "apps.install", "apps.launch"}, true, true, false},
+		{"pinned vphoned", "", []string{"health", "upload", "apps.install", "apps.launch"}, true, true, false},
+		{"health facts", "", []string{"health", "upload", "apps.install", "apps.launch"}, true, true, false},
 		{"late foreground", "pending", []string{"health", "device.info", "upload", "apps.install", "apps.launch", "apps.foreground"}, true, true, false},
 		{"version failure", "device.info", []string{"health", "device.info"}, false, false, true},
 		{"upload failure", "upload", []string{"health", "device.info", "upload"}, false, false, true},
@@ -65,7 +67,14 @@ func TestInstallProtocolAndFailures(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/v1/health" {
 					calls = append(calls, "health")
-					io.WriteString(w, `{"ok":true}`)
+					switch tc.name {
+					case "pinned vphoned":
+						io.WriteString(w, `{"name":"vphoned","api_version":1,"status":"ok","instance":"first","ios":"26.6.2","binary_hash":"`+guest.Vphoned2171SHA256+`"}`)
+					case "health facts":
+						io.WriteString(w, `{"name":"vphoned","api_version":1,"status":"ok","instance":"second","ios":"26.6.2","sinapis_device":{"ios_version":"26.6.2","product_type":"iPhone16,2"}}`)
+					default:
+						io.WriteString(w, `{"ok":true}`)
+					}
 					return
 				}
 				if r.Method == "PUT" && r.URL.Path == "/v1/files/content" {

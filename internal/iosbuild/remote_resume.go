@@ -55,7 +55,7 @@ func (rz *RemoteZIP) storedPrefix(root *os.Root, entry *zip.File) (*storedPrefix
 
 // A Store entry is byte-identical to its range. Replay its entire prefix
 // into both digests before appending, even when it counted toward free space.
-func (rz *RemoteZIP) resumeStored(ctx context.Context, root *os.Root, entry *zip.File, prefix *storedPrefix, progress func(string, int64)) (RemoteExtractedFile, error) {
+func (rz *RemoteZIP) resumeStored(ctx context.Context, root *os.Root, entry *zip.File, prefix *storedPrefix, buf []byte, progress func(string, int64)) (RemoteExtractedFile, error) {
 	var result RemoteExtractedFile
 	if prefix == nil {
 		var err error
@@ -83,9 +83,12 @@ func (rz *RemoteZIP) resumeStored(ctx context.Context, root *os.Root, entry *zip
 		if err != nil || !os.SameFile(st, current) || st.Size() != current.Size() {
 			return result, errors.New("固件续传文件已变化")
 		}
-		done, err = io.CopyN(hash, &contextReader{ctx: ctx, r: f}, st.Size())
+		done, err = copyFirmware(ctx, hash, io.LimitReader(f, st.Size()), buf)
 		if err != nil {
 			return result, err
+		}
+		if done != st.Size() {
+			return result, io.ErrUnexpectedEOF
 		}
 		if progress != nil && done > 0 {
 			progress(entry.Name, done)

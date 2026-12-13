@@ -1,14 +1,19 @@
 package guest
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestAppDeviceFreshFacts(t *testing.T) {
@@ -167,5 +172,67 @@ func TestVphonedLiveScreen(t *testing.T) {
 		if _, err := c.Resolution(t.Context()); err == nil || calls.Load() != n {
 			t.Fatal(calls.Load(), err)
 		}
+	}
+}
+
+// A legacy daemon can stall both before and after sending HTTP headers.
+// Model a slow first query followed by an unresponsive device.info fallback.
+func TestDeviceReadDeadline(t *testing.T) {
+	for _, op := range []string{"install", "resolution", "direct", "caller"} {
+		t.Run(op, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				c := NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+					client, server := net.Pipe()
+					go func() {
+						defer server.Close()
+						req, err := http.ReadRequest(bufio.NewReader(server))
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						io.Copy(io.Discard, req.Body)
+						req.Body.Close()
+						if calls.Add(1) == 1 && (op == "install" || op == "resolution") {
+							time.Sleep(4 * time.Second)
+							body := `{"status":"ok"}`
+							if op == "resolution" {
+								body = `{"id":1,"error":{"code":"method_not_found"}}`
+							}
+							fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+							return
+						}
+						if op != "resolution" {
+							io.WriteString(server, "HTTP/1.1 200 OK\r\nContent-Length: 123\r\n\r\n{")
+						}
+						io.Copy(io.Discard, server)
+					}()
+					return client, nil
+				})
+				defer c.Close()
+				start := time.Now()
+				want, count := 20*time.Second, int32(2)
+				var err error
+				switch op {
+				case "install":
+					_, err = c.AppDeviceInfo(t.Context())
+				case "resolution":
+					_, err = (VphonedControl{c}).Resolution(t.Context())
+				default:
+					ctx := t.Context()
+					count = 1
+					if op == "caller" {
+						want = time.Second
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithTimeout(ctx, want)
+						defer cancel()
+					}
+					_, err = c.RPC(ctx, "device.info", map[string]any{})
+				}
+				if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != want || calls.Load() != count {
+					t.Fatalf("elapsed=%v requests=%d err=%v", time.Since(start), calls.Load(), err)
+				}
+			})
+		})
 	}
 }

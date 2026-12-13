@@ -182,7 +182,7 @@ func (s *remoteDisplay) write() {
 		case <-s.done:
 			return
 		case id := <-s.releases:
-			message = &pb.DisplayClientMessage{Message: &pb.DisplayClientMessage_Release{Release: &pb.DisplayRelease{LeaseId: id}}}
+			message = displayReleaseMessage(id)
 		case <-closeRequest:
 			closeRequest = nil
 			select {

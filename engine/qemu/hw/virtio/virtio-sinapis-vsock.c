@@ -40,7 +40,7 @@ struct SinapisVSock {
     guint watch;
     QEMUBH *continue_tx;
     VMChangeStateEntry *vmstate;
-    bool connected, transport_reset;
+    bool connected, transport_reset, discard_tx;
 };
 
 struct SinapisVSockPCI {
@@ -61,13 +61,41 @@ static bool ready(SinapisVSock *s)
     return s->connected && driver_running(s);
 }
 
+static void discard_stale_tx(SinapisVSock *s)
+{
+    unsigned dropped = 0;
+    VirtQueueElement *elem;
+
+    if (!virtio_queue_ready(s->tx)) {
+        return;
+    }
+    while (dropped < VIRTQUEUE_MAX_SIZE &&
+           (elem = virtqueue_pop(s->tx, sizeof(*elem)))) {
+        virtqueue_push(s->tx, elem, 0);
+        g_free(elem);
+        dropped++;
+    }
+    if (dropped) {
+        virtio_notify(VIRTIO_DEVICE(s), s->tx);
+    }
+}
+
 static void reset_event(SinapisVSock *s)
 {
     VirtQueueElement *elem;
     struct virtio_vsock_event event = {
         .id = cpu_to_le32(VIRTIO_VSOCK_EVENT_TRANSPORT_RESET),
     };
-    if (!s->transport_reset || !virtio_queue_ready(s->event)) {
+    if (!s->transport_reset) {
+        return;
+    }
+    /* The next connection can reuse old port numbers. Return stale TX once,
+     * before vCPUs resume, even if no reset event buffer is available yet. */
+    if (s->discard_tx) {
+        s->discard_tx = false;
+        discard_stale_tx(s);
+    }
+    if (!virtio_queue_ready(s->event)) {
         return;
     }
     elem = virtqueue_pop(s->event, sizeof(*elem));
@@ -285,6 +313,7 @@ static void chr_event(void *opaque, QEMUChrEvent event)
         } else if (!virtio_device_disabled(vdev) &&
                    (vdev->status & VIRTIO_CONFIG_S_DRIVER_OK)) {
             clear_pending(s, CLEAR_UNPOP);
+            s->discard_tx = true;
         } else {
             clear_pending(s, CLEAR_DETACH);
         }
@@ -333,6 +362,7 @@ static void reset_device(VirtIODevice *vdev)
     SinapisVSock *s = SINAPIS_VSOCK(vdev);
     clear_pending(s, CLEAR_DETACH);
     s->transport_reset = false;
+    s->discard_tx = false;
     /* A socket client can still be connecting during initial virtio reset. */
     if (s->connected) {
         qemu_chr_fe_disconnect(&s->chr);
@@ -417,6 +447,7 @@ static int vsock_post_load(void *opaque, int version_id)
 {
     SinapisVSock *s = opaque;
     s->transport_reset = true;
+    s->discard_tx = VIRTIO_DEVICE(s)->status & VIRTIO_CONFIG_S_DRIVER_OK;
     if (driver_running(s)) {
         reset_event(s);
     }
