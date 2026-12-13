@@ -16,11 +16,13 @@ import time
 HERE = Path(__file__).resolve().parent
 
 
-def build(cc, directory, rw=False, group64=False, indexed=False):
+def build(cc, directory, rw=False, group64=False, indexed=False, fault=False):
     linker = directory / "guest.ld"
     script = (HERE / "guest.ld").read_text(encoding="utf-8")
     linker.write_text(script.replace("0x40080000", "0x70080000"), encoding="utf-8")
     defines = ["-DTEST_RW"] if rw else []
+    if fault:
+        defines.append("-DTEST_FAULT")
     if group64:
         defines.append("-DTEST_GROUP64")
     if indexed:
@@ -58,10 +60,20 @@ def run_guest(cmd, directory, env):
                         request = json.dumps({"execute": op, "id": op}).encode("utf-8")
                         connection.sendall(request + b"\n")
                         while True:
-                            reply = json.loads(channel.readline())
+                            # QEMU can close the transport before flushing the
+                            # quit reply. Still require stop and exit status 0.
+                            try:
+                                line = channel.readline()
+                            except ConnectionResetError:
+                                if op != "quit":
+                                    raise
+                                line = b""
+                            if not line and op == "quit":
+                                break
+                            reply = json.loads(line)
                             if "event" not in reply:
                                 break
-                        if reply.get("id") != op or "return" not in reply or "error" in reply:
+                        if line and (reply.get("id") != op or "return" not in reply or "error" in reply):
                             raise RuntimeError(f"QMP {op} failed: {reply}")
                 if proc.wait(timeout=5):
                     raise RuntimeError(f"QEMU exited with {proc.returncode}")
@@ -76,8 +88,10 @@ def run_guest(cmd, directory, env):
 
 
 def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
-            probe_layout=False, indexed=False, large_pages=False):
+            probe_layout=False, indexed=False, large_pages=False, fault=False):
     layout = "group64" if group64 else "adaptive" if adaptive else "alias"
+    if fault:
+        layout = fault
     if indexed:
         layout = "indexed"
     if probe_layout and not adaptive:
@@ -129,6 +143,24 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
         raise RuntimeError(("missing or unexpected AP", mode, log))
     times = {key: int(values[key]) * 1000 / int(values["hz"])
              for key in ("cold", "remap", "hot")}
+    if fault:
+        if values.get("read_abort") != "1":
+            raise RuntimeError(("missing precise read abort", mode, values))
+        times["chain"] = int(values["chain"]) * 1000 / int(values["hz"])
+        if mode in ("before", "off"):
+            if rows:
+                raise RuntimeError(("unexpected fault handler", mode, log))
+        else:
+            sizes = re.findall(r"shadow: view_kib=(\d+)", log)
+            if sizes != ["64"] and (fault == "fault64" or sizes != ["16"]):
+                raise RuntimeError(("missing hardware window", mode, log))
+            for row in rows:
+                if row["failed"] or not row["mapped"] or not row["faults"]:
+                    raise RuntimeError(("missing JIT fault recovery", mode, log))
+                if mode == "fastverify" and not (
+                        1_000_000 < row["hits"] - row["faults"] < row["checks"]):
+                    raise RuntimeError(("missing direct reads", mode, log))
+        return times, rows
     # Older prebuilt guests exercise the four scalar widths only.
     pair_stores = 4096 if "pair_stores" in values else 0
     if pair_stores and values["pair_stores"] != str(pair_stores):
@@ -317,6 +349,10 @@ def main():
     parser.add_argument("--smp", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--auto", action="store_true", help="exercise per-AP window selection")
     layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--fault", action="store_const", const="fault",
+                        help="test scalar JIT reads and precise host fault recovery")
+    layout.add_argument("--fault64", dest="fault", action="store_const", const="fault64",
+                        help="require 64 KiB hardware windows for fault recovery")
     layout.add_argument("--adaptive", action="store_true", help="reuse linear RAM mappings")
     layout.add_argument("--indexed", action="store_true",
                         help="reuse scattered RAM pages individually (implies --rw)")
@@ -331,6 +367,8 @@ def main():
                              "or allow either view size with --adaptive")
     parser.add_argument("--rw", action="store_true", help="test writes, permissions and code invalidation")
     args = parser.parse_args()
+    if args.fault and (args.rw or args.probe_layout):
+        parser.error("--fault selects a read-only hardware window")
     if args.alias_control and not args.group64:
         parser.error("--alias-control requires --group64")
     if args.probe_layout and args.alias_control:
@@ -348,7 +386,7 @@ def main():
         if args.elf:
             (d / "guest.elf").write_bytes(args.elf.read_bytes())
         else:
-            build(args.cc, d, args.rw, args.group64, args.indexed)
+            build(args.cc, d, args.rw, args.group64, args.indexed, args.fault)
         (d / "boot.rom").write_bytes(struct.pack("<IIQ", 0x58000050, 0xd61f0200, 0x70080000))
         for index in range(2):
             with (d / f"flash{index}").open("wb") as disk:
@@ -358,7 +396,7 @@ def main():
             modes.remove("verify")
         if args.rw:
             modes = ["before", "off", "fastverify", "fastrw", "fastrwverify"]
-        elif args.probe_layout:
+        elif args.probe_layout or args.fault:
             modes = ["before", "off", "fastread", "fastverify"]
         if (args.adaptive and not args.probe_layout) or args.alias_control:
             case = "fastrw" if args.rw else "fastread"
@@ -371,7 +409,7 @@ def main():
                                        args.smp, args.auto, args.rw,
                                        args.adaptive and not mode.endswith("-alias"),
                                        args.group64 and not mode.endswith("-alias"),
-                                       args.probe_layout, args.indexed, args.large_pages)
+                                       args.probe_layout, args.indexed, args.large_pages, args.fault)
                 results[mode].append(times)
                 print(mode, times, stats, flush=True)
         for mode, samples in results.items():

@@ -21,6 +21,7 @@ typedef struct SinapisProbe {
     unsigned votes;
     unsigned locality, recent, inside;
     unsigned activations, deactivations;
+    unsigned fault_mmu, fault_run;
     bool active, pending, indexed;
     uint64_t candidates, mapped, replaced, reprotected, reads, failed;
     uint64_t direct, bypass, sparse, stores, deferred;
@@ -39,7 +40,7 @@ typedef struct SinapisShadowConfig {
     uint64_t base, file_start;
     unsigned ap_count;
     bool observe, verify, fast, automatic, rw, adaptive, group64;
-    bool auto_layout, indexed;
+    bool auto_layout, indexed, fault, fault64;
     SinapisProbe *probes;
 } SinapisShadowConfig;
 
@@ -47,6 +48,11 @@ static SinapisShadowConfig sinapis_shadow;
 
 QEMU_BUILD_BUG_ON(SINAPIS_SHADOW_SLOTS != 512 || SINAPIS_SHADOW_PAGE != 16384);
 QEMU_BUILD_BUG_ON(SINAPIS_SHADOW_GROUP != 4);
+QEMU_BUILD_BUG_ON(SINAPIS_SHADOW_SIZE != (1 << 23));
+
+#ifndef CONFIG_PLUGIN
+#include "sinapis-fault.c.inc"
+#endif
 
 static void sinapis_drop_aliases(CPUState *cpu)
 {
@@ -128,11 +134,18 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
             cfg->file = (intptr_t)section;
         }
 #endif
-        if (cfg->adaptive || cfg->auto_layout) {
-            unsigned size = sinapis_shadow_view_size(
-                cfg->file, cfg->file_start,
-                qemu_ram_get_used_length(cfg->ram->ram_block),
-                cfg->base, cfg->rw);
+        if (cfg->adaptive || cfg->auto_layout || cfg->fault) {
+            unsigned size;
+            if (cfg->fault64) {
+                size = sinapis_shadow_probe_views(cfg->file, cfg->file_start,
+                                                  false, true) ?
+                       SINAPIS_SHADOW_GUARD : 0;
+            } else {
+                size = sinapis_shadow_view_size(
+                    cfg->file, cfg->file_start,
+                    qemu_ram_get_used_length(cfg->ram->ram_block),
+                    cfg->base, cfg->rw);
+            }
             if (cfg->auto_layout && size != SINAPIS_SHADOW_PAGE) {
                 /* Scattered 16 KiB leaves cannot share a 64 KiB view.
                  * Borrow the already mapped RAM under individual tags. */
@@ -153,6 +166,15 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
                 info_report("shadow: view_kib=%u", size / 1024);
             }
         }
+#ifndef CONFIG_PLUGIN
+        if (cfg->fault && !sinapis_fault_install()) {
+#ifdef CONFIG_WIN32
+            CloseHandle((HANDLE)cfg->file);
+#endif
+            warn_report("shadow: no exclusive fault handler, using SoftMMU");
+            return;
+        }
+#endif
         memory_region_ref(cfg->ram);
         cfg->probes = g_new0(SinapisProbe, cfg->ap_count);
         for (unsigned i = 0; i < cfg->ap_count; i++) {
@@ -201,6 +223,11 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
                     p->direct, p->bypass, p->sparse, p->stores, p->active,
                     p->activations, p->deactivations, p->deferred, p->seeded,
                     p->reprotected, p->indexed && !cfg->indexed);
+#ifndef CONFIG_PLUGIN
+        if (cfg->fault) {
+            qatomic_store_release(&sinapis_owners[ap].thread, 0);
+        }
+#endif
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -209,6 +236,11 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
             }
         }
     }
+#ifndef CONFIG_PLUGIN
+    if (cfg->fault) {
+        sinapis_fault_remove();
+    }
+#endif
     g_clear_pointer(&cfg->probes, g_free);
 #ifdef CONFIG_WIN32
     if (!cfg->observe && !cfg->indexed) {
@@ -235,6 +267,18 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     cfg->indexed = cfg->fast && !g_strcmp0(layout, "indexed");
     cfg->group64 = cfg->fast && !g_strcmp0(layout, "group64");
     cfg->auto_layout = cfg->fast && sinapis_shadow_auto_layout(layout);
+    if (cfg->fast && sinapis_shadow_fault_layout(layout)) {
+#ifdef CONFIG_PLUGIN
+        return;
+#else
+        if (cfg->rw || ap_count > SINAPIS_FAULT_APS) {
+            warn_report("shadow: fault layout requires read mode and at most 8 APs");
+            return;
+        }
+        cfg->fault = true;
+        cfg->fault64 = !g_strcmp0(layout, "fault64");
+#endif
+    }
     cfg->observe = !strcmp(mode, "observe");
     cfg->verify = !strcmp(mode, "verify");
     if (!cfg->fast && !cfg->observe && !cfg->verify && strcmp(mode, "read")) {
@@ -248,6 +292,9 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     cfg->automatic = addr && !strcmp(addr, "auto");
     unsigned alignment = SINAPIS_SHADOW_PAGE *
                          (cfg->group64 ? SINAPIS_SHADOW_GROUP : 1);
+    if (cfg->fault) {
+        alignment = SINAPIS_SHADOW_SIZE;
+    }
     if (!addr || (cfg->automatic ? cfg->verify :
                   qemu_strtou64(addr, NULL, 0, &cfg->base)) ||
         cfg->base % alignment || cfg->base >= (1ULL << 48) ||
@@ -325,6 +372,7 @@ static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
         sinapis_drop_aliases(cpu);
     }
     p->base = region;
+    p->fault_mmu = 0;
     p->locality = 0;
     if (p->indexed) {
         memset(p->seen, 0, sizeof(p->seen));
@@ -412,6 +460,13 @@ static bool sinapis_shadow_group_ready(CPUState *cpu, MMULookupLocals *l,
     return true;
 }
 
+/* A hardware view pays for page faults, map calls and a second TB
+ * variant. Short clusters of refills during boot are poor candidates. */
+static unsigned sinapis_shadow_warm_threshold(void)
+{
+    return sinapis_shadow.fault ? 128 : SINAPIS_SHADOW_WARM;
+}
+
 /* Keep the decision out of the generated memory access. Only eligible
  * SoftMMU refills vote. Give each active variant a full window of samples
  * before retiring it, so a short cold scan cannot cause repeated switches. */
@@ -429,7 +484,7 @@ static void sinapis_shadow_locality(CPUState *cpu, SinapisProbe *p, bool inside)
             p->recent = p->inside = 0;
         }
     } else if (inside) {
-        p->locality = MIN(p->locality + 1, SINAPIS_SHADOW_WARM);
+        p->locality = MIN(p->locality + 1, sinapis_shadow_warm_threshold());
     } else {
         p->locality -= MIN(p->locality, 3u);
     }
@@ -478,7 +533,7 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, uintptr_t tag,
         }
         qemu_spin_unlock(&cpu->neg.tlb.c.lock);
     }
-    if (!p->active && p->locality == SINAPIS_SHADOW_WARM) {
+    if (!p->active && p->locality == sinapis_shadow_warm_threshold()) {
         sinapis_shadow_request_switch(cpu, p);
     }
 }
@@ -566,6 +621,12 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
     if (p->failed) {
         return;
     }
+#ifndef CONFIG_PLUGIN
+    if (cfg->fault && p->fault_run >= SINAPIS_FAULT_RETRIES) {
+        sinapis_shadow_fail(cpu, p);
+        return;
+    }
+#endif
     RAMBlock *rb = cfg->ram->ram_block;
     uint64_t length = qemu_ram_get_used_length(rb);
     uint64_t offset = (uintptr_t)page->haddr -
@@ -593,7 +654,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
      * taking the dirty lock or replacing a section view until enough
      * refills agree. The threshold-crossing access still seeds the TB. */
     if (cfg->automatic && cfg->fast && !p->active &&
-        p->locality < SINAPIS_SHADOW_WARM) {
+        p->locality < sinapis_shadow_warm_threshold()) {
         p->deferred++;
         p->bypass++;
         return;
@@ -609,6 +670,13 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
     bool eligible = cfg->fast && entry->addr_read == tag &&
                     entry->addend + page->addr == (uintptr_t)page->haddr;
     bool writable = eligible && cfg->rw && tlb_addr_write(entry) == tag;
+    /* A hardware window has one permission domain. Do not map even
+     * a helper-only page into an accessible range for a different MMU. */
+    if (cfg->fault && (!eligible || (p->fault_mmu &&
+                                     p->fault_mmu != l->mmu_idx + 1))) {
+        p->bypass++;
+        return;
+    }
     if (type == MMU_DATA_STORE && !writable) {
         p->bypass++;
         return;
@@ -646,8 +714,8 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         slot -= back / SINAPIS_SHADOW_PAGE;
     }
     if (!p->ready) {
-        /* Cold APs do not allocate placeholders. Only the single-AP fault
-         * injection mode may install a process-wide exception handler. */
+        /* Cold APs do not allocate placeholders. The JIT fault handler
+         * is shared by all APs and was installed before VM resume. */
         p->ready = cfg->verify ? sinapis_shadow_init(&p->window) :
                    sinapis_shadow_platform_init(&p->window, false);
         if (!p->ready) {
@@ -703,6 +771,12 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         sinapis_shadow_grant(cpu, l->mmu_idx, tag,
                              (uintptr_t)p->window.base - p->base, writable,
                              cfg->group64);
+#ifndef CONFIG_PLUGIN
+        if (cfg->fault && !sinapis_fault_arm(cpu, p, l->mmu_idx)) {
+            sinapis_shadow_fail(cpu, p);
+            return;
+        }
+#endif
     }
     if (type == MMU_DATA_STORE) {
         /* Only later instructions can use a write grant. Leave the

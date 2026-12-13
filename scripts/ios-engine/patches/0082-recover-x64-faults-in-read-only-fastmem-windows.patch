@@ -1,0 +1,126 @@
+diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
+--- a/include/exec/tlb-common.h
++++ b/include/exec/tlb-common.h
+@@ -58,6 +58,9 @@
+     uint64_t shadow_lines, shadow_write[8];
+     uintptr_t shadow_checks, shadow_hits, shadow_st_checks, shadow_st_hits;
+     bool shadow_group64 QEMU_ALIGNED(2 * sizeof(void *));
++    /* Full 8 MiB VA prefix or a non-matching sentinel. Only the owner
++     * publishes this after retiring every stale physical view. */
++    uintptr_t shadow_range;
+     /* Direct-indexed by guest page number, not offset from the window.
+      * Low bits of a valid tag are zero. All ones can never compare equal
+      * even for a misaligned access or the topmost virtual page. */
+@@ -100,6 +103,7 @@
+ static inline void sinapis_shadow_invalidate(CPUTLBDescFast *fast)
+ {
+ #ifdef SINAPIS_SHADOW_INLINE
++    fast->shadow_range = UINTPTR_MAX;
+     /* A sparse flush need only visit groups of eight touched tags. */
+     uint64_t lines = fast->shadow_lines;
+     if (lines == UINT64_MAX) {
+@@ -123,6 +127,12 @@
+         /* A 64 KiB host view is authorized as one unit. Any leaf
+          * invalidation removes all four grants before remapping. */
+         unsigned index = (va >> 14) & 511;
++        /* A fill also forgets the incoming VA. Only a live grant has
++         * a view to retire. Close the gate before clearing its tag. */
++        if (fast->shadow_range != UINTPTR_MAX &&
++            fast->shadow_read_tag[index] != UINT64_MAX) {
++            fast->shadow_range = UINTPTR_MAX;
++        }
+         uint64_t bit = fast->shadow_group64 ? UINT64_C(15) << (index & 60) :
+                        UINT64_C(1) << (index & 63);
+         if (fast->shadow_group64) {
+diff --git a/tcg/region.c b/tcg/region.c
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -33,6 +33,7 @@
+ #include "tcg/tcg.h"
+ #include "exec/translation-block.h"
+ #include "tcg-internal.h"
++#include "qemu/sinapis-shadow-tcg.h"
+ #include "host/cpuinfo.h"
+
+
+@@ -410,6 +411,9 @@
+     unsigned int i;
+
+     qemu_mutex_lock(&region.lock);
++#if defined(SINAPIS_SHADOW_PROBE) && !defined(CONFIG_PLUGIN)
++    sinapis_fault_sites_reset();
++#endif
+     region.current = 0;
+     region.agg_size_full = 0;
+
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -98,6 +98,7 @@
+     bool is_ld;             /* qemu_ld: true, qemu_st: false */
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+     uint8_t shadow_align;
++    struct SinapisFaultSite *fault_site;
+ #endif
+     MemOpIdx oi;
+     TCGType type;           /* result type of a load */
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2571,6 +2571,7 @@
+
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+ #include "qemu/sinapis-shadow-tcg.h"
++#include "sinapis-fault.c.inc"
+
+ static void sinapis_out_page_index(TCGContext *s, TCGReg addr)
+ {
+@@ -2596,7 +2597,7 @@
+     bool is_ld = l->is_ld;
+     enum { SH_OFF = 1, SH_READ, SH_RW, SH_COUNT = 4 };
+     static __thread unsigned mode;
+-    static __thread bool indexed, automatic;
++    static __thread bool indexed, automatic, fault;
+     if (!mode) {
+         const char *v = g_getenv("SINAPIS_TCG_SHADOW");
+         const char *layout = g_getenv("SINAPIS_TCG_SHADOW_LAYOUT");
+@@ -2605,6 +2606,7 @@
+         indexed = !g_strcmp0(layout, "indexed") ||
+                   sinapis_shadow_auto_layout(layout);
+         automatic = !g_strcmp0(g_getenv("SINAPIS_TCG_SHADOW_BASE"), "auto");
++        fault = sinapis_shadow_fault_layout(layout);
+         mode = !g_strcmp0(v, "fastverify") ? SH_READ | SH_COUNT :
+                !g_strcmp0(v, "fastread") ? SH_READ :
+                !g_strcmp0(v, "fastrwverify") ? SH_RW | SH_COUNT :
+@@ -2617,6 +2619,11 @@
+         return false;
+     }
+
++    if (fault) {
++        /* No split instructions, stores or alternate permissions. */
++        return is_ld && width <= 8 && (mode & ~SH_COUNT) == SH_READ &&
++               sinapis_out_fault_load(s, l, ofs, align, width, mode & SH_COUNT);
++    }
+     if (mode & SH_COUNT) {
+         int checks = is_ld ? offsetof(CPUTLBDescFast, shadow_checks) :
+                      offsetof(CPUTLBDescFast, shadow_st_checks);
+@@ -2718,13 +2725,18 @@
+ #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
+     if (l->shadow_resume) {
+         TCGLabel *helper = gen_new_label();
+-        tcg_out_tlb_cmp(s, l, l->shadow_align, true);
++        tcg_out_tlb_cmp(s, l, l->shadow_align, !l->fault_site);
+         tcg_out_jxx(s, JCC_JNE, helper, true);
+         tcg_out_tlb_addend(s);
+         /* Rejoin before the single original memory operation. The helper
+          * still uses l->raddr after it for faults and completed accesses. */
+         tcg_out_jmp(s, l->shadow_resume);
+         tcg_out_label(s, helper);
++        if (l->fault_site) {
++            /* A hole can still hit the normal TLB. Run the original
++             * helper to revalidate and seed it even on a TLB hit. */
++            sinapis_fault_publish(l, tcg_splitwx_to_rx(s->code_ptr));
++        }
+     }
+ #endif
+ }

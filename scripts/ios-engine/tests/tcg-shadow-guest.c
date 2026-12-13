@@ -7,7 +7,7 @@
 enum { page = 16384, pages = 512, base = 0x60000000, ram = 0x70000000,
        uart = 0x20010000, normal = (1 << 10) | (3 << 8), rounds = 1024 };
 enum { max_aps = 8 };
-#ifdef TEST_GROUP64
+#if defined(TEST_GROUP64) || defined(TEST_FAULT)
 enum { stride = 16, shift = 4 };
 #else
 enum { stride = 17, shift = 1 };
@@ -219,6 +219,73 @@ void run_secondary(struct worker *top)
     }
 #endif
 }
+
+#ifdef TEST_FAULT
+/* An invalid leaf inside an otherwise active window must generate an
+ * architectural data abort at the original LDR, with X0 still holding VA. */
+extern void read_vectors(void);
+extern int expect_abort(uintptr_t va);
+__asm__(".text\n"
+        ".balign 2048\n"
+        "read_vectors: b read_abort\n"
+        ".space 508\n"
+        "b read_abort\n"
+        ".space 1532\n"
+        "read_abort: mrs x2, elr_el1; adr x3, expect_abort; cmp x2, x3; b.ne .\n"
+        "mrs x2, far_el1; cmp x2, x0; b.ne .\n"
+        "mrs x2, esr_el1; ubfx x3, x2, #26, #6; cmp x3, #0x25; b.ne .\n"
+        "and x2, x2, #127; cmp x2, #7; b.ne .\n"
+        "adr x2, read_return; msr elr_el1, x2; mov w0, #1; eret\n"
+        "expect_abort: ldr x0, [x0]; mov w0, #0\n"
+        "read_return: ret\n");
+
+/* A ring of dependent loads across 32 guest pages. Stagger offsets to
+ * keep the data lines out of the same L1 set. The remapped leaf at i
+ * points at physical page (i + shift) % pages. */
+static uintptr_t node(unsigned i)
+{
+    return base + i * page + 512 + i * 64;
+}
+
+static int check_chain(void)
+{
+    for (unsigned i = 0; i < 32; i++) {
+        data[i + shift][(512 + i * 64) / 8] = node((i + 13) % 32);
+    }
+    uintptr_t cursor = node(0);
+    uint64_t start = ticks();
+    for (unsigned r = 0; r < 131072; r++) {
+        __asm__ volatile(".rept 16\n ldr %0, [%0]\n .endr"
+                         : "+r"(cursor) :: "memory");
+    }
+    uint64_t elapsed = ticks() - start;
+    report("chain=", elapsed);
+    return cursor == node(0);
+}
+
+static int check_read_abort(void)
+{
+    uintptr_t va = base + 12 * page;
+    __asm__ volatile("msr daifset, #15; msr vbar_el1, %0; isb"
+                     :: "r"(read_vectors) : "memory");
+    leaves[0][12] = 0;
+    __asm__ volatile("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
+                     :: "r"(va >> 12) : "memory");
+    /* Reopen via another miss before visiting the hole. */
+    for (unsigned i = 0; i < 4; i++) {
+        uintptr_t other = base + (20 + i) * page;
+        __asm__ volatile("tlbi vaae1is, %0; dsb ish; isb"
+                         :: "r"(other >> 12) : "memory");
+        if (*(volatile uint64_t *)other != 4 * (20 + i) + 1) {
+            return 0;
+        }
+    }
+    int ok = expect_abort(va);
+    leaves[0][12] = (uintptr_t)data[12] | normal | 3;
+    __asm__ volatile("dsb ishst; isb" ::: "memory");
+    return ok && *(volatile uint64_t *)va == 49;
+}
+#endif
 
 #ifdef TEST_RW
 /* Accept only a same-EL write permission fault at the test instruction. */
@@ -546,6 +613,10 @@ void test_main(void)
     __asm__ volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
     uint64_t start = ticks(), initial = scan(), cold = ticks() - start;
     valid &= initial == expected;
+#ifdef TEST_FAULT
+    valid &= check_read_abort();
+    report("read_abort=", valid);
+#endif
 #ifdef TEST_RW
     aliases_ok &= load_word(base) == 1 && load_word(HIGH_ALIAS) == 4 * 77 + 1;
     aliases_ok &= load_word(base) == 1 && load_word(0) == 4 * 77 + 1;
@@ -581,6 +652,9 @@ void test_main(void)
         sum += scan();
     }
     uint64_t hot = ticks() - start;
+#ifdef TEST_FAULT
+    valid &= check_chain();
+#endif
     for (unsigned ap = 1; ap < aps; ap++) {
         unsigned done;
         do {

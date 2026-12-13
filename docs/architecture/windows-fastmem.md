@@ -48,7 +48,7 @@ SEP 不参与。Windows 仅在两种读写模式下给副本句柄增加 `SECTIO
 基址和 RAM 长度，仍按 16 KiB 客体页独立授权。其他布局取得大页时使用 SoftMMU。
 若系统未分配大页，Windows 后端自动使用普通页。
 多核要求同步 TLBI，设置 `QEMU_TLB_UNSYNCED=1` 时不建立映射。
-仅单核 `verify` 安装故障处理器；正常模式不接管进程异常。
+仅单核 `verify` 故障注入和下述 `fault`、`fault64` 标量读实验安装故障处理器。
 
 自动模式在 SoftMMU 助手内按 8 MiB 对齐区间采样低 48 位普通 RAM 读。
 读写模式也采样无额外处理标志的普通写。
@@ -216,6 +216,38 @@ Linux 可显式选择同一模式。使用普通页时，每次启动或恢复�
 核对 16 KiB 视图。如果只支持 64 KiB 或无法创建视图，改用
 `--auto --probe-layout --indexed --pairs 1` 检查逐页授权。`--auto` 保持窗口基址
 按 64 KiB 对齐。单独使用 `--group64` 可强制检查分组视图。
+
+### 以宿主缺页回退的标量读
+
+补丁 0082 为 Windows x64 的 VEH 和 Linux x64 的 SIGSEGV 提供同一套只读窗口。
+使用带 Fastmem 的引擎，设置 `SINAPIS_TCG_SHADOW=fastread`、
+`SINAPIS_TCG_SHADOW_LAYOUT=fault` 和 `SINAPIS_TCG_SHADOW_BASE=auto`。
+固定基址须按 8 MiB 对齐。每核独占一个窗口，每个窗口同时只授权一个 MMU 模式。
+自动模式在区域选定后要求局部性评分达到 128，减少短暂访问导致的 TB 版本切换。
+`fault` 优先探测 16 KiB 视图，`fault64` 强制探测 64 KiB 分组。
+分组要求四个客体页已分别通过 SoftMMU 检查。无法安装处理器或建立视图时保留 SoftMMU。
+
+JIT 比较完整的窗口前缀和对齐位。自然对齐的 1、2、4、8 字节小端读取可直接执行
+单条 x64 访存。窗口外、未对齐、跨页、成对访问和写入保留原路径。映射在
+SoftMMU 授权后才可读。TLB 失效先关闭对应 MMU 的窗口，在锁外的下一次填充中
+撤销失效的物理视图后才重新开放。64 KiB 视图缺页后先关闭窗口，凑齐一组再开放。
+连续八次故障没有获得授权时，该核停用直读，暂停恢复后重新探测。
+
+每条可故障指令在 TB 发布前登记 RX 地址、慢路径偏移、地址寄存器、宽度和 MMU 索引。
+表容量为 524288 项，槽冲突时改用普通 TLB 检查，TCG 代码区整体回收时清空登记。
+处理器只接收执行该 AP 的线程在已登记指令上对空槽发出的读故障，核对 CPU、地址、
+窗口偏移和寄存器后将 RIP 转到原有 SoftMMU 助手。助手完成当前读取或产生客体异常。
+暂停时先关闭入口并撤销各核窗口，再卸载处理器。
+
+以下裸机测试校验异核同址、换页、未映射页的 ELR、ESR、FAR 以及恢复后的数据。
+`fastverify` 的 `hits` 包含进入窗口后发生缺页的读取，直接完成数为 `hits - faults`。
+计时使用 `fastread`。除冷建、换页和热扫描外，`chain` 计时覆盖 32 个页上
+2097152 次有地址依赖的指针读取。
+
+```sh
+python3 scripts/ios-engine/tests/tcg-shadow.py "$BASE" "$FAST" --fault --auto --smp 2 --pairs 5
+python3 scripts/ios-engine/tests/tcg-shadow.py "$BASE" "$FAST" --fault64 --auto --smp 8 --pairs 1
+```
 
 ## 后续设计约束
 
