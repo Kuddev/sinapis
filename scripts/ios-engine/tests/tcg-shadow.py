@@ -158,8 +158,12 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             for row in rows:
                 if row["failed"] or not row["mapped"] or not row["faults"]:
                     raise RuntimeError(("missing JIT fault recovery", mode, log))
+                # AP0 runs both the scan and the dependent chain. If a
+                # partial invalidation leaves the window closed, the chain
+                # alone loses 2,097,152 direct reads despite a correct sum.
+                minimum = 1_000_000 if row["ap"] else 4_000_000
                 if mode.endswith("verify") and not (
-                        1_000_000 < row["hits"] - row["faults"] < row["checks"]):
+                        minimum < row["hits"] - row["faults"] < row["checks"]):
                     raise RuntimeError(("missing direct reads", mode, log))
         if not rw:
             return times, rows

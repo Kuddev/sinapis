@@ -1,20 +1,22 @@
 diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
 --- a/include/exec/tlb-common.h
 +++ b/include/exec/tlb-common.h
-@@ -57,7 +57,12 @@
+@@ -57,7 +57,14 @@
      uintptr_t shadow_base, shadow_addend;
      uint64_t shadow_lines, shadow_write[8];
      uintptr_t shadow_checks, shadow_hits, shadow_st_checks, shadow_st_hits;
 +    /* One bit per eight potentially stale hardware views. */
 +    uint64_t shadow_retire;
      bool shadow_group64 QEMU_ALIGNED(2 * sizeof(void *));
-+    /* Full 8 MiB VA prefix or a non-matching sentinel. Only the owner
-+     * publishes this after retiring every stale physical view. */
++    /* Only the owner publishes an aligned 8 MiB VA prefix. Bit 3 is
++     * always zero in the JIT's scalar prefix and alignment mask. Set
++     * it to request one refill. All ones disables even that request. */
++#define SINAPIS_SHADOW_RECHECK 8
 +    uintptr_t shadow_range;
      /* Direct-indexed by guest page number, not offset from the window.
       * Low bits of a valid tag are zero. All ones can never compare equal
       * even for a misaligned access or the topmost virtual page. */
-@@ -100,8 +105,10 @@
+@@ -100,8 +107,10 @@
  static inline void sinapis_shadow_invalidate(CPUTLBDescFast *fast)
  {
  #ifdef SINAPIS_SHADOW_INLINE
@@ -25,14 +27,14 @@ diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
      if (lines == UINT64_MAX) {
          memset(fast->shadow_read_tag, -1, sizeof(fast->shadow_read_tag));
      } else {
-@@ -123,6 +130,14 @@
+@@ -123,6 +132,14 @@
          /* A 64 KiB host view is authorized as one unit. Any leaf
           * invalidation removes all four grants before remapping. */
          unsigned index = (va >> 14) & 511;
 +        /* A fill also forgets the incoming VA. Only a live grant has
 +         * a view to retire. Close the gate before clearing its tag. */
 +        if (fast->shadow_read_tag[index] != UINT64_MAX) {
-+            fast->shadow_range = UINTPTR_MAX;
++            fast->shadow_range |= SINAPIS_SHADOW_RECHECK;
 +            /* Accumulate while closed. A batch of TLBIs may touch
 +             * several lines before the next eligible refill. */
 +            fast->shadow_retire |= UINT64_C(1) << (index >> 3);
@@ -113,11 +115,14 @@ diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
      if (mode & SH_COUNT) {
          int checks = is_ld ? offsetof(CPUTLBDescFast, shadow_checks) :
                       offsetof(CPUTLBDescFast, shadow_st_checks);
-@@ -2718,13 +2726,18 @@
+@@ -2718,13 +2726,21 @@
  #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
      if (l->shadow_resume) {
          TCGLabel *helper = gen_new_label();
 -        tcg_out_tlb_cmp(s, l, l->shadow_align, true);
++        if (l->fault_site) {
++            sinapis_out_fault_recheck(s, l, helper);
++        }
 +        tcg_out_tlb_cmp(s, l, l->shadow_align, !l->fault_site);
          tcg_out_jxx(s, JCC_JNE, helper, true);
          tcg_out_tlb_addend(s);
