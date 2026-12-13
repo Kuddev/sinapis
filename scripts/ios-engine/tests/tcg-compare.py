@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 def build(args, elf):
     linker = HERE / "guest.ld"
     flags = ["-DTCG_NO_PMU"] if args.no_pmu else []
-    if args.case == "neon-table":
+    if args.case in ("neon-table", "neon-permute"):
         # The MMU is off. Merged byte writes must not become unaligned stores.
         flags.append("-mstrict-align")
     if args.case == "pages":
@@ -112,6 +112,8 @@ def measure(qemu, args, elf, before=False):
     elif growth:
         env = dict(os.environ, VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
+    elif args.case in ("neon-table", "neon-permute"):
+        env = dict(os.environ, SINAPIS_TCG_NEON="0" if before else "1")
     elif args.case == "nzcv":
         env = dict(os.environ, SINAPIS_TCG_ADDSUB_CV="0" if before else "1")
     elif args.case == "carry":
@@ -198,7 +200,8 @@ def main():
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-pair", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
-        "branch-remap", "ras", "nzcv", "carry", "tlb-conflict", "neon-table",
+        "branch-remap", "ras", "nzcv", "carry", "tlb-conflict",
+        "neon-table", "neon-permute",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("--paged", action="store_true",

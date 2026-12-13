@@ -1,0 +1,106 @@
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -5870,7 +5870,7 @@
+         int len = (a->len + 1) * 16;
+
+ #ifdef SINAPIS_X64_NEON
+-        if (sinapis_neon_available()) {
++        if (sinapis_neon_available(false)) {
+             TCGArg regs[4];
+
+             for (unsigned i = 0; i <= a->len; i++) {
+@@ -5892,10 +5892,8 @@
+     return true;
+ }
+
+-typedef int simd_permute_idx_fn(int i, int part, int elements);
+-
+ static bool do_simd_permute(DisasContext *s, arg_qrrr_e *a,
+-                            simd_permute_idx_fn *fn, int part)
++                            SinapisNeonPermute op, int part)
+ {
+     MemOp esz = a->esz;
+     int datasize = a->q ? 16 : 8;
+@@ -5909,6 +5907,15 @@
+         return true;
+     }
+
++#ifdef SINAPIS_X64_NEON
++    if (sinapis_neon_available(true)) {
++        sinapis_neon_permute(op, vec_full_reg_offset(s, a->rd),
++                             vec_full_reg_offset(s, a->rn),
++                             vec_full_reg_offset(s, a->rm), esz, part, a->q);
++        clear_vec_high(s, a->q, a->rd);
++        return true;
++    }
++#endif
+     tcg_res[0] = tcg_temp_new_i64();
+     tcg_res[1] = a->q ? tcg_temp_new_i64() : NULL;
+     tcg_ele = tcg_temp_new_i64();
+@@ -5916,7 +5923,19 @@
+     for (int i = 0; i < elements; i++) {
+         int o, w, idx;
+
+-        idx = fn(i, part, elements);
++        switch (op) {
++        case SINAPIS_NEON_UZP:
++            idx = 2 * i + part;
++            break;
++        case SINAPIS_NEON_TRN:
++            idx = (i & 1) * elements + (i & ~1) + part;
++            break;
++        case SINAPIS_NEON_ZIP:
++            idx = (i & 1) * elements + ((part * elements + i) >> 1);
++            break;
++        default:
++            g_assert_not_reached();
++        }
+         read_vec_element(s, tcg_ele, (idx & elements ? a->rm : a->rn),
+                          idx & (elements - 1), esz);
+
+@@ -5936,29 +5955,12 @@
+     return true;
+ }
+
+-static int permute_load_uzp(int i, int part, int elements)
+-{
+-    return 2 * i + part;
+-}
+-
+-TRANS(UZP1, do_simd_permute, a, permute_load_uzp, 0)
+-TRANS(UZP2, do_simd_permute, a, permute_load_uzp, 1)
+-
+-static int permute_load_trn(int i, int part, int elements)
+-{
+-    return (i & 1) * elements + (i & ~1) + part;
+-}
+-
+-TRANS(TRN1, do_simd_permute, a, permute_load_trn, 0)
+-TRANS(TRN2, do_simd_permute, a, permute_load_trn, 1)
+-
+-static int permute_load_zip(int i, int part, int elements)
+-{
+-    return (i & 1) * elements + ((part * elements + i) >> 1);
+-}
+-
+-TRANS(ZIP1, do_simd_permute, a, permute_load_zip, 0)
+-TRANS(ZIP2, do_simd_permute, a, permute_load_zip, 1)
++TRANS(UZP1, do_simd_permute, a, SINAPIS_NEON_UZP, 0)
++TRANS(UZP2, do_simd_permute, a, SINAPIS_NEON_UZP, 1)
++TRANS(TRN1, do_simd_permute, a, SINAPIS_NEON_TRN, 0)
++TRANS(TRN2, do_simd_permute, a, SINAPIS_NEON_TRN, 1)
++TRANS(ZIP1, do_simd_permute, a, SINAPIS_NEON_ZIP, 0)
++TRANS(ZIP2, do_simd_permute, a, SINAPIS_NEON_ZIP, 1)
+
+ /*
+  * Cryptographic AES, SHA, SHA512
+@@ -9012,7 +9014,7 @@
+     }
+
+ #ifdef SINAPIS_X64_NEON
+-    if (sinapis_neon_available()) {
++    if (sinapis_neon_available(false)) {
+         sinapis_neon_ext(vec_full_reg_offset(s, a->rd),
+                          vec_full_reg_offset(s, a->rn),
+                          vec_full_reg_offset(s, a->rm), a->imm);
