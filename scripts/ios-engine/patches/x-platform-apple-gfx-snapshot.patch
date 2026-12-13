@@ -1,0 +1,131 @@
+diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
+--- a/hw/display/apple-gfx.h
++++ b/hw/display/apple-gfx.h
+@@ -13,6 +13,7 @@
+ #include "ui/surface.h"
+ #include "block/thread-pool.h"
+ #include "qemu/queue.h"
++#include "qemu/notify.h"
+ #include "qemu/thread.h"
+ #include <reims_vgpu.h>
+
+@@ -70,9 +71,8 @@
+     ThreadPool *pool;
+     VMChangeStateEntry *state_change;
+     bool quiescing;
+-#ifdef _WIN32
+     bool paused;
+-#endif
++    NotifierWithReturn precopy;
+     RvgBytes suspended;
+     uint32_t blob_size;
+     uint8_t blob[65536];
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -24,6 +24,7 @@
+ #include "qapi/qapi-commands-ui.h"
+ #include "system/address-spaces.h"
+ #include "migration/vmstate.h"
++#include "migration/misc.h"
+ #include "block/aio-wait.h"
+ #include "system/memory.h"
+ #include "system/ramblock.h"
+@@ -330,7 +331,6 @@
+     sinapis_display_mode(d->sinapis_display, width, height);
+ }
+
+-#ifdef _WIN32
+ static void apple_gfx_unpause(AppleGFXState *s)
+ {
+     if (s->paused) {
+@@ -338,15 +338,12 @@
+         s->paused = false;
+     }
+ }
+-#endif
+
+ void apple_gfx_drain(AppleGFXState *s)
+ {
+     s->quiescing = true;
+-#ifdef _WIN32
+-    /* 从暂停进入快照或重置时先配对解暂停，避免对同一显示端口暂停两次。 */
++    /* Pair each pause once before suspend, reset or destruction. */
+     apple_gfx_unpause(s);
+-#endif
+     for (unsigned port = 0; port < s->num_displays; port++) {
+         AIO_WAIT_WHILE(qemu_get_aio_context(), s->displays[port].rendering);
+     }
+@@ -393,9 +390,8 @@
+ {
+     AppleGFXState *s = opaque;
+
+-#ifdef _WIN32
+-    /* 普通暂停必须保留 GPU 任务和完成标记映射。只有迁移和快照才需要序列化。 */
+-    if (!running && state == RUN_STATE_PAUSED) {
++    /* A normal pause keeps the FIFOs and guest task mappings alive. */
++    if (!running && state == RUN_STATE_PAUSED && !migration_is_running()) {
+         if (!s->paused && !s->suspended.data) {
+             apple_gfx_drain(s);
+             rvg_device_pause(s->pgdev);
+@@ -408,7 +404,6 @@
+         apple_gfx_restart_frames(s);
+         return 0;
+     }
+-#endif
+     if (!running && (state == RUN_STATE_SAVE_VM || state == RUN_STATE_PAUSED ||
+                      state == RUN_STATE_FINISH_MIGRATE)) {
+         return apple_gfx_suspend(s);
+@@ -418,6 +413,24 @@
+         rvg_bytes_free(s->suspended);
+         s->suspended = (RvgBytes) { 0 };
+         return ret;
++    }
++    return 0;
++}
++
++/*
++ * A savevm of a stopped VM gets no further VM stop notification. Quiesce
++ * before RAM iteration so task flushes and completion stamps are included.
++ * Live migration of a running VM still suspends at FINISH_MIGRATE.
++ */
++static int apple_gfx_precopy(NotifierWithReturn *n, void *data, Error **errp)
++{
++    AppleGFXState *s = container_of(n, AppleGFXState, precopy);
++    PrecopyNotifyData *event = data;
++
++    if (event->reason == PRECOPY_NOTIFY_SETUP && !runstate_is_running() &&
++        apple_gfx_suspend(s) < 0) {
++        error_setg(errp, "apple-gfx: failed to suspend before RAM save");
++        return -EIO;
+     }
+     return 0;
+ }
+@@ -828,10 +841,6 @@
+      */
+     memory_region_enable_lockless_io(&s->iomem_gfx);
+
+-    /*
+-     * TODO: reims-vgpu can suspend and resume the device
+-     * (rvg_device_will_suspend and the rest): integrate it!
+-     */
+ }
+
+ typedef struct AppleGFXMemoryWalk {
+@@ -1376,6 +1385,8 @@
+     apple_gfx_activity_begin();
+     s->state_change = qdev_add_vm_change_state_handler(dev, NULL,
+                                                        apple_gfx_vm_changed, s);
++    s->precopy.notify = apple_gfx_precopy;
++    precopy_add_notifier(&s->precopy);
+     s->holds_activity = true;
+     return true;
+
+@@ -1398,6 +1409,7 @@
+ void apple_gfx_common_finalize(AppleGFXState *s)
+ {
+     if (s->state_change) {
++        precopy_remove_notifier(&s->precopy);
+         qemu_del_vm_change_state_handler(s->state_change);
+         apple_gfx_drain(s);
+         rvg_bytes_free(s->suspended);

@@ -37,6 +37,13 @@ def snapshot(stream, command):
         raise RuntimeError(f'{command} failed: {reply}')
 
 
+def check_fifo(stream, expected):
+    # The read-only observation of the FIFO enable bit has no side effects.
+    state = call(stream, 'human-monitor-command', **{'command-line': 'xp /1wx 0x30201000'})
+    if int(state.split()[-1], 16) != expected:
+        raise RuntimeError(f'Expected Apple-PV FIFO enable {expected}, got {state.strip()}')
+
+
 def counters(stream):
     values = []
     for cpu in (0, 2):
@@ -93,10 +100,16 @@ def exercise(cmd, directory, saved=None):
                 call(stream, 'qmp_capabilities')
                 link = links.enter_context(connection(bridge, proc))
                 if saved is None:
-                    saved = advance(stream, [0, 0])
+                    before = advance(stream, [0, 0])
+                    check_fifo(stream, 1)
+                    saved = advance(stream, before)
+                    check_fifo(stream, 1)
                     snapshot(stream, 'savevm')
+                    check_fifo(stream, 0)
                     advance(stream, saved)
+                    check_fifo(stream, 1)
                     snapshot(stream, 'loadvm')
+                check_fifo(stream, 1)
                 if counters(stream) != saved:
                     raise RuntimeError(f'{mode}: AP/SEP registers not restored')
                 # In-process load must close the old stream. With -loadvm the
@@ -107,6 +120,7 @@ def exercise(cmd, directory, saved=None):
                         raise RuntimeError('Expected EOF on the previous vsock connection')
                     link = links.enter_context(connection(bridge, proc))
                 progress = advance(stream, saved)
+                check_fifo(stream, 1)
                 for attempt in range(2):
                     link.setblocking(False)
                     try:
