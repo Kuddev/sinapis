@@ -1,9 +1,12 @@
 diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
 --- a/include/exec/tlb-common.h
 +++ b/include/exec/tlb-common.h
-@@ -58,6 +58,9 @@
+@@ -57,7 +57,12 @@
+     uintptr_t shadow_base, shadow_addend;
      uint64_t shadow_lines, shadow_write[8];
      uintptr_t shadow_checks, shadow_hits, shadow_st_checks, shadow_st_hits;
++    /* One bit per eight potentially stale hardware views. */
++    uint64_t shadow_retire;
      bool shadow_group64 QEMU_ALIGNED(2 * sizeof(void *));
 +    /* Full 8 MiB VA prefix or a non-matching sentinel. Only the owner
 +     * publishes this after retiring every stale physical view. */
@@ -11,23 +14,28 @@ diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
      /* Direct-indexed by guest page number, not offset from the window.
       * Low bits of a valid tag are zero. All ones can never compare equal
       * even for a misaligned access or the topmost virtual page. */
-@@ -100,6 +103,7 @@
+@@ -100,8 +105,10 @@
  static inline void sinapis_shadow_invalidate(CPUTLBDescFast *fast)
  {
  #ifdef SINAPIS_SHADOW_INLINE
 +    fast->shadow_range = UINTPTR_MAX;
      /* A sparse flush need only visit groups of eight touched tags. */
      uint64_t lines = fast->shadow_lines;
++    fast->shadow_retire |= lines;
      if (lines == UINT64_MAX) {
-@@ -123,6 +127,12 @@
+         memset(fast->shadow_read_tag, -1, sizeof(fast->shadow_read_tag));
+     } else {
+@@ -123,6 +130,14 @@
          /* A 64 KiB host view is authorized as one unit. Any leaf
           * invalidation removes all four grants before remapping. */
          unsigned index = (va >> 14) & 511;
 +        /* A fill also forgets the incoming VA. Only a live grant has
 +         * a view to retire. Close the gate before clearing its tag. */
-+        if (fast->shadow_range != UINTPTR_MAX &&
-+            fast->shadow_read_tag[index] != UINT64_MAX) {
++        if (fast->shadow_read_tag[index] != UINT64_MAX) {
 +            fast->shadow_range = UINTPTR_MAX;
++            /* Accumulate while closed. A batch of TLBIs may touch
++             * several lines before the next eligible refill. */
++            fast->shadow_retire |= UINT64_C(1) << (index >> 3);
 +        }
          uint64_t bit = fast->shadow_group64 ? UINT64_C(15) << (index & 60) :
                         UINT64_C(1) << (index & 63);

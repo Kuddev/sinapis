@@ -185,15 +185,24 @@ static bool sinapis_fault_arm(CPUState *cpu, SinapisProbe *p, int mmu_idx)
     CPUTLBDescFast *f = cpu_tlb_fast(cpu, mmu_idx);
     if (f->shadow_range != p->base) {
         unsigned n = p->window.group64 ? SINAPIS_SHADOW_GROUP : 1;
-        for (unsigned i = 0; i < SINAPIS_SHADOW_SLOTS; i += n) {
-            if (p->window.state[i] == SINAPIS_SHADOW_LIVE &&
-                f->shadow_read_tag[i] != p->base + i * SINAPIS_SHADOW_PAGE) {
-                if (!sinapis_shadow_revoke(&p->window, i)) {
-                    return false;
+        /* A new window may inherit views from a different MMU. Within
+         * the same window only lines invalidated since reopening can
+         * contain stale views. A 64 KiB group never straddles a line. */
+        uint64_t lines = p->fault_mmu ? f->shadow_retire : UINT64_MAX;
+        while (lines) {
+            unsigned first = __builtin_ctzll(lines) * 8;
+            lines &= lines - 1;
+            for (unsigned i = first; i < first + 8; i += n) {
+                if (p->window.state[i] == SINAPIS_SHADOW_LIVE &&
+                    f->shadow_read_tag[i] != p->base + i * SINAPIS_SHADOW_PAGE) {
+                    if (!sinapis_shadow_revoke(&p->window, i)) {
+                        return false;
+                    }
+                    p->offsets[i] = UINT64_MAX;
                 }
-                p->offsets[i] = UINT64_MAX;
             }
         }
+        f->shadow_retire = 0;
 #ifndef SINAPIS_SHADOW_WINDOWS
         sigset_t blocked;
         if (!sinapis_fault_active() || sigprocmask(SIG_SETMASK, NULL, &blocked) ||

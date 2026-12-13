@@ -265,25 +265,48 @@ static int check_chain(void)
 
 static int check_read_abort(void)
 {
-    uintptr_t va = base + 12 * page;
+    /* Invalidate several populated lines before allowing a refill.
+     * Include both sides of an eight-slot boundary and the last bit. */
+    const unsigned holes[] = { 12, 247, 248, 511 };
+    const unsigned count = sizeof(holes) / sizeof(holes[0]);
     __asm__ volatile("msr daifset, #15; msr vbar_el1, %0; isb"
                      :: "r"(read_vectors) : "memory");
-    leaves[0][12] = 0;
-    __asm__ volatile("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
-                     :: "r"(va >> 12) : "memory");
-    /* Reopen via another miss before visiting the hole. */
-    for (unsigned i = 0; i < 4; i++) {
-        uintptr_t other = base + (20 + i) * page;
-        __asm__ volatile("tlbi vaae1is, %0; dsb ish; isb"
-                         :: "r"(other >> 12) : "memory");
-        if (*(volatile uint64_t *)other != 4 * (20 + i) + 1) {
+    for (unsigned j = 0; j < count; j++) {
+        for (unsigned i = 0; i < 4; i++) {
+            uintptr_t slot = (holes[j] & ~3u) + i;
+            if (*(volatile uint64_t *)(base + slot * page) != 4 * slot + 1) {
+                return 0;
+            }
+        }
+    }
+    for (unsigned j = 0; j < count; j++) {
+        uintptr_t va = base + holes[j] * page;
+        leaves[0][holes[j]] = 0;
+        __asm__ volatile("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
+                         :: "r"(va >> 12) : "memory");
+    }
+    for (unsigned j = 0; j < count; j++) {
+        /* Reopen via another miss before visiting each hole. */
+        for (unsigned i = 0; i < 4; i++) {
+            uintptr_t other = base + (20 + i) * page;
+            __asm__ volatile("tlbi vaae1is, %0; dsb ish; isb"
+                             :: "r"(other >> 12) : "memory");
+            if (*(volatile uint64_t *)other != 4 * (20 + i) + 1) {
+                return 0;
+            }
+        }
+        unsigned slot = holes[j];
+        uintptr_t va = base + slot * page;
+        if (!expect_abort(va)) {
+            return 0;
+        }
+        leaves[0][slot] = (uintptr_t)data[slot] | normal | 3;
+        __asm__ volatile("dsb ishst; isb" ::: "memory");
+        if (*(volatile uint64_t *)va != 4 * slot + 1) {
             return 0;
         }
     }
-    int ok = expect_abort(va);
-    leaves[0][12] = (uintptr_t)data[12] | normal | 3;
-    __asm__ volatile("dsb ishst; isb" ::: "memory");
-    return ok && *(volatile uint64_t *)va == 49;
+    return 1;
 }
 #endif
 
