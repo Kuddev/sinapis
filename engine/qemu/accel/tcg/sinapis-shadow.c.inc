@@ -38,8 +38,8 @@ typedef struct SinapisShadowConfig {
     intptr_t file;
     uint64_t base, file_start;
     unsigned ap_count;
-    bool observe, verify, fast, automatic, rw, adaptive, group64, probe_layout;
-    bool indexed;
+    bool observe, verify, fast, automatic, rw, adaptive, group64;
+    bool auto_layout, indexed;
     SinapisProbe *probes;
 } SinapisShadowConfig;
 
@@ -110,6 +110,11 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
         return;
     }
     if (running) {
+        /* Retry a regular section on every resume. Indexed large-page RAM
+         * never enters this probe or requires a second section handle. */
+        if (cfg->auto_layout) {
+            cfg->indexed = false;
+        }
 #ifdef CONFIG_WIN32
         if (!cfg->observe && !cfg->indexed) {
             HANDLE proc = GetCurrentProcess(), section;
@@ -123,20 +128,30 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
             cfg->file = (intptr_t)section;
         }
 #endif
-        if (cfg->probe_layout) {
+        if (cfg->adaptive || cfg->auto_layout) {
             unsigned size = sinapis_shadow_view_size(
                 cfg->file, cfg->file_start,
                 qemu_ram_get_used_length(cfg->ram->ram_block),
                 cfg->base, cfg->rw);
-            if (!size) {
+            if (cfg->auto_layout && size != SINAPIS_SHADOW_PAGE) {
+                /* Scattered 16 KiB leaves cannot share a 64 KiB view.
+                 * Borrow the already mapped RAM under individual tags. */
+#ifdef CONFIG_WIN32
+                CloseHandle((HANDLE)cfg->file);
+                cfg->file = 0;
+#endif
+                cfg->indexed = true;
+                info_report("shadow: auto_indexed view_kib=%u", size / 1024);
+            } else if (!size) {
 #ifdef CONFIG_WIN32
                 CloseHandle((HANDLE)cfg->file);
 #endif
                 warn_report("shadow: no compatible section views, using SoftMMU");
                 return;
+            } else {
+                cfg->group64 = size == SINAPIS_SHADOW_GUARD;
+                info_report("shadow: view_kib=%u", size / 1024);
             }
-            cfg->group64 = size == SINAPIS_SHADOW_GUARD;
-            info_report("shadow: view_kib=%u", size / 1024);
         }
         memory_region_ref(cfg->ram);
         cfg->probes = g_new0(SinapisProbe, cfg->ap_count);
@@ -215,15 +230,10 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
     cfg->rw = !strcmp(mode, "fastrw") || !strcmp(mode, "fastrwverify");
     cfg->fast = cfg->rw || !strcmp(mode, "fastread") || !strcmp(mode, "fastverify");
     const char *layout = g_getenv("SINAPIS_TCG_SHADOW_LAYOUT");
-#ifdef CONFIG_WIN32
-    if (!layout || !*layout) {
-        layout = "auto";
-    }
-#endif
     cfg->adaptive = cfg->fast && !g_strcmp0(layout, "adaptive");
     cfg->indexed = cfg->fast && !g_strcmp0(layout, "indexed");
     cfg->group64 = cfg->fast && !g_strcmp0(layout, "group64");
-    cfg->probe_layout = cfg->adaptive || (cfg->fast && !g_strcmp0(layout, "auto"));
+    cfg->auto_layout = cfg->fast && sinapis_shadow_auto_layout(layout);
     cfg->observe = !strcmp(mode, "observe");
     cfg->verify = !strcmp(mode, "verify");
     if (!cfg->fast && !cfg->observe && !cfg->verify && strcmp(mode, "read")) {
@@ -259,12 +269,15 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
              * Indexed grants borrow that view. Never split a large section
              * into 16 or 64 KiB replacement views. */
             size_t large = GetLargePageMinimum();
-            if (!cfg->indexed || large <= SINAPIS_SHADOW_GUARD ||
+            if ((!cfg->indexed && !cfg->auto_layout) ||
+                large <= SINAPIS_SHADOW_GUARD ||
                 ram->align != large || qemu_ram_get_used_length(rb) % large ||
                 (uintptr_t)qemu_ram_get_host_addr(rb) % large) {
                 warn_report("shadow: require regular pages or aligned indexed RAM");
                 return;
             }
+            cfg->auto_layout = false;
+            cfg->indexed = true;
             info_report("shadow: indexed_large_kib=%zu", large / 1024);
         }
 #else
@@ -434,7 +447,10 @@ static void sinapis_shadow_grant(CPUState *cpu, int mmu_idx, uintptr_t tag,
     f->shadow_addend = addend;
     qatomic_set(&f->shadow_group64, grouped);
     /* A four-page grant starts at an aligned index and fits one line. */
-    if (sinapis_shadow.indexed) {
+    if (sinapis_shadow.indexed || sinapis_shadow.auto_layout) {
+        /* Auto uses the same JIT addressing form for both kinds of RAM.
+         * A 16 KiB section view contributes its window bias to each slot. */
+        assert(count == 1);
         f->shadow_page_addend[index] = addend;
     }
     f->shadow_lines |= UINT64_C(1) << (index >> 3);
