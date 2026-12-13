@@ -2,6 +2,7 @@ package linux
 
 import (
 	"fmt"
+	"image"
 	"math"
 
 	"github.com/Kuddev/mujica-ui/gfx"
@@ -44,6 +45,7 @@ type softLabel struct {
 	image      labelImage
 	imageScale float32
 	hasImage   bool
+	stream     *platform.StreamBitmap
 	// placed is the picture on the canvas, visible says it draws anything.
 	placed  raster.Label
 	visible bool
@@ -153,6 +155,9 @@ func (s *softScene) setLabels(labels []platform.TextLabel) error {
 		if s.labels[i].visible {
 			s.addDamage(labelBox(&s.labels[i].placed))
 		}
+		if s.labels[i].stream != nil {
+			s.labels[i] = softLabel{}
+		}
 	}
 	if len(labels) > cap(s.labels) {
 		s.labels = append(s.labels[:cap(s.labels)], make([]softLabel, len(labels)-cap(s.labels))...)
@@ -173,12 +178,16 @@ func (s *softScene) setLabel(slot *softLabel, next platform.TextLabel) error {
 	slot.runs = append(slot.runs[:0], next.Runs...)
 	slot.label = next
 	slot.label.Runs = slot.runs
-	if redraw {
-		image, ok, err := rasterizeLabel(s.services, slot.label, s.scale, s.clear.Alpha >= 1)
+	var dirty image.Rectangle
+	if redraw && next.BitmapStream {
+		dirty = slot.updateStream(s.scale)
+	} else if redraw {
+		slot.stream = nil
+		img, ok, err := rasterizeLabel(s.services, slot.label, s.scale, s.clear.Alpha >= 1)
 		if err != nil {
 			return err
 		}
-		slot.image, slot.imageScale, slot.hasImage = image, s.scale, ok
+		slot.image, slot.imageScale, slot.hasImage = img, s.scale, ok
 		if !ok {
 			slot.image = labelImage{}
 		}
@@ -186,11 +195,25 @@ func (s *softScene) setLabel(slot *softLabel, next platform.TextLabel) error {
 	slot.visible = false
 	if slot.hasImage && slot.image.width > 0 {
 		slot.placed, slot.visible = placeLabel(slot.label, s.scale, slot.image, s.canvas.Width, s.canvas.Height)
+	} else {
+		slot.placed = raster.Label{}
 	}
+	placed := slot.placed
+	moved := placed.X != previous.X || placed.Y != previous.Y ||
+		placed.Width != previous.Width || placed.Height != previous.Height ||
+		placed.Layer != previous.Layer || placed.ShapesBefore != previous.ShapesBefore ||
+		placed.Clipped != previous.Clipped || placed.Clip != previous.Clip
 	switch {
 	case !wasVisible && !slot.visible:
-	case redraw || wasVisible != slot.visible || slot.placed.X != previous.X || slot.placed.Y != previous.Y ||
-		slot.placed.Layer != previous.Layer || slot.placed.Clipped != previous.Clipped || slot.placed.Clip != previous.Clip:
+	case !dirty.Empty() && wasVisible && slot.visible && !moved:
+		// Repaint all layers intersecting the scaled damage, including overlays.
+		box := labelBox(&placed)
+		dirty = dirty.Add(image.Pt(placed.X, placed.Y))
+		s.addDamage(render.Scissor{
+			Left: max(box.Left, dirty.Min.X), Top: max(box.Top, dirty.Min.Y),
+			Right: min(box.Right, dirty.Max.X), Bottom: min(box.Bottom, dirty.Max.Y),
+		})
+	case redraw || wasVisible != slot.visible || moved:
 		if wasVisible {
 			s.addDamage(labelBox(&previous))
 		}
@@ -199,6 +222,29 @@ func (s *softScene) setLabel(slot *softLabel, next platform.TextLabel) error {
 		}
 	}
 	return nil
+}
+
+func (slot *softLabel) updateStream(scale float32) image.Rectangle {
+	l := &slot.label
+	width := platform.DeviceExtent(l.X, l.Width, scale)
+	height := platform.DeviceExtent(l.Y, l.Height, scale)
+	slot.image, slot.imageScale, slot.hasImage = labelImage{}, scale, false
+	if width <= 0 || height <= 0 {
+		slot.stream = nil
+		return image.Rectangle{}
+	}
+	// Match rasterizeLabel for bitmaps drawn at or above native size.
+	if width > l.BitmapWidth || height > l.BitmapHeight {
+		width, height = l.BitmapWidth, l.BitmapHeight
+	}
+	if slot.stream == nil {
+		slot.stream = &platform.StreamBitmap{}
+	}
+	pixels, dirty, ok := slot.stream.Update(l, width, height)
+	if ok {
+		slot.image, slot.hasImage = labelImage{pixels: pixels, width: width, height: height}, true
+	}
+	return dirty
 }
 
 // labelBox is the device pixels a placed label may paint.
@@ -217,6 +263,7 @@ func labelContentChanged(previous, next platform.TextLabel) bool {
 		previous.Weight != next.Weight || previous.Color != next.Color || previous.FontGeneration != next.FontGeneration || previous.Mono != next.Mono || previous.MonoFace != next.MonoFace || previous.CellWidth != next.CellWidth ||
 		previous.Baseline != next.Baseline ||
 		!sameTextRuns(previous.Runs, next.Runs) || previous.BitmapID != next.BitmapID || previous.BitmapVersion != next.BitmapVersion ||
+		previous.BitmapStream != next.BitmapStream || previous.BitmapOrigin != next.BitmapOrigin ||
 		previous.BitmapWidth != next.BitmapWidth || previous.BitmapHeight != next.BitmapHeight || previous.BitmapStride != next.BitmapStride ||
 		!sameBitmapBytes(previous.Bitmap, next.Bitmap)
 }
@@ -335,11 +382,16 @@ func (s *softScene) paint() render.Scissor {
 		return render.Scissor{}
 	}
 	damage := s.damage
+	previous := len(s.drawn)
 	s.drawn = s.drawn[:0]
 	for i := range s.labels {
 		if s.labels[i].visible {
 			s.drawn = append(s.drawn, s.labels[i].placed)
 		}
+	}
+	// Retired stream images may be several MiB. Drop their scratch references.
+	if len(s.drawn) < previous {
+		clear(s.drawn[len(s.drawn):previous])
 	}
 	s.drawer.Draw(s.canvas, raster.Params{Scale: s.scale, Clear: s.clear, Holes: s.holes, Damage: damage}, s.rects, s.drawn)
 	s.damage = render.Scissor{}
