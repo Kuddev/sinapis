@@ -1,0 +1,80 @@
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2257,6 +2257,38 @@
+
+ static void tcg_out_qemu_ldst_resolve(TCGContext *s, TCGLabelQemuLdst *l);
+
++#if TCG_TARGET_REG_BITS == 64 && UINTPTR_MAX == UINT64_MAX && \
++    defined(CONFIG_SOFTMMU)
++#define TCG_SHARED_LDST_POOL 1
++/* One immutable RX table after the prologue, outside the resettable TBs. */
++static const tcg_insn_unit *ldst_pool;
++#endif
++
++static void tcg_out_ldst_call(TCGContext *s, MemOp opc, bool store)
++{
++    unsigned size = opc & MO_SIZE;
++    const tcg_insn_unit *dest = store ? qemu_st_helpers[size]
++                                      : qemu_ld_helpers[size];
++
++#ifdef TCG_SHARED_LDST_POOL
++    /* Keep direct calls when the text segment is within rel32 reach. */
++    intptr_t rel = tcg_pcrel_diff(s, dest) - 5;
++    if (rel != (int32_t)rel && size <= MO_128) {
++        unsigned index = 2 * size + store;
++        intptr_t disp = tcg_pcrel_diff(s, ldst_pool + index * 8) - 6;
++
++        if (disp == (int32_t)disp) {
++            /* call *disp32(%rip), using the RX address even under split W^X. */
++            tcg_out_opc(s, OPC_GRP5, 0, 0, 0);
++            tcg_out8(s, (EXT5_CALLN_Ev << 3) | 5);
++            tcg_out32(s, disp);
++            return;
++        }
++    }
++#endif
++    tcg_out_branch(s, 1, dest);
++}
++
+ /*
+  * Generate code for the slow path for a load at the end of block
+  */
+@@ -2266,7 +2298,7 @@
+
+     tcg_out_qemu_ldst_resolve(s, l);
+     tcg_out_ld_helper_args(s, l, &ldst_helper_param);
+-    tcg_out_branch(s, 1, qemu_ld_helpers[opc & MO_SIZE]);
++    tcg_out_ldst_call(s, opc, false);
+     tcg_out_ld_helper_ret(s, l, false, &ldst_helper_param);
+
+     tcg_out_jmp(s, l->raddr);
+@@ -2282,7 +2314,7 @@
+
+     tcg_out_qemu_ldst_resolve(s, l);
+     tcg_out_st_helper_args(s, l, &ldst_helper_param);
+-    tcg_out_branch(s, 1, qemu_st_helpers[opc & MO_SIZE]);
++    tcg_out_ldst_call(s, opc, true);
+
+     tcg_out_jmp(s, l->raddr);
+     return true;
+@@ -5754,6 +5786,19 @@
+         tcg_out_pop(s, tcg_target_callee_save_regs[i]);
+     }
+     tcg_out_opc(s, OPC_RET, 0, 0, 0);
++
++#ifdef TCG_SHARED_LDST_POOL
++    /* Each pair is indexed by MemOp size and the load/store direction. */
++    while ((uintptr_t)s->code_ptr & 7) {
++        tcg_out8(s, 0x90);
++    }
++    s->data_gen_ptr = s->code_ptr;
++    ldst_pool = tcg_splitwx_to_rx(s->code_ptr);
++    for (i = MO_8; i <= MO_128; i++) {
++        tcg_out64(s, (uintptr_t)qemu_ld_helpers[i]);
++        tcg_out64(s, (uintptr_t)qemu_st_helpers[i]);
++    }
++#endif
+ }
+
+ static void tcg_out_tb_start(TCGContext *s)
