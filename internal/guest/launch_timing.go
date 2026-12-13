@@ -61,14 +61,17 @@ func (t *LaunchTiming) trace(ctx context.Context) (context.Context, func(json.Ra
 	start := time.Now()
 	// net/http may call hooks from different goroutines, even after cancellation.
 	var wrote, first atomic.Int64
+	// Windows 上两个回调可处于同一时钟刻度，零耗时也属于有效观测。
+	wrote.Store(-1)
+	first.Store(-1)
 	ctx = context.WithValue(ctx, launchRequestKey{}, t)
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			if info.Err == nil {
-				wrote.CompareAndSwap(0, time.Since(start).Nanoseconds())
+				wrote.CompareAndSwap(-1, time.Since(start).Nanoseconds())
 			}
 		},
-		GotFirstResponseByte: func() { first.CompareAndSwap(0, time.Since(start).Nanoseconds()) },
+		GotFirstResponseByte: func() { first.CompareAndSwap(-1, time.Since(start).Nanoseconds()) },
 	})
 	return ctx, func(data json.RawMessage) {
 		t.RPCUS = time.Since(start).Microseconds()
@@ -76,7 +79,7 @@ func (t *LaunchTiming) trace(ctx context.Context) (context.Context, func(json.Ra
 			t.Bridge = nil
 		}
 		w, f := wrote.Load(), first.Load()
-		if w > 0 && w/1000 <= t.RPCUS {
+		if w >= 0 && w/1000 <= t.RPCUS {
 			t.SendUS = new(w / 1000)
 			if f >= w && f/1000 <= t.RPCUS {
 				t.WaitUS = new(f/1000 - *t.SendUS)

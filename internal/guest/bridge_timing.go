@@ -36,6 +36,10 @@ func traceBridgeRequest(r *httputil.ProxyRequest) {
 		return
 	}
 	tr := &bridgeTrace{start: time.Now()}
+	// 连接复用时首个回调也可能耗时为零，缺失的回调必须单独标记。
+	tr.connected.Store(-1)
+	tr.wrote.Store(-1)
+	tr.first.Store(-1)
 	ctx := context.WithValue(r.Out.Context(), bridgeTraceKey{}, tr)
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { tr.connected.Store(time.Since(tr.start).Nanoseconds()) },
@@ -44,7 +48,7 @@ func traceBridgeRequest(r *httputil.ProxyRequest) {
 				tr.wrote.Store(time.Since(tr.start).Nanoseconds())
 			}
 		},
-		GotFirstResponseByte: func() { tr.first.CompareAndSwap(0, time.Since(tr.start).Nanoseconds()) },
+		GotFirstResponseByte: func() { tr.first.CompareAndSwap(-1, time.Since(tr.start).Nanoseconds()) },
 	})
 	r.Out = r.Out.WithContext(ctx)
 }
@@ -55,7 +59,7 @@ func reportBridgeTiming(resp *http.Response) error {
 	tr, _ := resp.Request.Context().Value(bridgeTraceKey{}).(*bridgeTrace)
 	if tr != nil {
 		c, w, f := tr.connected.Load(), tr.wrote.Load(), tr.first.Load()
-		if c > 0 && w >= c && f >= w {
+		if c >= 0 && w >= c && f >= w {
 			resp.Header.Set(bridgeTimingHeader, strconv.FormatInt(c/1000, 10)+","+strconv.FormatInt(w/1000, 10)+","+strconv.FormatInt(f/1000, 10))
 		}
 	}
