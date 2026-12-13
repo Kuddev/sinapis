@@ -17,6 +17,9 @@ HERE = Path(__file__).resolve().parent
 def build(args, elf):
     linker = HERE / "guest.ld"
     flags = ["-DTCG_NO_PMU"] if args.no_pmu else []
+    if args.case == "neon-table":
+        # The MMU is off. Merged byte writes must not become unaligned stores.
+        flags.append("-mstrict-align")
     if args.case == "pages":
         flags += [f"-DTCG_MIB={args.mib}"]
         if args.paged:
@@ -195,7 +198,7 @@ def main():
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-pair", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
-        "branch-remap", "ras", "nzcv", "carry", "tlb-conflict",
+        "branch-remap", "ras", "nzcv", "carry", "tlb-conflict", "neon-table",
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("--paged", action="store_true",
