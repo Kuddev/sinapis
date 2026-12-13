@@ -42,6 +42,19 @@ _start:
     mov x13, #0x30010000
     mov w14, #0x58
     bl roundtrip
+    /* Map two zeroed 16 KiB pages and enable the Apple-PV root FIFO. */
+    mov x16, #0x30200000
+    mov w17, #0xc001
+    movk w17, #1, lsl #16
+    str w17, [x16, #0x101c]
+    add w17, w17, #1
+    str w17, [x16, #0x1030]
+    mov w17, #0x4000
+    str w17, [x16, #0x1004]
+    mov w17, #0x400
+    str w17, [x16, #0x1010]
+    mov w17, #1
+    str w17, [x16, #0x1000]
     /* The AP consumes the edge on INTID 52 without popping the message. */
     mov x4, #0x10000000
     mov w5, #0x200
@@ -54,6 +67,10 @@ _start:
     mov w6, #0x100000
     str w6, [x4, #0x284]
 1:
+    /* Losing the FIFO on resume leaves the guest unable to submit. */
+    ldr w18, [x16, #0x1000]
+    cmp w18, w17
+    b.ne error
     /* Rewriting the same IRQ mask must not synthesize a second edge. */
     str w5, [x3, #0x18]
     ldr w6, [x4, #0x204]
