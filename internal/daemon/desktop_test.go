@@ -261,6 +261,14 @@ func TestIOSRestoreWhileDisplayAttached(t *testing.T) {
 		t.Fatal(old.Descriptor, fresh.Descriptor)
 	}
 	touch(5, pb.Touch_END)
+	if enumerations.Load() != 1 {
+		t.Fatal("probed HID before restored guest became ready", enumerations.Load())
+	}
+	// Once the restored guest agent becomes ready again, the next Touch_BEGIN
+	// must re-verify HID touchscreen enumeration (quiesce cleared inputReady).
+	m.mu.Lock()
+	p.record.GuestReady = true
+	m.mu.Unlock()
 	touch(6, pb.Touch_BEGIN)
 	touch(7, pb.Touch_END)
 	if enumerations.Load() != 2 || len(inputs) != 12 {
