@@ -14,6 +14,8 @@ APPLE_GFX_PATCHES = [
     "0076-release-apple-gfx-root-before-restoring-fifo.patch",
     "windows-apple-gfx-preserve-pause.patch",
     "x-platform-apple-gfx-snapshot.patch",
+    "x-platform-apple-gfx-unwatched-cursor.patch",
+    "x-platform-apple-gfx-vmstate-iosurface.patch",
     "z-apple-gfx-defer-restored-resume.patch",
 ]
 

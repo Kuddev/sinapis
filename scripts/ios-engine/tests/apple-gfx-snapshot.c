@@ -25,7 +25,7 @@ typedef struct {
     DisplaySurface *surface;
     void *target, *con;
     int sinapis_display;
-    bool rendering;
+    bool rendering, cursor_pending;
     uint32_t saved_width, saved_height;
 } AppleGFXDisplay;
 typedef struct NotifierWithReturn NotifierWithReturn;
@@ -42,6 +42,11 @@ typedef struct {
     RvgBytes suspended;
     uint32_t blob_size, num_displays;
     uint8_t blob[64];
+    void *mapper;
+    unsigned irq_pending;
+    uint32_t mapper_size;
+    uint8_t *mapper_blob;
+    bool mapper_used;
     AppleGFXDisplay displays[1];
 } AppleGFXState;
 typedef enum { RESET_TYPE_COLD, RESET_TYPE_SNAPSHOT_LOAD } ResetType;
@@ -51,11 +56,17 @@ static bool g_migrating;
 static bool g_running = true;
 
 #define RVG_OK 0
+#define MiB (1024U * 1024U)
 #define APPLE_GFX_MMIO(obj) (obj)
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 #define migration_is_running() (g_migrating)
 #define runstate_is_running() (g_running)
 #define error_setg(errp, ...) ((void)(errp))
+#define error_report(...) ((void)0)
+#define qatomic_read(p) (*(p))
+#define g_free(p) free(p)
+#define g_clear_pointer(pp, destroy) do { void *_p = *(pp); *(pp) = NULL; if (_p) { destroy(_p); } } while (0)
+#define update_cursor(d) ((void)(d))
 #define rvg_device_reset(d) rvg_device_stop(d)
 #define AIO_WAIT_WHILE(ctx, busy) assert(!(busy))
 #define surface_width(s) ((s)->width)
