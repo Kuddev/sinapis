@@ -58,4 +58,31 @@ func TestIPAInspectPlan(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Plan.Blockers) != 1 || report.Plan.Blockers[0].Action != "minimum_os" || report.BundleID != "dev.sinapis.example" {
 		t.Fatal(out.String(), err)
 	}
+
+	out.Reset()
+	stderr.Reset()
+	if err := Run(t.Context(), []string{"ipa", "inspect", "--plan=false", src}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatal(out.String(), err)
+	}
+	if _, hasPlan := raw["compatibility_plan"]; hasPlan {
+		t.Fatalf("--plan=false still emitted compatibility_plan: %s", out.String())
+	}
+
+	for _, bad := range [][]string{
+		{"ipa", "inspect", "--plan"},
+		{"ipa", "inspect", "--device-family", "3", src},
+		{"ipa", "inspect", "--device-family", "-1", src},
+		{"ipa", "inspect", "--capability", "gps=true", "--capability", "gps=false", src},
+		{"ipa", "inspect", "--require-bundle", "bad id", src},
+	} {
+		out.Reset()
+		stderr.Reset()
+		if err := Run(t.Context(), bad, &out, &stderr); err == nil {
+			t.Fatalf("expected error for %v, got output: %s", bad, out.String())
+		}
+	}
 }

@@ -13,12 +13,17 @@
 GUEST_ENDPOINT=http://127.0.0.1:PORT
 sinapis ios health --endpoint "$GUEST_ENDPOINT"
 sinapis ipa inspect SinapisHello.ipa
+sinapis ipa inspect --plan --ios-version 26.6 --device-family 1 --capability gps=false SinapisHello.ipa
+sinapis ipa prepare --output Prepared.ipa --strip-incompatible --ios-version 26.6 --capability gps=false SinapisHello.ipa
 sinapis ios install --endpoint "$GUEST_ENDPOINT" --launch SinapisHello.ipa
 sinapis ios apps --endpoint "$GUEST_ENDPOINT" --filter running
 sinapis ios foreground --endpoint "$GUEST_ENDPOINT"
 sinapis ios logs --endpoint "$GUEST_ENDPOINT" --process SinapisHello --seconds 10 --max-lines 500
 sinapis ios crashes --endpoint "$GUEST_ENDPOINT" --bundle-id dev.sinapis.hello --limit 100
 sinapis ios crash --endpoint "$GUEST_ENDPOINT" /var/mobile/Library/Logs/CrashReporter/REPORT.ips
+sinapis ios crash --endpoint "$GUEST_ENDPOINT" --summary /var/mobile/Library/Logs/CrashReporter/REPORT.ips
+sinapis ios crash --vm VM_ID /var/mobile/Library/Logs/CrashReporter/REPORT.ips
+sinapis ios crash --file ./REPORT.ips
 sinapis ios screenshot --endpoint "$GUEST_ENDPOINT" --output screen.jpg
 sinapis ios terminate --endpoint "$GUEST_ENDPOINT" dev.sinapis.hello
 sinapis ios launch --endpoint "$GUEST_ENDPOINT" dev.sinapis.hello
@@ -35,6 +40,12 @@ Linux 的旧 vphone 适配器可显式使用 `--endpoint vsock://3:1339`。
 
 `foreground` 输出客体的 `verified`、`source` 和进程编号；`verified: false`
 表示尚未确认前台。安装、进程启动与前台确认分别以各自返回的结果为准。
+
+`ipa inspect --plan`（配合 `--ios-version`、`--device-family`、`--capability`、
+`--strip-watch`、`--require-bundle`）在只读模式下预演兼容性修复与阻断原因，不修改原文件；
+传入 `--plan=false` 时仅输出基础元数据。`ios crash` 支持三种读取路径：
+`--file` 离线诊断本地最大 16 MiB 的 `.ips` 文件；`--vm ID` 经 daemon 仅返回结构化诊断摘要；
+直连 `--endpoint` 默认保留原始字段并追加 `diagnosis`，加 `--summary` 时仅输出摘要。
 
 截图从 `vphoned screen.screenshot` 获取，默认最长边 1920 像素，
 可通过 `--max-dimension` 指定 1–4096。保存前检查 JPEG 内容、字节数和分辨率；

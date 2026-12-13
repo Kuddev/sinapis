@@ -71,7 +71,7 @@ func ipaDeviceFlags(f *flag.FlagSet, opts *ipa.Options) {
 func runIPAPlan(ctx context.Context, args []string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("ipa inspect", flag.ContinueOnError)
 	f.SetOutput(errOut)
-	f.Bool("plan", true, "只读模拟兼容性修复步骤")
+	wantPlan := f.Bool("plan", true, "只读模拟兼容性修复步骤")
 	opts := ipa.Options{StripIncompatible: true}
 	ipaDeviceFlags(f, &opts)
 	if err := f.Parse(args); err != nil {
@@ -91,6 +91,9 @@ func runIPAPlan(ctx context.Context, args []string, out, errOut io.Writer) error
 	info, plan, err := ipa.PlanFile(ctx, file, opts)
 	if err != nil {
 		return err
+	}
+	if !*wantPlan {
+		return encode(out, info)
 	}
 	return encode(out, struct {
 		ipa.Info
