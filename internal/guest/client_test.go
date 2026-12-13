@@ -132,7 +132,7 @@ func TestCancellation(t *testing.T) {
 }
 
 func TestAppRPCWaitsForResultWithinCallerDeadline(t *testing.T) {
-	for _, method := range []string{"apps.install", "apps.launch"} {
+	for _, method := range []string{"apps.install", "apps.launch", "setup.status", "setup.skip", "screen.unlock", "apps.foreground", "device.info"} {
 		t.Run(method, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct{ ID uint64 }

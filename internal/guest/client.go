@@ -225,10 +225,17 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 		return nil, err
 	}
 	requestClient := c
-	if method == "apps.install" || method == "apps.launch" {
-		// A cold install or launch can take longer than the ordinary header
-		// timeout. The caller's deadline and total HTTP limit still apply.
-		requestClient = c.withHeaderTimeout(maxOperationTimeout)
+	// First-boot RPCs can be queued behind DataMigration even after
+	// vphoned answers health. Keep those deadlines local to the call.
+	var timeout time.Duration
+	switch method {
+	case "apps.install", "apps.launch":
+		timeout = maxOperationTimeout
+	case "setup.status", "setup.skip", "screen.unlock", "apps.foreground", "device.info":
+		timeout = 2 * time.Minute
+	}
+	if c.transport != nil && timeout > c.transport.ResponseHeaderTimeout {
+		requestClient = c.withHeaderTimeout(timeout)
 		defer requestClient.Close()
 	}
 	data, err := requestClient.request(ctx, http.MethodPost, "/v1/rpc", "application/json", bytes.NewReader(body), int64(len(body)))
