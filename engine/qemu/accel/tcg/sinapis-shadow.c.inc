@@ -21,7 +21,7 @@ typedef struct SinapisProbe {
     unsigned votes;
     unsigned locality, recent, inside;
     unsigned activations, deactivations;
-    bool active, pending;
+    bool active, pending, indexed;
     uint64_t candidates, mapped, replaced, reprotected, reads, failed;
     uint64_t direct, bypass, sparse, stores, deferred;
     /* Addresses only. No pointer or permission survives a refill. */
@@ -157,6 +157,7 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
         cfg->probes = g_new0(SinapisProbe, cfg->ap_count);
         for (unsigned i = 0; i < cfg->ap_count; i++) {
             cfg->probes[i].base = cfg->base;
+            cfg->probes[i].indexed = cfg->indexed;
         }
         return;
     }
@@ -193,13 +194,13 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
                     " direct=%" PRIu64 " bypass=%" PRIu64 " sparse=%" PRIu64
                     " stores=%" PRIu64 " active=%u enables=%u disables=%u"
                     " deferred=%" PRIu64 " seeded=%" PRIu64
-                    " reprotected=%" PRIu64,
+                    " reprotected=%" PRIu64 " view_fallback=%u",
                     ap, checks, hits, p->candidates, p->mapped, p->replaced,
                     p->reads, p->window.faults, p->failed, p->samples,
                     p->selections, p->base, st_checks, st_hits,
                     p->direct, p->bypass, p->sparse, p->stores, p->active,
                     p->activations, p->deactivations, p->deferred, p->seeded,
-                    p->reprotected);
+                    p->reprotected, p->indexed && !cfg->indexed);
         if (p->ready) {
             if (cfg->verify) {
                 sinapis_shadow_destroy(&p->window);
@@ -313,7 +314,7 @@ static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
     unsigned threshold = p->selections ? 128 : 16;
     /* JIT hits do not vote. A cold scan of an alias should not evict
      * a densely populated indexed window after just one quarter of it. */
-    if (sinapis_shadow.indexed) {
+    if (p->indexed) {
         threshold = MAX(threshold, p->covered / 2);
     }
     if (++p->votes < threshold) {
@@ -325,7 +326,7 @@ static void sinapis_shadow_sample(CPUState *cpu, SinapisProbe *p, uint64_t addr)
     }
     p->base = region;
     p->locality = 0;
-    if (sinapis_shadow.indexed) {
+    if (p->indexed) {
         memset(p->seen, 0, sizeof(p->seen));
         p->covered = 0;
     }
@@ -573,7 +574,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         return;
     }
     if (cfg->automatic) {
-        if (cfg->indexed && !p->active && !p->pending) {
+        if (p->indexed && !p->active && !p->pending) {
             unsigned i = p->warm_count++ % ARRAY_SIZE(p->warm_pages);
             p->warm_pages[i] = page->addr - within;
         }
@@ -612,23 +613,8 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         p->bypass++;
         return;
     }
-    if (cfg->indexed) {
-        /* Borrow this leaf without a section view. The first access still
-         * uses its original SoftMMU pointer, even on a store miss. */
-        if (eligible) {
-            sinapis_shadow_grant(cpu, l->mmu_idx, tag, entry->addend,
-                                 writable, false);
-            if (cfg->automatic) {
-                sinapis_shadow_note_slot(p, slot);
-                if (p->warm_count && p->pending) {
-                    sinapis_shadow_seed_index(cpu, p, l->mmu_idx, tag);
-                }
-            }
-            p->direct++;
-        } else {
-            p->bypass++;
-        }
-        return;
+    if (p->indexed) {
+        goto indexed;
     }
     if (cfg->adaptive && !p->scattered) {
         /* Section granularity constrains views only. A direct grant
@@ -665,8 +651,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         p->ready = cfg->verify ? sinapis_shadow_init(&p->window) :
                    sinapis_shadow_platform_init(&p->window, false);
         if (!p->ready) {
-            sinapis_shadow_fail(cpu, p);
-            return;
+            goto view_failed;
         }
         p->window.group64 = cfg->group64;
         memset(p->offsets, 0xff, sizeof(p->offsets));
@@ -703,8 +688,7 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
                       sinapis_shadow_map_view(&p->window, slot, cfg->file, pos,
                                               writable);
             if (!ok) {
-                sinapis_shadow_fail(cpu, p);
-                return;
+                goto view_failed;
             }
             p->mapped++;
             p->replaced += replace;
@@ -728,4 +712,36 @@ static void sinapis_shadow_lookup(CPUState *cpu, MMULookupLocals *l,
         page->haddr = p->window.base + delta;
         p->reads++;
     }
+    return;
+
+view_failed:
+    if (!cfg->auto_layout) {
+        sinapis_shadow_fail(cpu, p);
+        return;
+    }
+    /* A successful startup probe cannot guarantee later placeholder splits
+     * or replacements. Retire this AP's views in every MMU mode before
+     * borrowing RAM. Other APs retain their own layout until VM stop. */
+    sinapis_drop_aliases(cpu);
+    if (p->ready) {
+        sinapis_shadow_release(&p->window);
+        p->ready = false;
+    }
+    p->indexed = true;
+
+indexed:
+    /* Only a plain SoftMMU entry may authorize a leaf. On a store miss
+     * the first write still goes through the original SoftMMU pointer. */
+    if (!eligible) {
+        p->bypass++;
+        return;
+    }
+    sinapis_shadow_grant(cpu, l->mmu_idx, tag, entry->addend, writable, false);
+    if (cfg->automatic) {
+        sinapis_shadow_note_slot(p, slot);
+        if (p->warm_count && p->pending) {
+            sinapis_shadow_seed_index(cpu, p, l->mmu_idx, tag);
+        }
+    }
+    p->direct++;
 }
