@@ -1,0 +1,175 @@
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -77,6 +77,12 @@
+ void tcg_gen_goto_ptr(TCGv_ptr ptr);
+ void tcg_gen_vphone_lookup_fast(TCGv_i64 pc, uint64_t cs_base,
+                                 uint32_t flags, uint32_t cflags);
++#if defined(CONFIG_SOFTMMU) && defined(HOST_X86_64) && \
++    UINTPTR_MAX == UINT64_MAX && \
++    !defined(CONFIG_TCG_INTERPRETER) && !defined(CONFIG_PLUGIN)
++#define SINAPIS_RAS_X64 1
++extern bool sinapis_ras_x64;
++#endif
+ void tcg_gen_vphone_ras_miss(TCGv_i64 pc, TranslationBlock *src);
+ void tcg_gen_vphone_xpage_slow(TCGv_i64 pc, TranslationBlock *src, unsigned fi);
+ void tcg_gen_vphone_ibc_miss(TCGv_i64 pc, TranslationBlock *src);
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -982,6 +982,13 @@
+      * checked in the helper only: the inline check (1) takes the helper too.
+      */
+     if (s->vphone_ras_ret && vphone_ras(s)) {
++#ifdef SINAPIS_RAS_X64
++        if (sinapis_ras_x64) {
++            /* The x64 call emitter performs the check before the helper. */
++            tcg_gen_vphone_ras_miss(cpu_pc, tb);
++            return;
++        }
++#endif
+         vphone_gen_ras_ret(s);
+         return;
+     }
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -21,6 +21,11 @@
+  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  * THE SOFTWARE.
+  */
++
++#ifdef SINAPIS_RAS_X64
++#include "hw/core/cpu.h"
++#include "accel/tcg/tb-jmp-cache.h"
++#endif
+
+ /* Used for function call generation. */
+ #define TCG_TARGET_STACK_ALIGN 16
+@@ -2136,6 +2141,15 @@
+     .out = tgen_movcond,
+ };
+
++#ifdef SINAPIS_RAS_X64
++/* These helper addresses never change during a translation cache reset. */
++static const void *const sinapis_exit_helpers[] = {
++    HELPER(vphone_ras_miss), HELPER(vphone_ibc_miss),
++    HELPER(vphone_xpage_slow), HELPER(vphone_lookup_fast), HELPER(lookup_tb_ptr),
++};
++static const tcg_insn_unit *sinapis_exit_pool;
++#endif
++
+ static void tcg_out_branch(TCGContext *s, int call, const tcg_insn_unit *dest)
+ {
+     intptr_t disp = tcg_pcrel_diff(s, dest) - 5;
+@@ -2144,6 +2158,22 @@
+         tcg_out_opc(s, call ? OPC_CALL_Jz : OPC_JMP_long, 0, 0, 0);
+         tcg_out32(s, disp);
+     } else {
++#ifdef SINAPIS_RAS_X64
++        if (call && sinapis_exit_pool) {
++            for (unsigned i = 0; i < ARRAY_SIZE(sinapis_exit_helpers); i++) {
++                if (dest == sinapis_exit_helpers[i]) {
++                    disp = tcg_pcrel_diff(s, sinapis_exit_pool + i * 8) - 6;
++                    if (disp == (int32_t)disp) {
++                        tcg_out8(s, OPC_GRP5);
++                        tcg_out8(s, (EXT5_CALLN_Ev << 3) | 5);
++                        tcg_out32(s, disp);
++                        return;
++                    }
++                    break;
++                }
++            }
++        }
++#endif
+         /* rip-relative addressing into the constant pool.
+            This is 6 + 8 = 14 bytes, as compared to using an
+            immediate load 10 + 6 = 16 bytes, plus we may
+@@ -2155,9 +2185,64 @@
+     }
+ }
+
++#ifdef SINAPIS_RAS_X64
++bool sinapis_ras_x64;
++
++/* The allocator has synchronized globals and assigned (env, pc, src).
++ * Check the return stack using only volatile registers outside those
++ * arguments on both Win64 and SysV. A miss keeps the original helper ABI. */
++static void sinapis_out_ras(TCGContext *s, const tcg_insn_unit *dest)
++{
++    const TCGReg env = tcg_target_call_iarg_regs[0];
++    const TCGReg pc = tcg_target_call_iarg_regs[1];
++    const TCGReg cache = TCG_REG_R10, top = TCG_REG_R11;
++    const TCGReg tb = TCG_REG_RAX, key = TCG_REG_R9;
++    const intptr_t ofs = offsetof(CPUState, tb_jmp_cache) - sizeof(CPUState);
++    const int cursor = offsetof(CPUJumpCache, ras_top);
++    uint64_t flags = ((uint64_t)(tb_cflags(s->gen_tb) & ~CF_INVALID) << 32)
++                     | s->gen_tb->flags;
++    TCGLabel *miss = gen_new_label();
++
++    QEMU_BUILD_BUG_ON(offsetof(TranslationBlock, flags) % 8);
++    QEMU_BUILD_BUG_ON(offsetof(TranslationBlock, flags) + 4 !=
++                      offsetof(TranslationBlock, cflags));
++    tcg_out_ld(s, TCG_TYPE_PTR, cache, env, ofs);
++    tcg_out_ld(s, TCG_TYPE_I64, top, cache, cursor);
++    tcg_out_modrm_sib_offset(s, OPC_CMP_GvEv | P_REXW, pc, cache, top, 0,
++                             offsetof(CPUJumpCache, ras[0].pc));
++    tcg_out_jxx(s, JCC_JNE, miss, true);
++    /* The zero cursor points at a permanently empty sentinel. */
++    tcg_out_modrm_sib_offset(s, OPC_MOVL_GvEv | P_REXW, tb, cache, top, 0,
++                             offsetof(CPUJumpCache, ras[0].tb));
++    tcg_out_modrm(s, OPC_TESTL | P_REXW, tb, tb);
++    tcg_out_jxx(s, JCC_JE, miss, true);
++    tcg_out_movi(s, TCG_TYPE_I64, key, flags);
++    tcg_out_modrm_offset(s, OPC_CMP_GvEv | P_REXW, key, tb,
++                         offsetof(TranslationBlock, flags));
++    tcg_out_jxx(s, JCC_JNE, miss, true);
++    tcg_out_movi(s, TCG_TYPE_I64, key, s->gen_tb->cs_base);
++    tcg_out_modrm_offset(s, OPC_CMP_GvEv | P_REXW, key, tb,
++                         offsetof(TranslationBlock, cs_base));
++    tcg_out_jxx(s, JCC_JNE, miss, true);
++    tcg_out_addi(s, top, -(int)sizeof(VphoneRasEntry));
++    tcg_out_st(s, TCG_TYPE_I64, top, cache, cursor);
++    /* This terminal helper is always followed by goto_ptr. */
++    tcg_out_modrm_offset(s, OPC_GRP5, EXT5_JMPN_Ev, tb,
++                         offsetof(TranslationBlock, tc.ptr));
++    tcg_out_label(s, miss);
++    tcg_out_branch(s, 1, dest);
++}
++#endif
++
+ static void tcg_out_call(TCGContext *s, const tcg_insn_unit *dest,
+                          const TCGHelperInfo *info)
+ {
++#ifdef SINAPIS_RAS_X64
++    if (sinapis_ras_x64 && dest == (const void *)HELPER(vphone_ras_miss)) {
++        sinapis_out_ras(s, dest);
++        return;
++    }
++#endif
+     tcg_out_branch(s, 1, dest);
+
+ #ifndef _WIN32
+@@ -5824,6 +5909,10 @@
+     tcg_out_opc(s, OPC_RET, 0, 0, 0);
+
+ #ifdef TCG_SHARED_LDST_POOL
++#ifdef SINAPIS_RAS_X64
++    sinapis_ras_x64 = g_strcmp0(g_getenv("SINAPIS_TCG_RAS"), "0") &&
++                      !g_getenv("VPHONE_RAS_STATS");
++#endif
+     /* Each pair is indexed by MemOp size and the load/store direction. */
+     while ((uintptr_t)s->code_ptr & 7) {
+         tcg_out8(s, 0x90);
+@@ -5834,5 +5923,11 @@
+         tcg_out64(s, (uintptr_t)qemu_ld_helpers[i]);
+         tcg_out64(s, (uintptr_t)qemu_st_helpers[i]);
+     }
++#ifdef SINAPIS_RAS_X64
++    sinapis_exit_pool = tcg_splitwx_to_rx(s->code_ptr);
++    for (size_t k = 0; k < ARRAY_SIZE(sinapis_exit_helpers); k++) {
++        tcg_out64(s, (uintptr_t)sinapis_exit_helpers[k]);
++    }
++#endif
+ #endif
+ }
