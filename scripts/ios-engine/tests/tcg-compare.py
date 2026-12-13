@@ -12,12 +12,16 @@ import tempfile
 
 
 HERE = Path(__file__).resolve().parent
+NEON_RESULTS = {
+    "neon-table": (786432, 14799672272972340170),
+    "neon-permute": (786432, 8112003964995071600),
+}
 
 
 def build(args, elf):
     linker = HERE / "guest.ld"
     flags = ["-DTCG_NO_PMU"] if args.no_pmu else []
-    if args.case in ("neon-table", "neon-permute"):
+    if args.case in NEON_RESULTS:
         # The MMU is off. Merged byte writes must not become unaligned stores.
         flags.append("-mstrict-align")
     if args.case == "pages":
@@ -112,7 +116,7 @@ def measure(qemu, args, elf, before=False):
     elif growth:
         env = dict(os.environ, VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
-    elif args.case in ("neon-table", "neon-permute"):
+    elif args.case in NEON_RESULTS:
         env = dict(os.environ, SINAPIS_TCG_NEON="0" if before else "1")
     elif args.case == "nzcv":
         env = dict(os.environ, SINAPIS_TCG_ADDSUB_CV="0" if before else "1")
@@ -170,6 +174,8 @@ def compare(args, elf):
             if args.case == "smp":
                 data["checksum"] &= (1 << 48) - 1
             identity = (data["ops"], data["checksum"], data["hz"])
+            if args.case in NEON_RESULTS and identity[:2] != NEON_RESULTS[args.case]:
+                raise RuntimeError(f"unexpected {args.case} workload result: {identity}")
             if reference is None:
                 reference = identity
             if reference != identity:
@@ -201,7 +207,7 @@ def main():
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-pair", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
         "branch-remap", "ras", "nzcv", "carry", "tlb-conflict",
-        "neon-table", "neon-permute",
+        *NEON_RESULTS,
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("--paged", action="store_true",
@@ -245,6 +251,8 @@ def main():
     parser.add_argument("after")
     parser.add_argument("--cpu")
     parser.add_argument("--apple", action="store_true")
+    parser.add_argument("--elf", type=Path,
+                        help="run a prebuilt NEON workload matching the board and PMU settings")
     parser.add_argument("--no-pmu", action="store_true")
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--before-cpus", type=int)
@@ -293,9 +301,14 @@ def main():
             args.cpu += ",pauth-noop=off,pauth-qarma5=on"
     if args.pairs < 1:
         parser.error("--pairs must be positive")
+    if args.elf and args.case not in NEON_RESULTS:
+        parser.error("--elf requires a NEON workload")
     with tempfile.TemporaryDirectory() as directory:
         elf = Path(directory) / "guest.elf"
-        build(args, elf)
+        if args.elf:
+            elf.write_bytes(args.elf.read_bytes())
+        else:
+            build(args, elf)
         compare(args, elf)
 
 
