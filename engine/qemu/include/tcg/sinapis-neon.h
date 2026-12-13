@@ -12,7 +12,14 @@ typedef enum SinapisNeonPermute {
 
 #if defined(__x86_64__) && !defined(__ILP32__) && !defined(CONFIG_TCG_INTERPRETER)
 #define SINAPIS_X64_NEON
-bool sinapis_neon_available(bool permute);
+typedef enum SinapisNeonLevel {
+    SINAPIS_NEON_OFF = 1,
+    SINAPIS_NEON_INTEGER,
+    SINAPIS_NEON_TABLE,
+    SINAPIS_NEON_ALL,
+} SinapisNeonLevel;
+
+bool sinapis_neon_available(SinapisNeonLevel required);
 void sinapis_neon_tbl(TCGArg rd, TCGArg rm, const TCGArg *regs,
                       unsigned count, bool tbx, bool q);
 void sinapis_neon_ext(TCGArg rd, TCGArg rn, TCGArg rm, unsigned bytes);

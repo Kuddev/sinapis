@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 NEON_RESULTS = {
     "neon-table": (786432, 14799672272972340170),
     "neon-permute": (786432, 8112003964995071600),
+    "neon-sum": (786432, 155253910540900),
 }
 
 
