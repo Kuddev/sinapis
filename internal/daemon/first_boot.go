@@ -30,7 +30,7 @@ func (m *Manager) FirstBoot(ctx context.Context, id string, start bool) (BootWat
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if start {
-		r, err := m.startLocked(ctx, id, false, "", true)
+		r, err := m.startLocked(ctx, id, false, "", true, true)
 		if err != nil {
 			return BootWatch{}, err
 		}

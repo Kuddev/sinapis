@@ -324,6 +324,9 @@ func (m *Model) deviceMenu(c ui.C, menu *ui.MenuItems, device *uiapi.Device) {
 		if menu.Item(m.tr("启动")).Clicked() {
 			m.call(c, "start", device.ID)
 		}
+		if device.Capabilities["start.warm"].Available && menu.Item(m.tr("冷启动")).Clicked() {
+			m.call(c, "start.cold", device.ID)
+		}
 		if menu.Item(m.tr("忽略内存预留并启动")).Clicked() {
 			id := device.ID
 			c.After(func() { m.run(uiapi.Request{Action: "start", ID: id, Force: true}) })

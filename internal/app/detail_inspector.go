@@ -320,6 +320,30 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 						m.run(req)
 					})
 				}
+				if live && capability.Available && device.Engine == uiapi.NativeIOSEngine {
+					hasWarm1 := false
+					for _, snap := range device.Snapshots {
+						if snap.Live && snap.Name == "sinapis-warm-1" {
+							hasWarm1 = true
+							break
+						}
+					}
+					if !hasWarm1 {
+						if ui.Button(c, m.tr("保存秒启快照")).Outline().Small().Disabled(disabled).Clicked() {
+							req := uiapi.Request{Action: "snapshot.create", ID: device.ID, Name: "sinapis-warm-1", SnapshotLive: true}
+							c.After(func() {
+								m.snapPrevActive = m.snapActive
+								m.snapActive = "sinapis-warm-1"
+								m.snapFlashAt = m.now
+								m.run(req)
+							})
+						}
+					} else {
+						ui.Row(c).PadX(design.S8).Radius(design.RFull).Background(m.palette.Tonal).Children(func() {
+							ui.Text(c, m.tr("秒启就绪")).FontSize(design.FontMicro).Color(m.palette.TonalText)
+						})
+					}
+				}
 			})
 
 			if len(device.Snapshots) == 0 {
@@ -338,9 +362,9 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 					snap := snap
 					isFirst := idx == 0
 					isLast := idx == len(device.Snapshots)-1
-					active := snap.Name == m.snapActive
-					deleteInFlight := m.busy && m.lastRequest.Action == "snapshot.delete" && m.lastRequest.ID == device.ID && m.lastRequest.Name == snap.Name
-					ejecting := snap.Name == m.snapEjectName && (eject < design.One || deleteInFlight)
+					active := snap.Live == live && snap.Name == m.snapActive
+					deleteInFlight := m.busy && m.lastRequest.Action == "snapshot.delete" && m.lastRequest.ID == device.ID && m.lastRequest.SnapshotLive == snap.Live && m.lastRequest.Name == snap.Name
+					ejecting := snap.Live == live && snap.Name == m.snapEjectName && (eject < design.One || deleteInFlight)
 
 					var shiftX float32
 					opacity := design.One
@@ -351,7 +375,8 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 						shiftX = (design.One - glide) * design.SnapReleaseShift
 					}
 
-					row := ui.Row(c.Key(snap.Name)).FillWidth().Height(design.SnapCartridgeHeight).Gap(design.S12).Items(ui.Center)
+					rowKey := fmt.Sprintf("%t:%s", snap.Live, snap.Name)
+					row := ui.Row(c.Key(rowKey)).FillWidth().Height(design.SnapCartridgeHeight).Gap(design.S12).Items(ui.Center)
 					row.Children(func() {
 						// Left precision quick-release titanium rail + magnetic detent socket.
 						ui.Slot(c).Width(design.SnapRailWidth).Height(design.SnapCartridgeHeight).Draw(func(d *ui.DrawContext) {
@@ -384,7 +409,14 @@ func (m *Model) snapshotsPanel(c ui.C, device *uiapi.Device) {
 								}
 								ui.Text(c, meta).FontSize(design.FontCaption).Color(m.palette.Tertiary).Mono()
 							})
-							if ui.Button(c, m.tr("快拆恢复")).Outline().Small().Disabled(disabled || live != snap.Live).Clicked() {
+							if !live && snap.Live {
+								if slot, ok := strings.CutPrefix(snap.Name, "sinapis-warm-"); ok && len(slot) == 1 && slot[0] >= '1' && slot[0] <= '8' {
+									if ui.Button(c, m.tr("秒级启动")).Solid().Small().Disabled(m.busy || !device.Capabilities["start"].Available).Clicked() {
+										req := uiapi.Request{Action: "start.warm", ID: device.ID, Name: slot}
+										c.After(func() { m.run(req) })
+									}
+								}
+							} else if ui.Button(c, m.tr("快拆恢复")).Outline().Small().Disabled(disabled || live != snap.Live).Clicked() {
 								req := uiapi.Request{Action: "snapshot.restore", ID: device.ID, Name: snap.Name, SnapshotLive: live, SnapshotCold: !live}
 								c.After(func() {
 									m.snapPrevActive = m.snapActive

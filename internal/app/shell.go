@@ -276,8 +276,12 @@ func isMemoryAdmissionError(detail string) bool {
 	return strings.Contains(strings.ToLower(detail), "insufficient available memory")
 }
 
+func isStartAction(action string) bool {
+	return action == "start" || action == "start.warm" || action == "start.cold"
+}
+
 func (m *Model) canForceStartLastRequest() bool {
-	return m.lastRequest.Action == "start" && m.lastRequest.ID != "" && !m.lastRequest.Force && isMemoryAdmissionError(m.detail)
+	return (m.lastRequest.Action == "start" || m.lastRequest.Action == "start.cold") && m.lastRequest.ID != "" && !m.lastRequest.Force && isMemoryAdmissionError(m.detail)
 }
 
 func (m *Model) formatFeedbackDetail(detail string) string {

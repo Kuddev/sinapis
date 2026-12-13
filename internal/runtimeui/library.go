@@ -427,16 +427,41 @@ func loadSnapshotInfo(ctx context.Context, controller snapshotController, device
 	if err != nil {
 		device.Capabilities["snapshot"] = uiapi.Capability{Reason: err.Error()}
 		device.Capabilities[kind] = device.Capabilities["snapshot"]
+		if !live {
+			loadOfflineWarmSlots(device)
+		}
 		return
 	}
 	records, ok := result.([]vm.SnapshotRecord)
 	if !ok {
+		if !live {
+			loadOfflineWarmSlots(device)
+		}
 		return
 	}
 	device.Capabilities["snapshot"] = uiapi.Capability{Available: true}
 	device.Capabilities[kind] = device.Capabilities["snapshot"]
 	for _, rec := range records {
 		device.Snapshots = append(device.Snapshots, uiapi.SnapshotInfo{Name: rec.Name, CreatedAt: rec.CreatedAt, SizeBytes: rec.OverlayBytes + rec.VMStateBytes, SHA256: rec.OverlaySHA256, Live: rec.Live})
+	}
+	if !live {
+		loadOfflineWarmSlots(device)
+	}
+}
+
+func loadOfflineWarmSlots(device *uiapi.Device) {
+	if device.Engine != uiapi.NativeIOSEngine || !device.Capabilities["snapshot.full"].Available || device.Directory == "" {
+		return
+	}
+	profile := vm.IOSARM64
+	if device.System == "macos" {
+		profile = vm.MacOSARM64
+	}
+	if warmSlots, err := vm.FindWarmSlots(device.Directory, profile); err == nil && len(warmSlots) > 0 {
+		device.Capabilities["start.warm"] = uiapi.Capability{Available: true}
+		for _, rec := range warmSlots {
+			device.Snapshots = append(device.Snapshots, uiapi.SnapshotInfo{Name: rec.Name, CreatedAt: rec.CreatedAt, SizeBytes: rec.VMStateBytes, Live: true})
+		}
 	}
 }
 

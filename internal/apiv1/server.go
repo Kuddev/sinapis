@@ -40,7 +40,7 @@ func route(action string) (policy, bool) {
 	switch action {
 	case "refresh", "logs", "snapshot.list":
 		return policy{"Vms", "read", false}, true
-	case "start", "start.warm", "stop", "pause", "resume", "snapshot.create", "snapshot.restore", "snapshot.delete", "vm.display-scale", "vm.configure", "vm.compact":
+	case "start", "start.warm", "start.cold", "stop", "pause", "resume", "snapshot.create", "snapshot.restore", "snapshot.delete", "vm.display-scale", "vm.configure", "vm.compact":
 		return policy{"Vms", "operate", true}, true
 	case "register", "provision", "provision.template":
 		return policy{"Vms", "install", true}, true
@@ -201,7 +201,7 @@ func (s *Server) run(service string, r *pb.Operation, stream grpc.ServerStreamin
 	if r.DisplayScale < 0 || r.DisplayScale > 3 || (r.DisplayHz != 0 && r.DisplayHz != 30 && r.DisplayHz != 60 && r.DisplayHz != 120) {
 		return status.Error(codes.InvalidArgument, "invalid display scale or refresh rate")
 	}
-	if r.Force && r.Action != "start" {
+	if r.Force && r.Action != "start" && r.Action != "start.cold" {
 		return status.Error(codes.InvalidArgument, "force applies only to VM start")
 	}
 	if p.write {

@@ -46,6 +46,7 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	root := flags.String("data-dir", "", "资料库与 daemon 数据目录")
 	force := flags.Bool("force", false, "允许内存低于 VM 加 2 GiB 时启动")
 	warm := flags.String("warm-slot", "", "从预热快照槽位 1 至 8 启动，恢复该时刻的磁盘和内存")
+	cold := flags.Bool("cold", false, "跳过预热快照，强制从关机状态冷启动")
 	noStart := flags.Bool("no-start", false, "只连接已有 daemon，不自动启动")
 	name := flags.String("name", "iOS", "设备名称")
 	directory := flags.String("directory", "", "已有完整 iOS VM bundle 的目录")
@@ -81,6 +82,15 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return errors.New("vm create 需要 --directory、--runtime 和有效 CID；只登记已有 VM，不创建固件")
 	}
 	request := uiapi.Request{Force: *force, Action: command, ID: flags.Arg(0), Engine: *engine, Name: *name, GuestCID: uint32(*cid), Endpoint: *endpoint}
+	if *warm != "" && *cold {
+		return errors.New("--warm-slot 与 --cold 不能同时使用")
+	}
+	if *cold {
+		if command != "start" {
+			return errors.New("--cold 仅适用于 start 命令")
+		}
+		request.Action = "start.cold"
+	}
 	if *warm != "" {
 		if command != "start" || *force {
 			return errors.New("--warm-slot 仅适用于非强制启动")
