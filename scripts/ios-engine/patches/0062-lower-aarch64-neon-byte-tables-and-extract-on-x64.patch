@@ -1,0 +1,109 @@
+diff --git a/tcg/i386/tcg-target-opc.h.inc b/tcg/i386/tcg-target-opc.h.inc
+--- a/tcg/i386/tcg-target-opc.h.inc
++++ b/tcg/i386/tcg-target-opc.h.inc
+@@ -25,6 +25,8 @@
+  */
+
+ DEF(x86_shufps_vec, 1, 2, 1, TCG_OPF_VECTOR)
++DEF(x86_pshufb_vec, 1, 2, 0, TCG_OPF_VECTOR)
++DEF(x86_palignr_vec, 1, 2, 1, TCG_OPF_VECTOR)
+ DEF(x86_blend_vec, 1, 2, 1, TCG_OPF_VECTOR)
+ DEF(x86_packss_vec, 1, 2, 0, TCG_OPF_VECTOR)
+ DEF(x86_packus_vec, 1, 2, 0, TCG_OPF_VECTOR)
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -343,6 +343,7 @@
+ #define OPC_PAND        (0xdb | P_EXT | P_DATA16)
+ #define OPC_PANDN       (0xdf | P_EXT | P_DATA16)
+ #define OPC_PBLENDW     (0x0e | P_EXT3A | P_DATA16)
++#define OPC_PALIGNR     (0x0f | P_EXT3A | P_DATA16)
+ #define OPC_PCMPEQB     (0x74 | P_EXT | P_DATA16)
+ #define OPC_PCMPEQW     (0x75 | P_EXT | P_DATA16)
+ #define OPC_PCMPEQD     (0x76 | P_EXT | P_DATA16)
+@@ -4874,6 +4875,9 @@
+     case INDEX_op_sars_vec:
+         insn = sars_insn[vece];
+         goto gen_simd;
++    case INDEX_op_x86_pshufb_vec:
++        insn = OPC_PSHUFB;
++        goto gen_simd;
+     case INDEX_op_x86_punpckl_vec:
+         insn = punpckl_insn[vece];
+         goto gen_simd;
+@@ -4969,6 +4973,10 @@
+         tcg_out_dupm_vec(s, type, vece, a0, a1, a2);
+         break;
+
++    case INDEX_op_x86_palignr_vec:
++        insn = OPC_PALIGNR;
++        sub = args[3];
++        goto gen_simd_imm8;
+     case INDEX_op_x86_shufps_vec:
+         insn = OPC_SHUFPS;
+         sub = args[3];
+@@ -5118,6 +5126,8 @@
+     case INDEX_op_sars_vec:
+     case INDEX_op_cmp_vec:
+     case INDEX_op_x86_shufps_vec:
++    case INDEX_op_x86_pshufb_vec:
++    case INDEX_op_x86_palignr_vec:
+     case INDEX_op_x86_blend_vec:
+     case INDEX_op_x86_packss_vec:
+     case INDEX_op_x86_packus_vec:
+diff --git a/tcg/tcg-op-vec.c b/tcg/tcg-op-vec.c
+--- a/tcg/tcg-op-vec.c
++++ b/tcg/tcg-op-vec.c
+@@ -1039,3 +1039,5 @@
+     }
+     tcg_swap_vecop_list(hold_list);
+ }
++
++#include "sinapis-neon.c.inc"
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -20,6 +20,7 @@
+ #include "exec/target_page.h"
+ #include "accel/tcg/vphone.h"
+ #include "tcg/tcg-op-common.h"
++#include "tcg/sinapis-neon.h"
+ #include "translate.h"
+ #include "translate-a64.h"
+ #include "host-fpcr.h"
+@@ -5868,6 +5869,20 @@
+     if (fp_access_check(s)) {
+         int len = (a->len + 1) * 16;
+
++#ifdef SINAPIS_X64_NEON
++        if (sinapis_neon_available()) {
++            TCGArg regs[4];
++
++            for (unsigned i = 0; i <= a->len; i++) {
++                regs[i] = vec_full_reg_offset(s, (a->rn + i) & 31);
++            }
++            sinapis_neon_tbl(vec_full_reg_offset(s, a->rd),
++                             vec_full_reg_offset(s, a->rm), regs,
++                             a->len + 1, a->tbx, a->q);
++            clear_vec_high(s, a->q, a->rd);
++            return true;
++        }
++#endif
+         tcg_gen_gvec_2_ptr(vec_full_reg_offset(s, a->rd),
+                            vec_full_reg_offset(s, a->rm), tcg_env,
+                            a->q ? 16 : 8, vec_full_reg_size(s),
+@@ -8996,5 +9011,14 @@
+         return true;
+     }
+
++#ifdef SINAPIS_X64_NEON
++    if (sinapis_neon_available()) {
++        sinapis_neon_ext(vec_full_reg_offset(s, a->rd),
++                         vec_full_reg_offset(s, a->rn),
++                         vec_full_reg_offset(s, a->rm), a->imm);
++        clear_vec_high(s, true, a->rd);
++        return true;
++    }
++#endif
+     lo = tcg_temp_new_i64();
+     hi = tcg_temp_new_i64();
