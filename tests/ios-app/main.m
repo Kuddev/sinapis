@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#include <math.h>
 
 // A small, dependency-free guest application for real device acceptance.
 // CADisplayLink measures callbacks delivered to this app, not compositor presents.
@@ -8,6 +9,7 @@
 @property UILabel *counter;
 @property CADisplayLink *displayLink;
 @property UISegmentedControl *mode;
+@property UISegmentedControl *rate;
 @property UITableView *table;
 @property UIView *square;
 @property NSInteger clicks;
@@ -32,7 +34,10 @@ static int compare(const void *a, const void *b) {
     self.metrics.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
     self.metrics.numberOfLines = 0;
     self.metrics.accessibilityIdentifier = @"frame-metrics";
-    self.metrics.text = @"Display target: 120 Hz\nCollecting app frame callbacks";
+    self.rate = [[UISegmentedControl alloc] initWithItems:@[@"60 Hz", @"120 Hz"]];
+    self.rate.selectedSegmentIndex = 0;
+    self.rate.accessibilityIdentifier = @"test-rate";
+    [self.rate addTarget:self action:@selector(changeRate) forControlEvents:UIControlEventValueChanged];
     self.counter = [UILabel new];
     self.counter.text = @"Taps: 0";
     self.counter.accessibilityIdentifier = @"tap-counter";
@@ -44,7 +49,7 @@ static int compare(const void *a, const void *b) {
     self.mode.selectedSegmentIndex = 0;
     self.mode.accessibilityIdentifier = @"test-mode";
     [self.mode addTarget:self action:@selector(changeMode) forControlEvents:UIControlEventValueChanged];
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[self.metrics,self.counter,tap,self.mode]];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[self.metrics,self.counter,tap,self.mode,self.rate]];
     header.axis = UILayoutConstraintAxisVertical;
     header.spacing = 12;
     header.translatesAutoresizingMaskIntoConstraints = NO;
@@ -69,7 +74,7 @@ static int compare(const void *a, const void *b) {
         [self.table.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor]
     ]];
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(frame:)];
-    self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(30,120,120);
+    [self changeRate];
     [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     NSLog(@"SINAPIS_ACCEPTANCE ready bundle=%@", NSBundle.mainBundle.bundleIdentifier);
 }
@@ -80,6 +85,16 @@ static int compare(const void *a, const void *b) {
     NSLog(@"SINAPIS_ACCEPTANCE taps=%ld",(long)self.clicks);
 }
 
+- (void)changeRate {
+    int target = self.rate.selectedSegmentIndex == 1 ? 120 : 60;
+    self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(30, target, target);
+    // 切换时清空旧档位样本，避免把两种帧率混进同一个统计窗口。
+    previous = reported = 0;
+    intervalCount = cursor = 0;
+    self.metrics.text = [NSString stringWithFormat:@"Target %d Hz\nCollecting app frame callbacks", target];
+    [self changeMode];
+}
+
 - (void)changeMode {
     BOOL animation = self.mode.selectedSegmentIndex == 1;
     self.table.hidden = animation;
@@ -88,9 +103,15 @@ static int compare(const void *a, const void *b) {
     self.square.transform = CGAffineTransformIdentity;
     if (animation && !UIAccessibilityIsReduceMotionEnabled()) {
         CGFloat travel = MAX(0,self.view.bounds.size.width-128);
-        [UIView animateWithDuration:1 delay:0 options:UIViewAnimationOptionAutoreverse|UIViewAnimationOptionRepeat|UIViewAnimationOptionCurveLinear animations:^{
-            self.square.transform = CGAffineTransformMakeTranslation(travel,200);
-        } completion:nil];
+        CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"transform"];
+        move.fromValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+        move.toValue = [NSValue valueWithCATransform3D:CATransform3DMakeTranslation(travel,200,0)];
+        move.duration = 1;
+        move.autoreverses = YES;
+        move.repeatCount = HUGE_VALF;
+        move.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        move.preferredFrameRateRange = self.displayLink.preferredFrameRateRange;
+        [self.square.layer addAnimation:move forKey:@"travel"];
     }
 }
 
@@ -117,7 +138,7 @@ static int compare(const void *a, const void *b) {
     qsort(sorted,intervalCount,sizeof(double),compare);
     double p95=sorted[(intervalCount-1)*95/100],p99=sorted[(intervalCount-1)*99/100];
     double fps=1000.0*intervalCount/sum;
-    self.metrics.text = [NSString stringWithFormat:@"Target 120 Hz · screen maximum %ld Hz\nApp callbacks %.1f fps · P95 %.2f ms · P99 %.2f ms",(long)self.view.window.screen.maximumFramesPerSecond,fps,p95,p99];
+    self.metrics.text = [NSString stringWithFormat:@"Target %.0f Hz · app callbacks %.1f fps\nP95 %.2f ms · P99 %.2f ms",link.preferredFrameRateRange.preferred,fps,p95,p99];
     NSLog(@"SINAPIS_ACCEPTANCE fps=%.2f p95_ms=%.3f p99_ms=%.3f samples=%zu",fps,p95,p99,intervalCount);
 }
 

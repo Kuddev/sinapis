@@ -7,8 +7,9 @@ workflow; it is not an App Store distribution signature.
 
 Install and launch `dev.sinapis.acceptance`. Verify the tap counter, the list of
 1,000 rows and the animation tab. The label and device log report observed
-CADisplayLink callback FPS and interval P95/P99. The requested mode is 120 Hz;
-those callbacks do not measure physical monitor presentation. Record the VM's
+CADisplayLink callback FPS and interval P95/P99. The app defaults to 60 Hz.
+Select 120 Hz explicitly to request higher rates for the callbacks and animation.
+Those callbacks do not measure physical monitor presentation. Record the VM's
 display mode, engine revision, host hardware and compositor frame times too.
 
 Additional release IPAs are downloaded outside the checkout:

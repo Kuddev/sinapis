@@ -20,7 +20,7 @@ subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-isysr
 (app / 'Info.plist').write_bytes(plistlib.dumps({
     'CFBundleIdentifier': 'dev.sinapis.acceptance', 'CFBundleExecutable': 'SinapisAcceptance',
     'CFBundleName': 'Sinapis Acceptance', 'CFBundleDisplayName': 'Sinapis Test',
-    'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0',
+    'CFBundlePackageType': 'APPL', 'CFBundleVersion': '2', 'CFBundleShortVersionString': '1.0',
     'MinimumOSVersion': '17.0', 'UIDeviceFamily': [1, 2], 'LSRequiresIPhoneOS': True,
     'CADisableMinimumFrameDurationOnPhone': True, 'UILaunchScreen': {},
     'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait'],
