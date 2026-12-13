@@ -13,11 +13,12 @@ import tempfile
 import time
 
 
-def build_roms(directory):
+def build_roms(directory, iosurface=False):
     for target in ('ap', 'sep'):
+        source = 'vresearch-iosurface.S' if iosurface and target == 'ap' else 'vresearch-boot.S'
         subprocess.run(['clang', '--target=aarch64-none-elf', '-fuse-ld=lld', '-ffreestanding',
                         '-nostdlib', '-Wl,--oformat=binary', '-Wl,-Ttext=0', '-D' + target.upper(),
-                        Path(__file__).with_name('vresearch-boot.S'),
+                        Path(__file__).with_name(source),
                         '-o', directory / (target + '.bin')], check=True)
 
 
@@ -120,6 +121,86 @@ def connection(listener, process):
     raise RuntimeError(f'Missing connection, engine exit status {process.poll()}')
 
 
+def mapper_registers(stream):
+    state = call(stream, 'human-monitor-command',
+                 **{'command-line': 'info registers', 'cpu-index': 0})
+    return {int(k): int(v, 16) for k, v in re.findall(r'\bX([0-9]+)=([0-9a-f]+)', state, re.I)}
+
+
+def mapper_progress(stream, phase, expected):
+    # X2 is 1 while the AP holds two mappings, 2 after TEST and UNMAP.
+    deadline = time.monotonic() + 10
+    while True:
+        call(stream, 'cont')
+        time.sleep(.05)
+        call(stream, 'stop')
+        regs = mapper_registers(stream)
+        if regs[2] == expected:
+            print('IOSurface', phase, 'OK')
+            return True
+        if regs[2] >= 11 or time.monotonic() >= deadline:
+            failure = {11: 'MAP failed', 12: 'registers lost', 13: 'mappings lost',
+                       14: 'wrong DMA target', 15: 'UNMAP failed'}
+            detail = ' '.join(f'X{i}={regs[i]:#x}' for i in range(14, 26))
+            print('IOSurface', phase, failure.get(regs[2], 'stalled'), detail)
+            return False
+
+
+def mapper_resume(stream, ram, phase):
+    # The AP waits for the host to set a byte in its private, shared test RAM.
+    # The restored guest must still have both mapped bits and no test pattern.
+    if mapper_registers(stream)[2] != 1 or os.pread(ram, 1, 0x200000) != bytes(1):
+        raise RuntimeError(f'{phase}: incorrect AP state or signal byte')
+    for descriptor, surface in [(0x108400, 0x118000), (0x10fc00, 0x11c000)]:
+        if not os.pread(ram, 1, descriptor)[0] & 2 or os.pread(ram, 8, surface + 8) != bytes(8):
+            raise RuntimeError(f'{phase}: incorrect guest RAM at descriptor {descriptor:#x}')
+    if os.pwrite(ram, b'\x01', 0x200000) != 1:
+        raise RuntimeError(f'{phase}: failed to signal AP')
+    return mapper_progress(stream, phase, 2)
+
+
+def quit_engine(stream, proc):
+    stream.write(b'{"execute":"quit"}\n')
+    stream.flush()
+    if proc.wait(timeout=10):
+        raise RuntimeError(f'Engine exited with status {proc.returncode}')
+
+
+def exercise_mapper(cmd, directory, restore):
+    phase = '-loadvm' if restore else 'loadvm'
+    with socket.socket(socket.AF_UNIX) as qmp, tempfile.TemporaryFile(dir=directory) as ram:
+        qmp.bind(str(directory / (phase + '.qmp')))
+        qmp.listen(1)
+        fd = ram.fileno()
+        ram.truncate(256 << 20)
+        args = cmd + ['-qmp', f'unix:{qmp.getsockname()},server=off', '-object',
+                      f'memory-backend-file,id=ram0,mem-path=/proc/self/fd/{fd},size=256M,share=on']
+        if restore:
+            args += ['-loadvm', 'ready']
+        env = dict(os.environ, REIMS_VGPU_WINDOW='0')
+        proc = subprocess.Popen(args, cwd=directory, stdin=subprocess.DEVNULL, env=env,
+                                pass_fds=(fd,))
+        try:
+            with connection(qmp, proc) as ctl, ctl.makefile('rwb') as stream:
+                if 'QMP' not in json.loads(stream.readline()):
+                    raise RuntimeError('Missing QMP greeting')
+                call(stream, 'qmp_capabilities')
+                if not restore:
+                    if not mapper_progress(stream, 'setup', 1):
+                        raise RuntimeError('IOSurface setup failed')
+                    snapshot(stream, 'savevm')
+                    if not mapper_resume(stream, fd, 'savevm + cont'):
+                        raise RuntimeError('IOSurface lost before loadvm')
+                    snapshot(stream, 'loadvm')
+                ok = mapper_resume(stream, fd, phase)
+                quit_engine(stream, proc)
+                return ok
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
 def exercise(cmd, directory, saved=None):
     with socket.socket(socket.AF_UNIX) as qmp, socket.socket(socket.AF_UNIX) as bridge:
         mode = 'fresh' if saved is None else 'restore'
@@ -173,10 +254,7 @@ def exercise(cmd, directory, saved=None):
                         raise RuntimeError('Restored vsock connection closed')
                     link = links.enter_context(connection(bridge, proc))
                 print(mode, 'AP/SEP', saved, '->', progress, 'vsock connected')
-                stream.write(b'{"execute":"quit"}\n')
-                stream.flush()
-                if proc.wait(timeout=10):
-                    raise RuntimeError(f'Engine exited with status {proc.returncode}')
+                quit_engine(stream, proc)
                 return saved
         finally:
             if proc.poll() is None:
@@ -189,22 +267,32 @@ def main():
     parser.add_argument('--qemu', type=Path, required=True)
     parser.add_argument('--qemu-img', type=Path, required=True)
     parser.add_argument('--roms', type=Path, help='Directory containing prebuilt ap.bin and sep.bin')
+    parser.add_argument('--iosurface', action='store_true',
+                        help='Run the mapper ROM (vresearch-iosurface.S as ap.bin) instead of EFI')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='sni-vr-') as tmp:
         directory = Path(tmp).resolve()
         if args.roms is None:
-            build_roms(directory)
+            build_roms(directory, args.iosurface)
         roms = (args.roms or directory).resolve()
         cmd = [args.qemu.resolve(), '-machine', f'vresearch101,ecid=1,sep-rom={roms}/sep.bin,'
                'memory-backend=ram0,gfx-device=apple-gfx-mmio,gfx-modes=256x256@60',
                '-accel', 'tcg,thread=multi,tb-size=64', '-smp', '2,maxcpus=3', '-cpu', 'apple-gxf',
-               '-m', '256M', '-object', 'memory-backend-memfd,id=ram0,size=256M,share=on',
+               '-m', '256M',
                '-bios', roms / 'ap.bin', '-monitor', 'none', '-display', 'none', '-serial', 'none',
                '-nic', 'user,model=virtio-net-pci', '-global', 'virtio-net-pci.romfile=', '-S']
         for disk in ('root-pci', 'aux-pci', 'sep-storage'):
             subprocess.run([args.qemu_img.resolve(), 'create', '-q', '-f', 'qcow2', directory / disk,
                             '16M'], check=True)
             cmd += ['-drive', f'file={disk},if=none,id={disk},format=qcow2']
+        if args.iosurface:
+            # Exercise both paths even when the first one loses its mappings.
+            same = exercise_mapper(cmd, directory, False)
+            fresh = exercise_mapper(cmd, directory, True)
+            if not (same and fresh):
+                raise SystemExit('IOSurface mapper was not restored')
+            return
+        cmd += ['-object', 'memory-backend-memfd,id=ram0,size=256M,share=on']
         saved = exercise(cmd, directory)
         exercise(cmd, directory, saved)
 
