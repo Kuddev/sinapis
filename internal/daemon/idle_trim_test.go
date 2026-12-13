@@ -132,39 +132,41 @@ func TestWindowsIdleTrimKeepsWarmPages(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				m, p := pausedEngine()
-				var checks, probes, trims int
+				var checks, probes, trims atomic.Int32
 				m.mu.Lock()
 				m.scheduleTrimCheck(p, func(context.Context, string) (engine.MonitorState, error) {
-					probes++
+					probes.Add(1)
 					return engine.MonitorState{Status: "paused"}, nil
-				}, func(*os.Process) { trims++ }, func() (uint64, error) {
-					checks++
+				}, func(*os.Process) { trims.Add(1) }, func() (uint64, error) {
+					checks.Add(1)
 					return tc.free, tc.err
 				})
 				m.mu.Unlock()
-				time.Sleep(idleTrimDelay)
-				synctest.Wait()
-				if checks != 1 || (probes > 0) != tc.early || probes != trims {
-					t.Fatal(checks, probes, trims)
+				assertCounts := func(want int32) {
+					t.Helper()
+					synctest.Wait()
+					if checks.Load() != 1 || probes.Load() != want || trims.Load() != want {
+						t.Fatalf("checks/probes/trims = %d/%d/%d, want 1/%d/%d", checks.Load(), probes.Load(), trims.Load(), want, want)
+					}
 				}
+				time.Sleep(idleTrimDelay)
+				var early int32
+				if tc.early {
+					early = 1
+				}
+				assertCounts(early)
 				if tc.cancel {
 					m.mu.Lock()
 					p.stopIdleTrim()
 					m.mu.Unlock()
 				}
 				time.Sleep(windowsLongPause - idleTrimDelay - time.Nanosecond)
-				synctest.Wait()
-				if (probes > 0) != tc.early {
-					t.Fatal("premature probe", probes)
-				}
+				assertCounts(early)
 				time.Sleep(2 * windowsLongPause)
-				synctest.Wait()
-				want := 1
 				if tc.cancel {
-					want = 0
-				}
-				if checks != 1 || probes != want || trims != want {
-					t.Fatal(checks, probes, trims)
+					assertCounts(0)
+				} else {
+					assertCounts(1)
 				}
 			})
 		})
