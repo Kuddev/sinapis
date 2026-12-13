@@ -3,8 +3,9 @@
 package main
 
 import (
-	"golang.org/x/sys/windows"
 	"os"
+
+	"golang.org/x/sys/windows"
 )
 
 // The GUI subsystem avoids a console on double-click. CLI invocations attach
@@ -26,12 +27,12 @@ func prepareConsole() {
 	}
 	files := []**os.File{&os.Stdin, &os.Stdout, &os.Stderr}
 	for i, kind := range types {
-		h := original[i]
-		if h != 0 {
+		if h := original[i]; h != 0 {
+			// 继承的句柄已由 os 标准流持有，重复包装会让旧对象在 GC 时关闭同一句柄。
 			windows.SetStdHandle(kind, h)
-		} else {
-			h, _ = windows.GetStdHandle(kind)
+			continue
 		}
+		h, _ := windows.GetStdHandle(kind)
 		if h != 0 && h != windows.InvalidHandle {
 			*files[i] = os.NewFile(uintptr(h), []string{"stdin", "stdout", "stderr"}[i])
 		}
