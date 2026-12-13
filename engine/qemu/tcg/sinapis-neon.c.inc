@@ -14,9 +14,11 @@ bool sinapis_neon_available(SinapisNeonLevel required)
             mode = SINAPIS_NEON_OFF;
         } else if (!have_avx1 || !have_avx2) {
             mode = SINAPIS_NEON_INTEGER;
+        } else if (!g_strcmp0(opt, "table")) {
+            /* Keep TBL/TBX and EXT while isolating ZIP/UZP/TRN regressions. */
+            mode = SINAPIS_NEON_TABLE;
         } else {
-            /* The short-vector permutations are opt-in for native comparison. */
-            mode = !g_strcmp0(opt, "1") ? SINAPIS_NEON_ALL : SINAPIS_NEON_TABLE;
+            mode = SINAPIS_NEON_ALL;
         }
     }
     return mode >= required;

@@ -61,6 +61,21 @@ For a standalone cross-build, export `CC` and source
 `RANLIB` settings take precedence. If changing tools in a configured build,
 regenerate Meson's tool definitions and rebuild the affected archives.
 
+## AArch64 NEON on x86-64
+
+TCG uses packed integer sums for byte ADDV, UADDLV and SADDLV. With AVX2
+it also accelerates TBL, TBX, EXT.16B, ZIP, UZP and TRN by default.
+Set `SINAPIS_TCG_NEON=table` to keep sums and table lookups including EXT
+while using the original ZIP, UZP and TRN translations. Set it to `0` to
+disable all these optimizations. The value `1` selects the default paths.
+
+For a paired comparison on one host, pass the same emulator twice. The
+runner alternates modes 0 and 1 and checks the guest workload signature.
+
+```sh
+python3 scripts/ios-engine/tests/tcg-compare.py neon-permute "$QEMU" "$QEMU" --apple --no-pmu
+```
+
 ## Remaining integration
 
 The Windows build enables Apple-PV under TCG and retains the iOS board's pinned
