@@ -39,7 +39,13 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := l.Addr().String()
+	display, err := net.Listen("tcp4", "127.0.0.1:0")
 	l.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	displayEndpoint := "tcp://" + display.Addr().String()
+	display.Close()
 	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
 	tcg, err := ARM64Generic.TCG(ARM64TCGOptions{MemoryGiB: 1, CPUs: 1})
 	if err != nil {
@@ -50,6 +56,9 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 		"-kernel", kernel, "-drive", nativeRootDrive(disk, "qcow2", runtime.GOOS, 1),
 		"-qmp", "tcp:" + addr + ",server=on,wait=off"}
 	cmd := exec.CommandContext(ctx, qemu, args...)
+	if err := ConfigureDisplayMonitor(cmd, displayEndpoint); err != nil {
+		t.Fatal(err)
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +94,18 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 	}
 	endpoint := "tcp://" + addr
 	guest('A', 'A')
+	// Hold a real display QMP connection throughout the lifecycle operations.
+	// Stock QEMU has no F7 commands, but the chardev ownership is identical.
+	subscribe := func() *qmpStream {
+		t.Helper()
+		s, err := openQMPStream(ctx, displayEndpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.close)
+		return s
+	}
+	screen := subscribe()
 	run := func(op string) any {
 		t.Helper()
 		started := time.Now()
@@ -110,6 +131,9 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 		t.Fatal(list)
 	}
 	run("restore")
+	if _, err := screen.call(ctx, "query-status", nil); err != nil {
+		t.Fatal("lost display QMP after loadvm", err)
+	}
 	guest('?', 'A')
 	run("delete")
 	if list := run("list").([]vm.SnapshotRecord); len(list) != 0 {
@@ -140,8 +164,18 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 	if quitErr != nil {
 		t.Logf("QEMU exited 0; monitor closed during quit: %v", quitErr)
 	}
+	checkDisk := func() {
+		t.Helper()
+		if out, err := exec.CommandContext(ctx, img, "check", disk).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	checkDisk()
 	start := time.Now()
 	cmd = exec.CommandContext(ctx, qemu, append(args, "-loadvm", one)...)
+	if err := ConfigureDisplayMonitor(cmd, displayEndpoint); err != nil {
+		t.Fatal(err)
+	}
 	if in, err = cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
@@ -155,10 +189,19 @@ func TestQEMULiveSnapshotRoundTrip(t *testing.T) {
 	reader.Reset(out)
 	guest('?', 'C')
 	t.Logf("warm process start to guest response %.3f ms", float64(time.Since(start))/float64(time.Millisecond))
+	screen = subscribe()
 	start = time.Now()
 	if _, err := LiveSnapshot(ctx, endpoint, "snapshot.restore", two); err != nil {
 		t.Fatal(err)
 	}
 	guest('?', 'D')
 	t.Logf("warm slot switch to guest response %.3f ms", float64(time.Since(start))/float64(time.Millisecond))
+	if _, err := screen.call(ctx, "query-status", nil); err != nil {
+		t.Fatal("lost warm display QMP", err)
+	}
+	quitErr = Quit(ctx, endpoint)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("warm QEMU exit: %v (quit: %v)", err, quitErr)
+	}
+	checkDisk()
 }

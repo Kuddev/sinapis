@@ -10,9 +10,9 @@ import (
 )
 
 type nativeTouch struct {
-	active   bool
-	sequence uint64
-	x, y     float64
+	active, cancelled bool
+	sequence          uint64
+	x, y              float64
 }
 
 type qmpInput struct {
@@ -46,7 +46,11 @@ func nextTouch(current nativeTouch, event *agentv1.InputEvent, display uint32) (
 		if current.active {
 			return current, errors.New("touch is already active")
 		}
-		current.active = true
+		current.active, current.cancelled = true, false
+	} else if current.cancelled {
+		// A snapshot released this contact. Consume only its remaining
+		// MOVE/END events, still enforcing display, touch ID and sequence.
+		current.cancelled = t.Phase == agentv1.Touch_MOVE
 	} else {
 		if !current.active {
 			return current, errors.New("touch has not begun")
@@ -82,6 +86,10 @@ func (s *NativeDisplay) SendInput(ctx context.Context, events []*agentv1.InputEv
 	}
 	for _, event := range events {
 		next, _ = nextTouch(s.touch, event, s.display)
+		if s.touch.cancelled && !next.active {
+			s.touch = next
+			continue
+		}
 		possibleDown := s.touch.active || next.active
 		s.touch = next
 		_, err := s.qmp.call(ctx, "input-send-event", map[string]any{"events": touchInputs(event.GetTouch())})
@@ -106,7 +114,18 @@ func (s *NativeDisplay) releaseTouch(ctx context.Context) error {
 	t := &agentv1.Touch{Phase: agentv1.Touch_CANCEL, X: s.touch.x, Y: s.touch.y}
 	_, err := s.qmp.call(ctx, "input-send-event", map[string]any{"events": touchInputs(t)})
 	if err == nil {
-		s.touch.active = false
+		s.touch.active, s.touch.cancelled = false, true
 	}
 	return err
+}
+
+// QuiesceInput orders a snapshot after the last delivered contact or key.
+// The session gates new sends until the monitor completes the operation.
+func (s *NativeDisplay) QuiesceInput(ctx context.Context) error {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	if s.closing {
+		return s.cleanupErr
+	}
+	return s.releaseTouch(ctx)
 }
