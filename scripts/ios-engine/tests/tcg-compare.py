@@ -17,6 +17,10 @@ NEON_RESULTS = {
     "neon-permute": (786432, 8112003964995071600),
     "neon-sum": (786432, 155253910540900),
 }
+EXPECTED_RESULTS = {
+    **NEON_RESULTS,
+    "ctz": (1048576, 1047962),
+}
 
 
 def build(args, elf):
@@ -175,7 +179,7 @@ def compare(args, elf):
             if args.case == "smp":
                 data["checksum"] &= (1 << 48) - 1
             identity = (data["ops"], data["checksum"], data["hz"])
-            if args.case in NEON_RESULTS and identity[:2] != NEON_RESULTS[args.case]:
+            if args.case in EXPECTED_RESULTS and identity[:2] != EXPECTED_RESULTS[args.case]:
                 raise RuntimeError(f"unexpected {args.case} workload result: {identity}")
             if reference is None:
                 reference = identity
@@ -208,7 +212,7 @@ def main():
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-pair", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
         "branch-remap", "ras", "nzcv", "carry", "tlb-conflict",
-        *NEON_RESULTS,
+        *EXPECTED_RESULTS,
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
     parser.add_argument("--paged", action="store_true",
@@ -253,7 +257,7 @@ def main():
     parser.add_argument("--cpu")
     parser.add_argument("--apple", action="store_true")
     parser.add_argument("--elf", type=Path,
-                        help="run a prebuilt NEON workload matching the board and PMU settings")
+                        help="run a prebuilt workload with a known signature for this board and PMU")
     parser.add_argument("--no-pmu", action="store_true")
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--before-cpus", type=int)
@@ -302,8 +306,8 @@ def main():
             args.cpu += ",pauth-noop=off,pauth-qarma5=on"
     if args.pairs < 1:
         parser.error("--pairs must be positive")
-    if args.elf and args.case not in NEON_RESULTS:
-        parser.error("--elf requires a NEON workload")
+    if args.elf and args.case not in EXPECTED_RESULTS:
+        parser.error("--elf requires a workload with a known signature")
     with tempfile.TemporaryDirectory() as directory:
         elf = Path(directory) / "guest.elf"
         if args.elf:

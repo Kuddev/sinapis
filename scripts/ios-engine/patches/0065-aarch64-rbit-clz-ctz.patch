@@ -1,0 +1,85 @@
+diff --git a/target/arm/tcg/translate.h b/target/arm/tcg/translate.h
+--- a/target/arm/tcg/translate.h
++++ b/target/arm/tcg/translate.h
+@@ -88,6 +88,13 @@
+     int current_el;
+     ARMCPRegTable_ptr cp_regs;
+     uint64_t features; /* CPU features bits */
++    /* Input to the immediately preceding A64 RBIT in this TB. */
++    struct {
++        TCGv_i64 input;
++        int next_insn;
++        uint8_t rd;
++        bool sf;
++    } rbit;
+     bool aarch64;
+     bool thumb;
+     bool lse2;
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -10361,7 +10361,28 @@
+     tcg_gen_rotri_i64(tcg_rd, tcg_rd, 32);
+ }
+
+-TRANS(RBIT, gen_rr, a->rd, a->rn, a->sf ? gen_helper_rbit64 : gen_rbit32)
++static bool trans_RBIT(DisasContext *s, arg_RBIT *a)
++{
++    TCGv_i64 input = cpu_reg(s, a->rn);
++
++#if defined(__x86_64__) && !defined(CONFIG_PLUGIN) && \
++    !defined(CONFIG_TCG_INTERPRETER)
++    /* Keep the architectural write. A following CLZ can make it dead,
++     * but a TB boundary or a different consumer must still see RBIT. */
++    if (a->rd != 31) {
++        if (a->rd == a->rn) {
++            input = read_cpu_reg(s, a->rn, true);
++        }
++        s->rbit.input = input;
++        s->rbit.next_insn = s->base.num_insns + 1;
++        s->rbit.rd = a->rd;
++        s->rbit.sf = a->sf;
++    }
++#endif
++    (a->sf ? gen_helper_rbit64 : gen_rbit32)(cpu_reg(s, a->rd), input);
++    return true;
++}
++
+ TRANS(REV16, gen_rr, a->rd, a->rn, a->sf ? gen_rev16_64 : gen_rev16_32)
+ TRANS(REV32, gen_rr, a->rd, a->rn, a->sf ? gen_rev32 : gen_rev_32)
+ TRANS(REV64, gen_rr, a->rd, a->rn, tcg_gen_bswap64_i64)
+@@ -10389,7 +10410,6 @@
+     tcg_gen_extu_i32_i64(tcg_rd, t32);
+ }
+
+-TRANS(CLZ, gen_rr, a->rd, a->rn, a->sf ? gen_clz64 : gen_clz32)
+ TRANS(CLS, gen_rr, a->rd, a->rn, a->sf ? tcg_gen_clrsb_i64 : gen_cls32)
+
+ /*
+@@ -10413,6 +10433,18 @@
+ {
+     /* A zero source yields the register width. */
+     tcg_gen_ctzi_i64(tcg_rd, tcg_rn, 64);
++}
++
++static bool trans_CLZ(DisasContext *s, arg_CLZ *a)
++{
++    /* CLZ(RBIT(x)) counts trailing zeros, including width for x == 0.
++     * Require an in-place CLZ so the pure RBIT helper can be eliminated. */
++    if (s->rbit.next_insn == s->base.num_insns &&
++        s->rbit.rd == a->rn && a->rn == a->rd && s->rbit.sf == a->sf) {
++        (a->sf ? gen_ctz64 : gen_ctz32)(cpu_reg(s, a->rd), s->rbit.input);
++        return true;
++    }
++    return gen_rr(s, a->rd, a->rn, a->sf ? gen_clz64 : gen_clz32);
+ }
+
+ static void gen_cnt32(TCGv_i64 tcg_rd, TCGv_i64 tcg_rn)
+@@ -13201,6 +13233,7 @@
+
+     dc->isar = &arm_cpu->isar;
+     dc->condjmp = 0;
++    dc->rbit.next_insn = 0;
+     dc->pc_save = dc->base.pc_first;
+     dc->gxf_active = arm_feature(env, ARM_FEATURE_GXF);
+     dc->aarch64 = true;
