@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,6 +125,53 @@ func TestMacBundleRegister(t *testing.T) {
 		if !strings.Contains(args, s) {
 			t.Fatal(args)
 		}
+	}
+}
+
+func TestMacBundleRegisterLiveVars(t *testing.T) {
+	store, r, _ := macTask(t)
+	manifest, err := engine.ReadManifest(r.Request.Runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Capabilities.MemorySnapshot = true
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.Request.Runtime, "manifest.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg := &registration{mgr: daemon.NewManager(t.TempDir())}
+	done, err := store.Run(t.Context(), r.Task.ID, Driver{Registry: reg}, nil)
+	if err != nil || done.Task.State != "completed" {
+		t.Fatal(done.Task, err)
+	}
+	list, err := reg.mgr.List()
+	if err != nil || len(list) != 1 || list[0].ID != done.Task.DeviceID {
+		t.Fatal(list, err)
+	}
+	spec := list[0].Spec
+	if format, err := vm.ARM64VarsFormat(spec.Directory); err != nil || format != "qcow2" {
+		t.Fatal(format, err)
+	}
+	cmd, err := engine.NativeCommand(spec, engine.NativeOptions{SharedMemory: "/proc/self/fd/3", GuestTransport: "127.0.0.1:5298"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(cmd.Args, " ")
+	for _, want := range []string{
+		"Disk.qcow2,if=none,id=root-pci,format=qcow2", "virtio-blk-pci,drive=root-pci,bootindex=1",
+		vm.ARM64EFIFirmware + ",if=pflash,unit=0,format=raw,readonly=on", vm.ARM64EFIVars + ",if=pflash,unit=1,format=qcow2,readonly=off",
+		"virtio-gpu-pci", "virtio-keyboard-pci", "virtio-tablet-pci", "sinapis-vsock-pci,guest-cid=42",
+		`name=opt/org.sinapis/agent,string={"protocol":"sinapis.agent.v1",,"transport":"vsock",,"port":6201,,"cid":42}`,
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("missing %s in %s", want, args)
+		}
+	}
+	if !slices.Contains(cmd.Environ(), "SINAPIS_VIRTIO_SCANOUT=1") || strings.Index(args, "Disk.qcow2") > strings.Index(args, vm.ARM64EFIVars) {
+		t.Fatal("display or state drive", args)
 	}
 }
 

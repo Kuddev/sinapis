@@ -60,6 +60,11 @@ func (d Driver) registerBundle(ctx context.Context, r provision.Record) (string,
 		if err := p.verifyCode(ctx, stage); err != nil {
 			return err
 		}
+		staged := s
+		staged.Directory = stage
+		if err := engine.PrepareDesktopStorage(ctx, staged); err != nil {
+			return err
+		}
 		if err := m.Boot.payloads(ctx, in.CacheDir, stage); err != nil {
 			return err
 		}
