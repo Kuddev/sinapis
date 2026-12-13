@@ -1,0 +1,80 @@
+diff --git a/crates/metal2vulkan-runtime/src/pipeline/dispatch_making.rs b/crates/metal2vulkan-runtime/src/pipeline/dispatch_making.rs
+--- a/crates/metal2vulkan-runtime/src/pipeline/dispatch_making.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline/dispatch_making.rs
+@@ -257,10 +257,9 @@
+             let pending = ticket.pending();
+             pending.queued_at(self.pooled(holds, key, ticket, true));
+             // A making still running at the bound goes on for the dispatches that take it.
+-            if pending
+-                .wait_until(Instant::now() + policy.pipeline_creation_wait)
+-                .is_none()
+-            {
++            let wait = policy.pipeline_creation_wait;
++            let deadline = (!wait.is_zero()).then(|| Instant::now() + wait);
++            if !pending.prediction_finished(deadline) {
+                 device.shared().counts.creation_left_making();
+             }
+             return;
+diff --git a/crates/metal2vulkan-runtime/src/pipeline/making.rs b/crates/metal2vulkan-runtime/src/pipeline/making.rs
+--- a/crates/metal2vulkan-runtime/src/pipeline/making.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline/making.rs
+@@ -319,6 +319,15 @@
+         self.turn.outcome()
+     }
+
++    /// A prediction with no creation wait stays at the pool's background rank.
++    /// Even an expired wait_until would promote it and consume a reserved turn.
++    pub(super) fn prediction_finished(&self, deadline: Option<Instant>) -> bool {
++        match deadline {
++            Some(until) => self.wait_until(until).is_some(),
++            None => self.outcome().is_some(),
++        }
++    }
++
+     /// Its outcome, waiting until it finished, hastened meanwhile (the module docs).
+     pub(crate) fn wait(&self) -> Result<Arc<V>, Error> {
+         self.turn.wait()
+@@ -413,3 +422,18 @@
+         }
+     }
+ }
++
++#[test]
++fn prediction_poll_preserves_the_reserved_turn() {
++    let pending = Pending {
++        turn: Arc::new(Turn::<()>::new()),
++    };
++    assert!(!pending.prediction_finished(None));
++    assert_eq!(pending.turn.asked.get(), None);
++    assert!(!pending.prediction_finished(Some(Instant::now())));
++    assert_eq!(pending.turn.asked.get(), Some(Urgency::Program));
++    pending.hasten(Urgency::Committed);
++    pending.turn.finish(Ok(Arc::new(())));
++    assert!(pending.prediction_finished(None));
++    assert_eq!(pending.turn.asked.get(), Some(Urgency::Committed));
++}
+diff --git a/crates/metal2vulkan-runtime/src/pipeline/render.rs b/crates/metal2vulkan-runtime/src/pipeline/render.rs
+--- a/crates/metal2vulkan-runtime/src/pipeline/render.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline/render.rs
+@@ -3179,9 +3179,10 @@
+         }
+         // Those handed to the pool, waited for a bound at most: a making still running then goes
+         // on for the draws that take it.
+-        let deadline = Instant::now() + device.compile_device().policy().pipeline_creation_wait;
++        let wait = device.compile_device().policy().pipeline_creation_wait;
++        let deadline = (!wait.is_zero()).then(|| Instant::now() + wait);
+         for making in &handed {
+-            if making.wait_until(deadline).is_none() {
++            if !making.prediction_finished(deadline) {
+                 device.shared().counts.creation_left_making();
+             }
+         }
+@@ -3191,7 +3192,7 @@
+         // for a making this creation waited for once it returns, and a program that then lets go
+         // of the state and the device tears the device down on its own thread, before its last
+         // drop returns, its shader cache's writes done.
+-        if !handed.is_empty() {
++        if let Some(deadline) = deadline.filter(|_| !handed.is_empty()) {
+             let trails = &device.shared().trails;
+             // At the bound the piece goes on and gives back as a draw's does.
+             let _ = trails.wait_below(trails.mark(), Some(deadline));

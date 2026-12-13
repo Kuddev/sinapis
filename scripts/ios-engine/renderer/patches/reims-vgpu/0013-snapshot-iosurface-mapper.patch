@@ -1,0 +1,744 @@
+diff --git a/crates/reims-vgpu/src/iosurface.rs b/crates/reims-vgpu/src/iosurface.rs
+--- a/crates/reims-vgpu/src/iosurface.rs
++++ b/crates/reims-vgpu/src/iosurface.rs
+@@ -121,6 +121,16 @@
+         &self.inner
+     }
+
++    /// Snapshot a quiesced mapper. The bytes contain guest addresses, never host pointers.
++    pub fn save_mapper(&self) -> Option<Vec<u8>> {
++        entry::run(|_| self.inner.save_mapper())
++    }
++
++    /// Restore the mapper after its guest RAM and before any graphics client resumes.
++    pub fn load_mapper(&self, bytes: &[u8]) -> bool {
++        entry::run(|_| self.inner.load_mapper(bytes))
++    }
++
+     /// A 64-bit read at `offset` in the device's registers (0x1000 to 0x1030); an offset that
+     /// names no register reads all ones.
+     pub fn mmio_read(&self, offset: u64) -> u64 {
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -1415,6 +1415,15 @@
+ // `device` is a live IOSurface device handle.
+ void rvg_iosurface_device_mmio_write(RvgIOSurfaceDevice *device, uint64_t offset, uint64_t value);
+
++#define RVG_IOSURFACE_SNAPSHOT_VERSION 1
++// Save after stopping guest CPUs and GPU clients, before saving RAM. Free with rvg_bytes_free.
++RvgStatus rvg_iosurface_device_save(RvgIOSurfaceDevice *device, RvgBytes *state);
++
++// Load after restoring RAM, before resuming the graphics device or guest CPUs.
++RvgStatus rvg_iosurface_device_load(RvgIOSurfaceDevice *device,
++                                    const uint8_t *state,
++                                    size_t state_length);
++
+ // Tells the device the guest wrote `dirty`, inside a range add_trace_range watches. Any thread,
+ // except inside add_trace_range. NULL does nothing.
+ //
+diff --git a/crates/reims-vgpu-c/src/iosurface.rs b/crates/reims-vgpu-c/src/iosurface.rs
+--- a/crates/reims-vgpu-c/src/iosurface.rs
++++ b/crates/reims-vgpu-c/src/iosurface.rs
+@@ -6,11 +6,13 @@
+
+ use reims_vgpu::{IoSurfaceDevice, IoSurfaceDeviceConfig, RaiseInterrupt};
+
+-use crate::device::{RvgMemoryMap, memory_map};
++use crate::device::{RvgBytes, RvgMemoryMap, memory_map};
+ use crate::ffi;
+ use crate::handle;
+ use crate::sized::{self, HostStruct};
+-use crate::status::{RVG_ERR_INVALID_ARGUMENT, RVG_OK, RvgStatus, status};
++use crate::status::{
++    RVG_ERR_INVALID_ARGUMENT, RVG_ERR_RESUME, RVG_ERR_SUSPEND, RVG_OK, RvgStatus, status,
++};
+ use crate::table::{RvgDestroyFn, Table, WithTable};
+ use crate::{Plat, null_handle};
+
+@@ -205,5 +207,68 @@
+     })
+ }
+
++/// Waits for the mapper's queue and saves its state. Stop guest CPUs and graphics
++/// clients before calling and save guest RAM afterwards. Free the result with
++/// rvg_bytes_free. On failure no result is written.
++///
++/// # Safety
++/// `device` is NULL or a live IOSurface device handle. `state` is NULL or writable.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_iosurface_device_save(
++    device: *mut RvgIOSurfaceDevice,
++    state: *mut RvgBytes,
++) -> RvgStatus {
++    ffi::export(|| {
++        // SAFETY: the caller's contract.
++        let Some(d) = (unsafe { handle::get(device) }) else {
++            return RVG_ERR_INVALID_ARGUMENT;
++        };
++        if state.is_null() {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        let Some(bytes) = d.device.save_mapper() else {
++            return RVG_ERR_SUSPEND;
++        };
++        let bytes = Box::into_raw(bytes.into_boxed_slice());
++        let out = RvgBytes {
++            data: bytes.cast::<u8>(),
++            length: bytes.len(),
++        };
++        // SAFETY: non-NULL and writable by contract.
++        unsafe { state.write(out) };
++        RVG_OK
++    })
++}
++
++/// Restores the mapper after loading RAM, before resuming the graphics device or
++/// guest CPUs. Leaves the mapper unchanged on failure.
++///
++/// # Safety
++/// `device` is NULL or a live IOSurface device handle. `state` is NULL or readable
++/// for `state_length` bytes throughout the call.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_iosurface_device_load(
++    device: *mut RvgIOSurfaceDevice,
++    state: *const u8,
++    state_length: usize,
++) -> RvgStatus {
++    ffi::export(|| {
++        // SAFETY: the caller's contract.
++        let Some(d) = (unsafe { handle::get(device) }) else {
++            return RVG_ERR_INVALID_ARGUMENT;
++        };
++        if state.is_null() || state_length > (64 << 20) {
++            return RVG_ERR_INVALID_ARGUMENT;
++        }
++        // SAFETY: non-NULL and readable by contract.
++        let input = unsafe { std::slice::from_raw_parts(state, state_length) };
++        if d.device.load_mapper(input) {
++            RVG_OK
++        } else {
++            RVG_ERR_RESUME
++        }
++    })
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/reims-vgpu-core/src/iosurface/device.rs b/crates/reims-vgpu-core/src/iosurface/device.rs
+--- a/crates/reims-vgpu-core/src/iosurface/device.rs
++++ b/crates/reims-vgpu-core/src/iosurface/device.rs
+@@ -59,6 +59,9 @@
+     pub(super) slots: Vec<SurfaceSlot<P>>,
+     /// The mapped descriptor table.
+     pub(super) table: Option<GuestPtr>,
++    /// Guest addresses used when the descriptor pages were cached. The guest can
++    /// subsequently change the table without invalidating those mappings.
++    pub(super) page_gpas: Vec<u64>,
+     /// Each cached descriptor page's host address; its mapping is in [`Mappings::pages`].
+     pub(super) pages: Vec<Option<GuestPtr>>,
+ }
+@@ -312,6 +315,7 @@
+                     .map(|_| SurfaceSlot::empty())
+                     .collect(),
+                 table: None,
++                page_gpas: vec![0; PAGE_SLOTS],
+                 pages: (0..PAGE_SLOTS).map(|_| None).collect(),
+             }),
+             maps: Mutex::new(Mappings {
+diff --git a/crates/reims-vgpu-core/src/iosurface/snapshot.rs b/crates/reims-vgpu-core/src/iosurface/snapshot.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/reims-vgpu-core/src/iosurface/snapshot.rs
+@@ -0,0 +1,509 @@
++//! Snapshot the mapper itself. The register file cannot identify live slots. A guest
++//! may also reuse page tables or leave a stale mapped bit after a table switch.
++//! The caller stops vCPUs and GPU clients before capture and restores RAM before load.
++//!
++//! Version 1 is little-endian. After the magic, all numbers are u64. The header
++//! contains page shift, mapping flags, six registers, cached-page and slot counts.
++//! Cached pages are (index, GPA). Slots are (id, canonical descriptor) followed by
++//! guest physical addresses or the contents of a host-only allocation. No host
++//! pointer, handle or reference count crosses the process boundary.
++
++use std::sync::atomic::Ordering;
++
++use zerocopy::{FromBytes, IntoBytes};
++
++use super::DeathKind;
++use super::descriptor::{
++    Form, IoSurfaceDescriptorPageTableEntry as Entry, IoSurfaceDeviceDescriptor2 as Descriptor,
++};
++use super::device::HostDeviceCore;
++use super::ring::{IoReturn, RING_COMMAND_SIZE};
++use super::table::{HOST_ONLY_LIMIT, MAPPING_ID_COUNT, PAGE_SLOTS, SurfaceSlot, TABLE_ENTRY_SIZE};
++use crate::guest::GuestPtr;
++use crate::memory::map::MemoryMap;
++use crate::num::{ToU64, ToUsize};
++use crate::platform::Platform;
++use crate::platform::os::surface::Surface;
++use crate::platform::os::vm::KernReturn;
++
++const MAGIC: &[u8; 8] = b"IOSFC001";
++const MAX_BYTES: usize = 64 << 20;
++const RING: u64 = 1;
++const TABLE: u64 = 2;
++
++fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
++    let (value, rest) = bytes.split_at_checked(n)?;
++    *bytes = rest;
++    Some(value)
++}
++
++fn number(bytes: &mut &[u8]) -> Option<u64> {
++    Some(u64::from_le_bytes(take(bytes, 8)?.try_into().ok()?))
++}
++
++fn append(bytes: &mut Vec<u8>, n: u64) {
++    bytes.extend_from_slice(&n.to_le_bytes());
++}
++
++fn physical<P: Platform>(memory: &MemoryMap<P>, host: u64, page: u64) -> Option<u64> {
++    let mut address = None;
++    for range in memory.ranges() {
++        let Some(offset) = host.checked_sub(range.virtual_address.addr().to_u64()) else {
++            continue;
++        };
++        if offset
++            .checked_add(page)
++            .is_some_and(|end| end <= range.physical_length)
++        {
++            let gpa = range.physical_address.checked_add(offset)?;
++            if address.replace(gpa).is_some_and(|prev| prev != gpa) {
++                return None;
++            }
++        }
++    }
++    let gpa = address?;
++    (gpa.is_multiple_of(page)
++        && memory
++            .virtual_address_for_physical(gpa, page)
++            .addr()
++            .to_u64()
++            == host)
++        .then_some(gpa)
++}
++
++// Only CPU-visible allocations have readable pixels. Refuse a protected or
++// inaccessible host-only allocation instead of substituting a blank surface.
++fn host_bytes<P: Platform>(
++    slot: &SurfaceSlot<P>,
++    len: usize,
++    copy: impl FnOnce(GuestPtr),
++) -> Option<()> {
++    let surface = slot.surface.as_ref()?;
++    if surface.protection_options() != 0
++        || surface.alloc_size() != len.to_u64()
++        || slot.base_offset != 0
++        || surface.lock(0) != KernReturn::SUCCESS
++    {
++        return None;
++    }
++    let base = surface.base_address();
++    if !base.is_null() {
++        copy(GuestPtr::new(base));
++    }
++    (surface.unlock(0) == KernReturn::SUCCESS && !base.is_null()).then_some(())
++}
++
++fn page_count(desc: &Descriptor, page: u64) -> Option<u64> {
++    let size = desc.base.alloc_size;
++    let entries = page / TABLE_ENTRY_SIZE;
++    let count = size.div_ceil(page);
++    (Entry(desc.base.word0).valid()
++        && size > desc.base.offset
++        && count <= entries.checked_mul(entries)?)
++    .then_some(count)
++}
++
++impl<P: Platform> HostDeviceCore<P> {
++    /// Finish previously submitted work and capture the mapper without guest writes or IRQs.
++    pub fn save_mapper(&self) -> Option<Vec<u8>> {
++        self.hw_queue.sync(|| {
++            let st = self.state.lock();
++            let maps = self.maps.lock();
++            let memory = maps.memory_map.as_ref()?;
++            let page = self.page_size();
++            let r = &self.regs;
++            let flags = u64::from(st.ring.is_some()) | (u64::from(st.table.is_some()) << 1);
++            let size = r.ring_size.load(Ordering::SeqCst);
++            let wr = r.ring_wr_counter.load(Ordering::SeqCst);
++            let rd = r.ring_rd_counter.load(Ordering::SeqCst);
++            if st.ring.is_some() {
++                let length = size.checked_mul(RING_COMMAND_SIZE)?;
++                if maps.ring.as_ref()?.length() != length
++                    || length > MAX_BYTES.to_u64()
++                    || (st.table.is_some() && wr > rd)
++                {
++                    return None;
++                }
++            }
++            let mut out = MAGIC.to_vec();
++            for value in [
++                u64::from(self.page_shift()),
++                flags,
++                r.ring_base.load(Ordering::SeqCst),
++                size,
++                r.descriptor_base.load(Ordering::SeqCst),
++                wr,
++                rd,
++                r.desc_enable.load(Ordering::SeqCst),
++                st.pages.iter().flatten().count().to_u64(),
++                st.slots
++                    .iter()
++                    .filter(|s| s.surface.is_some())
++                    .count()
++                    .to_u64(),
++            ] {
++                append(&mut out, value);
++            }
++            for (index, cached) in st.pages.iter().enumerate() {
++                if cached.is_some() {
++                    append(&mut out, index.to_u64());
++                    append(&mut out, *st.page_gpas.get(index)?);
++                }
++            }
++            for (id, slot) in st.slots.iter().enumerate() {
++                if slot.surface.is_none() {
++                    continue;
++                }
++                let descriptor = slot.descriptor.as_deref()?;
++                let count = page_count(descriptor, page)?;
++                if count != slot.page_count || descriptor.base.host_only() != slot.host_only {
++                    return None;
++                }
++                append(&mut out, id.to_u64());
++                out.extend_from_slice(descriptor.as_bytes());
++                if slot.host_only {
++                    let start = out.len();
++                    let len = usize::try_from(descriptor.base.alloc_size).ok()?;
++                    let end = start.checked_add(len)?;
++                    if end > MAX_BYTES {
++                        return None;
++                    }
++                    out.resize(end, 0);
++                    host_bytes(slot, len, |base| {
++                        base.copy_to(0, &mut out[start..], DeathKind::DescriptorRead);
++                    })?;
++                } else {
++                    if slot.pages.len().to_u64() != count
++                        || out.len().checked_add(slot.pages.len().checked_mul(8)?)? > MAX_BYTES
++                    {
++                        return None;
++                    }
++                    for &host in &slot.pages {
++                        append(&mut out, physical(memory, host, page)?);
++                    }
++                }
++            }
++            Some(out)
++        })
++    }
++
++    /// Rebind live slots to this process's guest RAM. Refusal keeps the old mapper intact.
++    pub fn load_mapper(&self, bytes: &[u8]) -> bool {
++        self.hw_queue.sync(|| self.restore_mapper(bytes).is_some())
++    }
++
++    fn restore_mapper(&self, mut input: &[u8]) -> Option<()> {
++        if input.len() > MAX_BYTES
++            || take(&mut input, MAGIC.len())? != MAGIC
++            || number(&mut input)? != u64::from(self.page_shift())
++        {
++            return None;
++        }
++        let flags = number(&mut input)?;
++        let base = number(&mut input)?;
++        let size = number(&mut input)?;
++        let table_base = number(&mut input)?;
++        let wr = number(&mut input)?;
++        let rd = number(&mut input)?;
++        let enable = number(&mut input)?;
++        let cached = number(&mut input)?;
++        let live = number(&mut input)?;
++        let page = self.page_size();
++        let per_page = page / Form::of(enable).size();
++        let table_len = page / TABLE_ENTRY_SIZE;
++        if flags & !(RING | TABLE) != 0
++            || enable > 1
++            || cached > table_len
++            || live >= MAPPING_ID_COUNT
++            || (cached != 0 && flags & TABLE == 0)
++            || (flags == (RING | TABLE) && wr > rd)
++        {
++            return None;
++        }
++        let memory = self.maps.lock().memory_map.clone()?;
++        let map = |gpa: u64, len: u64| {
++            if !gpa.is_multiple_of(page)
++                || len == 0
++                || len > MAX_BYTES.to_u64()
++                || !len.is_multiple_of(page)
++            {
++                return None;
++            }
++            memory.new_contiguous_mapping(gpa, len, 0)
++        };
++        let ring = if flags & RING != 0 {
++            (base != 0).then_some(())?;
++            Some(map(base, size.checked_mul(RING_COMMAND_SIZE)?)?)
++        } else {
++            None
++        };
++        let table = if flags & TABLE != 0 {
++            (table_base != 0).then_some(())?;
++            Some(map(table_base, page)?)
++        } else {
++            None
++        };
++        let mut pages = vec![None; PAGE_SLOTS];
++        let mut page_gpas = vec![0; PAGE_SLOTS];
++        for _ in 0..cached {
++            let index = number(&mut input)?;
++            let gpa = number(&mut input)?;
++            if index >= table_len
++                || index >= MAPPING_ID_COUNT.div_ceil(per_page)
++                || gpa >> self.page_shift() >= (1 << 30)
++            {
++                return None;
++            }
++            let cached = pages.get_mut(index.to_usize())?;
++            if cached.is_some() {
++                return None;
++            }
++            *cached = Some(map(gpa, page)?);
++            *page_gpas.get_mut(index.to_usize())? = gpa;
++        }
++        let mut slots = (0..MAPPING_ID_COUNT)
++            .map(|_| SurfaceSlot::<P>::empty())
++            .collect::<Vec<_>>();
++        let mut host_only_bytes = 0u64;
++        for _ in 0..live {
++            let id = number(&mut input)?;
++            if id == 0 || id >= MAPPING_ID_COUNT || pages.get((id / per_page).to_usize())?.is_none()
++            {
++                return None;
++            }
++            let slot = slots.get_mut(id.to_usize())?;
++            if slot.surface.is_some() {
++                return None;
++            }
++            let desc =
++                Descriptor::read_from_bytes(take(&mut input, size_of::<Descriptor>())?).ok()?;
++            let count = page_count(&desc, page)?;
++            slot.page_count = count;
++            slot.host_only = desc.base.host_only();
++            slot.read_only = !slot.host_only && desc.base.read_only();
++            let pixels = if slot.host_only {
++                host_only_bytes = host_only_bytes.checked_add(count.checked_mul(page)?)?;
++                if enable == 0
++                    || host_only_bytes > HOST_ONLY_LIMIT
++                    || desc.base.offset != 0
++                    || desc.base.protection_options != 0
++                {
++                    return None;
++                }
++                Some(take(
++                    &mut input,
++                    usize::try_from(desc.base.alloc_size).ok()?,
++                )?)
++            } else {
++                if count > input.len().to_u64() / 8 {
++                    return None;
++                }
++                slot.pages.try_reserve_exact(count.to_usize()).ok()?;
++                for _ in 0..count {
++                    let gpa = number(&mut input)?;
++                    if !gpa.is_multiple_of(page) || gpa >> self.page_shift() >= (1 << 30) {
++                        return None;
++                    }
++                    let host = memory.virtual_address_for_physical(gpa, page);
++                    if host.is_null() {
++                        return None;
++                    }
++                    slot.pages.push(host.addr().to_u64());
++                }
++                None
++            };
++            if self.create_surface(u32::try_from(id).ok()?, &desc, slot) != IoReturn::Success {
++                return None;
++            }
++            if let Some(data) = pixels {
++                host_bytes(slot, data.len(), |base| {
++                    base.copy_from(0, data, DeathKind::PatternWrite)
++                })?;
++            }
++        }
++        if !input.is_empty() {
++            return None;
++        }
++        // Publish all mappings at once, without replaying doorbells or touching guest memory.
++        let mut st = self.state.lock();
++        let mut maps = self.maps.lock();
++        st.descriptors_per_page = per_page;
++        st.ring = ring.as_ref().map(|m| GuestPtr::new(m.virtual_address()));
++        st.table = table.as_ref().map(|m| GuestPtr::new(m.virtual_address()));
++        for (current, next) in st.pages.iter_mut().zip(&pages) {
++            *current = next.as_ref().map(|m| GuestPtr::new(m.virtual_address()));
++        }
++        st.page_gpas = page_gpas;
++        st.host_only_bytes = host_only_bytes;
++        std::mem::swap(&mut st.slots, &mut slots);
++        maps.ring = ring;
++        maps.table = table;
++        maps.pages = pages;
++        let r = &self.regs;
++        r.ring_base.store(base, Ordering::SeqCst);
++        r.ring_size.store(size, Ordering::SeqCst);
++        r.descriptor_base.store(table_base, Ordering::SeqCst);
++        r.ring_wr_counter.store(wr, Ordering::SeqCst);
++        r.ring_rd_counter.store(rd, Ordering::SeqCst);
++        r.desc_enable.store(enable, Ordering::SeqCst);
++        Some(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::iosurface::IoSurfaceDeviceDescriptor;
++    use crate::iosurface::regs::{
++        REG_DESCRIPTOR_BASE, REG_RING_BASE, REG_RING_RD_COUNTER, REG_RING_SIZE, REG_RING_WR_COUNTER,
++    };
++    use crate::iosurface::ring::IoReturn;
++    use crate::iosurface::testing::*;
++
++    fn copy_ram(src: &Rig, dst: &Rig) {
++        src.sync();
++        assert!(
++            dst.ram
++                .write(B, &src.ram.read_vec(B, RAM_PAGES * PAGE).unwrap())
++        );
++        dst.sync();
++    }
++
++    #[test]
++    fn canonical_slots_survive_guest_reuse_without_false_maps_or_irqs() {
++        let a = rig();
++        a.setup(true);
++        a.root(2);
++        a.put_v2(1, &v2(2, ROOT));
++        a.put_v2(2, &v2(1, ROOT));
++        assert_eq!(a.map(2), IoReturn::Success);
++        // Replacing the table forgets slot 2 without clearing its mapped bit.
++        a.dev.mmio_write(REG_DESCRIPTOR_BASE, TABLE);
++        a.command(0, 1, 1);
++        a.doorbell(1);
++        assert_eq!(a.status(0), 0);
++        assert_ne!(a.word0_v2(2) & 2, 0);
++        // The cached page, the live descriptor and its page list must win over RAM.
++        a.ram.write_u32(TABLE, 0);
++        a.ram.write_u32(ROOT, pte(SURF + PAGE * 2, false));
++        a.ram.write_u32(DPAGE + 0x400, 0);
++        a.sync();
++        let image = a.dev.save_mapper().unwrap();
++        let b = rig();
++        copy_ram(&a, &b);
++        let before = b.ram.read_vec(B, RAM_PAGES * PAGE);
++        assert!(b.dev.load_mapper(&image));
++        assert_eq!(b.dev.save_mapper(), Some(image.clone()));
++        assert_eq!(b.ram.read_vec(B, RAM_PAGES * PAGE), before);
++        assert!(b.irqs.lock().is_empty());
++        assert_eq!(b.dev.mmio_read(REG_RING_RD_COUNTER), 1);
++        assert_eq!(b.dev.mmio_read(REG_RING_WR_COUNTER), 1);
++        assert_eq!(
++            b.dev.state.lock().slots[1].pages,
++            [b.host(SURF), b.host(SURF + PAGE)]
++        );
++        assert!(b.surface(2).is_none());
++        b.command(1, 2, 1);
++        b.doorbell(2);
++        assert_eq!(b.status(1), 0);
++        assert_eq!(*b.irqs.lock(), [0]);
++        assert!(b.surface(1).is_none());
++        assert!(b.dev.load_mapper(&image));
++        assert!(b.surface(1).is_some());
++        assert_eq!(*b.irqs.lock(), [0]);
++    }
++
++    #[test]
++    fn every_valid_id_of_the_first_form_round_trips() {
++        let a = rig();
++        a.setup(false);
++        let per_page = PAGE / 0x200;
++        for i in 0..8192 / per_page {
++            a.ram.write_u32(TABLE + i * 4, pte(DPAGE, false));
++        }
++        a.root(1);
++        let mut d = IoSurfaceDeviceDescriptor::default();
++        d.base.word0 = pte(ROOT, false);
++        d.base.alloc_size = 64;
++        d.base.word14 = (8 << 8) | 1;
++        d.base.word18 = (2 << 8) | 1;
++        d.base.bytes_per_element = 4;
++        d.base.bytes_per_row = 32;
++        for index in 0..per_page {
++            a.put_v1(index, &d);
++        }
++        for id in 1..8192 {
++            assert_eq!(a.map(id), IoReturn::Success, "id {id}");
++        }
++        let image = a.dev.save_mapper().unwrap();
++        let b = rig();
++        copy_ram(&a, &b);
++        assert!(b.dev.load_mapper(&image));
++        assert!(b.surface(0).is_none());
++        for id in 1..8192 {
++            assert!(b.surface(id).is_some(), "id {id}");
++        }
++        assert_eq!(b.dev.save_mapper(), Some(image));
++    }
++
++    #[test]
++    fn host_only_pixels_are_preserved_and_protected_surfaces_refused() {
++        let a = rig();
++        a.setup(true);
++        let mut d = v2(1, HOLE);
++        d.base.bits41 = 2;
++        d.base.protection_options = 0;
++        a.put_v2(1, &d);
++        assert_eq!(a.map(1), IoReturn::Success);
++        assert_eq!(a.test(1), IoReturn::Success);
++        let image = a.dev.save_mapper().unwrap();
++        let b = rig();
++        copy_ram(&a, &b);
++        assert!(b.dev.load_mapper(&image));
++        assert_eq!(
++            b.held(1).memory().unwrap().read_u64(PAGE - 8),
++            Some(PAGE - 8)
++        );
++        assert_eq!(b.dev.state.lock().host_only_bytes, PAGE);
++        assert_eq!(b.unmap(1), IoReturn::Success);
++        assert_eq!(b.dev.state.lock().host_only_bytes, 0);
++        d.base.protection_options = 1;
++        a.put_v2(2, &d);
++        assert_eq!(a.map(2), IoReturn::Success);
++        assert!(a.dev.save_mapper().is_none());
++    }
++
++    #[test]
++    fn rejection_is_atomic_and_unmapped_ring_stays_unmapped() {
++        let a = rig();
++        a.mapped_v2(1, 1);
++        let image = a.dev.save_mapper().unwrap();
++        let live = a.surface(1);
++        for n in [0, 7, 56, image.len() - 1] {
++            assert!(!a.dev.load_mapper(&image[..n]));
++        }
++        for (off, value) in [
++            (0, 0),
++            (8, 99),
++            (32, u64::MAX),
++            (80, 8192),
++            (104, 0),
++            (image.len() - 8, HOLE),
++        ] {
++            let mut bad = image.clone();
++            bad[off..off + 8].copy_from_slice(&value.to_le_bytes());
++            assert!(!a.dev.load_mapper(&bad), "accepted corrupt field at {off}");
++        }
++        let mut bad = image.clone();
++        bad.push(0);
++        assert!(!a.dev.load_mapper(&bad));
++        assert_eq!(a.surface(1), live);
++        assert_eq!(a.dev.save_mapper(), Some(image));
++        a.dev.mmio_write(REG_RING_BASE, RING);
++        let inactive = a.dev.save_mapper().unwrap();
++        a.dev.mmio_write(REG_RING_SIZE, 1024);
++        assert!(a.dev.load_mapper(&inactive));
++        assert_eq!(a.dev.mmio_read(REG_RING_SIZE), 1024);
++        a.dev.mmio_write(REG_RING_RD_COUNTER, 17);
++        assert_eq!(a.dev.mmio_read(REG_RING_RD_COUNTER), 17);
++    }
++}
+diff --git a/crates/reims-vgpu-core/src/iosurface/table.rs b/crates/reims-vgpu-core/src/iosurface/table.rs
+--- a/crates/reims-vgpu-core/src/iosurface/table.rs
++++ b/crates/reims-vgpu-core/src/iosurface/table.rs
+@@ -45,6 +45,8 @@
+     pub(super) page_count: u64,
+     /// The descriptor's offset of the surface in its allocation.
+     pub(super) base_offset: u64,
++    /// The canonical descriptor at successful MAP, independent of subsequent guest writes.
++    pub(super) descriptor: Option<Box<IoSurfaceDeviceDescriptor2>>,
+     /// The IOSurface: the device's one reference.
+     pub(super) surface: Option<P::Surface>,
+     /// Made read-only for its clients.
+@@ -60,6 +62,7 @@
+             pages: Vec::new(),
+             page_count: 0,
+             base_offset: 0,
++            descriptor: None,
+             surface: None,
+             read_only: false,
+             host_only: false,
+@@ -208,6 +211,9 @@
+         if let Some(s) = st.pages.get_mut(index) {
+             *s = Some(page);
+         }
++        if let Some(gpa) = st.page_gpas.get_mut(index) {
++            *gpa = address;
++        }
+         Ok(page)
+     }
+
+@@ -250,6 +256,16 @@
+         {
+             return status;
+         }
++        self.create_surface(mapping_id, descriptor, slot)
++    }
++
++    /// Construct a live surface from already translated guest pages or a host allocation.
++    pub(super) fn create_surface(
++        &self,
++        mapping_id: u32,
++        descriptor: &IoSurfaceDeviceDescriptor2,
++        slot: &mut SurfaceSlot<P>,
++    ) -> IoReturn {
+         // The cause of a refusal has its own line.
+         let Some(spec) = surface_spec(self.page_size(), descriptor, slot) else {
+             log::debug!("map: surface {mapping_id}'s properties were refused");
+@@ -265,6 +281,7 @@
+             "map: surface {mapping_id} made, IOSurface {:#x}",
+             Handle::id(surface).0
+         );
++        slot.descriptor = Some(Box::new(*descriptor));
+         IoReturn::Success
+     }
+
+@@ -324,6 +341,7 @@
+         let page_size = self.page_size();
+         if let Some(slot) = st.slots.get_mut(index) {
+             slot.surface = None;
++            slot.descriptor = None;
+             if slot.host_only {
+                 st.host_only_bytes = st
+                     .host_only_bytes
+@@ -382,6 +400,7 @@
+                 );
+             }
+             drop(surface);
++            slot.descriptor = None;
+             if slot.host_only {
+                 host_only = host_only.wrapping_sub(slot.page_count.wrapping_mul(page));
+             }
+diff --git a/crates/reims-vgpu-core/src/iosurface.rs b/crates/reims-vgpu-core/src/iosurface.rs
+--- a/crates/reims-vgpu-core/src/iosurface.rs
++++ b/crates/reims-vgpu-core/src/iosurface.rs
+@@ -33,6 +33,7 @@
+ mod device;
+ mod regs;
+ mod ring;
++mod snapshot;
+ mod table;
+ #[cfg(test)]
+ mod testing;

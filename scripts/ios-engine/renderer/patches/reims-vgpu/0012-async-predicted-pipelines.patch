@@ -1,0 +1,61 @@
+diff --git a/crates/reims-vgpu-vulkan/src/platform.rs b/crates/reims-vgpu-vulkan/src/platform.rs
+--- a/crates/reims-vgpu-vulkan/src/platform.rs
++++ b/crates/reims-vgpu-vulkan/src/platform.rs
+@@ -346,6 +346,10 @@
+         if crate::answer::strict_process() {
+             options.policy.pipeline_waits = metal2vulkan::device::PipelineWaitPolicy::Exact;
+         }
++        schedule_predictions(
++            &mut options.policy,
++            std::env::var("SINAPIS_PIPELINE_ASYNC").ok().as_deref(),
++        );
+         let sink = rt::MessageSink::new(crate::answer::notice);
+         options.messages = Some(sink.with_least_severity(crate::answer::least_severity()));
+         options.announce_each =
+@@ -486,6 +490,17 @@
+     policy
+ }
+
++// A prediction need not run in the next pass. Let the existing compiler pool
++// keep it in flight while the guest encodes more work. Actual draws and
++// dispatches retain their shared commit deadline and the strict policy.
++fn schedule_predictions(policy: &mut metal2vulkan::device::DevicePolicy, setting: Option<&str>) {
++    if setting == Some("1")
++        && policy.pipeline_waits == metal2vulkan::device::PipelineWaitPolicy::Bounded
++    {
++        policy.pipeline_creation_wait = std::time::Duration::ZERO;
++    }
++}
++
+ /// Resolve once, including on Windows hosts without HOME. Keep replay descriptors outside the
+ /// runtime's LRU tree. The runtime versions translations by source digest and driver data by
+ /// adapter, driver version and pipelineCacheUUID. PipelineRecord checks its own codec version.
+@@ -823,6 +838,28 @@
+         assert_ne!(threads[0], std::thread::current().id());
+     }
+
++    #[test]
++    fn async_predictions_leave_submission_and_exact_waits_intact() {
++        let baseline = exact_policy(None);
++        let mut predicted = baseline;
++        schedule_predictions(&mut predicted, Some("1"));
++        assert!(predicted.pipeline_creation_wait.is_zero());
++        predicted.pipeline_creation_wait = baseline.pipeline_creation_wait;
++        assert_eq!(predicted, baseline);
++
++        for setting in [None, Some("0"), Some(""), Some("other")] {
++            let mut unchanged = baseline;
++            schedule_predictions(&mut unchanged, setting);
++            assert_eq!(unchanged, baseline);
++        }
++        for exact in ["pipeline_waits", "all"] {
++            let strict = exact_policy(Some(exact));
++            let mut unchanged = strict;
++            schedule_predictions(&mut unchanged, Some("1"));
++            assert_eq!(unchanged, strict);
++        }
++    }
++
+     /// Without `REIMS_VGPU_EXACT` the device policy is the runtime's default, its native forms,
+     /// but for its exact completion and uncompressed heap textures, which every device takes and
+     /// no name selects; each name of `EXACT_FORMS` takes that field's exact form alone, in any

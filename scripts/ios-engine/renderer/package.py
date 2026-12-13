@@ -16,7 +16,8 @@ library = source / "target/release/libreims_vgpu_c.so"
 symbols = set(line.split()[-1] for line in subprocess.check_output(
     ["nm", "-D", "--defined-only", str(library)], text=True).splitlines() if line.split())
 required = {"rvg_device_create", "rvg_device_release", "rvg_display_create",
-            "rvg_frame_release", "rvg_iosurface_device_create"}
+            "rvg_frame_release", "rvg_iosurface_device_create",
+            "rvg_iosurface_device_save", "rvg_iosurface_device_load"}
 missing = required - symbols
 if missing:
     raise SystemExit("Missing Apple-PV entry points: " + ", ".join(sorted(missing)))

@@ -1,0 +1,126 @@
+diff --git a/hw/vmapple/vresearch101.c b/hw/vmapple/vresearch101.c
+--- a/hw/vmapple/vresearch101.c
++++ b/hw/vmapple/vresearch101.c
+@@ -51,6 +51,7 @@
+ #include "cpu.h"
+ #include "cpregs.h"
+ #include "qemu/bitmap.h"
++#include "migration/vmstate.h"
+ #include "qobject/qlist.h"
+ #include "system/reset.h"
+ #include "system/runstate.h"
+@@ -392,8 +393,35 @@
+  */
+ #define IMPDEF_MAX_CPUS 64
+
+-static uint64_t impdef_val[IMPDEF_MAX_CPUS][8][16][8];
+-static DECLARE_BITMAP(impdef_seen, 8 * 16 * 8);
++#define IMPDEF_SLOTS (8 * 16 * 8)
++
++typedef struct ImpdefBank {
++    uint64_t implemented[IMPDEF_SLOTS / 64];
++    uint16_t count;
++    uint64_t values[IMPDEF_SLOTS];
++} ImpdefBank;
++
++static ImpdefBank impdef_banks[IMPDEF_MAX_CPUS];
++static DECLARE_BITMAP(impdef_seen, IMPDEF_SLOTS);
++
++/*
++ * The board adds these registers after ARM CPU realization, when the CPU
++ * migration list is already final. Save only the sink entries in encoding
++ * order. Verify the encoding set and the local count before loading values.
++ */
++static const VMStateDescription vmstate_impdef = {
++    .name = "vresearch101/impdef",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_ARRAY(implemented, ImpdefBank, IMPDEF_SLOTS / 64, 1,
++                      vmstate_info_uint64_equal, uint64_t),
++        VMSTATE_UINT16_EQUAL(count, ImpdefBank, NULL),
++        VMSTATE_VARRAY_UINT16_UNSAFE(values, ImpdefBank, count, 1,
++                                     vmstate_info_uint64, uint64_t),
++        VMSTATE_END_OF_LIST()
++    },
++};
+
+ static uint64_t *impdef_slot(CPUARMState *env, const ARMCPRegInfo *ri)
+ {
+@@ -408,7 +436,7 @@
+                  " first used by cpu%d at pc 0x%" PRIx64 "\n",
+                  ri->opc1, ri->crm, ri->opc2, idx, env->pc);
+     }
+-    return &impdef_val[idx][ri->opc1][ri->crm][ri->opc2];
++    return ri->opaque;
+ }
+
+ static uint64_t impdef_read(CPUARMState *env, const ARMCPRegInfo *ri)
+@@ -422,28 +450,27 @@
+     *impdef_slot(env, ri) = value;
+ }
+
+-/* Reset values of the ones that matter (names as in Asahi Linux / m1n1) */
+-static const struct {
+-    int op1, crm, op2;
+-    uint64_t value;
+-} impdef_reset[] = {
+-    /* APSTS_EL1.MKEYVld: the pointer-auth master key is valid (pauth no-op) */
+-    { 6, 12, 4, 1 },
+-};
++static void impdef_reset(CPUARMState *env, const ARMCPRegInfo *ri)
++{
++    *(uint64_t *)ri->opaque = ri->resetvalue;
++}
+
+ static void define_impdef_sink(ARMCPU *cpu)
+ {
+-    int idx = MIN(CPU(cpu)->cpu_index, IMPDEF_MAX_CPUS - 1);
+-
+-    for (int i = 0; i < ARRAY_SIZE(impdef_reset); i++) {
+-        impdef_val[idx][impdef_reset[i].op1][impdef_reset[i].crm]
+-                  [impdef_reset[i].op2] = impdef_reset[i].value;
+-    }
++    unsigned idx = CPU(cpu)->cpu_index;
++    ImpdefBank *bank;
++
++    if (idx >= IMPDEF_MAX_CPUS) {
++        error_report("vresearch101: invalid AP index %u", idx);
++        exit(1);
++    }
++    bank = &impdef_banks[idx];
+     for (int op1 = 0; op1 < 8; op1++) {
+         for (int crm = 0; crm < 16; crm++) {
+             for (int op2 = 0; op2 < 8; op2++) {
+                 uint32_t key = ENCODE_AA64_CP_REG(CP_REG_ARM64_SYSREG_CP, 15,
+                                                   crm, 3, op1, op2);
++                unsigned slot = (op1 * 16 + crm) * 8 + op2;
+                 ARMCPRegInfo ri = {
+                     .state = ARM_CP_STATE_AA64,
+                     .opc0 = 3, .opc1 = op1, .crn = 15, .crm = crm,
+@@ -452,6 +479,9 @@
+                     .type = ARM_CP_NO_RAW | ARM_CP_SUPPRESS_TB_END,
+                     .readfn = impdef_read,
+                     .writefn = impdef_write,
++                    .resetfn = impdef_reset,
++                    /* APSTS_EL1.MKEYVld starts with a valid master key. */
++                    .resetvalue = op1 == 6 && crm == 12 && op2 == 4,
+                 };
+
+                 if (ARMCPRegTable_cget(cpu->cp_regs, key)) {
+@@ -459,10 +489,15 @@
+                 }
+                 ri.name = g_strdup_printf("IMPDEF_S3_%d_C15_C%d_%d",
+                                           op1, crm, op2);
++                bank->implemented[slot / 64] |= UINT64_C(1) << (slot % 64);
++                ri.opaque = &bank->values[bank->count];
++                bank->values[bank->count++] = ri.resetvalue;
+                 define_one_arm_cp_reg(cpu, &ri);
+             }
+         }
+     }
++    vmstate_register_with_alias_id(NULL, idx, &vmstate_impdef, bank, -1, 0,
++                                   &error_fatal);
+ }
+
+ /* timebase-frequency in the ADT's cpu nodes */
