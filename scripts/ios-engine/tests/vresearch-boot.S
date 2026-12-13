@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: MIT */
+/* Standalone test ROMs for the AP and SEP. X2 is a live progress counter.
+ * An I/O failure halts the corresponding CPU at the error label. */
+.text
+.global _start
+_start:
+    mov x2, #0
+    mov x3, #0x30250000
+#ifdef SEP
+    mov x8, #0x30020000
+    mov w9, #0x51
+    str w9, [x8, #0x400]
+    mov x10, #0x04000000
+    str w9, [x10]
+    /* Leave a reply in the AP mailbox for the entire save and load. */
+    str w9, [x3, #0x200]
+    str wzr, [x3, #0x20c]
+1:
+    ldr w11, [x8, #0x400]
+    cmp w11, w9
+    b.ne error
+    ldr w11, [x10]
+    cmp w11, w9
+    b.ne error
+    add x2, x2, #1
+    b 1b
+#else
+    /* VblkReq with a sector, a single data sector and a status byte. */
+    mov x8, #0x70000000
+    add x9, x8, #64
+    mov x10, #16
+    stp x9, x10, [x8]
+    add x11, x8, #512
+    str x11, [x8, #16]
+    add x12, x8, #80
+    mov x10, #1
+    stp x12, x10, [x8, #32]
+    stp xzr, xzr, [x9]
+    mov x13, #0x30000000
+    mov w14, #0x37
+    bl roundtrip
+    mov x13, #0x30010000
+    mov w14, #0x58
+    bl roundtrip
+    /* The AP consumes the edge on INTID 52 without popping the message. */
+    mov x4, #0x10000000
+    mov w5, #0x200
+    str w5, [x4, #0xc0c]
+    mov w5, #0x10
+    str w5, [x3, #0x18]
+2:
+    ldr w6, [x4, #0x204]
+    tbz w6, #20, 2b
+    mov w6, #0x100000
+    str w6, [x4, #0x284]
+1:
+    /* Rewriting the same IRQ mask must not synthesize a second edge. */
+    str w5, [x3, #0x18]
+    ldr w6, [x4, #0x204]
+    tbnz w6, #20, error
+    ldr w6, [x3, #0x100]
+    cmp w6, #0x51
+    b.ne error
+    ldr w10, [x11]
+    cmp w10, w14
+    b.ne error
+    add x2, x2, #1
+    b 1b
+roundtrip:
+    str w14, [x11]
+    mov x10, #512
+    movk x10, #1, lsl #32
+    movk x10, #1, lsl #48
+    str x10, [x8, #24]
+    strb w14, [x12]
+    str x8, [x13, #0x408]
+    ldrb w15, [x12]
+    cbnz w15, error
+    str wzr, [x11]
+    movk x10, #3, lsl #48
+    str x10, [x8, #24]
+    strb w14, [x12]
+    str x8, [x13, #0x408]
+    ldrb w15, [x12]
+    cbnz w15, error
+    ldr w15, [x11]
+    cmp w15, w14
+    b.ne error
+    ret
+#endif
+error:
+    mov x2, #0
+    mov x3, #0x30250000
+    wfi
+    b error
