@@ -1,0 +1,46 @@
+diff --git a/include/hw/input/hid.h b/include/hw/input/hid.h
+--- a/include/hw/input/hid.h
++++ b/include/hw/input/hid.h
+@@ -43,6 +43,7 @@
+     int32_t protocol;
+     uint8_t idle;
+     bool idle_pending;
++    bool preserve_touch_start; /* Device configuration, unchanged on reset. */
+     QEMUTimer *idle_timer;
+     HIDEventFunc event;
+     QemuInputHandlerState *s;
+diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
+--- a/hw/usb/dev-hid.c
++++ b/hw/usb/dev-hid.c
+@@ -1160,6 +1160,7 @@
+ static void usb_touch_realize(USBDevice *dev, Error **errp)
+ {
+     USB_HID(dev)->touch = true;
++    USB_HID(dev)->hid.preserve_touch_start = true;
+     usb_hid_initfn(dev, HID_TABLET, &desc_touch, &desc_touch, errp);
+ }
+
+diff --git a/hw/input/hid.c b/hw/input/hid.c
+--- a/hw/input/hid.c
++++ b/hw/input/hid.c
+@@ -191,6 +191,19 @@
+          * into one.
+          */
+         if (curr->buttons_state == prev->buttons_state) {
+-            event_compression = true;
++            HIDPointerEvent *prior = &hs->ptr.queue[(hs->head + hs->n - 2)
++                                                   & QUEUE_MASK];
++
++            /* A slow guest may not have polled the first contact yet.
++             * Preserve that position and merge only subsequent moves.
++             * Keep a slot for release even at the end of a burst. */
++            if (hs->preserve_touch_start && (prev->buttons_state & 1) &&
++                !(prior->buttons_state & 1)) {
++                if (hs->n == QUEUE_LENGTH - 2) {
++                    return;
++                }
++            } else {
++                event_compression = true;
++            }
+         }
+     }
