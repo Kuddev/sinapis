@@ -1,14 +1,19 @@
 package daemon
 
-// Windows ProcessPowerThrottling ABI constants (processthreadsapi.h).
-// Kept OS-independent so mask selection and fallback behavior can be unit-tested
-// on any host platform.
+import "strings"
+
+// Windows ProcessPowerThrottling and priority-class ABI constants
+// (processthreadsapi.h). Kept OS-independent so mask selection and fallback
+// behavior can be unit-tested on any host platform.
 const (
 	winProcessPowerThrottlingInfoClass = 4
 	winProcessPowerThrottlingVersion   = 1
 
 	winPowerThrottlingExecutionSpeed        uint32 = 0x1
 	winPowerThrottlingIgnoreTimerResolution uint32 = 0x4
+
+	winNormalPriorityClass      uint32 = 0x00000020
+	winAboveNormalPriorityClass uint32 = 0x00008000
 )
 
 type winProcessPowerThrottlingState struct {
@@ -57,4 +62,15 @@ func applyPowerThrottling(active bool, apply func(winProcessPowerThrottlingState
 		}
 	}
 	return false
+}
+
+// enginePriorityClass selects ABOVE_NORMAL_PRIORITY_CLASS for running
+// background QEMU engines on Windows so foreground apps do not starve TCG
+// translation threads, while restoring NORMAL_PRIORITY_CLASS when paused or
+// when SINAPIS_ENGINE_PRIORITY=normal is requested.
+func enginePriorityClass(active bool, override string) uint32 {
+	if !active || strings.EqualFold(strings.TrimSpace(override), "normal") {
+		return winNormalPriorityClass
+	}
+	return winAboveNormalPriorityClass
 }

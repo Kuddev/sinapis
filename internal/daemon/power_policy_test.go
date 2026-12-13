@@ -46,4 +46,14 @@ func TestEnginePowerThrottlingPolicy(t *testing.T) {
 	if !ok || len(seen) != 1 || seen[0] != (winPowerThrottlingExecutionSpeed|winPowerThrottlingIgnoreTimerResolution) {
 		t.Fatalf("primary mask did not short-circuit: ok=%v seen=%x", ok, seen)
 	}
+
+	if got := enginePriorityClass(true, ""); got != winAboveNormalPriorityClass {
+		t.Fatalf("active default priority = 0x%x, want ABOVE_NORMAL (0x%x)", got, winAboveNormalPriorityClass)
+	}
+	if got := enginePriorityClass(true, "normal"); got != winNormalPriorityClass {
+		t.Fatalf("active normal override = 0x%x, want NORMAL (0x%x)", got, winNormalPriorityClass)
+	}
+	if got := enginePriorityClass(false, ""); got != winNormalPriorityClass {
+		t.Fatalf("paused priority = 0x%x, want NORMAL (0x%x)", got, winNormalPriorityClass)
+	}
 }

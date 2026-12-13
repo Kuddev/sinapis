@@ -16,7 +16,9 @@ func setEnginePowerPolicy(child *os.Process, active bool) {
 		return
 	}
 	_ = child.WithHandle(func(handle uintptr) {
-		applyWindowsPowerPolicy(windows.Handle(handle), active)
+		h := windows.Handle(handle)
+		applyWindowsPowerPolicy(h, active)
+		_ = windows.SetPriorityClass(h, enginePriorityClass(active, os.Getenv("SINAPIS_ENGINE_PRIORITY")))
 	})
 }
 
