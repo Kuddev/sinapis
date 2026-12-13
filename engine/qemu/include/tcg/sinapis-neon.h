@@ -4,11 +4,19 @@
 
 #include "tcg/tcg.h"
 
+typedef enum SinapisNeonPermute {
+    SINAPIS_NEON_ZIP,
+    SINAPIS_NEON_UZP,
+    SINAPIS_NEON_TRN,
+} SinapisNeonPermute;
+
 #if defined(__x86_64__) && !defined(__ILP32__) && !defined(CONFIG_TCG_INTERPRETER)
 #define SINAPIS_X64_NEON
-bool sinapis_neon_available(void);
+bool sinapis_neon_available(bool permute);
 void sinapis_neon_tbl(TCGArg rd, TCGArg rm, const TCGArg *regs,
                       unsigned count, bool tbx, bool q);
 void sinapis_neon_ext(TCGArg rd, TCGArg rn, TCGArg rm, unsigned bytes);
+void sinapis_neon_permute(SinapisNeonPermute op, TCGArg rd, TCGArg rn,
+                          TCGArg rm, unsigned esz, bool high, bool q);
 #endif
 #endif
