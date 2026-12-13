@@ -96,7 +96,7 @@ func TestQEMUTemplateProvisionResumesAtGuestReadiness(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodPut {
-			w.WriteHeader(http.StatusOK)
+			json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"path": req.URL.Query().Get("path"), "size": req.ContentLength}})
 			return
 		}
 		var call struct {

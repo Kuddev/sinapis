@@ -23,6 +23,11 @@ func TestCaptureGuestOriginals(t *testing.T) {
 			defer cancel()
 			vm, parent := t.TempDir(), t.TempDir()
 			disk := writeMinimalAPFSGPTDisk(t, vm)
+			// 生产入口会展开 Windows 短路径和 macOS 的 /var 链接，预期路径也应使用实际目录。
+			disk, err := filepath.EvalSymlinks(disk)
+			if err != nil {
+				t.Fatal(err)
+			}
 			system, preboot := newMemAPFSVolume(), newMemAPFSVolume()
 			build := "23G90"
 			if tc == "wrong build" {

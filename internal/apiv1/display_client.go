@@ -23,10 +23,8 @@ type displaySend struct {
 	result chan error
 }
 type displayMapping struct {
-	buffer     *framebus.Buffer
-	generation uint64
-	refs       int
-	retired    bool
+	buffer *framebus.Buffer
+	refs   atomic.Int32 // one for the stream reader plus one per delivered lease
 }
 
 type remoteDisplay struct {
@@ -43,10 +41,10 @@ type remoteDisplay struct {
 	mu                           sync.Mutex
 	pending                      map[uint64]chan error
 	err                          error
-	mapMu                        sync.Mutex
-	mappings                     map[uint64]*displayMapping
-	lastFrame                    *uiapi.FrameDescriptor
-	lastLease                    uint64
+	// Only read advances the mapping. Older generations live through their leases.
+	mapping   *displayMapping
+	lastFrame uiapi.FrameDescriptor
+	lastLease uint64
 }
 
 var _ uiapi.DisplayBackend = (*Client)(nil)
@@ -96,7 +94,7 @@ func (c *Client) OpenDisplay(ctx context.Context, request uiapi.DisplayRequest) 
 		cancel()
 		return nil, status.Error(codes.DataLoss, "invalid display handshake")
 	}
-	s := &remoteDisplay{stream: stream, cancel: cancel, updates: make(chan uiapi.DisplayUpdate, 1), sends: make(chan displaySend, 16), releases: make(chan uint64, uiapi.DisplayMaxInFlight+1), closeRequest: make(chan struct{}), closeAck: make(chan struct{}), done: make(chan struct{}), pending: make(map[uint64]chan error), mappings: make(map[uint64]*displayMapping), inputAllowed: ready.GetOpened().InputAllowed}
+	s := &remoteDisplay{stream: stream, cancel: cancel, updates: make(chan uiapi.DisplayUpdate, 1), sends: make(chan displaySend, 16), releases: make(chan uint64, uiapi.DisplayMaxInFlight+1), closeRequest: make(chan struct{}), closeAck: make(chan struct{}), done: make(chan struct{}), pending: make(map[uint64]chan error), inputAllowed: ready.GetOpened().InputAllowed}
 	s.stopParent = context.AfterFunc(ctx, func() { _ = s.Close() })
 	go s.write()
 	go s.read()
@@ -285,7 +283,7 @@ func (s *remoteDisplay) read() {
 		s.closing.Store(true)
 		s.cancel()
 		s.stopParent()
-		s.retireMappings()
+		s.retireMapping()
 		s.finishInputs()
 		close(s.done)
 		closeUpdates(s.failure())
@@ -362,7 +360,7 @@ func (s *remoteDisplay) read() {
 				s.mu.Unlock()
 			}
 			s.finishInputs()
-			s.retireMappings()
+			s.retireMapping()
 			closeUpdates(s.failure())
 			s.ackOnce.Do(func() { close(s.closeAck) })
 		default:
@@ -379,27 +377,23 @@ func (s *remoteDisplay) mapFrame(id uint64, descriptor *uiapi.FrameDescriptor) (
 	if err := descriptor.Validate(); err != nil {
 		return nil, status.Error(codes.DataLoss, err.Error())
 	}
-	d := *descriptor
-	if p := s.lastFrame; p != nil && (d.Revision <= p.Revision || d.Generation < p.Generation || (d.Generation == p.Generation && (d.Path != p.Path || d.Sequence <= p.Sequence || d.Width != p.Width || d.Height != p.Height || d.Stride != p.Stride))) {
+	if !advancesDisplayFrame(&s.lastFrame, descriptor) {
 		return nil, status.Error(codes.DataLoss, "shared frame identity did not advance")
 	}
-	s.mapMu.Lock()
-	mapping := s.mappings[d.Generation]
-	s.mapMu.Unlock()
-	if mapping == nil {
+	d := *descriptor
+	var after uint64
+	if s.mapping == nil || d.Generation != s.lastFrame.Generation {
 		buffer, err := framebus.Open(d.Path)
 		if err != nil {
 			return nil, status.Error(codes.DataLoss, "cannot map shared display frame")
 		}
-		mapping = &displayMapping{buffer: buffer, generation: d.Generation}
-		s.mapMu.Lock()
-		s.mappings[d.Generation] = mapping
-		s.mapMu.Unlock()
+		s.retireMapping()
+		s.mapping = &displayMapping{buffer: buffer}
+		s.mapping.refs.Store(1)
+	} else if s.lastFrame.Revision+1 == d.Revision {
+		after = s.lastFrame.Sequence
 	}
-	var after uint64
-	if p := s.lastFrame; p != nil && p.Generation == d.Generation && p.Revision+1 == d.Revision {
-		after = p.Sequence
-	}
+	mapping := s.mapping
 	frame, err := mapping.buffer.AcquireSequenceAfter(d.Sequence, after)
 	if err != nil {
 		return nil, status.Error(codes.DataLoss, "leased display sequence is unavailable")
@@ -408,28 +402,27 @@ func (s *remoteDisplay) mapFrame(id uint64, descriptor *uiapi.FrameDescriptor) (
 		frame.Release()
 		return nil, status.Error(codes.DataLoss, "shared frame header disagrees with descriptor")
 	}
-	s.mapMu.Lock()
-	mapping.refs++
-	s.mapMu.Unlock()
-	s.lastFrame = &d
-	s.retireBefore(d.Generation)
-	var released atomic.Bool
-	return &uiapi.DisplayFrame{Descriptor: &d, Dirty: frame.Dirty, Texture: frame.SharedTexture(), Frame: &uiapi.Frame{Revision: d.Revision, Width: frame.Width, Height: frame.Height, Stride: frame.Stride, BGRA: frame.Pixels}, Release: func() {
-		if released.Swap(true) {
+	mapping.refs.Add(1)
+	s.lastFrame = d
+	// These values share a lifetime, including the exactly-once release guard.
+	lease := &struct {
+		update     uiapi.DisplayFrame
+		pixels     uiapi.Frame
+		descriptor uiapi.FrameDescriptor
+		released   atomic.Bool
+	}{
+		descriptor: d,
+		pixels:     uiapi.Frame{Revision: d.Revision, Width: frame.Width, Height: frame.Height, Stride: frame.Stride, BGRA: frame.Pixels},
+	}
+	lease.update = uiapi.DisplayFrame{Descriptor: &lease.descriptor, Dirty: frame.Dirty, Texture: frame.SharedTexture(), Frame: &lease.pixels}
+	lease.update.Release = func() {
+		if lease.released.Swap(true) {
 			return
 		}
 		frame.Release()
-		s.mapMu.Lock()
-		mapping.refs--
-		retire := mapping.retired && mapping.refs == 0
-		if retire {
-			delete(s.mappings, mapping.generation)
-		}
-		s.mapMu.Unlock()
-		if retire {
-			// Release can run on the window thread. Unmapping is infrequent
-			// (generation change/close), and stays off that thread. Finish
-			// unmapping before allowing the server to remove the retired file.
+		if mapping.refs.Add(-1) == 0 {
+			// Never unmap on the window thread. Keep the server lease until
+			// the last reader has unmapped the retired file.
 			go func() {
 				_ = mapping.buffer.Close()
 				s.returnLease(id)
@@ -437,39 +430,14 @@ func (s *remoteDisplay) mapFrame(id uint64, descriptor *uiapi.FrameDescriptor) (
 			return
 		}
 		s.returnLease(id)
-	}}, nil
+	}
+	return &lease.update, nil
 }
 
-func (s *remoteDisplay) retireBefore(generation uint64) {
-	var retired []*framebus.Buffer
-	s.mapMu.Lock()
-	for id, mapping := range s.mappings {
-		if id < generation {
-			mapping.retired = true
-			if mapping.refs == 0 {
-				delete(s.mappings, id)
-				retired = append(retired, mapping.buffer)
-			}
-		}
-	}
-	s.mapMu.Unlock()
-	for _, buffer := range retired {
-		_ = buffer.Close()
-	}
-}
-
-func (s *remoteDisplay) retireMappings() {
-	var retired []*framebus.Buffer
-	s.mapMu.Lock()
-	for id, mapping := range s.mappings {
-		mapping.retired = true
-		if mapping.refs == 0 {
-			delete(s.mappings, id)
-			retired = append(retired, mapping.buffer)
-		}
-	}
-	s.mapMu.Unlock()
-	for _, buffer := range retired {
-		_ = buffer.Close()
+func (s *remoteDisplay) retireMapping() {
+	mapping := s.mapping
+	s.mapping = nil
+	if mapping != nil && mapping.refs.Add(-1) == 0 {
+		_ = mapping.buffer.Close()
 	}
 }

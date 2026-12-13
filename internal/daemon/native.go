@@ -58,6 +58,7 @@ func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first 
 		s.Close()
 		return nil, nil, err
 	}
+	engine.ConfigureFrameTextures(cmd)
 	if ram != nil {
 		// The first ExtraFile becomes fd 3. Ownership locks are appended later.
 		cmd.ExtraFiles = append(cmd.ExtraFiles, ram)

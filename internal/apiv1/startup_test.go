@@ -9,7 +9,68 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/filelock"
+	"github.com/Kuddev/sinapis/internal/uiapi"
 )
+
+func TestConcurrentLocalRequestsShareOneSession(t *testing.T) {
+	c, server, _ := startAPI(t)
+	results := make(chan error, 4)
+	for range cap(results) {
+		go func() {
+			_, err := c.Load(t.Context())
+			results <- err
+		}()
+	}
+	for range cap(results) {
+		if err := receive(t, results); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.Tokens.mu.RLock()
+	defer server.Tokens.mu.RUnlock()
+	if n := len(server.Tokens.entries); n != 1 {
+		t.Fatalf("issued %d local sessions", n)
+	}
+}
+
+func TestDisplayWaiterCanCancelDuringLocalHandshake(t *testing.T) {
+	root := t.TempDir()
+	l, err := Listen(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	c := NewClient(root)
+	c.NoStart = true
+	defer c.Close()
+	// Hold the local transport open without replying to the HTTP/2 preface.
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := c.connect(t.Context())
+		l.Close()
+		first <- err
+	}()
+	peer, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	_, err = c.OpenDisplay(ctx, uiapi.DisplayRequest{ID: displayVM, Scale: 1})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-first:
+		t.Fatal("display waited for the first handshake", err)
+	default:
+	}
+	c.Close()
+	if err := receive(t, first); err == nil {
+		t.Fatal("completed a session after close")
+	}
+}
 
 func TestConcurrentClientsWaitForStartingDaemon(t *testing.T) {
 	root, err := os.MkdirTemp("", "sp-start-")

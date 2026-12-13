@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"howett.net/plist"
 )
@@ -38,7 +39,7 @@ type agentSource struct {
 func StageAgent(ctx context.Context, o AgentStageOptions) (AgentStage, error) {
 	return (agentSource{
 		archive:    vphoneArchive(),
-		executable: guestMember{"vphoned", 10760800, 0755, "fa91a7b5ab4b6caa2b2f25bb83d234b54bf73b10527ed0d7638bdc84ae13278e"},
+		executable: guestMember{"vphoned", 10760800, 0755, guest.Vphoned2171SHA256},
 		job:        guestMember{"vphoned.plist", 630, 0644, "e1ca8cbd6fe37bc4062a80d8d434bf4b653f42ce2b4efb5e4bb01cf23d1ea3b4"},
 		swift:      guestMember{"libswiftCompatibilitySpan.dylib", 137632, 0755, "fe9be7c7823a8c3f53b5e63f7eb53dd43e22636e3a9f883030fd36fc042c5da8"},
 		cacheHash:  "12ded958abb69dc40e5c60664d8e2260a6f6214b6a2a52eabc9940f2621f2119",

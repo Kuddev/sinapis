@@ -45,3 +45,18 @@ func TestIOSHostThreads(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsIOSHostThreadsHardwareGPU(t *testing.T) {
+	// On a 4-core Windows host with hardware GPU rendering (normal boot), keep
+	// 3 translation threads instead of reserving an extra core for llvmpipe.
+	if cpu, _ := iosThreadsForOS("windows", 4, 6, 0, false, "", ""); cpu != 3 {
+		t.Fatalf("windows 4-core hardware GPU normal boot: cpu=%d, want 3", cpu)
+	}
+	// Software renderer opt-in or first-boot provisioning stays conservative.
+	if cpu, _ := iosThreadsForOS("windows", 4, 6, 0, false, "", "1"); cpu != 2 {
+		t.Fatalf("windows 4-core software renderer: cpu=%d, want 2", cpu)
+	}
+	if cpu, _ := iosThreadsForOS("windows", 4, 6, 0, true, "", ""); cpu != 2 {
+		t.Fatalf("windows 4-core first boot: cpu=%d, want 2", cpu)
+	}
+}

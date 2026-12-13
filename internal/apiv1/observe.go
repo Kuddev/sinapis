@@ -69,12 +69,13 @@ func (c *Client) Watch(ctx context.Context, emit func(uiapi.Event)) error {
 			return err
 		}
 		c.mu.Lock()
-		if c.conn != nil {
-			c.conn.Close()
+		if conn != nil && c.conn == conn {
+			c.conn, c.token = nil, ""
+			c.mu.Unlock()
+			conn.Close()
+		} else {
+			c.mu.Unlock()
 		}
-		c.conn = nil
-		c.token = ""
-		c.mu.Unlock()
 		timer := time.NewTimer(250 * time.Millisecond)
 		select {
 		case <-ctx.Done():

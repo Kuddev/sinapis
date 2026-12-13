@@ -124,17 +124,22 @@ func TestDisplayMailboxReleasesSupersededAndCancelledFrames(t *testing.T) {
 	lease := func(seq uint64) *uiapi.DisplayFrame {
 		return &uiapi.DisplayFrame{Frame: displayTestFrame(seq), Release: func() { released.Add(1) }}
 	}
-	s.publish(uiapi.DisplayUpdate{Frame: lease(1), HealthKnown: true, Healthy: false}, func() {})
-	s.publish(uiapi.DisplayUpdate{Frame: lease(2)}, func() {})
+	wakes := 0
+	wake := func() { wakes++ }
+	s.publish(uiapi.DisplayUpdate{Frame: lease(1), HealthKnown: true, Healthy: false}, wake)
+	s.publish(uiapi.DisplayUpdate{Frame: lease(2)}, wake)
 	if released.Load() != 1 {
 		t.Fatal("unread lease was not released")
 	}
-	u := s.take()
-	if !u.HealthKnown || u.Healthy || u.Frame.Frame.Revision != 2 {
+	u, ok := s.take()
+	s.publish(uiapi.DisplayUpdate{Frame: lease(3)}, wake)
+	if !ok || !u.HealthKnown || u.Healthy || u.Frame.Frame.Revision != 2 {
 		t.Fatal("coalescing discarded health or newest frame")
 	}
+	if wakes != 2 {
+		t.Fatalf("expected one wake per unread batch, got %d", wakes)
+	}
 	releaseDisplayFrame(u.Frame)
-	s.publish(uiapi.DisplayUpdate{Frame: lease(3)}, func() {})
 	s.stop()
 	s.publish(uiapi.DisplayUpdate{Frame: lease(4)}, func() {})
 	if released.Load() != 4 {

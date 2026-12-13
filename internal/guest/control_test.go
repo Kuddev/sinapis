@@ -65,6 +65,10 @@ func TestAgentCaptureValidation(t *testing.T) {
 }
 func TestVphonedControl(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == "/v1/rpc" {
 			w.Write([]byte(`{"result":{"ios_version":"26","screen":{"width":393,"height":852}}}`))
 			return

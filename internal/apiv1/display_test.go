@@ -154,7 +154,7 @@ func sharedFixture(t *testing.T) (string, *framebus.Buffer) {
 	return sharedFixtureSize(t, 7, 5)
 }
 
-func sharedFixtureSize(t *testing.T, width, height int) (string, *framebus.Buffer) {
+func sharedFixtureSize(t testing.TB, width, height int) (string, *framebus.Buffer) {
 	t.Helper()
 	stride, size, err := framebus.Layout(width, height)
 	if err != nil {
@@ -192,6 +192,33 @@ func sharedFixtureSize(t *testing.T, width, height int) (string, *framebus.Buffe
 	}
 	t.Cleanup(func() { buffer.Close() })
 	return path, buffer
+}
+
+// Replay the two adjacent slots of a warm mapping, including lease return.
+func BenchmarkDisplayMappedLease(b *testing.B) {
+	path, _ := sharedFixtureSize(b, 7, 5)
+	s := &remoteDisplay{releases: make(chan uint64, 1)}
+	defer s.retireMapping()
+	first := uiapi.FrameDescriptor{Path: path, Generation: 1, Sequence: 1, Revision: 1,
+		Width: 7, Height: 5, Stride: 64, TimestampNS: 100, ABIVersion: 1, Format: 1}
+	second := first
+	second.Sequence, second.Revision, second.TimestampNS = 2, 2, 101
+	f, err := s.mapFrame(1, &first)
+	if err != nil {
+		b.Fatal(err)
+	}
+	f.Release()
+	<-s.releases
+	b.ReportAllocs()
+	for b.Loop() {
+		s.lastFrame = first
+		f, err := s.mapFrame(2, &second)
+		if err != nil {
+			b.Fatal(err)
+		}
+		f.Release()
+		<-s.releases
+	}
 }
 
 type trackedFrame struct {
@@ -265,6 +292,41 @@ func touchBatch(seq uint64) *pb.DisplayInput {
 	return &pb.DisplayInput{RequestId: seq, Events: []*agentv1.InputEvent{{Sequence: seq, Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{Phase: agentv1.Touch_BEGIN, X: .5, Y: .5, Pressure: 1}}}}}
 }
 
+func TestDisplayMappedLeaseConcurrentRetirement(t *testing.T) {
+	path, owner := sharedFixture(t)
+	s := &remoteDisplay{releases: make(chan uint64, 2)}
+	tracked := leaseFixture(t, path, owner, 1, 1, 10)
+	defer tracked.frame.Release()
+	frame, err := s.mapFrame(7, tracked.frame.Descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := s.mapping
+	local, err := mapping.buffer.AcquireSequence(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if &local.Pixels[0] != &frame.Frame.BGRA[0] {
+		t.Fatal("client copied shared pixels onto the Go heap")
+	}
+	local.Release()
+	done := make(chan struct{})
+	go func() {
+		frame.Release()
+		close(done)
+	}()
+	s.retireMapping()
+	frame.Release()
+	<-done
+	if receive(t, s.releases) != 7 || len(s.releases) != 0 || mapping.refs.Load() != 0 {
+		t.Fatal("lease or mapping released incorrectly")
+	}
+	if f, err := mapping.buffer.AcquireSequence(1); err == nil {
+		f.Release()
+		t.Fatal("retired file was still mapped after the last release")
+	}
+}
+
 func TestDisplaySharedSequenceAndLeaseSurviveClose(t *testing.T) {
 	path, owner := sharedFixture(t)
 	c, _, backend := startDisplayAPI(t, false)
@@ -275,17 +337,6 @@ func TestDisplaySharedSequenceAndLeaseSurviveClose(t *testing.T) {
 	if frame == nil || frame.Frame.Revision != 10 || frame.Frame.BGRA[0] != 17 {
 		t.Fatalf("descriptor substituted latest frame: %+v", frame)
 	}
-	s.mapMu.Lock()
-	mapping := s.mappings[1]
-	s.mapMu.Unlock()
-	local, err := mapping.buffer.AcquireSequence(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if &local.Pixels[0] != &frame.Frame.BGRA[0] {
-		t.Fatal("client copied shared pixels onto the Go heap")
-	}
-	local.Release()
 	if tracked.count.Load() != 0 {
 		t.Fatal("server released frame on send")
 	}
@@ -371,10 +422,7 @@ func TestDisplayGenerationChangeRetainsBothMappings(t *testing.T) {
 	first.Release()
 	receive(t, a.released)
 	awaitClosed(t, s.done)
-	s.mapMu.Lock()
-	remaining := len(s.mappings)
-	s.mapMu.Unlock()
-	if remaining != 0 {
+	if s.mapping != nil {
 		t.Fatal("retired mappings leaked")
 	}
 }

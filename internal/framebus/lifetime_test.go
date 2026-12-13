@@ -9,6 +9,30 @@ import (
 	"time"
 )
 
+func TestCreatedMappingVisibleToPeer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frames")
+	owner, err := Create(path, 7, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := owner.SetSubscribers(1); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if peer.width != 7 || peer.height != 5 || atomic.LoadUint32(peer.u32(28)) != 1 {
+		t.Fatal("peer did not see initialized mapping")
+	}
+	peer.data[HeaderBytes] = 42
+	if owner.data[HeaderBytes] != 42 {
+		t.Fatal("owner and peer mapped different pixels")
+	}
+}
+
 func TestCreatedMappingRetiresAfterFinalLease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "frames")
 	b, err := Create(path, 7, 5)

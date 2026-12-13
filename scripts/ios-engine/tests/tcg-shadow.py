@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 from statistics import median
 import struct
 import subprocess
@@ -24,10 +25,54 @@ def build(cc, directory, rw=False, group64=False, indexed=False):
         defines.append("-DTEST_GROUP64")
     if indexed:
         defines.append("-DTEST_INDEXED")
-    subprocess.run([cc, *defines, "-O2", "-ffreestanding", "-nostdlib", "-fno-pie", "-no-pie",
+    # Windows 构建环境自带 Clang 和 LLD，裸机固件不能使用宿主的 PE 链接选项。
+    target = (["--target=aarch64-none-elf", "-march=armv8.3-a", "-fuse-ld=lld"]
+              if Path(cc).stem.lower() == "clang" else ["-no-pie"])
+    subprocess.run([cc, *target, *defines, "-O2", "-ffreestanding", "-nostdlib", "-fno-pie",
                     "-mgeneral-regs-only", "-Wl,--build-id=none", "-Wl,-T," + str(linker),
                     "-Wall", "-Werror", HERE / "guest.S", HERE / "tcg-shadow-guest.c",
                     "-o", directory / "guest.elf"], check=True)
+
+
+def run_guest(cmd, directory, env):
+    serial = directory / "serial"
+    serial.unlink(missing_ok=True)
+    # Windows 的 stdio 管道会截断连续 QMP 请求。先监听再启动，避免端口被并发测试抢占。
+    with socket.create_server(("127.0.0.1", 0), backlog=1) as listener, tempfile.TemporaryFile() as log:
+        listener.settimeout(12)
+        cmd += ["-qmp", f"tcp:127.0.0.1:{listener.getsockname()[1]},server=off"]
+        with subprocess.Popen(cmd, cwd=directory, env=env, stdout=subprocess.DEVNULL, stderr=log) as proc:
+            try:
+                connection, _ = listener.accept()
+                with connection, connection.makefile("rb") as channel:
+                    connection.settimeout(5)
+                    if "QMP" not in json.loads(channel.readline()):
+                        raise RuntimeError("Missing QMP greeting")
+                    deadline = time.monotonic() + 12
+                    while not (serial.exists() and re.search(rb"valid=[01]\n", serial.read_bytes())):
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError("Guest did not report validity")
+                        time.sleep(0.01)
+                    # stop 的回调会输出计数并撤销映射，须等到对应应答后才能退出。
+                    for op in ("qmp_capabilities", "stop", "quit"):
+                        request = json.dumps({"execute": op, "id": op}).encode("utf-8")
+                        connection.sendall(request + b"\n")
+                        while True:
+                            reply = json.loads(channel.readline())
+                            if "event" not in reply:
+                                break
+                        if reply.get("id") != op or "return" not in reply or "error" in reply:
+                            raise RuntimeError(f"QMP {op} failed: {reply}")
+                if proc.wait(timeout=5):
+                    raise RuntimeError(f"QEMU exited with {proc.returncode}")
+            except Exception as exc:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                log.seek(0)
+                raise RuntimeError(f"{exc}\n{log.read().decode('utf-8', errors='replace')}") from exc
+        log.seek(0)
+        return log.read().decode("utf-8", errors="replace")
 
 
 def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
@@ -51,31 +96,11 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
            "-object", backend + ",size=128M,id=ram,share=on", "-m", "128M",
            "-machine", "vresearch101,gfx-device=none,memory-backend=ram",
            "-nic", "none", "-nodefaults", "-display", "none", "-monitor", "none",
-           "-serial", "file:serial", "-qmp", "stdio", "-bios", "boot.rom",
+           "-serial", "file:serial", "-bios", "boot.rom",
            "-device", "loader,file=guest.elf"]
     for index in range(2):
         cmd.extend(["-drive", f"if=pflash,index={index},format=raw,file=flash{index}"])
-    serial = directory / "serial"
-    serial.unlink(missing_ok=True)
-    with subprocess.Popen(cmd, cwd=directory, env=env, text=True, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-        try:
-            deadline = time.monotonic() + 12
-            while proc.poll() is None and time.monotonic() < deadline:
-                if serial.exists() and re.search(rb"valid=[01]\n", serial.read_bytes()):
-                    break
-                time.sleep(0.01)
-            # Stop first: VM change callbacks report counters and revoke views.
-            commands = "".join(json.dumps({"execute": op}) + "\n"
-                               for op in ("qmp_capabilities", "stop", "quit"))
-            stream, log = proc.communicate(commands, timeout=5)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-    replies = [json.loads(line) for line in stream.splitlines()]
-    if proc.returncode or sum("return" in msg for msg in replies) != 3:
-        raise RuntimeError((proc.returncode, replies, log))
+    log = run_guest(cmd, directory, env)
     if large_pages and mode.startswith("fast"):
         sizes = re.findall(r"shadow: indexed_large_kib=(\d+)", log)
         if len(sizes) != 1 or int(sizes[0]) <= 64:
@@ -94,7 +119,7 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             raise RuntimeError(("unexpected automatic view size", selected,
                                 "use --probe-layout --indexed for 64 KiB hosts", log))
         grouped_views = selected[0] == "64"
-    values = dict(line.split("=", 1) for line in serial.read_text().splitlines())
+    values = dict(line.split("=", 1) for line in (directory / "serial").read_text(encoding="utf-8").splitlines())
     if (values.get("valid") != "1" or values.get("checksum") != "2148532224" or
             int(values.get("aps", 1)) != aps):
         raise RuntimeError((mode, values, log))
@@ -286,7 +311,7 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--cc", default="aarch64-linux-gnu-gcc")
+    source.add_argument("--cc", default="clang" if os.name == "nt" else "aarch64-linux-gnu-gcc")
     source.add_argument("--elf", type=Path)
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--smp", type=int, choices=range(1, 9), default=1)

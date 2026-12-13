@@ -10,7 +10,6 @@ import (
 	"math"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/Kuddev/sinapis/internal/ipa"
 )
@@ -45,11 +44,7 @@ func (c *Client) Logs(ctx context.Context, options LogOptions) (json.RawMessage,
 	if err := options.Validate(); err != nil {
 		return nil, err
 	}
-	// A 60-second capture may not send response headers until it has finished.
-	// Keep the longer deadline local to this request, without racing other RPCs.
-	scoped := c.withHeaderTimeout(time.Duration(options.Seconds*float64(time.Second)) + 10*time.Second)
-	defer scoped.Close()
-	return scoped.debugResult(ctx, "logs.syslog", options, "entries", "count", "truncated")
+	return c.debugResult(ctx, "logs.syslog", options, "entries", "count", "truncated")
 }
 
 func (c *Client) CrashReports(ctx context.Context, bundleID, cursor string, limit int) (json.RawMessage, error) {

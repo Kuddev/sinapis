@@ -46,10 +46,16 @@ func quotaCPUs(n int, value string) int {
 	return int(min(uint64(n), max(1, q/period)))
 }
 
-// Reserve one SEP execution slot and at least one software renderer worker.
-// The provisioning cap lasts only until this engine exits. A normal start
-// honors an explicit translation override.
+// Reserve one SEP execution slot and at least one software renderer worker on
+// hosts that may fall back to llvmpipe. On Windows normal boots with hardware
+// GPU rendering, a 4-core host keeps 3 translation threads instead of reserving
+// an extra core for llvmpipe. The provisioning cap lasts only until this engine
+// exits. A normal start honors an explicit translation override.
 func iosThreads(host, cpus, override int, first bool, lp string) (int, int) {
+	return iosThreadsForOS("linux", host, cpus, override, first, lp, "")
+}
+
+func iosThreadsForOS(goos string, host, cpus, override int, first bool, lp, swRenderer string) (int, int) {
 	if override > 0 {
 		cpus = override
 	}
@@ -59,11 +65,14 @@ func iosThreads(host, cpus, override int, first bool, lp string) (int, int) {
 	if cpus > 31 {
 		return cpus, 0
 	} // Let board validation reject a missing SEP slot.
-	if first || host <= 4 && override <= 0 {
+	reserveSoftwareCore := goos != "windows" || strings.TrimSpace(swRenderer) == "1"
+	if first || (host <= 4 && override <= 0 && (reserveSoftwareCore || host <= 3)) {
 		cpus = min(cpus, max(1, host-2))
 		if first {
 			cpus = min(cpus, 4)
 		}
+	} else if host == 4 && override <= 0 {
+		cpus = min(cpus, 3)
 	}
 	workers := max(1, min(4, host-cpus-1))
 	if first {

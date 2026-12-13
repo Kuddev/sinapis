@@ -33,6 +33,16 @@ PowerShell 使用 `$env:GUEST_ENDPOINT = 'http://127.0.0.1:PORT'` 设置地址�
 并将示例中的 `"$GUEST_ENDPOINT"` 替换为 `$env:GUEST_ENDPOINT`。
 Linux 的旧 vphone 适配器可显式使用 `--endpoint vsock://3:1339`。
 
+在 `ios launch` 或 `ios install --launch` 后加 `--timings`，标准错误会输出 JSON Lines，
+标准输出仍为命令结果。末行 `elapsed_ms` 是客户端总耗时。新版 daemon 的 `launch.rpc_us`
+包含从发起请求到完成写入的 `send_us`、等待首字节的 `wait_first_byte_us` 和接收解析的
+`receive_us`。经回环桥接时，等待首字节也包含桥接与客体处理时间。
+新版回环桥额外在 `launch.bridge` 中记录建立客体连接的 `connect_us`、写入传输通道的
+`send_us` 和等待客体首字节的 `wait_first_byte_us`，各层耗时有重叠。
+支持分段计时的 vphoned 额外返回 `launch.guest` 下的 `preflight_us`、`launch_app_us`
+与 `foreground_us`，三项已含在 RPC 内。只有启动回执未确认进程或前台时才会补查一次，
+用时单列为 `launch.foreground_rpc_us`。未取得的计时字段省略。
+
 日志命令采集执行期间的日志，可同时在应用内操作；`--subsystem`、`--category`、
 `--level` 和 `--contains` 在客体过滤后再应用行数限制。每次采集 0.1–60 秒，
 最多 5000 条，默认总超时 90 秒。命令输出保留 `truncated` 和分页游标，

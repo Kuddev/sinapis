@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -12,9 +13,37 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
+
+func TestGuestInspectionHonorsCallerDeadline(t *testing.T) {
+	for _, action := range []string{"apps.list", "device.screenshot"} {
+		t.Run(action, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct{ Method string }
+				if json.NewDecoder(r.Body).Decode(&request) == nil {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(time.Second):
+					}
+				}
+			}))
+			defer srv.Close()
+			s := New(t.TempDir())
+			req := uiapi.Request{Action: action, Endpoint: srv.URL, Path: filepath.Join(t.TempDir(), "screen.png")}
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			if _, err := s.Run(ctx, req, nil); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("short caller deadline lost: %v", err)
+			}
+			if _, err := os.Stat(req.Path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected partial output: %v", err)
+			}
+		})
+	}
+}
 
 func TestGuestTextInputAndPNGScreenCapture(t *testing.T) {
 	var jpegBytes bytes.Buffer

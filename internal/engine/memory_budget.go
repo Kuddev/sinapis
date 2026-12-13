@@ -26,6 +26,25 @@ func lowMemoryBudget(guestGiB int) (nativeBudget, bool) {
 	return nativeBudget{}, false
 }
 
+// constrainedMemoryBudget applies low-memory ceilings strictly for 1–3 GiB
+// guests, and for 4 GiB guests only when host available memory cannot be probed
+// or falls below ampleFreeMemoryFor4GiB. On 16–32+ GiB PCs with ample free RAM,
+// a standard 4 GiB phone keeps full pipeline and shader caches instead of
+// thrashing under the 96 MiB / 192M low-memory ceilings.
+func constrainedMemoryBudget(guestGiB int, available func() (uint64, error)) (nativeBudget, bool) {
+	budget, low := lowMemoryBudget(guestGiB)
+	if !low {
+		return nativeBudget{}, false
+	}
+	if guestGiB < 4 || available == nil {
+		return budget, true
+	}
+	if free, err := available(); err == nil && free >= ampleFreeMemoryFor4GiB {
+		return nativeBudget{}, false
+	}
+	return budget, true
+}
+
 // Respect existing smaller caps. Unrecognized or oversized values cannot
 // override a low-memory tier inherited by a device from the launcher.
 func cappedMiB(key string, ceiling int, suffix string) string {

@@ -43,18 +43,34 @@ func (i *deviceInput) emit(events ...*agentv1.InputEvent) {
 	}
 }
 
-func touchEvent(id uint32, phase agentv1.Touch_Phase, p gfx.Point) *agentv1.InputEvent {
+// Allocate each batch with its protobuf wrappers and payloads. The sender can
+// still hold the previous batch when the window emits the next one.
+type touchContact struct {
+	event agentv1.InputEvent
+	kind  agentv1.InputEvent_Touch
+	touch agentv1.Touch
+}
+
+func (c *touchContact) init(id uint32, phase agentv1.Touch_Phase, p gfx.Point) *agentv1.InputEvent {
 	pressure := float64(1)
 	if phase == agentv1.Touch_END || phase == agentv1.Touch_CANCEL {
 		pressure = 0
 	}
-	return &agentv1.InputEvent{Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{Id: id, Phase: phase, X: float64(p.X), Y: float64(p.Y), Pressure: pressure}}}
+	c.touch = agentv1.Touch{Id: id, Phase: phase, X: float64(p.X), Y: float64(p.Y), Pressure: pressure}
+	c.kind.Touch = &c.touch
+	c.event.Event = &c.kind
+	return &c.event
 }
 
 func (i *deviceInput) fingers(phase agentv1.Touch_Phase, p gfx.Point) {
 	i.last = p
 	if i.mode == 0 {
-		i.emit(touchEvent(0, phase, p))
+		var batch struct {
+			contact touchContact
+			events  [1]*agentv1.InputEvent
+		}
+		batch.events[0] = batch.contact.init(0, phase, p)
+		i.emit(batch.events[:]...)
 		return
 	}
 	q := gfx.Point{X: design.One - p.X, Y: design.One - p.Y}
@@ -63,7 +79,13 @@ func (i *deviceInput) fingers(phase agentv1.Touch_Phase, p gfx.Point) {
 		q.Y = max(design.Zero, min(design.One, design.One-i.origin.Y+p.Y-i.origin.Y))
 	}
 	i.second = q
-	i.emit(touchEvent(0, phase, p), touchEvent(1, phase, q))
+	var batch struct {
+		contacts [2]touchContact
+		events   [2]*agentv1.InputEvent
+	}
+	batch.events[0] = batch.contacts[0].init(0, phase, p)
+	batch.events[1] = batch.contacts[1].init(1, phase, q)
+	i.emit(batch.events[:]...)
 }
 
 func (i *deviceInput) pointer(e gfx.PointerEvent, screen gfx.Rect) bool {
@@ -313,7 +335,17 @@ func (i *deviceInput) reset() {
 
 func (i *deviceInput) point(p gfx.Point) {
 	i.last = p
-	i.emit(&agentv1.InputEvent{Event: &agentv1.InputEvent_Pointer{Pointer: &agentv1.Pointer{X: float64(p.X), Y: float64(p.Y), Buttons: i.buttons}}})
+	var batch struct {
+		event   agentv1.InputEvent
+		kind    agentv1.InputEvent_Pointer
+		pointer agentv1.Pointer
+		events  [1]*agentv1.InputEvent
+	}
+	batch.pointer = agentv1.Pointer{X: float64(p.X), Y: float64(p.Y), Buttons: i.buttons}
+	batch.kind.Pointer = &batch.pointer
+	batch.event.Event = &batch.kind
+	batch.events[0] = &batch.event
+	i.emit(batch.events[:]...)
 }
 
 func (i *deviceInput) tablet(e gfx.PointerEvent, screen gfx.Rect) bool {

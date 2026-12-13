@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 )
 
@@ -269,5 +271,309 @@ func TestQueuedWritesRetainCallerBytes(t *testing.T) {
 				t.Fatalf("frame %d contains byte %d", seq, v)
 			}
 		}
+	}
+}
+
+func TestReceiveWindowGrowsAcrossWrap(t *testing.T) {
+	m, peer, c, p := testPair(t, windowSize)
+	s := c.(*Conn)
+	p.op = data
+	var want []byte
+	send := func(n int, fill byte) {
+		t.Helper()
+		p.payload = bytes.Repeat([]byte{fill}, n)
+		want = append(want, p.payload...)
+		if err := m.receive(p); err != nil {
+			t.Fatal(err)
+		}
+		clear(p.payload)
+		m.mu.Lock()
+		size := len(s.buffer)
+		m.mu.Unlock()
+		if size > windowSize || size < len(want) || len(want) <= 4096 && size > 4096 {
+			t.Fatalf("queued=%d, allocated=%d", len(want), size)
+		}
+	}
+	var consumed uint32
+	read := func(n int) {
+		t.Helper()
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(c, buf); err != nil || !bytes.Equal(buf, want[:n]) {
+			t.Fatalf("wrong payload at offset %d: %v", consumed, err)
+		}
+		want = want[n:]
+		consumed += uint32(n)
+		credit, err := readPacket(peer)
+		if err != nil || credit.op != creditUpdate || credit.alloc != windowSize || credit.forwarded != consumed {
+			t.Fatalf("credit after resize: %+v %v", credit, err)
+		}
+	}
+	send(0, 0)
+	send(3500, 1)
+	read(3000)
+	send(3500, 2)
+	send(2048, 3)
+	read(4001)
+	for i := 0; len(want) < windowSize; i++ {
+		send(min(windowSize-len(want), maxPayload), byte(i))
+	}
+	read(windowSize)
+}
+
+func BenchmarkSmallRPCReceive(b *testing.B) {
+	m := &Mux{cid: 3, streams: make(map[uint32]*Conn)}
+	p := packet{src: 3, dst: 2, sport: 1339, dport: 1025, op: data, payload: make([]byte, 512)}
+	b.ReportAllocs()
+	for b.Loop() {
+		s := &Conn{local: p.dport, remote: p.sport, connected: true}
+		m.streams[p.dport] = s
+		if err := m.receive(p); err != nil || s.used != len(p.payload) {
+			b.Fatal("receive failed", err)
+		}
+	}
+}
+
+func TestUploadQueuesIndependentFrames(t *testing.T) {
+	_, peer, c, _ := testPair(t, windowSize)
+	buf := make([]byte, 3*maxPayload+11)
+	for i := range buf {
+		buf[i] = byte(i/maxPayload + 1)
+	}
+	want := bytes.Clone(buf[:len(buf)-2])
+	src := bytes.NewReader(buf)
+	n, err := io.Copy(c, io.LimitReader(src, int64(len(want))))
+	if err != nil || n != int64(len(want)) || src.Len() != 2 {
+		t.Fatal(n, err, src.Len())
+	}
+	clear(buf)
+	for len(want) > 0 {
+		p, err := readPacket(peer)
+		size := min(len(want), maxPayload)
+		if err != nil || p.op != data || !bytes.Equal(p.payload, want[:size]) {
+			t.Fatalf("queued size=%d want=%d err=%v", len(p.payload), size, err)
+		}
+		want = want[size:]
+	}
+}
+
+func TestUploadCreditSplitAndReadError(t *testing.T) {
+	_, peer, c, reply := testPair(t, 7)
+	want := []byte("split on seven")
+	done := make(chan error, 1)
+	go func() {
+		r := io.MultiReader(bytes.NewReader(want), iotest.ErrReader(io.ErrUnexpectedEOF))
+		n, err := io.Copy(c, io.LimitReader(r, maxPayload))
+		if n != int64(len(want)) {
+			err = io.ErrShortWrite
+		}
+		done <- err
+	}()
+	for i := 0; i < len(want); i += 7 {
+		p, err := readPacket(peer)
+		if err != nil || p.op != data || !bytes.Equal(p.payload, want[i:i+7]) {
+			t.Fatal(i, err, p.op, len(p.payload))
+		}
+		if i == 0 {
+			if ask, err := readPacket(peer); err != nil || ask.op != creditRequest {
+				t.Fatal(ask.op, err)
+			}
+			reply.op, reply.forwarded = creditUpdate, 7
+			if err := writePacket(peer, reply); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := <-done; !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+}
+
+func TestUploadDeadlineAtZeroCredit(t *testing.T) {
+	_, _, c, _ := testPair(t, 0)
+	c.SetWriteDeadline(time.Now().Add(10 * time.Millisecond))
+	n, err := io.Copy(c, io.LimitReader(bytes.NewReader(make([]byte, maxPayload)), maxPayload))
+	var e net.Error
+	if n != 0 || !errors.As(err, &e) || !e.Timeout() {
+		t.Fatal(n, err)
+	}
+}
+
+// A busy guest can answer every request before its disk writer returns
+// any credit. Model a 50 us round trip and a stalled 50 ms write.
+func TestCreditRequestsDuringGuestStall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, peer, c, p := testPair(t, 0)
+		start := time.Now()
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Write([]byte("ok"))
+			done <- err
+		}()
+		p.op = creditUpdate
+		var asks int
+		for {
+			f, err := readPacket(peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.op == data {
+				if string(f.payload) != "ok" || time.Since(start) < 50*time.Millisecond {
+					t.Fatal("data before credit")
+				}
+				break
+			}
+			if f.op != creditRequest {
+				t.Fatal("unexpected op", f.op)
+			}
+			asks++
+			time.Sleep(50 * time.Microsecond)
+			if time.Since(start) >= 50*time.Millisecond {
+				p.alloc = 2
+			}
+			if err := writePacket(peer, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("requests=%d stall=%v", asks, time.Since(start))
+		if asks > 16 || time.Since(start) > 54*time.Millisecond {
+			t.Fatal("unbounded requests or slow recovery")
+		}
+	})
+}
+
+func TestCreditBackoffWakesOnUpdateOrDeadline(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			_, peer, c, reply := testPair(t, 0)
+			start := time.Now()
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Write([]byte("ok"))
+				done <- err
+			}()
+			ask, err := readPacket(peer)
+			if err != nil || ask.op != creditRequest {
+				t.Fatal(ask.op, err)
+			}
+			reply.op = creditUpdate
+			if err := writePacket(peer, reply); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			const delay = 250 * time.Microsecond
+			if timeout {
+				if err := c.SetWriteDeadline(start.Add(delay)); err != nil {
+					t.Fatal(err)
+				}
+				var e net.Error
+				if err := <-done; !errors.As(err, &e) || !e.Timeout() {
+					t.Fatal(err)
+				}
+			} else {
+				time.Sleep(delay)
+				reply.alloc = 2
+				if err := writePacket(peer, reply); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				f, err := readPacket(peer)
+				if err != nil || f.op != data || string(f.payload) != "ok" {
+					t.Fatal(f.op, err)
+				}
+			}
+			if elapsed := time.Since(start); elapsed != delay {
+				t.Fatal("credit wake delayed", elapsed)
+			}
+		})
+	}
+}
+
+func TestUploadAlignsAfterHeader(t *testing.T) {
+	_, peer, c, reply := testPair(t, maxPayload)
+	header := []byte("headers")
+	if _, err := c.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	f, err := readPacket(peer)
+	if err != nil || !bytes.Equal(f.payload, header) {
+		t.Fatal(f.op, err)
+	}
+	body := make([]byte, 2*maxPayload)
+	for i := range body {
+		body[i] = byte(i)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(c, io.LimitReader(bytes.NewReader(body), int64(len(body))))
+		done <- err
+	}()
+	offset := 0
+	for i, size := range []int{maxPayload - len(header), maxPayload, len(header)} {
+		if i > 0 {
+			p, err := readPacket(peer)
+			if err != nil || p.op != creditRequest {
+				t.Fatal(i, p.op, err)
+			}
+			reply.op, reply.forwarded = creditUpdate, uint32(offset+len(header))
+			if err := writePacket(peer, reply); err != nil {
+				t.Fatal(err)
+			}
+		}
+		frame, err := readPacket(peer)
+		if err != nil || frame.op != data || !bytes.Equal(frame.payload, body[offset:offset+size]) {
+			t.Fatal(i, err, frame.op, len(frame.payload), size)
+		}
+		offset += size
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type uploadReadFunc func([]byte) (int, error)
+
+func (f uploadReadFunc) Read(buf []byte) (int, error) { return f(buf) }
+
+func TestUploadRechecksCreditAfterRead(t *testing.T) {
+	m, peer, c, p := testPair(t, maxPayload)
+	src := uploadReadFunc(func(buf []byte) (int, error) {
+		if len(buf) != maxPayload {
+			t.Errorf("initial window=%d", len(buf))
+		}
+		shrunk := p
+		shrunk.op, shrunk.alloc = creditUpdate, 3
+		if err := m.receive(shrunk); err != nil {
+			return 0, err
+		}
+		return copy(buf, "abcdef"), io.EOF
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(c, io.LimitReader(src, maxPayload))
+		done <- err
+	}()
+	for _, want := range []string{"abc", "def"} {
+		f, err := readPacket(peer)
+		if err != nil || f.op != data || string(f.payload) != want {
+			t.Fatal(err, f.op, len(f.payload))
+		}
+		if want == "abc" {
+			request, err := readPacket(peer)
+			if err != nil || request.op != creditRequest {
+				t.Fatal(err, request.op)
+			}
+			p.op, p.alloc, p.forwarded = creditUpdate, 3, 3
+			if err := writePacket(peer, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

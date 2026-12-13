@@ -19,6 +19,10 @@ import (
 
 func TestFailedSigningFallbackThroughDaemonAndCLI(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			http.NotFound(w, r)
+			return
+		}
 		var q struct {
 			ID     uint64
 			Method string

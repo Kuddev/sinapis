@@ -17,6 +17,7 @@ import (
 )
 
 type retryGuest struct {
+	lookups  int
 	failures []error
 	uploads  [][]byte
 	installs int
@@ -36,6 +37,7 @@ func (g *retryGuest) Upload(ctx context.Context, _ string, r io.Reader, n int64)
 }
 func (g *retryGuest) RPC(ctx context.Context, method string, _ any) (json.RawMessage, error) {
 	if method == "device.info" {
+		g.lookups++
 		return json.RawMessage(`{"ios_version":"27.0.1"}`), nil
 	}
 	if method != "apps.install" {
@@ -75,16 +77,18 @@ func TestInstallRetryBounds(t *testing.T) {
 			t.Fatal(tc, result, err, g.installs)
 		}
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	g = &retryGuest{failures: []error{busy}}
-	_, err = Install(ctx, g, src, false, func(stage string, _ float32) {
-		if strings.Contains(stage, "等待") {
-			cancel()
+	for stage, attempts := range map[string]int{"等待客体确认 IPA 写入": 0, "等待 iOS 安装服务空闲": 1} {
+		ctx, cancel := context.WithCancel(t.Context())
+		g = &retryGuest{failures: []error{busy}}
+		_, err = Install(ctx, g, src, false, func(current string, _ float32) {
+			if current == stage {
+				cancel()
+			}
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) || g.installs != attempts {
+			t.Fatal(stage, err, g.installs)
 		}
-	})
-	if !errors.Is(err, context.Canceled) || g.installs != 1 {
-		t.Fatal(err, g.installs)
 	}
 }
 
@@ -115,8 +119,25 @@ func TestInstallResignOnce(t *testing.T) {
 	for _, n := range []int{1, 2} {
 		g := &retryGuest{failures: []error{reject, reject}[:n], bundle: info.BundleID}
 		result, err := InstallWithFallback(t.Context(), g, src, false, ipa.Options{Signer: signer}, nil)
-		if (err != nil) != (n == 2) || result.Installed != (n == 1) || result.FallbackReason != reject.Code || result.Prepared == nil || result.Prepared.Output != "" || !result.Prepared.AdHocSigned || g.installs != 2 || len(g.uploads) != 2 {
-			t.Fatal(result, err, g.installs)
+		if (err != nil) != (n == 2) || result.Installed != (n == 1) || result.FallbackReason != reject.Code || result.Prepared == nil || result.Prepared.Output != "" || !result.Prepared.AdHocSigned || g.installs != 2 || len(g.uploads) != 2 || g.lookups != 1 {
+			t.Fatal(result, err, g.installs, g.lookups)
+		}
+	}
+}
+
+func TestInstallDeviceFactsScopedToDeployment(t *testing.T) {
+	meta := testfixture.Metadata()
+	meta["MinimumOSVersion"] = "17.0"
+	const root = "Payload/Example.app/"
+	src := testfixture.File(t, testfixture.Archive(t,
+		testfixture.Entry{Name: root + "Info.plist", Data: testfixture.Plist(t, meta, plist.BinaryFormat)},
+		testfixture.Entry{Name: root + "Example", Data: testfixture.MachO(false)}))
+	rejected := &guest.RPCRejection{Method: "apps.install", Code: "InvalidEntitlements"}
+	g := &retryGuest{failures: []error{rejected, rejected}}
+	for deployment := 1; deployment <= 2; deployment++ {
+		r, err := InstallWithFallback(t.Context(), g, src, false, ipa.Options{Signer: "invalid", Device: ipa.Device{Version: "1.0"}}, nil)
+		if err == nil || !errors.Is(err, rejected) || r.FallbackReason != "InvalidEntitlements" || g.lookups != deployment || g.installs != deployment {
+			t.Fatal("guest facts must come from one RPC per deployment", err, g.lookups, g.installs)
 		}
 	}
 }

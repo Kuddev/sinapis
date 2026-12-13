@@ -28,6 +28,45 @@ func inputRecorder(t *testing.T) (*deviceInput, *[]*agentv1.InputEvent) {
 	return i, &events
 }
 
+// Measure event construction on the window thread before queue coalescing.
+func BenchmarkDeviceMotion(b *testing.B) {
+	for mode, name := range []string{"Touch", "TwoFingers", "Tablet"} {
+		b.Run(name, func(b *testing.B) {
+			var last []*agentv1.InputEvent
+			i := deviceInput{mode: mode, send: func(batch []*agentv1.InputEvent) { last = batch }}
+			p := gfx.Point{X: .25, Y: .75}
+			b.ReportAllocs()
+			for b.Loop() {
+				if mode == 2 {
+					i.point(p)
+				} else {
+					i.fingers(agentv1.Touch_MOVE, p)
+				}
+			}
+			if len(last) == 0 || last[len(last)-1].Sequence != i.sequence {
+				b.Fatal("lost motion")
+			}
+		})
+	}
+}
+
+func TestDeviceMotionKeepsQueuedBatchesIntact(t *testing.T) {
+	var batches [][]*agentv1.InputEvent
+	i := deviceInput{send: func(batch []*agentv1.InputEvent) { batches = append(batches, batch) }}
+	for _, x := range []float32{.25, .5} {
+		p := gfx.Point{X: x}
+		i.mode = 0
+		i.fingers(agentv1.Touch_MOVE, p)
+		i.mode = 1
+		i.fingers(agentv1.Touch_MOVE, p)
+		i.point(p)
+	}
+	if len(batches) != 6 || batches[0][0].GetTouch().X != .25 || batches[1][0].GetTouch().X != .25 ||
+		batches[1][1].GetTouch().X != .75 || batches[2][0].GetPointer().X != .25 || batches[2][0].Sequence != 4 {
+		t.Fatal("later motion changed a queued input batch")
+	}
+}
+
 func TestDeviceTouchDragClampsAndPreservesLongPress(t *testing.T) {
 	i, events := inputRecorder(t)
 	screen := gfx.Rect{X: 100, Y: 80, Width: 200, Height: 400}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -132,7 +134,10 @@ func TestCancellation(t *testing.T) {
 }
 
 func TestAppRPCWaitsForResultWithinCallerDeadline(t *testing.T) {
-	for _, method := range []string{"apps.install", "apps.launch", "setup.status", "setup.skip", "screen.unlock", "apps.foreground", "device.info"} {
+	for _, method := range []string{
+		"apps.install", "apps.launch", "setup.status", "setup.skip", "screen.unlock", "apps.foreground", "device.info",
+		"screen.screenshot", "apps.list", "apps.terminate", "logs.syslog", "logs.crashes", "logs.crash",
+	} {
 		t.Run(method, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct{ ID uint64 }
@@ -246,6 +251,76 @@ func TestRPCRejectionRequiresMatchingEnvelope(t *testing.T) {
 		s.Close()
 		var rejection *RPCRejection
 		if err == nil || errors.As(err, &rejection) != tc.rejected || tc.rejected && (rejection.Code != "MIInstallerBusy" || rejection.Method != "apps.install") {
+			t.Fatal(tc.body, err)
+		}
+	}
+}
+
+func TestUploadWaitsForGuestWriteAfterBridgeFlush(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			return
+		}
+		select {
+		case <-time.After(30 * time.Millisecond):
+			io.WriteString(w, `{"ok":true}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	client, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.transport.ResponseHeaderTimeout = time.Millisecond
+	for _, d := range []time.Duration{time.Second, 5 * time.Millisecond} {
+		ctx, cancel := context.WithTimeout(t.Context(), d)
+		err := client.Upload(ctx, "/tmp/test.ipa", strings.NewReader("ipa"), 3)
+		cancel()
+		if d == time.Second && err != nil || d < time.Second && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(d, err)
+		}
+		if client.transport.ResponseHeaderTimeout != time.Millisecond {
+			t.Fatal("guest control timeout changed")
+		}
+	}
+}
+
+func TestUploadChecksGuestReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"ok":true}`, true},
+		{`{"result":{"path":"/tmp/a+ b","size":3}}`, true},
+		{`{"ok":false}`, false},
+		{`{"ok":true,"error":"write failed"}`, false},
+		{`{"ok":true,"result":null}`, false},
+		{`{"result":{"path":"/tmp/a+ b","size":2}}`, false},
+		{`{"result":{"path":"/tmp/a+ b"}}`, false},
+		{`{"result":{"path":"/tmp/other","size":3}}`, false},
+		{`{}`, false},
+		{"", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasSuffix(r.URL.RawQuery, "a%2B%20b") {
+				t.Error(r.URL.RawQuery)
+			}
+			if n, err := io.Copy(io.Discard, r.Body); err != nil || n != 3 {
+				t.Error(n, err)
+			}
+			io.WriteString(w, tc.body)
+		}))
+		c, err := New(srv.URL)
+		if err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+		err = c.Upload(t.Context(), "/tmp/a+ b", strings.NewReader("ipa"), 3)
+		c.Close()
+		srv.Close()
+		if (err == nil) != tc.ok {
 			t.Fatal(tc.body, err)
 		}
 	}

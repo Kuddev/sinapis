@@ -42,6 +42,16 @@ func TestNativeCommandTranslationSettings(t *testing.T) {
 		"VPHONE_FAST_CNT":         {"1", "0"},
 		"VPHONE_RET_PREFETCH":     prefetch,
 		"QEMU_TLB_UNSYNCED":       {"2", "0"},
+		"SINAPIS_TCG_NEON":        {"1", "0"},
+	}
+	if got := appleReturnPrefetch("amd64", "", ""); got != "0" {
+		t.Fatalf("amd64 default prefetch = %q, want 0", got)
+	}
+	if got := appleReturnPrefetch("amd64", "0", ""); got != "2" {
+		t.Fatalf("amd64 without RAS prefetch = %q, want 2", got)
+	}
+	if got := appleReturnPrefetch("arm64", "", ""); got != "2" {
+		t.Fatalf("arm64 default prefetch = %q, want 2", got)
 	}
 	for _, override := range []bool{false, true} {
 		name := "pinned defaults"
@@ -155,8 +165,8 @@ func TestNativeDisplayAndCPUDefaults(t *testing.T) {
 func TestNativeResourceLimits(t *testing.T) {
 	for _, test := range []struct{ gib, win, linux, arm int }{
 		{0, 1024, 2048, 2048}, {8, 512, 512, 512}, {12, 1024, 1024, 1024},
-		{16, 1024, 2048, 2048}, {23, 1024, 2048, 2048}, {24, 1280, 2048, 2560},
-		{31, 1280, 2048, 2560}, {32, 1536, 2048, 3072}, {128, 1536, 2048, 3072},
+		{16, 1536, 2048, 2048}, {23, 1536, 2048, 2048}, {24, 2048, 2048, 2560},
+		{31, 2048, 2048, 2560}, {32, 2048, 2048, 3072}, {128, 2048, 2048, 3072},
 	} {
 		if recommendedTBSizeMB(test.gib, "windows", "amd64") != test.win ||
 			recommendedTBSizeMB(test.gib, "linux", "amd64") != test.linux ||
@@ -267,5 +277,32 @@ func TestCoreCannotClaimGraphicIOS(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(cmd.Args, " "), "memory-backend") {
 		t.Fatal("headless core requested unimplemented shared graphics RAM")
+	}
+}
+
+func TestWindowsShaderCacheEnv(t *testing.T) {
+	vmDir := filepath.Join(t.TempDir(), "iphone16")
+	shaderDir := filepath.Join(vmDir, "cache", "shaders")
+	dxvkDir := filepath.Join(vmDir, "cache", "dxvk")
+	env := shaderCacheEnv(vmDir, "windows", func(key string) string {
+		if key == "AMD_VK_PIPELINE_CACHE_PATH" {
+			return "C:\\custom-amd"
+		}
+		return ""
+	})
+	for _, want := range []string{
+		"DXVK_STATE_CACHE_PATH=" + dxvkDir,
+		"VK_ICD_CACHE_DIR=" + shaderDir,
+		"__GL_SHADER_DISK_CACHE_PATH=" + shaderDir,
+		"__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
+	} {
+		if !slices.Contains(env, want) {
+			t.Errorf("windows shaderCacheEnv missing %s: %v", want, env)
+		}
+	}
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "AMD_VK_PIPELINE_CACHE_PATH=") {
+			t.Errorf("windows shaderCacheEnv overrode caller AMD_VK_PIPELINE_CACHE_PATH: %v", env)
+		}
 	}
 }

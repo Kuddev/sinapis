@@ -26,6 +26,10 @@ func TestGuestInstallFallback(t *testing.T) {
 	}
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == "/v1/files/content" {
 			if _, err := io.Copy(io.Discard, r.Body); err != nil {
 				t.Error(err)

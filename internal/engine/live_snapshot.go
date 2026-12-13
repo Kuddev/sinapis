@@ -32,25 +32,33 @@ func runHMCSnapshot(ctx context.Context, endpoint, op, name string) error {
 		return monitorError(snapCtx, err)
 	}
 	defer m.close()
-	// Extend socket deadline for VM RAM serialization/deserialization.
-	if d, ok := snapCtx.Deadline(); ok {
-		_ = m.conn.SetDeadline(d)
-	}
 	return m.hmpSnapshot(snapCtx, op, name)
 }
 
 func (m *monitor) hmpSnapshot(ctx context.Context, op, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Only the mutation needs the longer budget for RAM and disk I/O.
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := m.conn.SetDeadline(deadline); err != nil {
+			return monitorError(ctx, err)
+		}
+	}
 	raw, err := m.callWithArgs("human-monitor-command", map[string]any{
 		"command-line": fmt.Sprintf("%s %s", op, name),
 	})
 	if err != nil {
 		return classifySnapshotError(monitorError(ctx, err), "")
 	}
-	var output string
+	var output *string
 	if err := json.Unmarshal(raw, &output); err != nil {
 		return fmt.Errorf("解析 QMP %s 输出失败：%w", op, err)
 	}
-	trimmed := strings.TrimSpace(output)
+	if output == nil {
+		return fmt.Errorf("QMP %s 缺少输出", op)
+	}
+	trimmed := strings.TrimSpace(*output)
 	if trimmed != "" && !isHMCWarningOnly(trimmed) {
 		return classifySnapshotError(errors.New(trimmed), trimmed)
 	}
@@ -107,15 +115,35 @@ func DeleteLiveSnapshot(ctx context.Context, endpoint, name string) error {
 
 // blockSnapshots reads snapshots from the active writable image of each drive.
 // A full snapshot has VM state on one drive and disk-only entries on the others.
-func (m *monitor) blockSnapshots(ctx context.Context, profile vm.GuestProfileID) ([]vm.SnapshotRecord, error) {
+func (m *monitor) blockSnapshots(ctx context.Context, profile vm.GuestProfileID, name string) ([]vm.SnapshotRecord, error) {
+	// A stalled inventory holds the VM control lock, including shutdown.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := m.conn.SetDeadline(deadline); err != nil {
+		return nil, monitorError(ctx, err)
+	}
 	data, err := m.call("query-block")
 	if err != nil {
 		return nil, monitorError(ctx, err)
 	}
-	return snapshotInventory(data, profile)
+	if name == "" {
+		return snapshotInventory(data, profile)
+	}
+	return matchingSnapshots(data, profile, name)
 }
 
 func snapshotInventory(data []byte, profile vm.GuestProfileID) ([]vm.SnapshotRecord, error) {
+	records, err := matchingSnapshots(data, profile, "")
+	if len(records) > 1 {
+		sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
+	}
+	return records, err
+}
+
+// A named operation still checks every writable drive but only builds the
+// requested generation. An empty name selects the full inventory.
+func matchingSnapshots(data []byte, profile vm.GuestProfileID, name string) ([]vm.SnapshotRecord, error) {
 	var drives []struct {
 		Inserted *struct {
 			ReadOnly bool `json:"ro"`
@@ -132,11 +160,15 @@ func snapshotInventory(data []byte, profile vm.GuestProfileID) ([]vm.SnapshotRec
 	if err := json.Unmarshal(data, &drives); err != nil {
 		return nil, err
 	}
+	if drives == nil {
+		return nil, errors.New("QMP 未返回磁盘列表")
+	}
 	// Interrupted savevm can leave only part of a drive set. Keep its
 	// name reserved, but never offer it as a restorable generation.
 	type group struct {
 		record         vm.SnapshotRecord
 		drives, states int
+		lastDrive      int
 		invalid        bool
 	}
 	groups := make(map[string]*group)
@@ -146,9 +178,8 @@ func snapshotInventory(data []byte, profile vm.GuestProfileID) ([]vm.SnapshotRec
 			continue
 		}
 		writable++
-		seen := make(map[string]bool)
 		for _, s := range drive.Inserted.Image.Snapshots {
-			if vm.ValidateSnapshotName(s.Name) != nil {
+			if name != "" && s.Name != name || vm.ValidateSnapshotName(s.Name) != nil {
 				continue
 			}
 			g := groups[s.Name]
@@ -161,10 +192,10 @@ func snapshotInventory(data []byte, profile vm.GuestProfileID) ([]vm.SnapshotRec
 					}
 				}
 			}
-			if seen[s.Name] || s.StateBytes < 0 || s.Nanos < 0 || s.Nanos >= 1e9 || !g.record.CreatedAt.Equal(time.Unix(s.Seconds, s.Nanos)) {
+			if g.lastDrive == writable || s.StateBytes < 0 || s.Nanos < 0 || s.Nanos >= 1e9 || !g.record.CreatedAt.Equal(time.Unix(s.Seconds, s.Nanos)) {
 				g.invalid = true
 			}
-			seen[s.Name] = true
+			g.lastDrive = writable
 			g.drives++
 			if s.StateBytes > 0 {
 				g.states++
@@ -179,7 +210,6 @@ func snapshotInventory(data []byte, profile vm.GuestProfileID) ([]vm.SnapshotRec
 		}
 		records = append(records, g.record)
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
 	return records, nil
 }
 
@@ -190,11 +220,15 @@ func LiveSnapshot(ctx context.Context, endpoint, op, name string) (any, error) {
 }
 
 func GuestLiveSnapshot(ctx context.Context, endpoint, op, name string, profile vm.GuestProfileID) (any, error) {
-
-	if op != "snapshot.list" {
+	switch op {
+	case "snapshot.list":
+		name = ""
+	case "snapshot.create", "snapshot.restore", "snapshot.delete":
 		if err := vm.ValidateSnapshotName(name); err != nil {
 			return nil, err
 		}
+	default:
+		return nil, fmt.Errorf("未知快照操作 %q", op)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -203,55 +237,35 @@ func GuestLiveSnapshot(ctx context.Context, endpoint, op, name string, profile v
 		return nil, monitorError(ctx, err)
 	}
 	defer m.close()
-	deadline, _ := ctx.Deadline()
-	if err := m.conn.SetDeadline(deadline); err != nil {
-		return nil, err
-	}
-	records, err := m.blockSnapshots(ctx, profile)
+	records, err := m.blockSnapshots(ctx, profile, name)
 	if err != nil {
 		return nil, err
 	}
 	if op == "snapshot.list" {
 		return slices.DeleteFunc(records, func(s vm.SnapshotRecord) bool { return s.VMStateBytes == 0 }), nil
 	}
-	var found *vm.SnapshotRecord
-	for i := range records {
-		s := &records[i]
-		if s.Name != name {
-			continue
-		}
-		if op == "snapshot.create" {
+	if op == "snapshot.create" {
+		if len(records) != 0 {
 			return nil, fmt.Errorf("快照 %q 已存在", name)
 		}
-		if s.VMStateBytes > 0 || op == "snapshot.delete" && s.WarmSlot > 0 {
-			found = s
-			break
-		}
-	}
-	switch op {
-	case "snapshot.create":
 		if err := m.hmpSnapshot(ctx, "savevm", name); err != nil {
 			return nil, err
 		}
-		records, err = m.blockSnapshots(ctx, profile)
+		records, err = m.blockSnapshots(ctx, profile, name)
 		if err != nil {
 			return nil, fmt.Errorf("QEMU 已保存快照，读取记录失败：%w", err)
 		}
-		for _, s := range records {
-			if s.Name == name && s.VMStateBytes > 0 {
-				return s, nil
-			}
+		if len(records) == 0 || records[0].VMStateBytes == 0 {
+			return nil, errors.New("QEMU 未返回含运行状态的快照记录")
 		}
-		return nil, errors.New("QEMU 未返回含运行状态的快照记录")
-	case "snapshot.restore", "snapshot.delete":
-		if found == nil {
-			return nil, fmt.Errorf("找不到名为 %q 的热快照", name)
-		}
-		if op == "snapshot.restore" {
-			return *found, m.hmpSnapshot(ctx, "loadvm", name)
-		}
-		return map[string]string{"deleted": name}, m.hmpSnapshot(ctx, "delvm", name)
-	default:
-		return nil, fmt.Errorf("未知快照操作 %q", op)
+		return records[0], nil
 	}
+	// Incomplete warm slots remain deletable so a failed save can be cleaned up.
+	if len(records) == 0 || records[0].VMStateBytes == 0 && !(op == "snapshot.delete" && records[0].WarmSlot > 0) {
+		return nil, fmt.Errorf("找不到名为 %q 的热快照", name)
+	}
+	if op == "snapshot.restore" {
+		return records[0], m.hmpSnapshot(ctx, "loadvm", name)
+	}
+	return map[string]string{"deleted": name}, m.hmpSnapshot(ctx, "delvm", name)
 }

@@ -15,13 +15,14 @@ const deviceInputQueue = 128
 // displayStream is a latest-frame mailbox independent of task progress. It
 // retains at most one unread lease and never replaces an input transition.
 type displayStream struct {
-	id      string
-	cancel  context.CancelFunc
-	input   *displayInputs
-	done    chan struct{}
-	mu      sync.Mutex
-	pending *uiapi.DisplayUpdate
-	stopped bool
+	id         string
+	cancel     context.CancelFunc
+	input      *displayInputs
+	done       chan struct{}
+	mu         sync.Mutex
+	pending    uiapi.DisplayUpdate
+	hasPending bool
+	stopped    bool
 }
 
 func releaseDisplayFrame(f *uiapi.DisplayFrame) {
@@ -38,7 +39,9 @@ func (s *displayStream) publish(update uiapi.DisplayUpdate, wake func()) {
 		return
 	}
 	var dropped *uiapi.DisplayFrame
-	if previous := s.pending; previous != nil {
+	notify := !s.hasPending
+	if s.hasPending {
+		previous := &s.pending
 		if update.Frame == nil {
 			update.Frame = previous.Frame
 		} else {
@@ -57,29 +60,29 @@ func (s *displayStream) publish(update uiapi.DisplayUpdate, wake func()) {
 			update.Err = previous.Err
 		}
 	}
-	s.pending = &update
+	s.pending, s.hasPending = update, true
 	s.mu.Unlock()
 	releaseDisplayFrame(dropped)
-	wake()
+	if notify {
+		wake()
+	}
 }
 
-func (s *displayStream) take() *uiapi.DisplayUpdate {
+func (s *displayStream) take() (uiapi.DisplayUpdate, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	u := s.pending
-	s.pending = nil
-	return u
+	u, ok := s.pending, s.hasPending
+	s.pending, s.hasPending = uiapi.DisplayUpdate{}, false
+	return u, ok
 }
 
 func (s *displayStream) stop() {
 	s.mu.Lock()
 	s.stopped = true
-	u := s.pending
-	s.pending = nil
+	f := s.pending.Frame
+	s.pending, s.hasPending = uiapi.DisplayUpdate{}, false
 	s.mu.Unlock()
-	if u != nil {
-		releaseDisplayFrame(u.Frame)
-	}
+	releaseDisplayFrame(f)
 	s.cancel()
 }
 
@@ -93,11 +96,11 @@ func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySes
 		if !ok {
 			return ctx.Err()
 		}
-		if motion(input) {
+		if input.move {
 			moveAt = time.Now().Add(design.DeviceInputInterval)
 		}
 		inputCtx, cancel := context.WithTimeout(ctx, timeout)
-		err := session.Send(inputCtx, input)
+		err := session.Send(inputCtx, input.DisplayInput)
 		cancel()
 		if err != nil {
 			return err
@@ -280,8 +283,8 @@ func (m *Model) drainDisplay() {
 	if v.stream == nil {
 		return
 	}
-	u := v.stream.take()
-	if u == nil {
+	u, ok := v.stream.take()
+	if !ok {
 		return
 	}
 	if u.HealthKnown {

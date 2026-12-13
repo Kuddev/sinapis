@@ -68,7 +68,7 @@ func InstallWithProgress(ctx context.Context, client Guest, path string, launch 
 
 type Progress func(stage string, progress float32, bundleID string, size int64)
 
-func installFile(ctx context.Context, client Guest, f *os.File, expectedID string, launch bool, update Progress) (Result, error) {
+func installFile(ctx context.Context, client Guest, device *ipa.Device, f *os.File, expectedID string, launch bool, update Progress) (Result, error) {
 	var result Result
 	notify := func(stage string, progress float32) {
 		if update != nil {
@@ -86,10 +86,9 @@ func installFile(ctx context.Context, client Guest, f *os.File, expectedID strin
 	if !s.Mode().IsRegular() {
 		return result, fmt.Errorf("IPA 必须是普通文件")
 	}
-	var device ipa.Device
 	preflightFailure := func(cause error) (Result, error) {
 		if ctx.Err() == nil {
-			_, plan, scanErr := ipa.PlanFile(ctx, f, ipa.Options{Device: device, StripIncompatible: true})
+			_, plan, scanErr := ipa.PlanFile(ctx, f, ipa.Options{Device: *device, StripIncompatible: true})
 			if scanErr == nil {
 				result.Plan = &plan
 			}
@@ -109,14 +108,14 @@ func installFile(ctx context.Context, client Guest, f *os.File, expectedID strin
 	if !result.App.CodeSigned {
 		return preflightFailure(ipa.ErrUnsigned)
 	}
-	result.Warning, err = checkCompatibility(ctx, client, &result.App, &device)
+	result.Warning, err = checkCompatibility(ctx, client, &result.App, device, notify)
 	if err != nil {
 		if device.Version != "" {
 			return preflightFailure(err)
 		}
 		return result, err
 	}
-	plan := result.App.Compatibility(device)
+	plan := result.App.Compatibility(*device)
 	result.Plan = &plan
 	if weak := result.App.MissingWeakLibraries; len(weak) != 0 {
 		result.warn("缺少可选动态库：" + strings.Join(weak, "\n"))
@@ -152,11 +151,18 @@ func installFile(ctx context.Context, client Guest, f *os.File, expectedID strin
 		return result, fmt.Errorf("应用已安装，启动前取消：%w", err)
 	}
 	notify("启动应用", -1)
-	data, err = client.RPC(ctx, "apps.launch", map[string]string{"bundle_id": result.App.BundleID})
-	if err != nil {
+	var launchFailed bool
+	launched, err := guest.LaunchApp(ctx, func(ctx context.Context, method string, params any) (json.RawMessage, error) {
+		if method == "apps.foreground" {
+			notify("核实应用前台状态", -1)
+		}
+		reply, err := client.RPC(ctx, method, params)
+		launchFailed = method == "apps.launch" && err != nil
+		return reply, err
+	}, result.App.BundleID)
+	if launchFailed {
 		return result, fmt.Errorf("应用已安装，但启动失败：%w", err)
 	}
-	launched, err := guest.DecodeLaunch(data)
 	result.GuestLaunch = launched
 	result.PID, result.FrontmostVerified = launched.PID, launched.FrontmostVerified
 	result.warn(launched.Warning)
@@ -187,6 +193,10 @@ func (r *progressReader) Read(p []byte) (int, error) {
 	if n > 0 && r.total > 0 && (time.Since(r.last) >= 100*time.Millisecond || r.read == r.total) {
 		r.last = time.Now()
 		r.update("上传 IPA", float32(r.read)/float32(r.total))
+		if r.read == r.total {
+			// HTTP can still be flushing buffered bytes after the last file read.
+			r.update("等待客体确认 IPA 写入", -1)
+		}
 	}
 	return n, err
 }

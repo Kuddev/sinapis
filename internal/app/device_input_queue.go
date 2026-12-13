@@ -9,28 +9,32 @@ import (
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
-// One window producer and one ordered sender. Only consecutive, unsent
-// MOVE packets with the same contacts may replace each other.
+type queuedInput struct {
+	uiapi.DisplayInput
+	move bool
+}
+
+// One display, one window producer and one ordered sender. Only consecutive,
+// unsent MOVE packets with the same contacts may replace each other.
 type displayInputs struct {
-	mu    sync.Mutex
-	ready chan struct{}
-	items []uiapi.DisplayInput
-	head  int
-	count int
+	mu      sync.Mutex
+	ready   chan struct{}
+	items   []queuedInput
+	head    int
+	count   int
+	buttons uint32
+	timer   *time.Timer // owned by the sender
 }
 
 func newDisplayInputs(capacity int) *displayInputs {
-	return &displayInputs{ready: make(chan struct{}, 1), items: make([]uiapi.DisplayInput, capacity)}
+	return &displayInputs{ready: make(chan struct{}, 1), items: make([]queuedInput, capacity)}
 }
 
-func motion(input uiapi.DisplayInput) bool {
+func touchMotion(input uiapi.DisplayInput) bool {
 	if input.Button != "" || len(input.Events) == 0 {
 		return false
 	}
 	for _, event := range input.Events {
-		if event.GetPointer() != nil {
-			continue
-		}
 		t := event.GetTouch()
 		if t == nil || t.Phase != agentv1.Touch_MOVE {
 			return false
@@ -39,8 +43,8 @@ func motion(input uiapi.DisplayInput) bool {
 	return true
 }
 
-func continuesMotion(prev, next uiapi.DisplayInput) bool {
-	if len(prev.Events) != len(next.Events) || !motion(prev) || !motion(next) {
+func continuesMotion(prev, next queuedInput) bool {
+	if !prev.move || !next.move || len(prev.Events) != len(next.Events) {
 		return false
 	}
 	for i, a := range prev.Events {
@@ -62,17 +66,28 @@ func continuesMotion(prev, next uiapi.DisplayInput) bool {
 func (q *displayInputs) push(input uiapi.DisplayInput) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	item := queuedInput{DisplayInput: input, move: touchMotion(input)}
+	// Tablet packets carry the current button mask, not a phase. Preserve
+	// the exact down/up position even when subsequent motion is queued.
+	buttons := q.buttons
+	if len(input.Events) == 1 && input.Button == "" {
+		if p := input.Events[0].GetPointer(); p != nil {
+			buttons = p.Buttons
+			item.move = buttons == q.buttons
+		}
+	}
 	if q.count > 0 {
 		last := (q.head + q.count - 1) % len(q.items)
-		if continuesMotion(q.items[last], input) {
-			q.items[last] = input
+		if continuesMotion(q.items[last], item) {
+			q.items[last] = item
 			return true
 		}
 	}
 	if q.count == len(q.items) {
 		return false
 	}
-	q.items[(q.head+q.count)%len(q.items)] = input
+	q.buttons = buttons
+	q.items[(q.head+q.count)%len(q.items)] = item
 	q.count++
 	if q.count == 1 {
 		q.ready <- struct{}{}
@@ -80,26 +95,36 @@ func (q *displayInputs) push(input uiapi.DisplayInput) bool {
 	return true
 }
 
-func (q *displayInputs) next(ctx context.Context, moveAt time.Time) (uiapi.DisplayInput, bool) {
+func (q *displayInputs) next(ctx context.Context, moveAt time.Time) (queuedInput, bool) {
 	select {
 	case <-ctx.Done():
-		return uiapi.DisplayInput{}, false
+		return queuedInput{}, false
 	case <-q.ready:
 	}
 	q.mu.Lock()
 	// Keep the head replaceable while waiting for the next input tick.
 	// No timer runs between gestures, and transitions never start a timer.
-	if delay := time.Until(moveAt); delay > 0 && motion(q.items[q.head]) {
+	var delay time.Duration
+	if q.items[q.head].move {
+		delay = time.Until(moveAt)
+	}
+	if delay > 0 {
 		q.mu.Unlock()
+		if q.timer == nil {
+			q.timer = time.NewTimer(delay)
+		} else {
+			q.timer.Reset(delay)
+		}
 		select {
 		case <-ctx.Done():
-			return uiapi.DisplayInput{}, false
-		case <-time.After(delay):
+			q.timer.Stop()
+			return queuedInput{}, false
+		case <-q.timer.C:
 		}
 		q.mu.Lock()
 	}
 	input := q.items[q.head]
-	q.items[q.head] = uiapi.DisplayInput{}
+	q.items[q.head] = queuedInput{}
 	q.head = (q.head + 1) % len(q.items)
 	q.count--
 	if q.count != 0 {

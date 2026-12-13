@@ -312,7 +312,9 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 	c.RoundedOutline(insetRect(g.body, design.Hairline), g.radius-design.Hairline, design.Hairline, p.BodyHighlight)
 	c.Fill(g.screen, design.Black)
 	if v.frame == nil {
-		drawCoverBitmap(c, design.DefaultWallpaper(true), g.screen)
+		if v.model.hasWallpaper() {
+			drawCoverBitmap(c, design.DefaultWallpaper(true), g.screen)
+		}
 		drawStandbyPhoneChrome(c, g.screen, v.model.settings.Language == "en")
 	} else {
 		progress := design.One
@@ -322,10 +324,8 @@ func (v *deviceView) paint(d *ui.DrawContext) {
 				duration = design.Fast
 			}
 			progress = min(design.One, float32(v.model.now-v.revealAt)/float32(duration))
-			if progress < design.One {
-				drawCoverBitmap(c, design.DefaultWallpaper(true), g.screen)
-			}
 		}
+		// F7 publishes opaque pixels. Only the reveal veil above them is visible.
 		if v.bitmap.Pix == nil || v.bitmap.ID != v.screenID.Bits() {
 			f := v.frame.Frame
 			dirty, base := v.frameDamage()

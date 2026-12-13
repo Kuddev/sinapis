@@ -4,8 +4,9 @@ package framebus
 
 import (
 	"errors"
-	"golang.org/x/sys/unix"
 	"os"
+
+	"golang.org/x/sys/unix"
 )
 
 type SharedTexture struct{}
@@ -29,7 +30,11 @@ func Open(path string) (*Buffer, error) {
 	if err != nil || !os.SameFile(stat, current) {
 		return nil, errors.New("shared frame file changed")
 	}
-	data, err := unix.Mmap(int(f.Fd()), 0, int(current.Size()), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	return mapFrameFile(path, f.Fd(), int(current.Size()))
+}
+
+func mapFrameFile(_ string, fd uintptr, size int) (*Buffer, error) {
+	data, err := unix.Mmap(int(fd), 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return nil, err
 	}

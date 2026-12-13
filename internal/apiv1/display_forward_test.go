@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	agentv1 "github.com/Kuddev/sinapis/api/sinapis/agent/v1"
+	"github.com/Kuddev/sinapis/internal/control"
+	"github.com/Kuddev/sinapis/internal/runtimeui"
+	"github.com/Kuddev/sinapis/internal/service"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/vm"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -15,6 +20,55 @@ import (
 
 // A service can expose Load/Run while the host supplies displays separately.
 type displayControlOnly struct{ uiapi.Backend }
+
+type liveDisplayController struct {
+	runtimeui.Controller
+	*displayBackendFixture
+	device uiapi.Device
+}
+
+func (b liveDisplayController) List(context.Context) ([]vm.Record, error) {
+	return nil, errors.New("unexpected library scan")
+}
+
+func (b liveDisplayController) ActiveDisplayDevice(id string) *uiapi.Device {
+	if id != displayVM {
+		return nil
+	}
+	return &b.device
+}
+
+func TestDisplayChecksLiveDeviceWithoutLibraryScan(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		shm   bool
+		want  codes.Code
+	}{{"starting", true, codes.OK}, {"stopped", true, codes.FailedPrecondition}, {"running", false, codes.FailedPrecondition}} {
+		var lookups atomic.Int32
+		c, _, backend := startDisplayAPI(t, false, func(s *Server) {
+			b := s.Backend.(*displayBackendFixture)
+			b.capabilities["frames.shm"] = uiapi.Capability{Available: tc.shm}
+			host := service.New(t.TempDir())
+			host.Runtime = &runtimeui.Backend{ControllerFor: func(control.Options) runtimeui.Controller {
+				lookups.Add(1)
+				return liveDisplayController{displayBackendFixture: b, device: uiapi.Device{ID: displayVM, State: tc.state, Capabilities: b.capabilities}}
+			}}
+			s.Backend = host
+		})
+		session, err := c.OpenDisplay(t.Context(), uiapi.DisplayRequest{ID: displayVM, Scale: 1})
+		if status.Code(err) != tc.want {
+			t.Fatalf("%s shm=%t: got %v, want %v", tc.state, tc.shm, err, tc.want)
+		}
+		if session != nil {
+			session.Close()
+		} else if len(backend.opened) != 0 {
+			t.Fatal("ineligible VM reached display bind")
+		}
+		if lookups.Load() != 1 {
+			t.Fatalf("resolved display controller %d times", lookups.Load())
+		}
+	}
+}
 
 func TestDisplaySeparateBackendForwardsRequestInputAndLeases(t *testing.T) {
 	path, owner := sharedFixture(t)

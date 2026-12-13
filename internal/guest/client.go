@@ -132,6 +132,11 @@ func (c *Client) withHeaderTimeout(timeout time.Duration) *Client {
 	return &Client{http: &httpClient, transport: transport, base: c.base}
 }
 
+type httpStatusError struct {
+	code int
+	error
+}
+
 func (c *Client) request(ctx context.Context, method, path, contentType string, body io.Reader, size int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
@@ -143,6 +148,10 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	launch, _ := ctx.Value(launchRequestKey{}).(*LaunchTiming)
+	if launch != nil {
+		req.Header.Set(bridgeTimingHeader, "1")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -153,6 +162,9 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 		return nil, fmt.Errorf("客体请求失败：%w", err)
 	}
 	defer resp.Body.Close()
+	if launch != nil {
+		launch.Bridge = parseBridgeTiming(resp.Header.Get(bridgeTimingHeader))
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取客体响应：%w", err)
@@ -161,7 +173,13 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 		return nil, errors.New("客体响应超过 4 MiB 上限")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("客体返回 HTTP %d：%s", resp.StatusCode, limited(data, 1024))
+		err := &httpStatusError{resp.StatusCode, fmt.Errorf("客体返回 HTTP %d：%s", resp.StatusCode, limited(data, 1024))}
+		// APIWire returns RPC errors as HTTP 400. Keep small envelopes for
+		// callers that can validate the request ID before a read-only fallback.
+		if path == "/v1/rpc" && resp.StatusCode == http.StatusBadRequest && len(data) <= 4096 {
+			return data, err
+		}
+		return nil, err
 	}
 	return data, nil
 }
@@ -199,9 +217,46 @@ func (c *Client) Health(ctx context.Context) (json.RawMessage, error) {
 	return json.RawMessage(data), nil
 }
 
+func fileEndpoint(path string) string {
+	// Foundation's URLComponents treats '+' as a literal, not a space.
+	return "/v1/files/content?path=" + strings.ReplaceAll(url.QueryEscape(path), "+", "%20")
+}
+
 func (c *Client) Upload(ctx context.Context, guestPath string, r io.Reader, size int64) error {
-	_, err := c.request(ctx, http.MethodPut, "/v1/files/content?"+url.Values{"path": {guestPath}}.Encode(), "application/octet-stream", r, size)
-	return err
+	if r == nil || size < 0 || !strings.HasPrefix(guestPath, "/") || strings.ContainsRune(guestPath, 0) {
+		return errors.New("无效的客体上传路径、来源或长度")
+	}
+	// The local bridge can buffer the tail of the upload well before
+	// the guest drains it and acknowledges the final disk write.
+	uploader := c
+	if c.transport != nil && c.transport.ResponseHeaderTimeout < maxOperationTimeout {
+		uploader = c.withHeaderTimeout(maxOperationTimeout)
+		defer uploader.Close()
+	}
+	data, err := uploader.request(ctx, http.MethodPut, fileEndpoint(guestPath), "application/octet-stream", r, size)
+	if err != nil {
+		return err
+	}
+	var reply struct {
+		OK     *bool
+		Result json.RawMessage
+		Error  json.RawMessage
+	}
+	if json.Unmarshal(data, &reply) != nil || reply.OK != nil && !*reply.OK || len(reply.Error) > 0 && string(reply.Error) != "null" {
+		return errors.New("客体未确认文件写入")
+	}
+	// Older adapters only send an explicit positive acknowledgement.
+	if reply.Result == nil && reply.OK != nil && *reply.OK {
+		return nil
+	}
+	var receipt struct {
+		Path string
+		Size *int64
+	}
+	if json.Unmarshal(reply.Result, &receipt) != nil || receipt.Path != guestPath || receipt.Size == nil || *receipt.Size != size {
+		return errors.New("客体上传回执的目标路径或字节数与请求不符")
+	}
+	return nil
 }
 
 // RPCRejection is a negative acknowledgement for this request. Transport
@@ -225,13 +280,14 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 		return nil, err
 	}
 	requestClient := c
-	// First-boot RPCs can be queued behind DataMigration even after
-	// vphoned answers health. Keep those deadlines local to the call.
+	// DataMigration, screen capture, app enumeration and log collection
+	// can all delay headers long after health checks have started working.
 	var timeout time.Duration
 	switch method {
 	case "apps.install", "apps.launch":
 		timeout = maxOperationTimeout
-	case "setup.status", "setup.skip", "screen.unlock", "apps.foreground", "device.info":
+	case "setup.status", "setup.skip", "screen.unlock", "screen.screenshot", "device.info",
+		"apps.foreground", "apps.list", "apps.terminate", "logs.syslog", "logs.crashes", "logs.crash":
 		timeout = 2 * time.Minute
 	}
 	if c.transport != nil && timeout > c.transport.ResponseHeaderTimeout {
@@ -239,7 +295,7 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 		defer requestClient.Close()
 	}
 	data, err := requestClient.request(ctx, http.MethodPost, "/v1/rpc", "application/json", bytes.NewReader(body), int64(len(body)))
-	if err != nil {
+	if err != nil && (method != "device.screen" || len(data) == 0) {
 		return nil, err
 	}
 	var reply map[string]json.RawMessage
@@ -268,6 +324,9 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 			}
 		}
 		return nil, &RPCRejection{Method: method, Code: code, Message: message}
+	}
+	if err != nil {
+		return nil, err
 	}
 	result, ok := reply["result"]
 	if !ok {

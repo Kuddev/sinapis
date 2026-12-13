@@ -252,6 +252,7 @@ func (s *Server) run(service string, r *pb.Operation, stream grpc.ServerStreamin
 			cancel()
 		}
 	}
+	runCtx = serveLaunchTiming(runCtx, r, publish)
 	final, err := s.Backend.Run(runCtx, operationUI(r), func(e uiapi.Event) { publish(e, false) })
 	if err == nil {
 		err = final.Err

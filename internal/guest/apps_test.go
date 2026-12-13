@@ -157,6 +157,7 @@ func TestDecodeLaunchEvidence(t *testing.T) {
 		{"foreground", `{"pid":0,"frontmost_verified":true}`, false, true, false},
 		{"process only", `{"pid":18,"frontmost_verified":false}`, false, false, true},
 		{"unconfirmed", `{"pid":0,"frontmost_verified":false}`, true, false, false},
+		{"reported failure", `{"pid":0,"frontmost_verified":true,"error":"failed"}`, true, false, false},
 		{"null", `null`, true, false, false},
 		{"empty", `{}`, true, false, false},
 		{"null pid", `{"pid":null,"frontmost_verified":true}`, true, false, false},
@@ -170,6 +171,45 @@ func TestDecodeLaunchEvidence(t *testing.T) {
 				t.Fatalf("result=%+v error=%v", got, err)
 			}
 		})
+	}
+}
+
+func TestLaunchVerifiesOneLateScene(t *testing.T) {
+	const pending = `{"pid":0,"frontmost_verified":false}`
+	const scene = `{"bundle_id":"dev.sinapis.example","pid":729,"verified":true,"source":"frontboard"}`
+	for _, tc := range []struct {
+		name, launch, foreground string
+		want, read               bool
+	}{
+		{"late", pending, scene, true, true},
+		{"other app", pending, strings.Replace(scene, "example", "other", 1), false, true},
+		{"inferred", pending, strings.Replace(scene, "true", "false", 1), false, true},
+		{"no process", pending, strings.Replace(scene, "729", "0", 1), false, true},
+		{"missing source", pending, strings.Replace(scene, "frontboard", "", 1), false, true},
+		{"guest error", pending, strings.Replace(scene, "{", `{"error":"failed",`, 1), false, true},
+		{"malformed", pending, "null", false, true},
+		{"explicit failure", `{"pid":0,"frontmost_verified":false,"error":"failed"}`, scene, false, false},
+		{"invalid launch", `{"pid":0}`, scene, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := false
+			fetch := func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+				if read || method != "apps.foreground" {
+					t.Fatalf("unexpected RPC %s", method)
+				}
+				read = true
+				return json.RawMessage(tc.foreground), nil
+			}
+			r, err := ConfirmLaunch(t.Context(), fetch, "dev.sinapis.example", json.RawMessage(tc.launch))
+			if (err == nil) != tc.want || r.Started() != tc.want || read != tc.read || tc.want && (!r.FrontmostVerified || r.PID != 729) {
+				t.Fatal(r, err, read)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := ConfirmLaunch(ctx, nil, "dev.sinapis.example", json.RawMessage(pending)); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }
 

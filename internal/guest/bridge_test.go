@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -40,14 +41,14 @@ func TestBridgeReleasesCancelledGuestDials(t *testing.T) {
 func TestBridgePreservesUploadAndRPC(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/files/content" {
-			if r.URL.Query().Get("path") != "/var/root/cache/a b.ipa" {
+			if r.URL.Query().Get("path") != "/var/root/cache/a b.ipa" || !strings.Contains(r.URL.RawQuery, "a%20b.ipa") {
 				t.Error("bridge changed encoded path")
 			}
 			data, _ := io.ReadAll(r.Body)
 			if !bytes.Equal(data, []byte("synthetic upload")) {
 				t.Error("bridge changed upload")
 			}
-			io.WriteString(w, `{"ok":true}`)
+			io.WriteString(w, `{"result":{"path":"/var/root/cache/a b.ipa","size":16}}`)
 			return
 		}
 		var request map[string]any
@@ -177,5 +178,65 @@ func TestBridgeAllowsControlDuringLogCapture(t *testing.T) {
 	}
 	if controlErr != nil {
 		t.Fatalf("control request waited for log capture: %v", controlErr)
+	}
+}
+
+func TestLaunchTimingThroughGuestBridge(t *testing.T) {
+	var count atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(bridgeTimingHeader) != "" {
+			t.Error("bridge header forwarded to guest")
+		}
+		count.Add(1)
+		var call struct {
+			ID     uint64
+			Method string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil || call.Method != "apps.launch" {
+			t.Error(err, call)
+			return
+		}
+		w.Header().Set(bridgeTimingHeader, "1,2,3")
+		time.Sleep(5 * time.Millisecond)
+		json.NewEncoder(w).Encode(map[string]any{"id": call.ID, "result": LaunchResult{PID: 123, FrontmostVerified: true}})
+	}))
+	defer upstream.Close()
+	backend := NewWithDialer(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		time.Sleep(5 * time.Millisecond)
+		return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+	})
+	defer backend.Close()
+	bridge := httptest.NewServer(backend.BridgeHandler())
+	defer bridge.Close()
+	client, err := New(bridge.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var sample LaunchTiming
+	ctx := WithLaunchTiming(t.Context(), func(v LaunchTiming) { sample = v })
+	if _, err := client.Launch(ctx, "dev.test"); err != nil {
+		t.Fatal(err)
+	}
+	b := sample.Bridge
+	if b == nil || b.ConnectUS < 4000 || b.WaitUS < 4000 || b.ConnectUS+b.SendUS+b.WaitUS > sample.RPCUS || !sample.Verified {
+		t.Fatal("unexpected bridge timing", sample, b)
+	}
+	t.Logf("RPC %d µs, bridge connect %d, send %d, wait %d µs", sample.RPCUS, b.ConnectUS, b.SendUS, b.WaitUS)
+	res, err := http.Post(bridge.URL+"/v1/rpc", "application/json", strings.NewReader(`{"id":2,"method":"apps.launch"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get(bridgeTimingHeader) != "" || count.Load() != 2 {
+		t.Fatal(res.StatusCode, res.Header, count.Load())
+	}
+}
+
+func TestBridgeTimingInvalidMeasurements(t *testing.T) {
+	for _, v := range []string{"", "1", "0,-1,0", "3,1,4", "1,4,3", "1,2,3,4", "1,2,600000001", "1,2,untrusted", "0,0,9999999999999999999999999999999999"} {
+		if parseBridgeTiming(v) != nil {
+			t.Fatal(v)
+		}
 	}
 }

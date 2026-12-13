@@ -1,10 +1,32 @@
+<div align="center">
+
+<img src="assets/sinapis-icon.svg" width="128" height="128" alt="Sinapis · 芥子" />
+
 # Sinapis · 芥子
 
-[English](README.en.md)
+**芥子纳须弥 —— 基于 Go 与 Mujica 构建的跨平台原生虚拟机启动器**
+
+**简体中文** · [English](README.en.md)
+
+[![Build and validate](https://github.com/Kuddev/sinapis/actions/workflows/build.yml/badge.svg)](https://github.com/Kuddev/sinapis/actions/workflows/build.yml)
+[![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![License](https://img.shields.io/github/license/Kuddev/sinapis?style=flat-square&color=087A60)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2F6FDB?style=flat-square)](docs/architecture.md)
+[![UI](https://img.shields.io/badge/UI-Mujica_Native-087A60?style=flat-square)](https://github.com/Kuddev/mujica-ui)
+[![Portable](https://img.shields.io/badge/Portable-%E2%89%A4%2040%20MB-1F9D55?style=flat-square)](docs/validation.md)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Kuddev/sinapis?style=flat-square&logo=github&color=087A60)](https://github.com/Kuddev/sinapis/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Kuddev/sinapis?style=flat-square&logo=github)](https://github.com/Kuddev/sinapis/network/members)
+[![GitHub Issues](https://img.shields.io/github/issues/Kuddev/sinapis?style=flat-square)](https://github.com/Kuddev/sinapis/issues)
+[![Last Commit](https://img.shields.io/github/last-commit/Kuddev/sinapis?style=flat-square)](https://github.com/Kuddev/sinapis/commits/main)
+[![Repo Size](https://img.shields.io/github/repo-size/Kuddev/sinapis?style=flat-square)](https://github.com/Kuddev/sinapis)
+[![Top Language](https://img.shields.io/github/languages/top/Kuddev/sinapis?style=flat-square&color=00ADD8)](https://github.com/Kuddev/sinapis)
+[![Release](https://img.shields.io/github/v/release/Kuddev/sinapis?include_prereleases&style=flat-square&label=Release)](https://github.com/Kuddev/sinapis/releases)
+
+</div>
 
 Sinapis 是 Go + Mujica 原生虚拟机启动器，取“芥子纳须弥”：安装包保持轻巧，运行时与系统镜像
 按需准备。`v0.1.0-preview` 面向 Windows x64，兼顾 Linux 与 macOS Apple Silicon。
-仓库及预览版保持私有。
 
 当前可以管理已有完整 iOS VM、下载校验运行时，并通过 vphoned 安装和启动 IPA。
 **在 Windows 上开始使用，请按 [Windows 安装与验收](docs/windows-test.md) 操作。**
@@ -27,26 +49,24 @@ Sinapis 是 Go + Mujica 原生虚拟机启动器，取“芥子纳须弥”：�
 原生准备已接入两份 Apple 固件的下载、续传和机型/版本校验；缺少完整准备组件时保留下载并明确暂停。
 Windows 从原始 IPSW 到首次启动的完整恢复流程仍待闭环，见 [本轮修复与验证](docs/windows-creation-fixes.md)。
 2026-12-06 的实际恢复检查点、原生组件准备、服务器迁移清单及首帧待办见 [开发接续记录](docs/handoff-20261206-native-ios.md)。
-macOS Reims/VZ 生命周期、完整 VM 保存状态、嵌入画面和 MCP 仍未实现。
-已接入的 VM/IPA 路径通过协议与进程测试，真实 iOS 运行待目标宿主验收。
 
-## Windows 使用
+## Windows 原生启动
 
-便携包包含 `sinapis.exe` 和 `wsl/sinapis`。Windows 窗口使用原生 Win32/Direct3D/DirectWrite，
-vphone-linux 在 WSL2 内运行。VM 目录与运行时路径填写 WSL 的 Linux 路径。
+将 Windows 启动器解压到可写目录，将原生引擎解压到其中的 `engine` 子目录，保留 DLL 和清单。
+在启动器目录打开 PowerShell。以下示例登记已置备的 32 GiB 设备，路径和容量按实际配置填写。
+将 `VM_ID` 换成登记返回的标识，已登记的设备跳过 `vm create`。
 
-1. 按 [vphone-linux WSL 指引](https://github.com/YahiaAngelo/vphone-linux/blob/main/docs/WSL.md)
-   准备 WSL2、运行时和完整 iOS VM。
-2. 将随包 `wsl/sinapis` 复制到 WSL 文件系统并赋予执行权限，在设置中填入 helper 的 Linux 路径。
-3. 在资料库选择“连接已有设备”，填写 VM 目录、运行时路径与客体代理地址，登记后刷新资料库。
-4. 启动设备。vphoned 就绪后，在 WSL 保持下列桥接进程运行：
-
-```sh
-sinapis ios bridge --endpoint vsock://3:1339 --listen 127.0.0.1:1339
+```powershell
+.\sinapisctl.exe doctor
+.\sinapisctl.exe vm create --engine sinapis-ios --name iPhone16 --directory 'D:\SinapisVMs\iPhone16' --runtime "$PWD\engine" --cpus 4 --memory-gib 4 --disk-gib 32 --cid 3
+.\sinapisctl.exe vm list
+.\sinapisctl.exe vm start VM_ID
+.\sinapisctl.exe vm status VM_ID
+.\sinapis.exe
 ```
 
-Windows 设备的客体代理填写 `http://127.0.0.1:1339`。WSL localhost 转发可达后，在设备详情
-选择本机 IPA，点击“检查应用”和“安装 IPA”。完整路径与故障定位见 [操作说明](docs/windows-test.md)。
+在设备视图中解锁客体。代理就绪后可安装 IPA，用 `.\sinapisctl.exe vm stop VM_ID` 正常关机。
+关闭桌面窗口会保留运行中的虚拟机。详见 [Windows 安装与验收](docs/windows-test.md)。
 
 ## Linux / WSL CLI
 
@@ -99,9 +119,9 @@ python3 scripts/build.py
 
 构建产物附 `BUILD.json` 和 SHA-256 文件，便携包超过 40MB 时打包失败。
 当前开发包未配置代码签名；macOS `.app` 未公证。三平台构建由 GitHub Actions 执行。
-发布包的下载地址、目标架构和校验值以私有 Release 的实际附件为准。
+发布包的下载地址、目标架构和校验值以Release 的实际附件为准。
 
-Mujica 固定 `sinapis-polish` 提交 `412bbbb` 并 vendor 源码，构建不需要私有依赖令牌。
+Mujica 固定 `sinapis-polish` 提交 `a9b3347` 并 vendor 源码，构建不需要私有依赖令牌。
 Lyt/Pura 兼容验证与本机性能结果见 [验证记录](docs/validation.md)。1000 设备资料库的本机
 预热绘制约 0.50ms、零堆分配；原生宿主启动、内存和 GPU 指标另行验收。
 

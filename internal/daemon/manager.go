@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
@@ -26,6 +27,8 @@ type process struct {
 	channels        *nativeChannels
 	desktop         *displaySession
 	readiness       *readyCheck
+	cancelStart     context.CancelFunc
+	warmStart       bool
 	restoring       bool
 	cancelTrim      func()
 	reclaim         *diskReclaim
@@ -143,108 +146,72 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	if first && spec.NativeGuestID() != vm.IOSARM64 {
 		return vm.Record{}, errors.New("首次迁移需要原生 iOS 客体")
 	}
-	if p := m.active[id]; p != nil {
-		if p.recovering {
-			return p.record, errors.New("首次迁移正在关闭客体")
+	prior := m.active[id]
+	if prior != nil {
+		if prior.recovering {
+			return prior.record, errors.New("首次迁移正在关闭客体")
 		}
-		if p.record.State != "stopped" && p.record.State != "failed" {
-			return p.record, errors.New("这台设备的引擎已经启动")
-		}
-		if err := m.interruptReclaim(ctx, p); err != nil {
-			return vm.Record{}, err
+		if prior.record.State != "stopped" && prior.record.State != "failed" {
+			return prior.record, errors.New("这台设备的引擎已经启动")
 		}
 	}
-	if err := engine.Validate(spec); err != nil {
-		return vm.Record{}, err
-	}
-	if warmTag != "" && (spec.Engine == "vphone-cli" ||
-		(spec.Engine == "sinapis-ios" && !engine.Capabilities(spec.Engine, spec.Runtime)["snapshot.full"].Available)) {
-		return vm.Record{}, engine.ErrLiveSnapshotUnsupported
-	}
-	if m.Admission != nil {
-		memory := spec.MemoryMB
-		if spec.NativeGuestID() != "" {
-			// Native commands allocate whole GiB, including rounded package values.
-			memory = spec.NativeMemoryGiB() * 1024
-		} else if memory == 0 {
-			memory = spec.MemoryGiB * 1024
-		}
-		if memory == 0 {
-			memory = 6 * 1024
-		}
-		release, err := m.Admission.Reserve(spec.ID, uint64(memory)<<20, scheduler.Foreground, force)
-		if err != nil {
-			return vm.Record{}, err
-		}
-		defer release()
-	}
-
+	// Publish a cancellable preparation, separate from the child that will
+	// own the native channels. Stop can cancel it until the spawn commits.
+	ctx, cancel := context.WithCancel(ctx)
 	dir, _ := m.library.Directory(id)
-	packageLock, err := filelock.Acquire(filepath.Join(dir, ".lock"))
-	if err != nil {
-		return vm.Record{}, err
+	pending := &process{
+		record:      vm.Record{Spec: spec, State: "starting", Log: filepath.Join(dir, "logs", "engine.log"), Detail: "正在准备启动引擎"},
+		cancelStart: cancel, done: make(chan struct{}),
 	}
-	keepPackage := false
+	m.active[id] = pending
+	start := preparedStart{threads: m.translationThreads, admission: m.Admission}
+	launched := false
 	defer func() {
-		if !keepPackage {
-			packageLock.Close()
+		cancel()
+		if start.release != nil {
+			start.release()
 		}
+		if !launched {
+			start.channels.Close()
+			start.owner.Close()
+			start.packageLock.Close()
+		}
+		if m.active[id] == pending {
+			if prior == nil {
+				delete(m.active, id)
+			} else {
+				m.active[id] = prior
+			}
+		}
+		close(pending.done)
 	}()
-	lock, err := filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
+	if prior != nil && prior.reclaim != nil {
+		// Keep the pending start visible while joining the post-stop disk job.
+		pending.reclaim = prior.reclaim
+		if err := m.interruptReclaim(ctx, pending); err != nil {
+			return vm.Record{}, err
+		}
+		prior.reclaim = nil
+	}
+	m.mu.Unlock()
+	err = start.prepare(ctx, m.library, &spec, dir, warmTag, first, force)
+	m.mu.Lock()
+	if errors.Is(err, errStartSpecChanged) {
+		// Drop the old stopped record so List reads the new configuration.
+		prior = nil
+	}
 	if err != nil {
 		return vm.Record{}, err
 	}
-	if spec.NativeGuestID() == vm.MacOSARM64 {
-		// An old bundle or a cold reset can supply raw VARS. Keep both
-		// file locks during conversion, but let other VMs service controls.
-		prior := m.active[id]
-		m.mu.Unlock()
-		err = engine.PrepareDesktopStorage(ctx, spec)
-		m.mu.Lock()
-		if err == nil {
-			err = ctx.Err()
-		}
-		if err == nil && m.active[id] != prior {
-			err = errors.New("准备变量盘时设备状态已变化")
-		}
-		if err != nil {
-			lock.Close()
-			return vm.Record{}, err
-		}
-	}
-	qmp := filepath.Join(dir, "qmp.sock")
-	if spec.Engine == "sinapis-ios" {
-		qmp, err = nativeMonitorAddress()
-		if err != nil {
-			lock.Close()
-			return vm.Record{}, err
-		}
-	}
-	if spec.Engine == "vphone-linux" && len(qmp) > 100 {
-		lock.Close()
-		return vm.Record{}, errors.New("数据目录过长，QMP Unix socket 路径需少于 100 字节")
-	}
-	if info, err := os.Lstat(qmp); err == nil {
-		if info.Mode()&os.ModeSocket == 0 {
-			lock.Close()
-			return vm.Record{}, errors.New("QMP 路径已存在且不是 socket")
-		}
-		if err := os.Remove(qmp); err != nil {
-			lock.Close()
-			return vm.Record{}, err
-		}
-	}
-	var cmd *exec.Cmd
-	var channels *nativeChannels
-	if spec.Engine == "sinapis-ios" {
-		cmd, channels, err = prepareNativeBoot(&spec, qmp, m.translationThreads, first)
-	} else {
-		cmd, err = engine.CommandWithOptions(spec, qmp, m.translationThreads)
-	}
-	if err != nil {
-		lock.Close()
+	if err := ctx.Err(); err != nil {
 		return vm.Record{}, err
 	}
+	if m.active[id] != pending {
+		return vm.Record{}, errors.New("启动准备期间设备状态已变化")
+	}
+	// Keep spawn, ownership binding and publication atomic for Stop and List.
+	cmd, channels, qmp := start.command, start.channels, start.qmp
+	lock, packageLock := start.owner, start.packageLock
 	if warmTag != "" {
 		// QEMU must restore before the first instruction. Missing or incompatible
 		// state fails startup; never retry as an ordinary boot on that disk.
@@ -252,8 +219,6 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	}
 	log, err := os.OpenFile(filepath.Join(dir, "logs", "engine.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
-		channels.Close()
-		lock.Close()
 		return vm.Record{}, err
 	}
 	fmt.Fprintf(log, "\n[%s] start %s\n", time.Now().UTC().Format(time.RFC3339), spec.Name)
@@ -261,9 +226,7 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	if first {
 		bootLog, err = log.Stat()
 		if err != nil || !bootLog.Mode().IsRegular() {
-			channels.Close()
 			log.Close()
-			lock.Close()
 			return vm.Record{}, errors.New("无法定位首次启动的引擎日志")
 		}
 	}
@@ -272,9 +235,7 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	inheritOwnership(cmd, packageLock)
 	releaseToken, err := restrictEngine(cmd)
 	if err != nil {
-		channels.Close()
 		log.Close()
-		lock.Close()
 		return vm.Record{}, err
 	}
 	defer releaseToken()
@@ -285,19 +246,19 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		caches = firstBootCaches(cmd.Environ())
 		bootStart = time.Now()
 	}
-	if err := cmd.Start(); err != nil {
-		channels.Close()
+	if err := ctx.Err(); err != nil {
 		log.Close()
-		lock.Close()
+		return vm.Record{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		log.Close()
 		return vm.Record{}, err
 	}
 	releaseOwner, err := bindProcessOwner(cmd)
 	if err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
-		channels.Close()
 		log.Close()
-		lock.Close()
 		return vm.Record{}, err
 	}
 	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: "引擎进程已创建；客体就绪须另行检查"}, command: cmd, done: make(chan struct{}), qmp: qmp, channels: channels}
@@ -305,15 +266,16 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		p.record.Accelerator = "whpx"
 	}
 	p.bootLog, p.bootStart, p.bootCaches = bootLog, bootStart, caches
+	p.warmStart = warmTag != ""
 	p.record.CaptureMemoryBudget(cmd)
 	m.active[id] = p
+	launched = true
 	if channels != nil {
 		go m.awaitNativeReady(p)
 	}
 	if m.OnState != nil {
 		m.OnState(p.record)
 	}
-	keepPackage = true
 	go func() {
 		err := cmd.Wait()
 		channels.Close()
@@ -343,6 +305,133 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		close(p.done)
 	}()
 	return p.record, nil
+}
+
+type preparedStart struct {
+	threads            int
+	admission          *scheduler.Admission
+	owner, packageLock *filelock.Lock
+	release            func()
+	command            *exec.Cmd
+	channels           *nativeChannels
+	qmp                string
+}
+
+var errStartSpecChanged = errors.New("启动准备期间设备配置已变化，请刷新后重新启动")
+
+func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *vm.Spec, dir, warmTag string, first, force bool) error {
+	// Another library client may have committed a configuration change
+	// between resolving the ID and joining an in-flight disk reclaim.
+	var err error
+	s.packageLock, err = filelock.Acquire(filepath.Join(dir, ".lock"))
+	if err != nil {
+		return err
+	}
+	current, err := library.Read(spec.ID)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(current, *spec) {
+		return errStartSpecChanged
+	}
+	// Validate before writing even the owner lock into the external bundle.
+	if err := engine.Validate(*spec); err != nil {
+		return err
+	}
+	if warmTag != "" {
+		switch spec.Engine {
+		case "vphone-cli":
+			return engine.ErrLiveSnapshotUnsupported
+		case "sinapis-ios":
+			manifest, err := engine.ReadManifest(spec.Runtime)
+			if err != nil || !manifest.Capabilities.MemorySnapshot {
+				return engine.ErrLiveSnapshotUnsupported
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.owner, err = filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
+	if err != nil {
+		return err
+	}
+	if s.admission != nil {
+		memory := spec.MemoryMB
+		if spec.NativeGuestID() != "" {
+			// Native commands allocate whole GiB, including rounded package values.
+			memory = spec.NativeMemoryGiB() * 1024
+		} else if memory == 0 {
+			memory = spec.MemoryGiB * 1024
+		}
+		if memory == 0 {
+			memory = 6 * 1024
+		}
+		s.release, err = s.admission.Reserve(spec.ID, uint64(memory)<<20, scheduler.Foreground, force)
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if spec.NativeGuestID() == vm.MacOSARM64 {
+		if err := prepareDesktopStart(ctx, *spec, warmTag != ""); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	s.qmp, err = startMonitor(spec.Engine, dir)
+	if err != nil {
+		return err
+	}
+	if spec.Engine == "sinapis-ios" {
+		s.command, s.channels, err = prepareNativeBoot(spec, s.qmp, s.threads, first)
+	} else {
+		s.command, err = engine.CommandWithOptions(*spec, s.qmp, s.threads)
+	}
+	return err
+}
+
+func prepareDesktopStart(ctx context.Context, spec vm.Spec, warm bool) error {
+	if warm {
+		// A blank or converted VARS bank cannot contain the saved generation.
+		format, err := vm.ARM64VarsFormat(spec.Directory)
+		if err != nil {
+			return err
+		}
+		if format != "qcow2" {
+			return errors.New("预热启动需要含快照的 qcow2 变量盘")
+		}
+		return nil
+	}
+	return engine.PrepareDesktopStorage(ctx, spec)
+}
+
+func startMonitor(engineName, dir string) (string, error) {
+	if engineName == "sinapis-ios" {
+		return nativeMonitorAddress()
+	}
+	qmp := filepath.Join(dir, "qmp.sock")
+	if engineName == "vphone-linux" {
+		if len(qmp) > 100 {
+			return "", errors.New("数据目录过长，QMP Unix socket 路径需少于 100 字节")
+		}
+		if info, err := os.Lstat(qmp); err == nil {
+			if info.Mode()&os.ModeSocket == 0 {
+				return "", errors.New("QMP 路径已存在且不是 socket")
+			}
+			if err := os.Remove(qmp); err != nil {
+				return "", err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return qmp, nil
 }
 
 func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Record, error) {
@@ -395,7 +484,12 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 	}
 	p.record.State = state.Status
 	if state.Status == "paused" && !state.Running {
+		if p.command != nil {
+			setEnginePowerPolicy(p.command.Process, false)
+		}
 		m.scheduleIdleTrim(p, engine.QueryState, trimWorkingSet)
+	} else if state.Running && p.command != nil {
+		setEnginePowerPolicy(p.command.Process, true)
 	}
 	if state.Running && p.channels != nil && !p.record.GuestReady {
 		p.record.State = "starting"
@@ -421,6 +515,20 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 	if !ok || p.record.State == "stopped" || p.record.State == "failed" {
 		m.mu.Unlock()
 		return vm.Record{}, errors.New("没有由当前 daemon 管理的活动引擎；未发送信号")
+	}
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		return vm.Record{}, err
+	}
+	if p.cancelStart != nil {
+		p.cancelStart()
+		m.mu.Unlock()
+		select {
+		case <-p.done:
+			return vm.Record{Spec: resolved, State: "stopped", Detail: "已取消引擎启动"}, nil
+		case <-ctx.Done():
+			return vm.Record{}, ctx.Err()
+		}
 	}
 	if !p.control.TryLock() {
 		m.mu.Unlock()
@@ -461,6 +569,9 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 	if p.record.State == "starting" || p.record.State == "running" {
 		p.record.State = "stopping"
 		p.record.Detail = "已请求客体正常关机"
+		if check := p.readiness; check != nil && check.cancel != nil {
+			check.cancel()
+		}
 	}
 	m.mu.Unlock()
 	select {

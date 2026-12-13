@@ -61,12 +61,12 @@ func TestDeviceFrameMappedLeaseAndBitmap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v.stream.pending = &uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{
+		v.stream.publish(uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{
 			Frame: &uiapi.Frame{Revision: seq, Width: w, Height: h, Stride: stride, BGRA: f.Pixels},
 			Descriptor: &uiapi.FrameDescriptor{Path: path, Generation: 1, Sequence: seq, Revision: seq,
 				Width: w, Height: h, Stride: uint32(stride), ABIVersion: uiapi.FrameABIVersion, Format: uiapi.FrameBGRA8},
 			Dirty: f.Dirty, Release: f.Release,
-		}}
+		}}, func() {})
 		m.drainDisplay()
 		return f
 	}
@@ -154,7 +154,7 @@ func TestDeviceFrameDrawUsesPrecedingBitmap(t *testing.T) {
 	pair := damageView()
 	for _, f := range []*uiapi.DisplayFrame{pair.retired[0], pair.frame} {
 		f.Frame.BGRA = make([]byte, f.Frame.Stride*f.Frame.Height)
-		v.stream.pending = &uiapi.DisplayUpdate{Frame: f}
+		v.stream.publish(uiapi.DisplayUpdate{Frame: f}, func() {})
 		m.drainDisplay()
 		d.Canvas.Reset()
 		v.paint(d)
@@ -248,7 +248,7 @@ func BenchmarkDeviceFrame(b *testing.B) {
 			next := func() {
 				update := &slots[v.sequence%3]
 				update.Frame.Frame.Revision = v.sequence + 1
-				v.stream.pending = update
+				v.stream.publish(*update, func() {})
 				m.drainDisplay()
 			}
 			paint := func() {
@@ -278,11 +278,11 @@ func TestDeviceFrameRotateRetiresAfterPaint(t *testing.T) {
 	v := &m.deviceView
 	var releases [4]int
 	show := func(gen, rev uint64, w, h int) {
-		v.stream.pending = &uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{
+		v.stream.publish(uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{
 			Frame:      &uiapi.Frame{Width: w, Height: h, Stride: 4 * w, BGRA: make([]byte, w*h*4), Revision: rev},
 			Descriptor: &uiapi.FrameDescriptor{Path: "display", Generation: gen, Sequence: 1, Revision: rev},
 			Dirty:      []framebus.Rect{{Width: 1, Height: 1}}, Release: func() { releases[rev]++ },
-		}}
+		}}, func() {})
 		m.drainDisplay()
 	}
 	show(1, 1, 393, 852)

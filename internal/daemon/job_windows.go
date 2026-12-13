@@ -33,5 +33,6 @@ func bindProcessOwner(cmd *exec.Cmd) (func(), error) {
 		windows.CloseHandle(job)
 		return nil, err
 	}
+	setEnginePowerPolicy(cmd.Process, true)
 	return func() { windows.CloseHandle(job) }, nil
 }

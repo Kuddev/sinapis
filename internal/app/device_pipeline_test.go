@@ -24,6 +24,16 @@ func (s *gatedDisplay) Send(ctx context.Context, input uiapi.DisplayInput) error
 	return s.send(ctx, input)
 }
 
+func BenchmarkDisplayMailbox(b *testing.B) {
+	s := &displayStream{}
+	u := uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{Frame: displayTestFrame(1)}}
+	b.ReportAllocs()
+	for b.Loop() {
+		s.publish(u, func() {})
+		s.take()
+	}
+}
+
 func TestDisplayStreamDeliversFramesWhileInputWaits(t *testing.T) {
 	started, returned := make(chan struct{}), make(chan struct{})
 	session := &gatedDisplay{displayFixture: newDisplayFixture()}
@@ -51,8 +61,8 @@ func TestDisplayStreamDeliversFramesWhileInputWaits(t *testing.T) {
 	session.updates <- uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{Frame: displayTestFrame(1)}}
 	select {
 	case <-wake:
-		u := s.take()
-		if u == nil || u.Frame == nil || u.Frame.Frame.Revision != 1 {
+		u, ok := s.take()
+		if !ok || u.Frame == nil || u.Frame.Frame.Revision != 1 {
 			t.Fatal("frame lost during input")
 		}
 	case <-time.After(time.Second):
@@ -69,7 +79,7 @@ func TestDisplayStreamDeliversFramesWhileInputWaits(t *testing.T) {
 	default:
 		t.Fatal("stream stopped before Send returned")
 	}
-	if session.closed.Load() != 1 || s.take() != nil {
+	if _, ok := s.take(); session.closed.Load() != 1 || ok {
 		t.Fatal("incorrect shutdown or late update")
 	}
 }
@@ -98,8 +108,8 @@ func TestDisplayStreamInputFailureRetainsPendingLease(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("input failure did not terminate stream")
 	}
-	u := s.take()
-	if u == nil || !errors.Is(u.Err, failure) || u.Frame == nil || released != 0 {
+	u, ok := s.take()
+	if !ok || !errors.Is(u.Err, failure) || u.Frame == nil || released != 0 {
 		t.Fatal("input failure lost the pending frame or error")
 	}
 	releaseDisplayFrame(u.Frame)

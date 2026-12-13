@@ -12,7 +12,8 @@ func TestARM64MemoryBudgets(t *testing.T) {
 	for _, tt := range []struct {
 		guest, freeMB, want int
 	}{
-		{2, 32 << 10, 256}, {3, 32 << 10, 384}, {4, 32 << 10, 512},
+		{2, 32 << 10, 256}, {3, 32 << 10, 384},
+		{4, 32 << 10, RecommendedTBSizeMB(32)}, {4, 16 << 10, RecommendedTBSizeMB(16)}, {4, 10 << 10, 512},
 		{6, 32 << 10, RecommendedTBSizeMB(32)}, {6, 12 << 10, 1024}, {6, 9 << 10, 512},
 		{4, 6<<10 + 400, 384}, {4, 6 << 10, 256}, {4, 0, 256},
 	} {
@@ -41,6 +42,39 @@ func TestARM64MemoryBudgets(t *testing.T) {
 	opts.TBSizeMB = 1
 	if n := resolveTBSizeMB(opts, noProbe); n != 256 {
 		t.Errorf("option lower bound: tb-size=%d", n)
+	}
+	// A 4 GiB guest still respects the 512 MiB ceiling when host memory cannot
+	// be probed or falls below ampleFreeMemoryFor4GiB.
+	if n := resolveTBSizeMB(ARM64TCGOptions{MemoryGiB: 4}, noProbe); n != 512 {
+		t.Errorf("4 GiB no host reading: tb-size=%d, want 512", n)
+	}
+}
+
+func TestWindows4GiBAmpleMemoryTBSize(t *testing.T) {
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	for _, tt := range []struct {
+		freeGiB, want int
+	}{
+		{8, 512},
+		{10, 512},
+		{12, 1024},
+		{16, 1536},
+		{24, 2048},
+		{32, 2048},
+	} {
+		free := func() (uint64, error) { return uint64(tt.freeGiB) << 30, nil }
+		if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4}, "windows", "amd64", free); got != tt.want {
+			t.Errorf("windows 4 GiB guest free=%d GiB: tb-size=%d, want %d", tt.freeGiB, got, tt.want)
+		}
+	}
+	// Explicit override on ample-memory Windows host is honored up to the 2048 MiB x64 cap.
+	free16 := func() (uint64, error) { return 16 << 30, nil }
+	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 4096}, "windows", "amd64", free16); got != 2048 {
+		t.Errorf("windows 4 GiB explicit override on 16 GiB free: got %d, want 2048", got)
+	}
+	free8 := func() (uint64, error) { return 8 << 30, nil }
+	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 2048}, "windows", "amd64", free8); got != 512 {
+		t.Errorf("windows 4 GiB explicit override on 8 GiB free: got %d, want 512", got)
 	}
 }
 

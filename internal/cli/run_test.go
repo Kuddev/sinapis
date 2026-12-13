@@ -15,7 +15,8 @@ import (
 	"howett.net/plist"
 )
 
-func TestInspectAndInvalidArguments(t *testing.T) {
+func startCLIDaemon(t *testing.T) {
+	t.Helper()
 	root, err := os.MkdirTemp("", "sp-cli-")
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,10 @@ func TestInspectAndInvalidArguments(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
 
+func TestInspectAndInvalidArguments(t *testing.T) {
+	startCLIDaemon(t)
 	var out, stderr bytes.Buffer
 	path := testfixture.File(t, testfixture.IPA(t, plist.XMLFormat))
 	if err := Run(context.Background(), []string{"ipa", "inspect", path}, &out, &stderr); err != nil {

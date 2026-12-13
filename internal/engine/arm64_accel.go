@@ -52,6 +52,7 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 			"VPHONE_FAST_CNT=1",
 			"VPHONE_RET_PREFETCH=" + appleReturnPrefetch(runtime.GOARCH, os.Getenv("VPHONE_RAS"), os.Getenv("VPHONE_INLINE_LOOKUP")),
 			"QEMU_TLB_UNSYNCED=2",
+			"SINAPIS_TCG_NEON=1",
 		} {
 			name, _, _ := strings.Cut(setting, "=")
 			if os.Getenv(name) == "" {
@@ -90,11 +91,15 @@ func RecommendedTBSizeMB(hostMemoryGiB int) int {
 
 func recommendedTBSizeMB(hostMemoryGiB int, goos, arch string) int {
 	switch {
-	case goos == "windows" && hostMemoryGiB >= 32:
-		return 1536
+	// Live iOS 26.6.2 boot generates ~1.39 GiB of translated code before the
+	// first third-party app launches. Size 16–24+ GiB Windows hosts to keep
+	// the boot and foreground app working set resident without TB flushes
+	// (x86-64 TCG rel32 direct jumps cap the buffer at 2048 MiB).
 	case goos == "windows" && hostMemoryGiB >= 24:
-		return 1280
-	case goos == "windows" && (hostMemoryGiB <= 0 || hostMemoryGiB >= 16):
+		return 2048
+	case goos == "windows" && hostMemoryGiB >= 16:
+		return 1536
+	case goos == "windows" && hostMemoryGiB <= 0:
 		return 1024
 	case hostMemoryGiB <= 0:
 		return DefaultTCG_TBSize
@@ -112,20 +117,33 @@ func recommendedTBSizeMB(hostMemoryGiB int, goos, arch string) int {
 	}
 }
 
+// ampleFreeMemoryFor4GiB is the minimum available host RAM required before a
+// standard 4 GiB guest is allowed to exceed the 512 MiB low-memory TB ceiling.
+// Leaving >= 12 GiB available guarantees >= 6 GiB spare after 4 GiB guest RAM
+// plus scheduler headroom, avoiding TB cache thrashing on 16–32+ GiB PCs while
+// still protecting constrained 8–12 GiB hosts from OOM.
+const ampleFreeMemoryFor4GiB uint64 = 12 << 30
+
 func resolveTBSizeMB(opts ARM64TCGOptions, available func() (uint64, error)) int {
+	return resolveTBSizeMBFor(opts, runtime.GOOS, runtime.GOARCH, available)
+}
+
+func resolveTBSizeMBFor(opts ARM64TCGOptions, goos, arch string, available func() (uint64, error)) int {
 	option := opts.TBSizeMB
 	if option <= 0 {
 		if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SINAPIS_TCG_TB_SIZE"))); err == nil {
 			option = n
 		}
 	}
+	free, freeErr := available()
 	budget, low := lowMemoryBudget(opts.MemoryGiB)
+	strictLow := low && (opts.MemoryGiB < 4 || freeErr != nil || free < ampleFreeMemoryFor4GiB)
 	if option > 0 {
 		limit := 4096
-		if low {
+		if strictLow {
 			return min(budget.tbMiB, max(256, option))
 		}
-		if runtime.GOARCH == "amd64" || runtime.GOOS == "windows" {
+		if arch == "amd64" || goos == "windows" {
 			limit = 2048
 		}
 		return min(limit, max(256, option))
@@ -133,16 +151,16 @@ func resolveTBSizeMB(opts ARM64TCGOptions, available func() (uint64, error)) int
 
 	// Leave space for guest RAM and the scheduler before rounding down
 	// to 128 MiB increments. Keep the platform fallback if probing fails.
-	limit := RecommendedTBSizeMB(0)
-	if free, err := available(); err == nil {
+	limit := recommendedTBSizeMB(0, goos, arch)
+	if freeErr == nil {
 		reserved := uint64(max(0, opts.MemoryGiB))<<30 + scheduler.HeadroomBytes
 		if free <= reserved {
 			return 256
 		}
 		spareMB := (free - reserved) >> 20
-		limit = min(RecommendedTBSizeMB(int(free>>30)), max(256, int(spareMB/128)*128))
+		limit = min(recommendedTBSizeMB(int(free>>30), goos, arch), max(256, int(spareMB/128)*128))
 	}
-	if low {
+	if strictLow {
 		limit = min(limit, budget.tbMiB)
 	}
 	return limit

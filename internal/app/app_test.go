@@ -265,6 +265,33 @@ func (immediateBackend) Run(context.Context, uiapi.Request, func(uiapi.Event)) (
 	return uiapi.Event{}, nil
 }
 
+type loadingBackend struct {
+	immediateBackend
+	started chan context.Context
+}
+
+func (b loadingBackend) Load(ctx context.Context) (uiapi.Snapshot, error) {
+	b.started <- ctx
+	<-ctx.Done()
+	return uiapi.Snapshot{}, ctx.Err()
+}
+
+func TestInitialLoadOverlapsWindowCreation(t *testing.T) {
+	b := loadingBackend{started: make(chan context.Context, 1)}
+	m := New(b)
+	defer m.Close()
+	cfg := m.Config()
+	select {
+	case ctx := <-b.started:
+		cfg.OnClosed()
+		if !errorsIsCancelled(ctx) {
+			t.Fatal("closing the window left the initial load running")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("initial load waited for the first paint")
+	}
+}
+
 func TestImmediateInitialLoadWakesBoundWindow(t *testing.T) {
 	m := New(immediateBackend{})
 	d := driver(t, m, 1280, 800)

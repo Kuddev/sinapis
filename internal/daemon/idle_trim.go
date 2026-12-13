@@ -7,9 +7,14 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/engine"
+	"github.com/Kuddev/sinapis/internal/scheduler"
 )
 
-const idleTrimDelay = 30 * time.Second
+const (
+	idleTrimDelay       = 30 * time.Second
+	windowsLongPause    = 15 * time.Minute
+	windowsLowAvailable = 1 << 30
+)
 
 // Caller holds m.mu. Keep the cancellation token even after firing so a
 // repeated pause cannot schedule another trim in the same idle interval.
@@ -17,6 +22,16 @@ func (m *Manager) scheduleIdleTrim(p *process, query func(context.Context, strin
 	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		return
 	}
+	var available func() (uint64, error)
+	if runtime.GOOS == "windows" {
+		available = scheduler.AvailableMemory
+	}
+	m.scheduleTrimCheck(p, query, trim, available)
+}
+
+// Linux only hints MADV_COLD. On Windows EmptyWorkingSet also evicts hot
+// translation blocks, so short pauses need evidence of physical RAM pressure.
+func (m *Manager) scheduleTrimCheck(p *process, query func(context.Context, string) (engine.MonitorState, error), trim func(*os.Process), available func() (uint64, error)) {
 	if p.cancelTrim != nil || p.command == nil || p.command.Process == nil {
 		return
 	}
@@ -25,7 +40,7 @@ func (m *Manager) scheduleIdleTrim(p *process, query func(context.Context, strin
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	timer := time.AfterFunc(idleTrimDelay, func() {
+	trimIfPaused := func() {
 		defer cancel()
 		if ctx.Err() != nil {
 			return
@@ -47,6 +62,24 @@ func (m *Manager) scheduleIdleTrim(p *process, query func(context.Context, strin
 		}
 		defer p.control.Unlock()
 		trim(child)
+	}
+	// One pressure check per pause. Only the live pause can arm the deferred
+	// check. Timer replacement and stopIdleTrim are serialized by m.mu.
+	started := time.Now()
+	var timer *time.Timer
+	timer = time.AfterFunc(idleTrimDelay, func() {
+		if available != nil && ctx.Err() == nil {
+			free, err := available()
+			if err != nil || free > windowsLowAvailable {
+				m.mu.Lock()
+				if ctx.Err() == nil {
+					timer = time.AfterFunc(windowsLongPause-time.Since(started), trimIfPaused)
+				}
+				m.mu.Unlock()
+				return
+			}
+		}
+		trimIfPaused()
 	})
 	p.cancelTrim = func() {
 		timer.Stop()

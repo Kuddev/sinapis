@@ -16,7 +16,7 @@ import (
 type stageKey struct {
 	width, height, phone, laptop, progress float32
 	system, version, state, device         string
-	dark                                   bool
+	dark, wallpaper                        bool
 	revision                               uint32
 	bitmapID                               uint64
 }
@@ -30,11 +30,34 @@ type stagePaint struct {
 	phoneHeight, laptopWidth float32
 	progress                 float32
 	bitmap                   gfx.Bitmap
+	wallpaper                bool
 	id                       gfx.ID
 	draw                     func(*ui.DrawContext)
 }
 
 func newStage() *stagePaint { s := &stagePaint{}; s.draw = s.paint; return s }
+
+// DefaultWallpaper renders both themes on first use. Only the worker enters
+// that initialization. The window can paint while it runs and wakes once.
+func (m *Model) hasWallpaper() bool {
+	ready := m.wallpaperReady
+	if ready == nil {
+		ready = make(chan struct{})
+		m.wallpaperReady = ready
+		go func() {
+			design.DefaultWallpaper(true)
+			close(ready)
+			m.invalidator.Invalidate()
+		}()
+	}
+	select {
+	case <-ready:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Model) stage(c ui.C, key string, device *uiapi.Device, height, phone, laptop float32) ui.Box {
 	s := m.stages[key]
 	if s == nil {
@@ -52,8 +75,11 @@ func (m *Model) stage(c ui.C, key string, device *uiapi.Device, height, phone, l
 		s.progress = deviceProgress(m.state.Tasks, device.ID)
 	}
 	s.id = ui.ID(c.Part("stage"))
+	s.bitmap, s.wallpaper = gfx.Bitmap{}, false
 	if frame := device.Thumbnail; frame != nil && frame.Width > 0 && frame.Height > 0 && frame.Stride >= frame.Width*4 && len(frame.BGRA) >= frame.Stride*frame.Height {
 		s.bitmap = gfx.Bitmap{Pix: frame.BGRA, Width: frame.Width, Height: frame.Height, Stride: frame.Stride, ID: uint64(s.id.Scope())<<32 | uint64(s.id.Name()), Version: uint32(frame.Revision)}
+	} else if s.system == "" || s.system == "ios" {
+		s.wallpaper = m.hasWallpaper()
 	}
 	if oldProgress != s.progress || s.progressLabel == "" {
 		s.progressLabel = fmt.Sprintf("%.0f%%", s.progress*design.Percent)
@@ -79,6 +105,7 @@ func deviceProgress(tasks []uiapi.Task, id string) float32 {
 }
 func (s *stagePaint) paint(d *ui.DrawContext) {
 	key := stageKey{width: d.Rect.Width, height: d.Rect.Height, phone: s.phoneHeight, laptop: s.laptopWidth, progress: s.progress, system: s.system, version: s.version, state: s.state, device: s.deviceKey, dark: s.palette.Dark, revision: s.bitmap.Version, bitmapID: s.bitmap.ID}
+	key.wallpaper = s.wallpaper
 	cached := s.model.stageCache[key]
 	if cached == nil {
 		if len(s.model.stageCache) >= design.StageCacheLimit {
@@ -136,7 +163,7 @@ func (s *stagePaint) screen(c *gfx.Canvas, r gfx.Rect, radius float32) {
 		c.Unclip()
 		return
 	}
-	if s.system == "" || s.system == "ios" {
+	if s.wallpaper {
 		drawCoverBitmap(c, design.DefaultWallpaper(s.palette.Dark), r)
 		maskScreenCorners(c, r, radius, s.palette.Body)
 	} else {

@@ -45,8 +45,14 @@ enumeration nor a successful initialization is a real iOS-frame measurement.
 
 ## Build
 
-Run `.github/workflows/ios-engine.yml`, or install its MSYS2 CLANG64 packages and
-execute `scripts/ios-engine/build-windows.sh` with `SINAPIS_ENGINE_BUILD` pointing
+Run `.github/workflows/ios-engine.yml` to build the Windows renderer and engine
+from the same checkout. CI compares both renderer archives with the SHA-256
+digests from the producing job and records the run ID and hashes in the packaged
+build inputs. CI compiles Fastmem support. Its runtime setting remains off
+unless explicitly enabled as described in [Windows Fastmem](../../docs/architecture/windows-fastmem.md).
+
+For a local build, install the workflow's MSYS2 CLANG64 packages and execute
+`scripts/ios-engine/build-windows.sh` with `SINAPIS_ENGINE_BUILD` pointing
 to a new directory without spaces. Set `SINAPIS_RENDERER_ARTIFACT` to the verified
 download from the pinned run and `SINAPIS_RENDERER_PREFIX` to its extracted runtime.
 The engine links its MinGW import library and reuses the separately built DLL.

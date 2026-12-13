@@ -3,11 +3,38 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/uiapi"
+	"github.com/Kuddev/sinapis/internal/vm"
 )
+
+func TestActiveDisplayDeviceUsesLiveRecord(t *testing.T) {
+	m := NewManager(t.TempDir())
+	spec := vm.Spec{ID: "019acfa1-65a0-7000-8000-000000000001", Engine: uiapi.NativeIOSEngine, Runtime: t.TempDir(), DisplayHz: 30}
+	if got := m.ActiveDisplayDevice(spec.ID); got != nil {
+		t.Fatal("missing process reported as active")
+	}
+	manifest := filepath.Join(spec.Runtime, "manifest.json")
+	if err := os.WriteFile(manifest, []byte(`{"capabilities":{"graphics":true,"frames_shm":true,"input_touch":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.active[spec.ID] = &process{record: vm.Record{Spec: spec, State: "paused"}}
+	d := m.ActiveDisplayDevice(spec.ID)
+	if d == nil || d.ID != spec.ID || d.State != "paused" || d.DisplayHz != 30 ||
+		!d.Capabilities["frames.shm"].Available || !d.Capabilities[uiapi.InputTouch].Available {
+		t.Fatal(d)
+	}
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if m.ActiveDisplayDevice(spec.ID).Capabilities["console.embed"].Available {
+		t.Fatal("stale manifest capabilities")
+	}
+}
 
 func TestDisplayForwardLeaseOnDisconnect(t *testing.T) {
 	for _, tc := range []string{"unread", "delivered", "cancelled", "failed"} {

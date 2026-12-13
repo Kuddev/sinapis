@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -44,8 +45,9 @@ func removeBackingLink(path string) error {
 		return err
 	}
 	defer windows.CloseHandle(h)
-	flags := [4]byte{windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE}
+	// FILE_DISPOSITION_INFO_EX 的 Flags 是对齐的 DWORD，未对齐会返回 ERROR_NOACCESS。
+	flags := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
 	// Older filesystems may lack this operation. Keep the link and report
 	// the error rather than changing permissions on a live template.
-	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfoEx, &flags[0], uint32(len(flags)))
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
 }

@@ -11,6 +11,46 @@ import (
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
+// Run a single iteration per process to include cold artwork initialization.
+func BenchmarkDeviceFirstPaint(b *testing.B) {
+	for _, live := range []bool{true, false} {
+		name := "Standby"
+		if live {
+			name = "Live"
+		}
+		b.Run(name, func(b *testing.B) {
+			m, _ := displayModel()
+			defer m.Close()
+			d := frameCanvas(m)
+			v := &m.deviceView
+			if live {
+				v.frame = &uiapi.DisplayFrame{Frame: displayTestFrame(1)}
+				v.version = 1
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				d.Canvas.Reset()
+				v.paint(d)
+			}
+			b.ReportMetric(float64(len(d.Canvas.Images())), "bitmaps")
+		})
+	}
+}
+
+func TestFirstLiveFrameSkipsStandbyArtwork(t *testing.T) {
+	m, _ := displayModel()
+	defer m.Close()
+	d := frameCanvas(m)
+	v := &m.deviceView
+	v.frame = &uiapi.DisplayFrame{Frame: displayTestFrame(1)}
+	v.version = 1
+	v.paint(d)
+	images := d.Canvas.Images()
+	if m.wallpaperReady != nil || len(images) != 1 || &images[0].Bitmap.Pix[0] != &v.frame.Frame.BGRA[0] {
+		t.Fatal("first reveal should draw only the delivered frame")
+	}
+}
+
 func TestDeviceViewPaintsDefaultWallpaperAndLiveTransition(t *testing.T) {
 	m, b := displayModel()
 	d := driver(t, m, 1280, 800)
@@ -27,7 +67,7 @@ func TestDeviceViewPaintsDefaultWallpaperAndLiveTransition(t *testing.T) {
 		t.Fatalf("invalid standby screen geometry: %+v", m.deviceView.geometry.screen)
 	}
 
-	// 2. Live portrait frame arrives and cross-fades cleanly from wallpaper.
+	// 2. A live portrait frame arrives under the reveal veil.
 	b.updates <- uiapi.DisplayUpdate{Frame: &uiapi.DisplayFrame{Frame: displayTestFrame(1)}}
 	pumpDisplay(t, d, func() bool { return m.deviceView.frame != nil })
 	if err := d.Advance(design.DeviceReveal / 2); err != nil {
@@ -74,6 +114,21 @@ func TestLibraryStagePaintsDefaultWallpaperForIOSInLightAndDarkThemes(t *testing
 			if err := d.Paint(); err != nil {
 				t.Fatalf("library stage paint (%s) failed: %v", theme, err)
 			}
+			select {
+			case <-m.wallpaperReady:
+			case <-time.After(3 * time.Second):
+				t.Fatal("wallpaper worker did not finish")
+			}
+			if err := d.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			want := design.DefaultWallpaper(theme == "dark").ID
+			for _, img := range m.canvas.Images() {
+				if img.Bitmap.ID == want {
+					return
+				}
+			}
+			t.Fatal("stage cache retained the placeholder")
 		})
 	}
 }

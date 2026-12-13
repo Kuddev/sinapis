@@ -18,15 +18,21 @@ func apiRun(ctx context.Context, root string, request uiapi.Request, out, errOut
 	return apiClientRun(ctx, c, request, out, errOut)
 }
 func apiClientRun(ctx context.Context, c *apiv1.Client, request uiapi.Request, out, errOut io.Writer) error {
+	return runWithProgress(ctx, c, request, out, func(name, detail string, bytes, total int64) {
+		writeProgress(errOut, name, detail, bytes, total)
+	})
+}
+
+func runWithProgress(ctx context.Context, c *apiv1.Client, request uiapi.Request, out io.Writer, progress func(string, string, int64, int64)) error {
 	if wantsJSON(ctx) {
 		message, err := c.Execute(ctx, apiv1.Operation(request), func(update *pb.Update) {
 			for _, step := range update.GetTask().GetSteps() {
 				if step.GetState() == "running" {
-					writeProgress(errOut, step.GetName(), step.GetDetail(), step.GetBytes(), step.GetTotal())
+					progress(step.GetName(), step.GetDetail(), step.GetBytes(), step.GetTotal())
 					return
 				}
 			}
-			writeProgress(errOut, update.GetStage(), "", update.GetBytes(), update.GetTotal())
+			progress(update.GetStage(), "", update.GetBytes(), update.GetTotal())
 		})
 		if message != nil {
 			data, writeErr := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}.Marshal(message)
@@ -45,11 +51,11 @@ func apiClientRun(ctx context.Context, c *apiv1.Client, request uiapi.Request, o
 				if step.State != "running" {
 					continue
 				}
-				writeProgress(errOut, step.Name, step.Detail, step.Bytes, step.Total)
+				progress(step.Name, step.Detail, step.Bytes, step.Total)
 				return
 			}
 		}
-		writeProgress(errOut, e.Stage, "", e.Bytes, e.Total)
+		progress(e.Stage, "", e.Bytes, e.Total)
 	})
 	if len(event.ResultJSON) > 0 {
 		if writeErr := encode(out, json.RawMessage(event.ResultJSON)); writeErr != nil {

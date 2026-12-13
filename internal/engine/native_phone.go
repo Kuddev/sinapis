@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Kuddev/sinapis/internal/scheduler"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -65,6 +66,9 @@ func shaderCacheEnv(vmDir, goos string, getenv func(string) string) []string {
 		pairs = append(pairs,
 			"DXVK_STATE_CACHE_PATH="+dxvkDir,
 			"VK_ICD_CACHE_DIR="+shaderDir,
+			"AMD_VK_PIPELINE_CACHE_PATH="+shaderDir,
+			"__GL_SHADER_DISK_CACHE_PATH="+shaderDir,
+			"__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1",
 		)
 	} else {
 		pairs = append(pairs,
@@ -169,7 +173,7 @@ func (p GuestProfile) command(spec vm.Spec, options NativeOptions) (*exec.Cmd, e
 	}
 	workers := 0
 	if options.HostCPUs > 0 && spec.NativeGuestID() == vm.IOSARM64 && !options.Headless {
-		options.TranslationThreads, workers = iosThreads(options.HostCPUs, spec.CPUs, options.TranslationThreads, options.FirstBoot, os.Getenv("LP_NUM_THREADS"))
+		options.TranslationThreads, workers = iosThreadsForOS(runtime.GOOS, options.HostCPUs, spec.CPUs, options.TranslationThreads, options.FirstBoot, os.Getenv("LP_NUM_THREADS"), os.Getenv("SINAPIS_SOFTWARE_RENDERER"))
 	}
 	tcg, err := p.CPU.TCG(ARM64TCGOptions{
 		CPUs: spec.CPUs, MemoryGiB: memory,
@@ -267,7 +271,7 @@ func (p GuestProfile) command(spec vm.Spec, options NativeOptions) (*exec.Cmd, e
 			cmd.Env = append(cmd.Env, shaderCacheEnv(spec.Directory, runtime.GOOS, os.Getenv)...)
 		}
 		cmd.Env = append(cmd.Env, pipelineCacheEnv(spec))
-		if budget, ok := lowMemoryBudget(memory); ok {
+		if budget, ok := constrainedMemoryBudget(memory, scheduler.AvailableMemory); ok {
 			cmd.Env = append(cmd.Env, budget.displayEnv()...)
 		}
 		cmd.Env = append(cmd.Env, boot.displayEnv...)

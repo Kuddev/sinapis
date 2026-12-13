@@ -32,12 +32,14 @@ func (m *Model) view(c ui.C) {
 		m.Start()
 	}
 	if m.initial != nil {
-		ui.Effect(c, m.initial, 0)
-		if snapshot, err, ok := m.initial.Take(); ok {
-			m.accept(message{event: uiapi.Event{Snapshot: &snapshot, Finished: true, Err: err}})
-			if err == nil {
+		select {
+		case event := <-m.initial:
+			m.initial = nil
+			m.accept(message{event: event})
+			if event.Err == nil {
 				m.observe()
 			}
+		default:
 		}
 	}
 	if !m.loading && !m.settings.Onboarded {

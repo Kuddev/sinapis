@@ -33,15 +33,28 @@ type iosProbe struct {
 	spec   vm.Spec
 }
 
+type warmDialDeadline struct{}
+
+func iosProbeClient(dial func(context.Context, uint32) (net.Conn, error)) *guest.Client {
+	return guest.NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		// net/http detaches the dial from the request's cancellation. Only
+		// apply the first post-restore budget to the vsock handshake.
+		if d, ok := ctx.Value(warmDialDeadline{}).(time.Time); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, d)
+			defer cancel()
+		}
+		return dial(ctx, 1339)
+	})
+}
+
 func bindIOS(s *nativeChannels, spec *vm.Spec) (guestProbe, error) {
 	bridge, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	spec.Endpoint = "http://" + bridge.Addr().String()
-	s.client = guest.NewWithDialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return s.dialGuest(ctx, 1339)
-	})
+	s.client = iosProbeClient(s.dialGuest)
 	s.http = &http.Server{Handler: s.client.BridgeHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, WriteTimeout: 10 * time.Minute, MaxHeaderBytes: 64 << 10}
 	s.wg.Add(1)
 	go func() { defer s.wg.Done(); _ = s.http.Serve(bridge) }()

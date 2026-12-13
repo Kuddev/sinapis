@@ -1,8 +1,6 @@
 package framebus
 
-import (
-	"os"
-)
+import "os"
 
 // Create initializes only the header on the Go heap. Pixel storage belongs to
 // the shared file mapping and is committed by the native producer as needed.
@@ -15,28 +13,24 @@ func Create(path string, width, height int) (*Buffer, error) {
 	if err != nil {
 		return nil, err
 	}
-	ok := false
-	defer func() {
-		f.Close()
-		if !ok {
-			os.Remove(path)
-		}
-	}()
-	if err = f.Truncate(int64(size)); err != nil {
-		return nil, err
+	var b *Buffer
+	if err = f.Truncate(int64(size)); err == nil {
+		var header [HeaderBytes]byte
+		initializeHeader(header[:], width, height, stride)
+		_, err = f.WriteAt(header[:], 0)
 	}
-	var header [HeaderBytes]byte
-	initializeHeader(header[:], width, height, stride)
-	if _, err = f.WriteAt(header[:], 0); err != nil {
-		return nil, err
+	if err == nil {
+		// Map the exclusively created file before closing it. Only peers
+		// opening by name need to resolve and validate the path again.
+		b, err = mapFrameFile(path, f.Fd(), size)
 	}
-	if err = f.Close(); err != nil {
-		return nil, err
+	if closeErr := f.Close(); err == nil && closeErr != nil {
+		b.Close()
+		err = closeErr
 	}
-	b, err := Open(path)
 	if err != nil {
+		os.Remove(path)
 		return nil, err
 	}
-	ok = true
 	return b, nil
 }

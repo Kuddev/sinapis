@@ -151,18 +151,8 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 		return err
 	}
 	if !setupDone {
-		response, err := client.RPC(ctx, "setup.skip", map[string]bool{"force": true})
-		if err != nil {
+		if err := completeSetup(ctx, client); err != nil {
 			return err
-		}
-		var status struct {
-			Done bool `json:"setup_done"`
-		}
-		if err := json.Unmarshal(response, &status); err != nil {
-			return err
-		}
-		if !status.Done {
-			return errors.New("guest did not confirm Setup Assistant completion")
 		}
 	}
 	if err := keepScreenAwake(ctx, client); err != nil {
@@ -185,23 +175,61 @@ func (d Driver) setup(ctx context.Context, r provision.Record, work string, inpu
 	return nil
 }
 
+type setupStatus struct {
+	Migrated  *bool `json:"data_migration_done"`
+	SetupDone bool  `json:"setup_done"`
+	Pending   bool  `json:"pending"`
+}
+
+func (s setupStatus) complete() bool {
+	return s.Migrated != nil && *s.Migrated && s.SetupDone && !s.Pending
+}
+
+// Finishing Setup Assistant can restart the service before the reply reaches
+// the bridge. Reconcile a lost reply with a read, never replay the mutation.
+func completeSetup(ctx context.Context, client *guest.Client) error {
+	response, err := client.RPC(ctx, "setup.skip", map[string]bool{"force": true})
+	var status setupStatus
+	if err == nil {
+		if err := json.Unmarshal(response, &status); err != nil {
+			return err
+		}
+		if status.SetupDone && !status.Pending && (status.Migrated == nil || *status.Migrated) {
+			return nil
+		}
+		return errors.New("客体未确认完成设置")
+	}
+	var rejected *guest.RPCRejection
+	if ctx.Err() != nil || errors.As(err, &rejected) {
+		return err
+	}
+	check, readErr := client.RPC(ctx, "setup.status", map[string]any{})
+	if readErr == nil {
+		readErr = json.Unmarshal(check, &status)
+	}
+	if readErr == nil && status.complete() {
+		return nil
+	}
+	return fmt.Errorf("设置响应丢失，读回未确认完成: %w", errors.Join(err, readErr))
+}
+
 func waitMigration(ctx context.Context, client *guest.Client, trace *migrationTrace) (bool, error) {
 	trace.beginWait()
-
 	for {
 		response, err := client.RPC(ctx, "setup.status", map[string]any{})
 		if err == nil {
-			var status struct {
-				Done      bool `json:"data_migration_done"`
-				SetupDone bool `json:"setup_done"`
-			}
+			var status setupStatus
 			err = json.Unmarshal(response, &status)
-			trace.checked(err, status.Done)
+			if err == nil && status.Migrated == nil {
+				err = errors.New("setup.status 缺少 data_migration_done，无法确认首次迁移状态")
+			}
+			done := err == nil && *status.Migrated && !(status.SetupDone && status.Pending)
+			trace.checked(err, done)
 			if err != nil {
 				return false, err
 			}
-			if status.Done {
-				return status.SetupDone, nil
+			if done {
+				return status.complete(), nil
 			}
 		} else {
 			trace.checked(err, false)

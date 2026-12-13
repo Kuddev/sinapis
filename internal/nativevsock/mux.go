@@ -205,13 +205,7 @@ func (m *Mux) receive(p packet) error {
 				reply = &r
 				break
 			}
-			if s.buffer == nil {
-				s.buffer = make([]byte, windowSize)
-			}
-			at := (s.head + s.used) % windowSize
-			n := copy(s.buffer[at:], p.payload)
-			copy(s.buffer, p.payload[n:])
-			s.used += len(p.payload)
+			s.enqueue(p.payload)
 		case creditRequest:
 			r := s.packet(creditUpdate)
 			reply = &r
@@ -350,6 +344,29 @@ func (s *Conn) Close() error {
 	return m.send(p)
 }
 
+// The advertised window is a credit limit. Allocate only the bytes needed
+// for queued replies, growing the ring under mux.mu up to that limit.
+func (s *Conn) enqueue(payload []byte) {
+	if len(payload) == 0 {
+		return
+	}
+	needed := s.used + len(payload)
+	if needed > len(s.buffer) {
+		size := max(4096, len(s.buffer))
+		for size < needed {
+			size *= 2
+		}
+		buf := make([]byte, size)
+		n := copy(buf[:s.used], s.buffer[s.head:])
+		copy(buf[n:s.used], s.buffer)
+		s.buffer, s.head = buf, 0
+	}
+	at := (s.head + s.used) % len(s.buffer)
+	n := copy(s.buffer[at:], payload)
+	copy(s.buffer, payload[n:])
+	s.used = needed
+}
+
 func (s *Conn) Read(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
@@ -361,9 +378,9 @@ func (s *Conn) Read(b []byte) (int, error) {
 		m.mu.Lock()
 		if s.used > 0 {
 			n := min(len(b), s.used)
-			first := copy(b[:n], s.buffer[s.head:min(s.head+n, windowSize)])
+			first := copy(b[:n], s.buffer[s.head:])
 			copy(b[first:n], s.buffer[:n-first])
-			s.head = (s.head + n) % windowSize
+			s.head = (s.head + n) % len(s.buffer)
 			s.used -= n
 			s.forwarded += uint32(n)
 			p := s.packet(creditUpdate)
@@ -391,10 +408,87 @@ func (s *Conn) Read(b []byte) (int, error) {
 }
 
 func (s *Conn) Write(b []byte) (int, error) {
+	return s.write(b, nil)
+}
+
+// ReadFrom lets net/http stream a fixed-length PUT straight into owned
+// frames. Preserve short reads so an interactive peer never waits for a
+// full frame. Small and unbounded streams retain the usual io.Copy path.
+func (s *Conn) ReadFrom(r io.Reader) (int64, error) {
+	src, ok := r.(*io.LimitedReader)
+	if !ok || src.N < maxPayload {
+		return io.Copy(struct{ io.Writer }{s}, r)
+	}
+	var written int64
+	for empty := 0; src.N > 0; {
+		frame := outputPool.Get().(*wireFrame)
+		// HTTP headers and short reads can leave only part of a window
+		// free. Align the next read to avoid splitting every subsequent
+		// packet. This is just a hint: write rechecks live credits.
+		s.mux.mu.Lock()
+		hint := s.writeCredit()
+		if hint == 0 {
+			hint = s.peerAllocation
+		}
+		s.mux.mu.Unlock()
+		size := int(min(src.N, maxPayload))
+		if hint != 0 {
+			size = min(size, int(min(hint, maxPayload)))
+		}
+		n, err := src.Read(frame[headerSize : headerSize+size])
+		if n < 0 || n > size {
+			outputPool.Put(frame)
+			return written, errors.New("invalid vsock upload read count")
+		}
+		if n > 0 {
+			empty = 0
+			nw, writeErr := s.write(frame[headerSize:headerSize+n], frame)
+			written += int64(nw)
+			if writeErr != nil {
+				return written, writeErr
+			}
+		} else {
+			outputPool.Put(frame)
+			empty++
+			if empty >= 100 && err == nil {
+				return written, io.ErrNoProgress
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, nil
+}
+
+// Called under mux.mu. Counters may wrap, or the peer may shrink its window.
+func (s *Conn) writeCredit() uint32 {
+	outstanding := s.sent - s.peerForwarded
+	if outstanding >= s.peerAllocation {
+		return 0
+	}
+	return s.peerAllocation - outstanding
+}
+
+// A supplied frame belongs to this call until the entire read can be
+// queued as-is. Narrow peer credits still split it into independent frames.
+func (s *Conn) write(b []byte, owned *wireFrame) (int, error) {
+	if owned != nil {
+		defer func() {
+			if owned != nil {
+				outputPool.Put(owned)
+			}
+		}()
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	m := s.mux
 	written := 0
+	var nextRequest time.Time
+	var backoff time.Duration
 	for len(b) > 0 {
 		m.mu.Lock()
 		if s.err != nil {
@@ -410,17 +504,18 @@ func (s *Conn) Write(b []byte) (int, error) {
 			m.mu.Unlock()
 			return written, timeoutError{}
 		}
-		outstanding := s.sent - s.peerForwarded
-		available := uint32(0)
-		if outstanding < s.peerAllocation {
-			available = s.peerAllocation - outstanding
-		}
+		available := s.writeCredit()
 		if available > 0 {
-			n := min(len(b), maxPayload, int(available))
+			n := min(len(b), int(min(available, maxPayload)))
 			p := s.packet(data)
-			p.owned = outputPool.Get().(*wireFrame)
-			p.payload = p.owned[headerSize : headerSize+n]
-			copy(p.payload, b[:n])
+			if owned != nil && written == 0 && n == len(b) {
+				p.owned, p.payload = owned, b
+				owned = nil
+			} else {
+				p.owned = outputPool.Get().(*wireFrame)
+				p.payload = p.owned[headerSize : headerSize+n]
+				copy(p.payload, b[:n])
+			}
 			s.sent += uint32(n)
 			m.mu.Unlock()
 			if err := m.send(p); err != nil {
@@ -428,11 +523,27 @@ func (s *Conn) Write(b []byte) (int, error) {
 			}
 			b = b[n:]
 			written += n
+			nextRequest, backoff = time.Time{}, 0
 			continue
 		}
 		deadline := s.writeDeadline
 		ask := !s.creditAsked
-		s.creditAsked = true
+		// An immediate zero-credit reply must not provoke a tight request
+		// loop. Unsolicited credit still wakes the writer without delay.
+		var retry bool
+		if ask {
+			now := time.Now()
+			if now.Before(nextRequest) {
+				ask = false
+				if deadline.IsZero() || nextRequest.Before(deadline) {
+					deadline, retry = nextRequest, true
+				}
+			} else {
+				s.creditAsked = true
+				backoff = min(4*time.Millisecond, max(time.Millisecond, 2*backoff))
+				nextRequest = now.Add(backoff)
+			}
+		}
 		p := s.packet(creditRequest)
 		m.mu.Unlock()
 		if ask {
@@ -440,7 +551,7 @@ func (s *Conn) Write(b []byte) (int, error) {
 				return written, err
 			}
 		}
-		if err := s.writeWait.wait(deadline); err != nil {
+		if err := s.writeWait.wait(deadline); err != nil && !retry {
 			return written, err
 		}
 	}

@@ -16,34 +16,31 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func address(root string) (string, error) {
+func pipeEndpoint(root string) (path, sid string, err error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	sid = user.User.Sid.String()
 	hash := sha256.Sum256([]byte(strings.ToLower(root)))
-	return `\\.\pipe\sinapis-` + user.User.Sid.String() + "-" + hex.EncodeToString(hash[:16]), nil
+	return `\\.\pipe\sinapis-` + sid + "-" + hex.EncodeToString(hash[:16]), sid, nil
+}
+func address(root string) (string, error) {
+	path, _, err := pipeEndpoint(root)
+	return path, err
 }
 func Listen(root string) (net.Listener, error) {
-	path, err := address(root)
+	path, sid, err := pipeEndpoint(root)
 	if err != nil {
 		return nil, err
 	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return nil, err
-	}
-	return winio.ListenPipe(path, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + user.User.Sid.String() + ")", InputBufferSize: 64 << 10, OutputBufferSize: 64 << 10})
+	return winio.ListenPipe(path, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + sid + ")", InputBufferSize: 64 << 10, OutputBufferSize: 64 << 10})
 }
-func dial(ctx context.Context, root string) (net.Conn, error) {
-	path, err := address(root)
-	if err != nil {
-		return nil, err
-	}
+func dialLocal(ctx context.Context, path string) (net.Conn, error) {
 	return winio.DialPipeContext(ctx, path)
 }
 func detach(cmd *exec.Cmd) {

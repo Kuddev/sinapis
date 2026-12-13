@@ -10,7 +10,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/Kuddev/sinapis/internal/agentproto"
@@ -81,7 +80,7 @@ func (c *AgentClient) Screenshot(ctx context.Context, maxDimension int) (Screens
 type VphonedControl struct{ *Client }
 
 func (c VphonedControl) Version(ctx context.Context) (SystemVersion, error) {
-	data, err := c.RPC(ctx, "device.info", map[string]any{})
+	data, err := c.AppDeviceInfo(ctx)
 	if err != nil {
 		return SystemVersion{}, err
 	}
@@ -93,19 +92,29 @@ func (c VphonedControl) Version(ctx context.Context) (SystemVersion, error) {
 }
 
 func (c VphonedControl) Resolution(ctx context.Context) (Resolution, error) {
-	data, err := c.RPC(ctx, "device.info", map[string]any{})
+	// Screen geometry can change without an agent restart.
+	data, err := c.RPC(ctx, "device.screen", map[string]any{})
+	var rejected *RPCRejection
+	if errors.As(err, &rejected) && (rejected.Code == "not_found" || rejected.Code == "method_not_found") {
+		data, err = c.RPC(ctx, "device.info", map[string]any{})
+	}
 	if err != nil {
 		return Resolution{}, err
 	}
 	var info struct {
-		Width  int        `json:"screen_width"`
-		Height int        `json:"screen_height"`
-		Screen Resolution `json:"screen"`
+		WidthPoints  int        `json:"width"`
+		HeightPoints int        `json:"height"`
+		Width        int        `json:"screen_width"`
+		Height       int        `json:"screen_height"`
+		Screen       Resolution `json:"screen"`
 	}
 	if err := json.Unmarshal(data, &info); err != nil {
 		return Resolution{}, err
 	}
-	r := Resolution{Width: info.Width, Height: info.Height}
+	r := Resolution{Width: info.WidthPoints, Height: info.HeightPoints}
+	if r.Width == 0 && r.Height == 0 {
+		r = Resolution{Width: info.Width, Height: info.Height}
+	}
 	if r.Width == 0 && r.Height == 0 {
 		r = info.Screen
 	}
@@ -138,7 +147,7 @@ func (c VphonedControl) Download(ctx context.Context, name string, dst io.Writer
 	if !validExchange(name) || dst == nil || limit < 0 {
 		return errors.New("无效的交换文件")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v1/files/content?"+url.Values{"path": {legacyExchange + name}}.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+fileEndpoint(legacyExchange+name), nil)
 	if err != nil {
 		return err
 	}

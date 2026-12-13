@@ -1,6 +1,7 @@
 package nativevsock
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
@@ -113,4 +114,32 @@ func BenchmarkMux(b *testing.B) {
 			b.ReportMetric(float64(latencies[(99*len(latencies)+99)/100-1])/1000, "p99-us")
 		})
 	}
+}
+
+// net/http passes a limited reader to the guest connection for known-size
+// request bodies. Measure its copy and frame count before chardev I/O.
+func BenchmarkUploadWindow(b *testing.B) {
+	m := &Mux{streams: make(map[uint32]*Conn), out: make(chan packet, 64)}
+	c := &Conn{mux: m, local: 1025, remote: 1339, connected: true, peerAllocation: windowSize}
+	m.streams[c.local] = c
+	data := make([]byte, windowSize)
+	b.SetBytes(windowSize)
+	b.ReportAllocs()
+	var frames int
+	for b.Loop() {
+		n, err := io.Copy(c, io.LimitReader(bytes.NewReader(data), windowSize))
+		if err != nil || n != windowSize {
+			b.Fatal(n, err)
+		}
+		for len(m.out) > 0 {
+			p := <-m.out
+			c.peerForwarded += uint32(len(p.payload))
+			p.releaseOutput()
+			frames++
+		}
+		if c.peerForwarded != c.sent {
+			b.Fatal("incomplete window")
+		}
+	}
+	b.ReportMetric(float64(frames)/float64(b.N), "frames/MiB")
 }

@@ -10,9 +10,38 @@ import (
 	"github.com/Kuddev/sinapis/internal/ipa"
 )
 
+// One install and its optional re-sign share a single guest target. Never
+// reuse device facts on a later deployment or after a failed request.
+func resolveDevice(ctx context.Context, client Guest, device *ipa.Device) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if device.Version != "" {
+		return nil
+	}
+	var data json.RawMessage
+	var err error
+	if source, ok := client.(interface {
+		AppDeviceInfo(context.Context) (json.RawMessage, error)
+	}); ok {
+		data, err = source.AppDeviceInfo(ctx)
+	} else {
+		data, err = client.RPC(ctx, "device.info", map[string]any{})
+	}
+	if err != nil {
+		return fmt.Errorf("检查客体 iOS 版本与设备能力：%w", err)
+	}
+	d, err := appDevice(data)
+	if err != nil {
+		return err
+	}
+	*device = d
+	return nil
+}
+
 // Check the running guest once, even when only an embedded library has
 // a deployment target. Do not compare watchOS requirements with iOS.
-func checkCompatibility(ctx context.Context, client Guest, app *ipa.Info, device *ipa.Device) (string, error) {
+func checkCompatibility(ctx context.Context, client Guest, app *ipa.Info, device *ipa.Device, notify Update) (string, error) {
 	for _, b := range app.Binaries {
 		if b.Watch {
 			continue
@@ -24,16 +53,13 @@ func checkCompatibility(ctx context.Context, client Guest, app *ipa.Info, device
 		if !needDevice {
 			continue
 		}
-		data, err := client.RPC(ctx, "device.info", map[string]any{})
-		if err != nil {
-			return "", fmt.Errorf("检查客体 iOS 版本与设备能力：%w", err)
+		if device.Version == "" {
+			notify("核对客体版本和设备能力", -1)
 		}
-		d, err := appDevice(data)
-		if err != nil {
+		if err := resolveDevice(ctx, client, device); err != nil {
 			return "", err
 		}
-		*device = d
-		unknown, err := app.CheckDeviceContext(ctx, d)
+		unknown, err := app.CheckDeviceContext(ctx, *device)
 		if err != nil {
 			return "", err
 		}

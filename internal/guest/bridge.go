@@ -17,8 +17,13 @@ func (c *Client) BridgeHandler() http.Handler {
 	transport.MaxConnsPerHost = max(transport.MaxConnsPerHost, 2)
 	transport.DisableKeepAlives = true
 	proxy := &httputil.ReverseProxy{
-		Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(target); r.Out.Host = target.Host },
-		Transport: transport,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = target.Host
+			traceBridgeRequest(r)
+		},
+		ModifyResponse: reportBridgeTiming,
+		Transport:      transport,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// No browser origin is required by the native desktop or CLI. Refuse web

@@ -219,3 +219,72 @@ func TestKeepScreenAwakeRequiresEffectiveSetting(t *testing.T) {
 func autoLockState(seconds int) map[string]any {
 	return map[string]any{"auto_lock_seconds": seconds, "lock_screen_minimum_seconds": seconds, "never": seconds == 2147483647}
 }
+
+func TestSetupReconcilesLostReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		wantOK         bool
+	}{
+		{"completed", `{"data_migration_done":true,"setup_done":true,"pending":false}`, true},
+		{"stillPending", `{"data_migration_done":true,"setup_done":true,"pending":true}`, false},
+		{"missingMigration", `{"setup_done":true}`, false},
+		{"incomplete", `{"data_migration_done":false,"setup_done":true}`, false},
+		{"rejected", `{}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					ID     uint64
+					Method string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				calls = append(calls, req.Method)
+				if tc.name == "rejected" {
+					json.NewEncoder(w).Encode(map[string]any{"id": req.ID, "error": map[string]string{"code": "denied"}})
+					return
+				}
+				if req.Method == "setup.skip" {
+					http.Error(w, "restarting", http.StatusBadGateway)
+					return
+				}
+				json.NewEncoder(w).Encode(map[string]any{"id": req.ID, "result": json.RawMessage(tc.response)})
+			}))
+			defer srv.Close()
+			client, err := guest.New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			err = completeSetup(t.Context(), client)
+			srv.Close()
+			want := []string{"setup.skip", "setup.status"}
+			if tc.name == "rejected" {
+				want = want[:1]
+			}
+			if (err == nil) != tc.wantOK || !slices.Equal(calls, want) {
+				t.Fatal(calls, err)
+			}
+		})
+	}
+}
+
+func TestMigrationRequiresExplicitDataStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"result":{"setup_done":true}}`)
+	}))
+	defer srv.Close()
+	client, err := guest.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	trace := &migrationTrace{}
+	done, err := waitMigration(t.Context(), client, trace)
+	if done || err == nil || !strings.Contains(err.Error(), "data_migration_done") || trace.report.CompletedMS != nil || trace.report.StatusErrors != 1 {
+		t.Fatal(done, err, trace.report)
+	}
+}

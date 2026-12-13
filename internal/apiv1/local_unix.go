@@ -49,8 +49,7 @@ func Listen(root string) (net.Listener, error) {
 	}
 	return l, nil
 }
-func dial(ctx context.Context, root string) (net.Conn, error) {
-	path, _ := address(root)
+func dialLocal(ctx context.Context, path string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "unix", path)
 }
 func detach(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }

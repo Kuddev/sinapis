@@ -19,7 +19,10 @@ import (
 	"github.com/Kuddev/sinapis/internal/workflow"
 )
 
-const guestOperationTimeout = 10 * time.Minute
+const (
+	guestOperationTimeout  = 10 * time.Minute
+	guestInspectionTimeout = 2 * time.Minute
+)
 
 func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(uiapi.Event)) (uiapi.Event, error) {
 	if request.Action == "ipa.inspect" || request.Action == "inspect" {
@@ -47,7 +50,7 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 	defer client.Close()
 	switch request.Action {
 	case "apps.list":
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, guestInspectionTimeout)
 		defer cancel()
 		var apps []uiapi.App
 		cursor := ""
@@ -106,7 +109,7 @@ func (s *Service) guest(ctx context.Context, request uiapi.Request, emit func(ui
 		if maxDimension == 0 {
 			maxDimension = 4096
 		}
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, guestInspectionTimeout)
 		defer cancel()
 		shot, err := client.Screenshot(ctx, maxDimension)
 		if err != nil {

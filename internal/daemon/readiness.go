@@ -10,8 +10,9 @@ import (
 )
 
 type readyCheck struct {
-	done chan struct{}
-	ok   bool
+	done   chan struct{}
+	cancel context.CancelFunc
+	ok     bool
 }
 
 // Caller holds m.mu.
@@ -42,6 +43,10 @@ func (m *Manager) WaitReady(ctx context.Context, id string) (vm.Record, error) {
 // The background startup check and provisioner share one in-flight request.
 // A later explicit check still has to obtain a fresh health response.
 func (m *Manager) waitProcessReady(ctx context.Context, p *process) (vm.Record, error) {
+	return m.checkProcessReady(ctx, p, false)
+}
+
+func (m *Manager) checkProcessReady(ctx context.Context, p *process, background bool) (vm.Record, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return vm.Record{}, err
@@ -52,12 +57,28 @@ func (m *Manager) waitProcessReady(ctx context.Context, p *process) (vm.Record, 
 			m.mu.Unlock()
 			return record, readinessStopped(record)
 		}
+		// An explicit request may have finished before the startup goroutine ran.
+		if background && p.record.GuestReady {
+			record := p.record
+			m.mu.Unlock()
+			return record, nil
+		}
 		check := p.readiness
 		if check == nil {
-			check = &readyCheck{done: make(chan struct{})}
+			probeCtx, cancel := context.WithCancel(ctx)
+			check = &readyCheck{done: make(chan struct{}), cancel: cancel}
 			p.readiness = check
+			timeout := 30 * time.Second
+			warm := p.warmStart && p.record.State == "starting"
+			shortDial := warm && p.record.NativeGuestID() == vm.IOSARM64
+			if warm && p.record.NativeGuestID() == vm.MacOSARM64 {
+				// A restored vsock can accept a stream before the guest is
+				// listening. Retry a stalled first request on a fresh stream.
+				timeout = 2 * time.Second
+			}
 			m.mu.Unlock()
-			err := probeNativeReady(ctx, p)
+			err := check.probe(probeCtx, p, timeout, shortDial)
+			cancel()
 			if err == nil {
 				m.confirmNativeReady(p)
 			}
@@ -97,13 +118,11 @@ func (m *Manager) waitProcessReady(ctx context.Context, p *process) (vm.Record, 
 	}
 }
 
-func probeNativeReady(ctx context.Context, p *process) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+func (check *readyCheck) probe(ctx context.Context, p *process, timeout time.Duration, shortDial bool) error {
 	go func() {
 		select {
 		case <-p.done:
-			cancel()
+			check.cancel()
 		case <-ctx.Done():
 		}
 	}()
@@ -113,20 +132,44 @@ func probeNativeReady(ctx context.Context, p *process) error {
 		return ctx.Err()
 	}
 	delay := 50 * time.Millisecond
+	var timer *time.Timer
 	for {
-		probe, stop := context.WithTimeout(ctx, 30*time.Second)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		start := time.Now()
+		probe, stop := context.WithTimeout(ctx, timeout)
+		if shortDial {
+			// vphoned may legitimately take several seconds to answer HTTP.
+			// Retry only a stuck first dial early, then use the normal budget.
+			probe = context.WithValue(probe, warmDialDeadline{}, start.Add(2*time.Second))
+			shortDial = false
+		}
 		last := p.channels.probe.Health(probe)
+		if err := probe.Err(); err != nil {
+			last = err
+			timeout = min(timeout*2, 30*time.Second)
+		}
 		stop()
 		if last == nil {
 			return ctx.Err()
 		}
-		timer := time.NewTimer(delay)
+		// Back off between attempt starts. A slow failure already paid the delay.
+		wait := delay - time.Since(start)
+		delay = min(delay*2, 2*time.Second)
+		if wait <= 0 {
+			continue
+		}
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			timer.Reset(wait)
+		}
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return fmt.Errorf("waiting for guest readiness: %w", errors.Join(ctx.Err(), last))
 		case <-timer.C:
-			delay = min(delay*2, 2*time.Second)
 		}
 	}
 }
@@ -136,7 +179,7 @@ func probeNativeReady(ctx context.Context, p *process) error {
 func (m *Manager) awaitNativeReady(p *process) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
-	_, _ = m.waitProcessReady(ctx, p)
+	_, _ = m.checkProcessReady(ctx, p, true)
 }
 
 func (m *Manager) confirmNativeReady(p *process) {
