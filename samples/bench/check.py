@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Check the packaged iPhone app, generated assets and measurement primitives."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import struct
+import subprocess
+import tempfile
+import zipfile
+
+from build import APP, HERE, ID
+
+
+def probe(data):
+    result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                             "-show_streams", "-of", "json", "pipe:0"], input=data,
+                            stdout=subprocess.PIPE, check=True)
+    return json.loads(result.stdout)["streams"][0]
+
+
+def check(ipa):
+    with tempfile.TemporaryDirectory() as d:
+        binary = Path(d) / "metrics"
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                        HERE / "test_metrics.c", "-o", binary], check=True)
+        subprocess.run([binary], check=True)
+
+    digest = hashlib.sha256(ipa.read_bytes()).hexdigest()
+    assert digest == ipa.with_suffix(".ipa.sha256").read_text().split()[0]
+    with zipfile.ZipFile(ipa) as z:
+        assert z.testzip() is None
+        root = f"Payload/{APP}.app/"
+        info = plistlib.loads(z.read(root + "Info.plist"))
+        assert info["CFBundleIdentifier"] == ID and info["CFBundleExecutable"] == APP
+        assert z.getinfo(root + APP).external_attr >> 16 & 0o111
+        magic, cpu, _, kind = struct.unpack_from("<IIII", z.read(root + APP))
+        assert (magic, cpu, kind) == (0xfeedfacf, 0x100000c, 2)
+        video = probe(z.read(root + "motion.mp4"))
+        assert (video["codec_name"], video["width"], video["height"]) == ("h264", 1280, 720)
+        assert video["r_frame_rate"] == "30/1" and int(video["nb_frames"]) == 720
+        html = z.read(root + "page.html").decode("utf-8")
+        assert html.count("<article>") == 160
+        images = set()
+        for i in range(6):
+            filename = f"tile{i}.jpg"
+            assert filename in html
+            image = z.read(root + filename)
+            stream = probe(image)
+            assert (stream["codec_name"], stream["width"], stream["height"]) == ("mjpeg", 720, 720)
+            images.add(image)
+        assert len(images) == 6
+    print(f"OK  {ipa}  {digest}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ipa", type=Path)
+    check(parser.parse_args().ipa)

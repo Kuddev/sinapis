@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: MIT
+#import "BenchABI.h"
+#include "Metrics.h"
+
+typedef enum {
+    Baseline, Settings, Pages, Photos, Decode, Layers, Web, Video, Mixed,
+    Compute, Pointer, Copy, Disk, SceneCount
+} Scene;
+
+typedef struct {
+    NSString *__unsafe_unretained key, *__unsafe_unretained title, *__unsafe_unretained unit;
+} Scenario;
+
+static const Scenario tests[] = {
+    {@"baseline", @"基础动画", @"updates"},
+    {@"settings", @"设置列表", @"updates"},
+    {@"pages", @"桌面横滑", @"updates"},
+    {@"photos", @"相册滚动", @"updates"},
+    {@"decode", @"图像解码与绘制", @"images"},
+    {@"layers", @"半透明图层合成", @"updates"},
+    {@"web", @"网页加载与滚动", @"updates"},
+    {@"video", @"本地高清视频", @"media_ms"},
+    {@"mixed", @"视频与信息流", @"updates"},
+    {@"compute", @"整数运算", @"iterations"},
+    {@"pointer", @"跨页依赖读取", @"loads"},
+    {@"copy", @"内存复制", @"bytes"},
+    {@"disk", @"文件写入与读回", @"bytes"},
+};
+_Static_assert(sizeof(tests) / sizeof(tests[0]) == SceneCount, "missing scene");
+enum { Nodes = 1 << 20, CopyBytes = 1 << 20, FileBytes = 64 << 10 };
+
+static CGRect rect(double x, double y, double w, double h) {
+    return (CGRect){{x,y},{w,h}};
+}
+static UIColor *color(unsigned rgb) {
+    return [UIColor colorWithRed:(rgb >> 16)/255.0 green:((rgb >> 8)&255)/255.0
+                            blue:(rgb&255)/255.0 alpha:1];
+}
+static double wallMS(void) {
+    return [NSDate date].timeIntervalSince1970 * 1000;
+}
+static double memoryMiB(void) {
+    TaskMemory m = {0};
+    unsigned length = sizeof(m) / sizeof(int);
+    if (task_info(mach_task_self_, 20, (int *)&m, &length) != 0 || length < 4) return -1;
+    return m.residentBytes / 1048576.0;
+}
+static NSString *resource(NSString *stem, NSString *ext) {
+    return [[NSBundle mainBundle] pathForResource:stem ofType:ext];
+}
+static UILabel *label(UIView *parent, CGRect frame, double size, unsigned rgb, NSString *text) {
+    UILabel *l = [[UILabel alloc] initWithFrame:frame];
+    l.text = text;
+    l.textColor = color(rgb);
+    l.font = [UIFont systemFontOfSize:size weight:0.35];
+    l.adjustsFontSizeToFitWidth = YES;
+    [parent addSubview:l];
+    return l;
+}
+static UIView *panel(UIView *parent, CGRect frame, unsigned rgb, double radius) {
+    UIView *v = [[UIView alloc] initWithFrame:frame];
+    v.backgroundColor = color(rgb);
+    v.layer.cornerRadius = radius;
+    v.clipsToBounds = YES;
+    [parent addSubview:v];
+    return v;
+}
+static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target, SEL action) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = frame;
+    b.layer.cornerRadius = 13;
+    b.backgroundColor = color(0x1d3340);
+    [b setTitle:name forState:0];
+    [b setTitleColor:color(0x86f5cf) forState:0];
+    [b addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+    [parent addSubview:b];
+    return b;
+}
+
+@interface BenchController : UIViewController
+- (void)suspend;
+@end
+
+@implementation BenchController {
+    UIView *_canvas, *_marker, *_bar;
+    UILabel *_title, *_caption, *_live;
+    UIButton *_toggle, *_copy;
+    CADisplayLink *_link;
+    NSMutableArray *_results;
+    NSString *_runID, *_path, *_error, *_tmp;
+    NSData *_json;
+    UIScrollView *_scroll;
+    NSMutableArray *_items;
+    UIImageView *_preview;
+    WKWebView *_web;
+    BOOL _loaded, _began, _waiting, _running;
+    AVPlayer *_player;
+    AVPlayerLayer *_screen;
+    Scene _scene;
+    unsigned _pass, _frames, _warnings;
+    double _runStart, _sceneWall, _setup, _started, _previous, _lastUI;
+    double _videoStart, _videoEnd, _peak, _rss, _width, _height, _baseline;
+    Series _deltas, _work;
+    unsigned long _units;
+    uint32_t *_nodes, _cursor, _hash;
+    unsigned char *_dst;
+    NSData *_block;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = color(0x0a151e);
+    _path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SinapisBench.json"];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_began) return;
+    _began = YES;
+    CGRect bounds = self.view.bounds;
+    UIEdgeInsets insets = self.view.safeAreaInsets;
+    double x = 18, y = insets.top + 12;
+    double w = bounds.size.width - 2*x;
+    double bottom = bounds.size.height - insets.bottom - 64;
+    _width = w;
+    _height = bottom - y - 154;
+    label(self.view, rect(x,y,w,19), 12, 0x85f5cd, @"SINAPIS    /    设备性能");
+    _title = label(self.view, rect(x,y+23,w,38), 27, 0xf3f7fc, @"正在准备测试");
+    _caption = label(self.view, rect(x,y+63,w,23), 14, 0xa1b6c4, @"画面、计算与存储");
+    panel(self.view, rect(x,y+95,w,4), 0x263c47, 2);
+    _bar = panel(self.view, rect(x,y+95,0,4), 0x61e8b8, 2);
+    _canvas = panel(self.view, rect(x,y+113,w,_height), 0x142634, 18);
+    _live = label(self.view, rect(x,bottom-35,w,25), 14, 0xc9dce8, @"");
+    _live.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:0.35];
+    _toggle = button(self.view,rect(x,bottom,(w-12)/2,48),@"停止",self,@selector(toggle));
+    _copy = button(self.view,rect(x+(w+12)/2,bottom,(w-12)/2,48),@"复制报告",self,@selector(export));
+    [self start];
+}
+
+- (void)save:(BOOL)done {
+    NSDictionary *report = @{
+        @"schema":@1, @"run_id":_runID, @"complete":@(done),
+        @"started_unix_ms":@(_runStart), @"updated_unix_ms":@(wallMS()),
+        @"active":_running && _scene < SceneCount ? tests[_scene].key : @"",
+        @"target_hz":@60, @"scenes":_results
+    };
+    _json = [NSJSONSerialization dataWithJSONObject:report options:0 error:0];
+    if (![_json writeToFile:_path atomically:YES]) {
+        _live.text = @"报告写入失败，可复制当前结果";
+        NSLog(@"[SinapisBench] write failed");
+    }
+}
+- (void)export {
+    if (!_json || _running) return;
+    [UIPasteboard generalPasteboard].string = [[NSString alloc] initWithData:_json encoding:4];
+    [_copy setTitle:@"已复制 JSON" forState:0];
+}
+- (void)toggle {
+    if (_running) [self suspend];
+    else [self start];
+}
+- (void)start {
+    _scene = Baseline;
+    _runStart = wallMS();
+    _runID = [NSUUID UUID].UUIDString;
+    _results = [NSMutableArray array];
+    _running = YES;
+    _baseline = 0;
+    [UIApplication sharedApplication].idleTimerDisabled = YES;
+    [_toggle setTitle:@"停止" forState:0];
+    _copy.hidden = YES;
+    [self prepare];
+    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    _link.preferredFramesPerSecond = 60;
+    [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
+- (void)clear {
+    [_player pause];
+    [_screen removeFromSuperlayer];
+    _screen = nil;
+    _player = nil;
+    _web.navigationDelegate = nil;
+    [_web stopLoading];
+    _web = nil;
+    _scroll = nil;
+    _marker = nil;
+    _preview = nil;
+    _items = nil;
+    if (_tmp) {
+        [[NSFileManager defaultManager] removeItemAtPath:_tmp error:0];
+        _tmp = nil;
+    }
+    _block = nil;
+    free(_nodes);
+    _nodes = 0;
+    free(_dst);
+    _dst = 0;
+    CGRect frame = _canvas.frame;
+    [_canvas removeFromSuperview];
+    _canvas = panel(self.view,frame,0x142634,18);
+}
+- (void)setProgress:(double)fraction {
+    CGRect frame = _bar.frame;
+    frame.size.width = _width * fraction;
+    _bar.frame = frame;
+}
+- (void)suspend {
+    if (!_running) return;
+    [self finish:@"interrupted" reason:@"测试已中断"];
+}
+- (void)didReceiveMemoryWarning {
+    [super didReceiveMemoryWarning];
+    _warnings++;
+}
+
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    (void)table;
+    (void)section;
+    return 1200;
+}
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
+    UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"row"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:3 reuseIdentifier:@"row"];
+        cell.backgroundColor = color(0x142634);
+        cell.textLabel.textColor = color(0xe9f1f4);
+        cell.detailTextLabel.textColor = color(0x9db9c7);
+        cell.accessoryType = 1;
+    }
+    NSArray *names = @[@"外观与显示",@"通知",@"声音与触感",@"开发工具",@"通用",@"网络",@"存储空间",@"辅助功能"];
+    NSInteger i = index.row;
+    cell.textLabel.text = names[i % 8];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"设备配置    %04ld",i+1];
+    return cell;
+}
+- (void)list:(double)y {
+    UITableView *table = [[UITableView alloc] initWithFrame:rect(0,y,_width,_height-y) style:0];
+    table.dataSource = self;
+    table.allowsSelection = NO;
+    table.rowHeight = 64;
+    table.estimatedRowHeight = 0;
+    table.contentInsetAdjustmentBehavior = 2;
+    [_canvas addSubview:table];
+    [table reloadData];
+    [table layoutIfNeeded];
+    _scroll = table;
+}
+- (void)photos:(BOOL)horizontal {
+    _scroll = [[UIScrollView alloc] initWithFrame:_canvas.bounds];
+    _scroll.contentInsetAdjustmentBehavior = 2;
+    [_canvas addSubview:_scroll];
+    if (horizontal) {
+        _scroll.contentSize = (CGSize){_width*5,_height};
+        unsigned colors[] = {0x4384ef,0x20b498,0xed7d55,0x8f78ee,0x27678e};
+        double cell = _width/4, side = cell*0.68;
+        int rows = (int)(_height/cell);
+        for (int page = 0; page < 5; page++) {
+            for (int i = 0; i < rows*4; i++) {
+                double x = page*_width+(i%4)*cell+(cell-side)/2;
+                double y = (i/4)*cell+14;
+                UIView *icon = panel(_scroll,rect(x,y,side,side),colors[(i+page)%5],side*.24);
+                UILabel *n = label(icon,icon.bounds,20,0xffffff,
+                                    [NSString stringWithFormat:@"%02d",page*rows*4+i+1]);
+                n.textAlignment = 1;
+            }
+        }
+    } else {
+        double width = (_width-18)/2;
+        _scroll.contentSize = (CGSize){_width,18*(width+6)+6};
+        NSMutableArray *tiles = [NSMutableArray array];
+        for (int i = 0; i < 6; i++) {
+            NSData *d = [NSData dataWithContentsOfFile:resource([NSString stringWithFormat:@"tile%d",i],@"jpg")];
+            UIImage *image = [[UIImage imageWithData:d] imageByPreparingForDisplay];
+            if (!image) { _error = @"图片资源无法解码"; return; }
+            [tiles addObject:image];
+        }
+        for (int i = 0; i < 36; i++) {
+            UIImageView *v = [[UIImageView alloc] initWithFrame:
+                rect(6+(i%2)*(width+6),6+(i/2)*(width+6),width,width)];
+            v.image = tiles[i%6];
+            v.contentMode = 2;
+            v.clipsToBounds = YES;
+            v.layer.cornerRadius = 10;
+            [_scroll addSubview:v];
+        }
+    }
+}
+
+- (void)webView:(WKWebView *)view didFinishNavigation:(id)navigation {
+    (void)navigation;
+    if (_web == view) _loaded = YES;
+}
+- (void)webView:(WKWebView *)view didFailNavigation:(id)nav withError:(id)error {
+    (void)nav;
+    (void)error;
+    if (_web == view) _error = @"WebKit 加载失败";
+}
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(id)nav withError:(id)error {
+    [self webView:view didFailNavigation:nav withError:error];
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    if (_web == view) _error = @"网页内容进程退出";
+}
+
+- (void)prepare {
+    [self clear];
+    _error = nil;
+    _loaded = NO;
+    _waiting = YES;
+    _pass = _frames = _warnings = _units = _cursor = 0;
+    _started = _lastUI = _previous = _videoStart = _videoEnd = 0;
+    _peak = _rss = memoryMiB();
+    _hash = 1234567;
+    _work = (Series){0};
+    _deltas = (Series){0};
+    [self save:NO];
+    _title.text = tests[_scene].title;
+    _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     载入中",_scene+1,SceneCount];
+    _live.text = @"正在准备资源";
+    [self setProgress:_scene/(double)SceneCount];
+    _sceneWall = wallMS();
+    _setup = CACurrentMediaTime();
+    switch (_scene) {
+    case Settings: [self list:0]; break;
+    case Pages: [self photos:YES]; break;
+    case Photos: [self photos:NO]; break;
+    case Decode:
+        _items = [NSMutableArray array];
+        for (int i = 0; i < 6; i++) {
+            NSString *name = [NSString stringWithFormat:@"tile%d",i];
+            NSData *data = [NSData dataWithContentsOfFile:resource(name,@"jpg")];
+            if (!data) { _error = @"缺少 JPEG"; return; }
+            [_items addObject:data];
+        }
+        _preview = [[UIImageView alloc] initWithFrame:_canvas.bounds];
+        _preview.contentMode = 2;
+        [_canvas addSubview:_preview];
+        break;
+    case Layers:
+        _items = [NSMutableArray array];
+        for (int i = 0; i < 48; i++) {
+            double size = 36 + (i%7)*11;
+            unsigned palette[] = {0x20cbaa,0x4298ed,0x8577e6,0xffbf73};
+            UIView *v = panel(_canvas,rect(0,0,size,size),palette[i%4],size/2);
+            v.alpha = .42;
+            [_items addObject:v];
+        }
+        break;
+    case Web: {
+        _web = [[WKWebView alloc] initWithFrame:_canvas.bounds
+                         configuration:[[WKWebViewConfiguration alloc] init]];
+        _web.navigationDelegate = self;
+        _scroll = _web.scrollView;
+        [_canvas addSubview:_web];
+        NSString *path = resource(@"page",@"html");
+        if (!path || ![_web loadFileURL:[NSURL fileURLWithPath:path]
+                 allowingReadAccessToURL:[NSBundle mainBundle].resourceURL]) {
+            _error = @"无法打开本地网页";
+        }
+        break;
+    }
+    case Mixed:
+    case Video: {
+        NSString *path = resource(@"motion",@"mp4");
+        if (!path) { _error = @"缺少视频"; return; }
+        _player = [AVPlayer playerWithURL:[NSURL fileURLWithPath:path]];
+        _player.muted = YES;
+        _screen = [AVPlayerLayer playerLayerWithPlayer:_player];
+        double height = _scene == Video ? _height : _width*9/16;
+        _screen.frame = rect(0,0,_width,height);
+        [_canvas.layer addSublayer:_screen];
+        if (_scene == Mixed) [self list:height];
+        [_player play];
+        break;
+    }
+    default:
+        _marker = panel(_canvas,rect(0,0,80,80),0x6aeace,24);
+        label(_canvas,rect(18,16,_width-36,32),15,0xc3d7e6,
+              _scene == Compute ? @"每次 65,536 轮 xorshift" :
+              _scene == Pointer ? @"4 MiB 随机链    ·    每次 16,384 次读取" :
+              _scene == Copy ? @"每次复制 1 MiB" :
+              _scene == Disk ? @"每次写入并校验 64 KiB" : @"60 Hz 参考动画");
+        if (_scene == Pointer || _scene == Copy || _scene == Disk) {
+            unsigned bytes = _scene == Pointer ? Nodes * sizeof(uint32_t) : CopyBytes;
+            _nodes = malloc(bytes);
+            if (!_nodes) { _error = @"无法申请工作内存"; return; }
+            for (unsigned i=0; i<bytes/sizeof(uint32_t); i++) {
+                _nodes[i] = (1664525u*i + 1013904223u) & (Nodes-1);
+            }
+            if (_scene == Copy) {
+                _dst = malloc(CopyBytes);
+                if (!_dst) _error = @"无法申请目标内存";
+            } else if (_scene == Disk) {
+                _tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"sinapis-bench.bin"];
+                _block = [NSData dataWithBytes:_nodes length:FileBytes];
+            }
+        }
+        break;
+    }
+}
+
+- (double)mediaPosition {
+    CMTime t = [_player currentTime];
+    return (t.flags & 1) && t.timescale > 0 ? (double)t.value / t.timescale : 0;
+}
+
+- (void)step:(double)t {
+    // Fixed speed in points per second keeps slower hosts on the same route.
+    double progress = 0.5 - 0.5*cos(1.57079632679*t);
+    if (_marker) {
+        _marker.center = (CGPoint){50+(_width-100)*progress,
+                                   _height*.54+(_height*.25)*sin(t*3.14159265)};
+    }
+    if (_scroll) {
+        if (_scene == Pages) {
+            _scroll.contentOffset = (CGPoint){4*_width*progress,0};
+        } else {
+            double end = _scroll.contentSize.height - _scroll.bounds.size.height;
+            if (end > 4*_height) end = 4*_height;
+            if (end <= 0) { _error = @"内容不足一屏"; return; }
+            _scroll.contentOffset = (CGPoint){0,end*progress};
+        }
+        [_scroll layoutIfNeeded];
+    }
+    switch (_scene) {
+    case Decode: {
+        UIImage *image = [[UIImage imageWithData:_items[_pass%6]] imageByPreparingForDisplay];
+        if (!image) { _error = @"JPEG 解码失败"; return; }
+        _preview.image = image;
+        break;
+    }
+    case Layers:
+        for (unsigned i=0; i<48; i++) {
+            UIView *v = _items[i];
+            double phase = t*(1.1+(i%5)*.2) + i*1.3;
+            v.center = (CGPoint){_width*(.5+.42*sin(phase)),
+                                 _height*(.5+.4*cos(phase*1.3))};
+        }
+        break;
+    case Compute:
+        _hash = mix(_hash,65536);
+        _units += 65536;
+        return;
+    case Pointer:
+        _cursor = chase(_nodes,_cursor,16384);
+        _units += 16384;
+        return;
+    case Copy:
+        memcpy(_dst,_nodes,CopyBytes);
+        _hash += _dst[(_pass*113u)%CopyBytes];
+        _units += CopyBytes;
+        return;
+    case Disk: {
+        if (![_block writeToFile:_tmp atomically:NO]) { _error = @"文件写入失败"; return; }
+        NSData *read = [NSData dataWithContentsOfFile:_tmp];
+        if (read.length != FileBytes || memcmp(read.bytes,_block.bytes,FileBytes)) {
+            _error = @"文件读回不一致";
+            return;
+        }
+        _units += FileBytes*2;
+        return;
+    }
+    case Video: return;
+    default: break;
+    }
+    _units++;
+}
+
+- (void)tick:(CADisplayLink *)sender {
+    (void)sender;
+    if (!_running) return;
+    double now = CACurrentMediaTime();
+    if (_player) {
+        _videoEnd = [self mediaPosition];
+        if (_player.currentItem.status == 2) _error = @"视频解码或播放失败";
+    }
+    if (_error) { [self finish:@"failed" reason:_error]; return; }
+    if (_waiting) {
+        if (now-_setup > 90) { [self finish:@"failed" reason:@"场景就绪超时"]; return; }
+        if (now-_setup < .4 ||
+            (_web && (!_loaded || _scroll.contentSize.height <= _height)) ||
+            (_player && (!_screen.readyForDisplay || _videoEnd <= 0))) return;
+        _waiting = NO;
+        _videoStart = _videoEnd;
+        _started = now;
+        _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     采集中",_scene+1,SceneCount];
+    }
+    double elapsed = now-_started;
+    if (_previous > 0) record(&_deltas,1000*(now-_previous));
+    _previous = now;
+    _frames++;
+    if ((elapsed >= 6 && _deltas.count >= 32) || elapsed >= 18 ||
+        _deltas.count == MaxSamples) {
+        if (_player && (_videoEnd-_videoStart < elapsed*.75 || !_screen.readyForDisplay)) {
+            [self finish:@"failed" reason:@"视频时钟停滞或画面未就绪"];
+        } else if (_deltas.count < 20) {
+            [self finish:@"insufficient" reason:@"有效间隔不足 20 个"];
+        } else {
+            [self finish:@"ok" reason:@""];
+        }
+        return;
+    }
+    double before = CACurrentMediaTime();
+    [self step:elapsed];
+    record(&_work,1000*(CACurrentMediaTime()-before));
+    _pass++;
+    if (now-_lastUI >= .5) {
+        _lastUI = now;
+        double mb = memoryMiB();
+        if (mb > _peak) _peak = mb;
+        double hz = elapsed > 0 ? _deltas.count / elapsed : 0;
+        _live.text = [NSString stringWithFormat:@"%.1f Hz    ·    >33 ms   %u    ·    %.0f MiB",hz,_deltas.over33,mb];
+        [self setProgress:(_scene+(elapsed<6 ? elapsed/6 : 1))/SceneCount];
+    }
+}
+
+- (void)finish:(NSString *)status reason:(NSString *)reason {
+    double end = CACurrentMediaTime();
+    double setupMS = 1000*((_started ?: end)-_setup);
+    double duration = _started ? 1000*(end-_started) : 0;
+    double mb = memoryMiB();
+    if (mb > _peak) _peak = mb;
+    summarize(&_deltas);
+    summarize(&_work);
+    double p95 = rankMS(&_deltas,95);
+    double work95 = rankMS(&_work,95);
+    BOOL ok = [status isEqualToString:@"ok"];
+    if (_scene == Baseline && ok) _baseline = p95;
+    if (ok) {
+        if (_warnings) reason = @"系统内存警告";
+        else if (work95 > 16.667) reason = @"主线程任务超帧预算";
+        else if (p95 > 33 && _baseline > 33 && p95 <= _baseline*1.2) reason = @"参考动画也较慢";
+        else if (p95 > 33) reason = @"检查合成与调度";
+        else if (_deltas.over100) reason = @"出现长停顿";
+        else if (p95 > 17) reason = @"未稳定达到 60 Hz";
+        else reason = @"回调平稳";
+    }
+    if (_scene == Video && _videoEnd > _videoStart) _units = (_videoEnd-_videoStart)*1000;
+    [_results addObject:@{
+        @"id":tests[_scene].key, @"name":tests[_scene].title, @"status":status, @"detail":reason,
+        @"started_unix_ms":@(_sceneWall), @"setup_ms":@(setupMS), @"duration_ms":@(duration),
+        @"frames":@(_frames), @"intervals":@(_deltas.count), @"p50_ms":@(rankMS(&_deltas,50)),
+        @"p95_ms":@(p95), @"max_ms":@(_deltas.maximum), @"over_33ms":@(_deltas.over33),
+        @"over_100ms":@(_deltas.over100), @"work_ms":@(_work.total), @"work_p95_ms":@(work95),
+        @"unit":tests[_scene].unit, @"units":@(_units),
+        @"extra":@{@"rss_before_mib":@(_rss), @"rss_peak_mib":@(_peak),
+                   @"memory_warnings":@(_warnings), @"checksum":@(_hash ^ _cursor),
+                   @"media_ms":@((_videoEnd-_videoStart)*1000)}
+    }];
+    NSLog(@"[SinapisBench] %@ %@ p95=%.2f count=%u",tests[_scene].key,status,p95,_deltas.count);
+    BOOL interrupted = [status isEqualToString:@"interrupted"];
+    if (!interrupted && ++_scene < SceneCount) {
+        [self prepare];
+        return;
+    }
+    _running = NO;
+    [_link invalidate];
+    _link = nil;
+    [UIApplication sharedApplication].idleTimerDisabled = NO;
+    [self save:!interrupted];
+    [self clear];
+    [self summary:interrupted];
+}
+
+- (void)summary:(BOOL)interrupted {
+    _title.text = interrupted ? @"测试已中断" : @"性能报告";
+    if (!interrupted) [self setProgress:1];
+    unsigned count = (unsigned)_results.count;
+    unsigned order[SceneCount];
+    unsigned good = 0;
+    for (unsigned i=0; i<count; i++) {
+        NSDictionary *row = _results[i];
+        good += [row[@"status"] isEqualToString:@"ok"];
+        unsigned j = i;
+        while (j && [_results[order[j-1]][@"p95_ms"] doubleValue] < [row[@"p95_ms"] doubleValue]) {
+            order[j] = order[j-1];
+            j--;
+        }
+        order[j] = i;
+    }
+    _caption.text = [NSString stringWithFormat:@"%u / %d 项有效     ·     按回调间隔 p95 排序",good,SceneCount];
+    UIScrollView *list = [[UIScrollView alloc] initWithFrame:_canvas.bounds];
+    list.contentSize = (CGSize){_width,68*count+12};
+    [_canvas addSubview:list];
+    for (unsigned i=0; i<count; i++) {
+        NSDictionary *r = _results[order[i]];
+        BOOL ok = [r[@"status"] isEqualToString:@"ok"];
+        double y = 14+i*68;
+        double p = [r[@"p95_ms"] doubleValue];
+        label(list,rect(14,y,_width-130,24),16,0xf3f7fc,r[@"name"]);
+        UILabel *value = label(list,rect(_width-112,y,98,24),16,
+                               ok && p <= 33 ? 0x85f5cd : 0xffbe77,
+                               ok ? [NSString stringWithFormat:@"%.1f ms",p] : @"未完成");
+        value.textAlignment = 2;
+        label(list,rect(14,y+25,_width-28,21),13,0xa8bfcf,r[@"detail"]);
+    }
+    _live.text = @"上下滚动查看各场景    ·    报告包含内存与工作耗时";
+    [_toggle setTitle:@"重新测试" forState:0];
+    [_copy setTitle:@"复制报告" forState:0];
+    _copy.hidden = NO;
+}
+@end
+
+@interface BenchApp : UIResponder <UIApplicationDelegate>
+@property(strong) UIWindow *window;
+@end
+
+@implementation BenchApp
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    (void)app;
+    (void)options;
+    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    self.window.rootViewController = [[BenchController alloc] init];
+    [self.window makeKeyAndVisible];
+    return YES;
+}
+- (void)applicationDidEnterBackground:(UIApplication *)app {
+    (void)app;
+    [(BenchController *)self.window.rootViewController suspend];
+}
+@end
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        return UIApplicationMain(argc,argv,nil,NSStringFromClass([BenchApp class]));
+    }
+}
