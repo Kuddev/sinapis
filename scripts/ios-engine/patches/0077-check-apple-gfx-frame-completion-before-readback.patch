@@ -1,0 +1,60 @@
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -84,26 +84,47 @@
+      * of the target's pixels runs here too, so that a slow one never holds
+      * the main loop, and with it the guest's other devices.
+      */
+-    status = rvg_display_encode_frame(job->d->pgdisp, job->target, NULL,
+-                                      &frame);
++    for (unsigned attempt = 0; attempt < 2; attempt++) {
++        const char *step = "rvg_display_encode_frame";
++
++        status = rvg_display_encode_frame(job->d->pgdisp, job->target, NULL,
++                                          &frame);
++        if (status == RVG_OK) {
++            step = "rvg_frame_commit";
++            status = rvg_frame_commit(frame);
++            if (status == RVG_OK) {
++                step = "rvg_frame_wait";
++                status = rvg_frame_wait(frame);
++            }
++            rvg_frame_release(frame);
++        }
++        if (status == RVG_OK) {
++            break;
++        }
++        qemu_log_mask(LOG_GUEST_ERROR, "%s: %s: %s\n", __func__, step,
++                      rvg_status_message(status));
++        /*
++         * A failed GPU completion leaves the target undefined. An idle
++         * guest may never present again. Try one fresh command buffer,
++         * never resubmit the failed one or read back stale pixels.
++         */
++        if (status != RVG_ERR_GPU) {
++            break;
++        }
++    }
+     if (status == RVG_OK) {
+-        rvg_frame_commit(frame);
+-        rvg_frame_wait(frame);
+-        rvg_frame_release(frame);
+         if (!job->pixels) {
+             job->owned = g_malloc(job->stride * job->height);
+             job->pixels = job->owned;
+         }
+-        status = rvg_frame_target_read_pixels(job->target, job->pixels, job->stride,
++        status = rvg_frame_target_read_pixels(job->target, job->pixels,
++                                              job->stride,
+                                               job->stride * job->height);
+         if (status != RVG_OK) {
+             qemu_log_mask(LOG_GUEST_ERROR,
+                           "%s: rvg_frame_target_read_pixels: %s\n", __func__,
+                           rvg_status_message(status));
+         }
+-    } else {
+-        qemu_log_mask(LOG_GUEST_ERROR, "%s: rvg_display_encode_frame: %s\n",
+-                      __func__, rvg_status_message(status));
+     }
+     job->encoded = status == RVG_OK;
+     if (job->encoded) {

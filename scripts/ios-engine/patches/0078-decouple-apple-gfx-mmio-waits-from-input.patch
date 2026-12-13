@@ -1,0 +1,115 @@
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -24,6 +24,7 @@
+ #include "accel/tcg/iommu.h"
+ #include "accel/tcg/probe.h"
+ #include "accel/tcg/vphone.h"
++#include "exec/icount.h"
+ #include "exec/page-protection.h"
+ #include "system/memory.h"
+ #include "accel/tcg/cpu-ldst-common.h"
+@@ -2514,6 +2515,29 @@
+  * We don't bother with this widened value for SOFTMMU_CODE_ACCESS.
+  */
+
++/*
++ * On vresearch101 only Apple-PV advertises lockless I/O. A FIFO doorbell
++ * can synchronously wait for the renderer. Do not hold the BQL over that
++ * wait: USB input, timers and the GPU interrupt BH need it to make progress.
++ * As in address_space_rw, the device handles its own locking. Keep split
++ * accesses serialized and leave any lock held by the caller alone.
++ */
++static bool vphone_lockless_mmio(MemoryRegion *mr, hwaddr offset,
++                                 vaddr addr, int size)
++{
++    static __thread int enabled;
++
++    if (!mr->lockless_io || size != 4 || ((offset | addr) & 3) ||
++        mr->flush_coalesced_mmio || icount_enabled()) {
++        return false;
++    }
++    if (unlikely(!enabled)) {
++        enabled = vphone_tcg_defaults() &&
++                  g_strcmp0(g_getenv("SINAPIS_APPLE_GFX_BQL"), "1") ? 1 : -1;
++    }
++    return enabled > 0;
++}
++
+ /**
+  * do_ld_mmio_beN:
+  * @cpu: generic cpu state
+@@ -2523,7 +2547,7 @@
+  * @size: number of bytes
+  * @mmu_idx: virtual address context
+  * @ra: return address into tcg generated code, or 0
+- * Context: BQL held
++ * Context: BQL held or a single lockless device access
+  *
+  * Load @size bytes from @addr, which is memory-mapped i/o.
+  * The bytes are concatenated in big-endian order with @ret_be.
+@@ -2547,6 +2571,7 @@
+         r = memory_region_dispatch_read(mr, mr_offset, &val,
+                                         this_mop, full->attrs);
+         if (unlikely(r != MEMTX_OK)) {
++            BQL_LOCK_GUARD();
+             io_failed(cpu, full, addr, this_size, type, mmu_idx, r, ra);
+         }
+         if (this_size == 8) {
+@@ -2575,6 +2600,10 @@
+     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+     mr = section->mr;
+
++    if (vphone_lockless_mmio(mr, mr_offset, addr, size)) {
++        return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
++                               type, ra, mr, mr_offset);
++    }
+     BQL_LOCK_GUARD();
+     return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
+                            type, ra, mr, mr_offset);
+@@ -3059,7 +3088,7 @@
+  * @size: number of bytes
+  * @mmu_idx: virtual address context
+  * @ra: return address into tcg generated code, or 0
+- * Context: BQL held
++ * Context: BQL held or a single lockless device access
+  *
+  * Store @size bytes at @addr, which is memory-mapped i/o.
+  * The bytes to store are extracted in little-endian order from @val_le;
+@@ -3083,6 +3112,7 @@
+         r = memory_region_dispatch_write(mr, mr_offset, val_le,
+                                          this_mop, full->attrs);
+         if (unlikely(r != MEMTX_OK)) {
++            BQL_LOCK_GUARD();
+             io_failed(cpu, full, addr, this_size, MMU_DATA_STORE,
+                       mmu_idx, r, ra);
+         }
+@@ -3112,6 +3142,10 @@
+     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+     mr = section->mr;
+
++    if (vphone_lockless_mmio(mr, mr_offset, addr, size)) {
++        return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
++                               ra, mr, mr_offset);
++    }
+     BQL_LOCK_GUARD();
+     return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
+                            ra, mr, mr_offset);
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -853,11 +853,8 @@
+     memory_region_init_io(&s->iomem_gfx, obj, &apple_gfx_ops, s, obj_name,
+                           RVG_DEVICE_MMIO_SIZE);
+     /*
+-     * An access needs no BQL (the accessors' comment), and the library takes
+-     * accesses from several threads at once. Under KVM a vCPU makes the
+-     * access without taking the BQL, and the reentrancy guard, which would
+-     * refuse a second vCPU's access while one is in the library, is off.
+-     * HVF takes the BQL at every exit, and TCG for every access to I/O
+-     * (cputlb.c), so under them the accesses stay one at a time.
++     * The library accepts concurrent accesses. KVM and vresearch101 TCG
++     * can dispatch individual registers without the BQL. IRQs always go
++     * through the main loop, including callbacks made on a vCPU thread.
+      */
+     memory_region_enable_lockless_io(&s->iomem_gfx);

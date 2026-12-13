@@ -20,8 +20,23 @@ NEON_RESULTS = {
 EXPECTED_RESULTS = {
     **NEON_RESULTS,
     "cold": (8192, 17428480),
+    "direct": (3145728, 8588886016),
+    "mmu-widths": (2560, 0),
+    "ras": (786432, 9043968),
+    "tlb-user": (4096, 8448016),
+    "sha256": (524288, 17229702917411913986),
     "ctz": (1048576, 1047962),
 }
+
+
+def expected_result(args):
+    if args.case != "branch":
+        return EXPECTED_RESULTS.get(args.case)
+    # The odd stride visits every target once per pass. The mono control
+    # instead dispatches to the function returning one on every call.
+    targets = (args.branch_pages or 64) * 128
+    calls = (args.branch_passes or 512) * targets
+    return calls, calls if args.mono else calls * (targets - 1) // 2
 
 
 def build(args, elf):
@@ -171,6 +186,7 @@ def measure(qemu, args, elf, before=False):
 def compare(args, elf):
     samples = [[], []]
     reference = None
+    signature = expected_result(args)
     for pair in range(args.pairs):
         for i in (pair % 2, 1 - pair % 2):
             data = measure((args.before, args.after)[i], args, elf, before=i == 0)
@@ -180,8 +196,8 @@ def compare(args, elf):
             if args.case == "smp":
                 data["checksum"] &= (1 << 48) - 1
             identity = (data["ops"], data["checksum"], data["hz"])
-            if args.case in EXPECTED_RESULTS and identity[:2] != EXPECTED_RESULTS[args.case]:
-                raise RuntimeError(f"unexpected {args.case} workload result: {identity}")
+            if signature is not None and identity[:2] != signature:
+                raise RuntimeError(f"unexpected {args.case} workload result: {identity}, expected {signature}")
             if reference is None:
                 reference = identity
             if reference != identity:
@@ -212,7 +228,7 @@ def main():
         "pac", "switches", "impdef", "eret", "sprr", "branch", "pages",
         "smp", "genter", "asid", "flush", "zva", "lse", "lse-pair", "lse-narrow", "lse-bits",
         "lse-minmax", "contention", "fastmem", "broadcast", "tlb-grow", "tlb-sparse",
-        "branch-remap", "ras", "nzcv", "carry", "tlb-conflict",
+        "branch-remap", "nzcv", "carry", "tlb-conflict",
         *EXPECTED_RESULTS,
     ])
     parser.add_argument("--mib", type=int, choices=[16, 64], default=16)
@@ -294,7 +310,7 @@ def main():
         # The control deliberately takes a slow lookup on nearly every call.
         args.branch_pages = args.branch_pages or 4
         args.branch_passes = args.branch_passes or 128
-    if args.case in ("tlb-grow", "tlb-sparse", "tlb-conflict") and not args.apple:
+    if args.case in ("tlb-grow", "tlb-sparse", "tlb-conflict", "tlb-user") and not args.apple:
         parser.error(f"{args.case} needs --apple")
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
         parser.error("contention needs --cpus 2 or more")
@@ -307,7 +323,7 @@ def main():
             args.cpu += ",pauth-noop=off,pauth-qarma5=on"
     if args.pairs < 1:
         parser.error("--pairs must be positive")
-    if args.elf and args.case not in EXPECTED_RESULTS:
+    if args.elf and expected_result(args) is None:
         parser.error("--elf requires a workload with a known signature")
     with tempfile.TemporaryDirectory() as directory:
         elf = Path(directory) / "guest.elf"
