@@ -1,0 +1,431 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -613,6 +613,7 @@
+     TranslationBlock *t;
+     bool stats, other;
+
++    tcg_debug_assert(src->jmp_reset_offset[0] == TB_JMP_OFFSET_INVALID);
+     tc_ptr = vphone_lookup_slot(env, pc, h, cs_base, flags, cflags);
+     if (unlikely(tc_ptr == tcg_code_gen_epilogue)) {
+         return tc_ptr;
+@@ -751,6 +752,7 @@
+         TranslationBlock *caller = container_of(e->slot, TranslationBlock,
+                                                  vphone_ret_tb);
+
++        tcg_debug_assert(caller->jmp_reset_offset[1] == TB_JMP_OFFSET_INVALID);
+         if (t && jc->array[h].pc == pc && t->tc.ptr == tc_ptr &&
+             t->cs_base == src->cs_base && t->flags == src->flags &&
+             tb_cflags(t) == cflags && caller->vphone_host && t->vphone_host &&
+@@ -966,18 +968,18 @@
+
+ void tb_set_jmp_target(TranslationBlock *tb, int n, uintptr_t addr)
+ {
+-    /*
+-     * Get the rx view of the structure, from which we find the
+-     * executable code address, and tb_target_set_jmp_target can
+-     * produce a pc-relative displacement to jmp_target_addr[n].
+-     */
+-    const TranslationBlock *c_tb = tcg_splitwx_to_rx(tb);
+     uintptr_t offset = tb->jmp_insn_offset[n];
+     uintptr_t jmp_rx = (uintptr_t)tb->tc.ptr + offset;
+     uintptr_t jmp_rw = jmp_rx - tcg_splitwx_diff;
+
++#ifdef SINAPIS_X64_COMPACT_TB
++    /* x64 always patches an aligned rel32 within the 2 GiB code buffer.
++     * There is no indirect jump reading a saved destination afterwards. */
++    qatomic_set((int32_t *)jmp_rw, addr - (jmp_rx + 4));
++#else
+     tb->jmp_target_addr[n] = addr;
+-    tb_target_set_jmp_target(c_tb, n, jmp_rx, jmp_rw);
++    tb_target_set_jmp_target(tcg_splitwx_to_rx(tb), n, jmp_rx, jmp_rw);
++#endif
+ }
+
+ static inline void tb_add_jump(TranslationBlock *tb, int n,
+@@ -1010,8 +1012,7 @@
+         goto out_unlock_next;
+     }
+     /* Atomically claim the jump destination slot only if it was NULL */
+-    old = qatomic_cmpxchg(&tb->jmp_dest[n], (uintptr_t)NULL,
+-                          (uintptr_t)tb_next);
++    old = qatomic_cmpxchg(&tb->jmp_dest[n], 0, tb_link_ref(tb_next));
+     if (old) {
+         goto out_unlock_next;
+     }
+@@ -1021,7 +1022,7 @@
+
+     /* add in TB jmp list */
+     tb->jmp_list_next[n] = tb_next->jmp_list_head;
+-    tb_next->jmp_list_head = (uintptr_t)tb | n;
++    tb_next->jmp_list_head = tb_link_ref(tb) | n;
+
+     qemu_spin_unlock(&tb_next->jmp_lock);
+
+diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
+--- a/accel/tcg/internal-common.h
++++ b/accel/tcg/internal-common.h
+@@ -12,6 +12,32 @@
+ #include "exec/cpu-common.h"
+ #include "exec/translation-block.h"
+ #include "accel/tcg/tb-cpu-state.h"
++
++/* The prologue and code grow from the buffer base. A descriptor is
++ * always beyond both, so no valid reference aliases either sentinel. */
++static inline TBLink tb_link_ref(const TranslationBlock *tb)
++{
++#ifdef SINAPIS_X64_COMPACT_TB
++    uintptr_t offset = (uintptr_t)tb - tcg_tb_base;
++    assert(offset > 1 && offset <= UINT32_MAX && !(offset & 1));
++    return offset;
++#else
++    return (uintptr_t)tb;
++#endif
++}
++
++static inline TranslationBlock *tb_link_ptr(TBLink ref, int *index)
++{
++    if (index) {
++        *index = ref & 1;
++    }
++    ref &= ~(TBLink)1;
++#ifdef SINAPIS_X64_COMPACT_TB
++    return ref ? (TranslationBlock *)(tcg_tb_base + ref) : NULL;
++#else
++    return (TranslationBlock *)ref;
++#endif
++}
+
+ extern int64_t max_delay;
+ extern int64_t max_advance;
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -38,9 +38,8 @@
+
+ /* List iterators for lists of tagged pointers in TranslationBlock. */
+ #define TB_FOR_EACH_TAGGED(head, tb, n, field)                          \
+-    for (n = (head) & 1, tb = (TranslationBlock *)((head) & ~1);        \
+-         tb; tb = (TranslationBlock *)tb->field[n], n = (uintptr_t)tb & 1, \
+-             tb = (TranslationBlock *)((uintptr_t)tb & ~1))
++    for (tb = tb_link_ptr((head), &(n)); tb;                             \
++         tb = tb_link_ptr(tb->field[n], &(n)))
+
+ #define TB_FOR_EACH_JMP(head_tb, tb, n)                                 \
+     TB_FOR_EACH_TAGGED((head_tb)->jmp_list_head, tb, n, jmp_list_next)
+@@ -96,7 +95,7 @@
+ struct PageDesc {
+     QemuSpin lock;
+     /* list of TBs intersecting this ram page */
+-    uintptr_t first_tb;
++    TBLink first_tb;
+ };
+
+ void page_table_config_init(void)
+@@ -577,7 +576,7 @@
+
+         for (i = 0; i < V_L2_SIZE; ++i) {
+             page_lock(&pd[i]);
+-            pd[i].first_tb = (uintptr_t)NULL;
++            pd[i].first_tb = 0;
+             page_unlock(&pd[i]);
+         }
+     } else {
+@@ -610,7 +609,7 @@
+
+     tb->page_next[n] = p->first_tb;
+     page_already_protected = p->first_tb != 0;
+-    p->first_tb = (uintptr_t)tb | n;
++    p->first_tb = tb_link_ref(tb) | n;
+
+     /*
+      * If some code is already present, then the pages are already
+@@ -639,7 +638,7 @@
+ static void tb_page_remove(PageDesc *pd, TranslationBlock *tb)
+ {
+     TranslationBlock *tb1;
+-    uintptr_t *pprev;
++    TBLink *pprev;
+     PageForEachNext n1;
+
+     assert_page_locked(pd);
+@@ -714,15 +713,15 @@
+ /* remove @orig from its @n_orig-th jump list */
+ static inline void tb_remove_from_jmp_list(TranslationBlock *orig, int n_orig)
+ {
+-    uintptr_t ptr, ptr_locked;
++    TBLink ptr, ptr_locked;
+     TranslationBlock *dest;
+     TranslationBlock *tb;
+-    uintptr_t *pprev;
++    TBLink *pprev;
+     int n;
+
+     /* mark the LSB of jmp_dest[] so that no further jumps can be inserted */
+     ptr = qatomic_or_fetch(&orig->jmp_dest[n_orig], 1);
+-    dest = (TranslationBlock *)(ptr & ~1);
++    dest = tb_link_ptr(ptr, NULL);
+     if (dest == NULL) {
+         return;
+     }
+@@ -787,10 +786,10 @@
+
+     TB_FOR_EACH_JMP(dest, tb, n) {
+         tb_reset_jump(tb, n);
+-        qatomic_and(&tb->jmp_dest[n], (uintptr_t)NULL | 1);
++        qatomic_and(&tb->jmp_dest[n], 1);
+         /* No need to clear the list entry; setting the dest ptr is enough */
+     }
+-    dest->jmp_list_head = (uintptr_t)NULL;
++    dest->jmp_list_head = 0;
+
+     qemu_spin_unlock(&dest->jmp_lock);
+ }
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -470,17 +470,19 @@
+
+     /* init jump list */
+     qemu_spin_init(&tb->jmp_lock);
+-    tb->jmp_list_head = (uintptr_t)NULL;
+-    tb->jmp_list_next[0] = (uintptr_t)NULL;
+-    tb->jmp_list_next[1] = (uintptr_t)NULL;
+-    tb->jmp_dest[0] = (uintptr_t)NULL;
++    tb->jmp_list_head = 0;
++    tb->jmp_list_next[0] = 0;
++    tb->jmp_list_next[1] = 0;
++    tb->jmp_dest[0] = 0;
+     tb->vphone_jmp_host[0] = 0;
+     tb->vphone_jmp_host[1] = 0;
++#ifndef SINAPIS_X64_COMPACT_TB
+     tb->vphone_ret_tb = NULL;
+     tb->vphone_ibr_tb = NULL;
++#endif
+     tb->vphone_host = (phys_pc != -1 && tb_page_addr1(tb) == -1) ?
+                       (uintptr_t)host_pc : 0;
+-    tb->jmp_dest[1] = (uintptr_t)NULL;
++    tb->jmp_dest[1] = 0;
+
+     /* init original jump addresses which have been set during tcg_gen_code() */
+     if (tb->jmp_reset_offset[0] != TB_JMP_OFFSET_INVALID) {
+@@ -525,10 +527,17 @@
+
+     /* if the TB already exists, discard what we just translated */
+     if (unlikely(existing_tb != tb)) {
++#ifdef SINAPIS_X64_COMPACT_TB
++        /* A duplicate never escaped to the jump cache. Reclaim both ends. */
++        qatomic_set(&tcg_ctx->code_gen_ptr, (void *)gen_code_buf);
++        qatomic_set(&tcg_ctx->code_gen_highwater,
++                    tcg_ctx->code_gen_highwater + TCG_TB_STRIDE);
++#else
+         uintptr_t orig_aligned = (uintptr_t)gen_code_buf;
+
+         orig_aligned -= ROUND_UP(sizeof(*tb), qemu_icache_linesize);
+         qatomic_set(&tcg_ctx->code_gen_ptr, (void *)orig_aligned);
++#endif
+         tcg_tb_remove(tb);
+         return existing_tb;
+     }
+diff --git a/include/exec/translation-block.h b/include/exec/translation-block.h
+--- a/include/exec/translation-block.h
++++ b/include/exec/translation-block.h
+@@ -26,6 +26,17 @@
+     const void *ptr;    /* pointer to the translated code */
+     size_t size;
+ };
++
++#if defined(HOST_X86_64) && !defined(CONFIG_TCG_INTERPRETER) && \
++    UINTPTR_MAX == UINT64_MAX && !defined(SINAPIS_LEGACY_TB)
++#define SINAPIS_X64_COMPACT_TB 1
++/* All TB links refer to the RW view of one <= 2 GiB buffer. The low bit
++ * retains the list index or invalidation tag. Offsets 0 and 1 are sentinels. */
++typedef uint32_t TBLink;
++extern uintptr_t tcg_tb_base;
++#else
++typedef uintptr_t TBLink;
++#endif
+
+ struct TranslationBlock {
+     /*
+@@ -97,7 +108,7 @@
+      * list is protected by the PageDesc lock(s).
+      */
+
+-    uintptr_t page_next[2];
++    TBLink page_next[2];
+     tb_page_addr_t page_addr[2];
+
+     /* jmp_lock placed here to fill a 4-byte hole. Its documentation is below */
+@@ -113,7 +124,9 @@
+ #define TB_JMP_OFFSET_INVALID 0xffff /* indicates no jump generated */
+     uint16_t jmp_reset_offset[2]; /* offset of original jump target */
+     uint16_t jmp_insn_offset[2];  /* offset of direct jump insn */
++#ifndef SINAPIS_X64_COMPACT_TB
+     uintptr_t jmp_target_addr[2]; /* target address */
++#endif
+
+     /*
+      * Each TB has a NULL-terminated list (jmp_list_head) of incoming jumps.
+@@ -132,9 +145,24 @@
+      * jmp_lock also protects the CF_INVALID cflag; a jump must not be chained
+      * to a destination TB that has CF_INVALID set.
+      */
+-    uintptr_t jmp_list_head;
+-    uintptr_t jmp_list_next[2];
+-    uintptr_t jmp_dest[2];
++    TBLink jmp_list_head;
++    TBLink jmp_list_next[2];
++    TBLink jmp_dest[2];
++#ifdef SINAPIS_X64_COMPACT_TB
++    /*
++     * The terminating A64 instruction determines the two slots. Conditional
++     * branches use both direct exits. BL uses exit 0 and a return slot.
++     * BR/BLR and their authenticated forms have no direct exit and may use
++     * both predictions. Slot 1 remains the return slot for both call forms.
++     */
++    union {
++        uintptr_t vphone_jmp_host[2];
++        struct {
++            TranslationBlock *vphone_ibr_tb;
++            TranslationBlock *vphone_ret_tb;
++        };
++    };
++#else
+     /*
+      * vphone-linux cross-page links: for a checked exit n, the host address
+      * of the destination's code when the exit was linked (0: not linked).
+@@ -155,10 +183,16 @@
+      * Written by any CPU's helper_vphone_ibc_miss; checked at each use.
+      */
+     TranslationBlock *vphone_ibr_tb;
++#endif
+ };
+
+ /* The alignment given to TranslationBlock during allocation. */
+ #define CODE_GEN_ALIGN  16
++
++#ifdef SINAPIS_X64_COMPACT_TB
++#define TCG_TB_STRIDE ROUND_UP(sizeof(TranslationBlock), CODE_GEN_ALIGN)
++QEMU_BUILD_BUG_ON(TCG_TB_STRIDE != 128);
++#endif
+
+ /* Hide the qatomic_read to make code a little easier on the eyes */
+ static inline uint32_t tb_cflags(const TranslationBlock *tb)
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -3175,6 +3175,7 @@
+     tcg_out_modrm(s, OPC_GRP5, EXT5_JMPN_Ev, a0);
+ }
+
++#ifndef SINAPIS_X64_COMPACT_TB
+ void tb_target_set_jmp_target(const TranslationBlock *tb, int n,
+                               uintptr_t jmp_rx, uintptr_t jmp_rw)
+ {
+@@ -3183,6 +3184,7 @@
+     qatomic_set((int32_t *)jmp_rw, addr - (jmp_rx + 4));
+     /* no need to flush icache explicitly */
+ }
++#endif
+
+
+ static void tgen_add(TCGContext *s, TCGType type,
+diff --git a/tcg/region.c b/tcg/region.c
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -76,6 +76,10 @@
+ };
+
+ static struct tcg_region_state region;
++
++#ifdef SINAPIS_X64_COMPACT_TB
++uintptr_t tcg_tb_base;
++#endif
+
+ /*
+  * This is an array of struct tcg_region_tree's, with padding.
+@@ -722,6 +726,10 @@
+
+     have_prot = alloc_code_gen_buffer(tb_size, splitwx, &error_fatal);
+     assert(have_prot >= 0);
++#ifdef SINAPIS_X64_COMPACT_TB
++    QEMU_BUILD_BUG_ON(MAX_CODE_GEN_BUFFER_SIZE > UINT32_MAX);
++    tcg_tb_base = (uintptr_t)region.start_aligned;
++#endif
+
+     /* Request large pages for the buffer and the splitwx.  */
+     qemu_madvise(region.start_aligned, region.total_size, QEMU_MADV_HUGEPAGE);
+@@ -842,6 +850,11 @@
+         size_t size;
+
+         size = qatomic_read(&s->code_gen_ptr) - s->code_gen_buffer;
++#ifdef SINAPIS_X64_COMPACT_TB
++        /* Include descriptors even though the code cursor no longer does. */
++        size += s->code_gen_buffer_size - TCG_HIGHWATER -
++                (qatomic_read(&s->code_gen_highwater) - s->code_gen_buffer);
++#endif
+         assert(size <= s->code_gen_buffer_size);
+         total += size;
+     }
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -422,6 +422,7 @@
+     s->gen_tb->jmp_insn_offset[which] = tcg_current_code_size(s);
+ }
+
++#ifndef SINAPIS_X64_COMPACT_TB
+ static uintptr_t G_GNUC_UNUSED get_jmp_target_addr(TCGContext *s, int which)
+ {
+     /*
+@@ -430,6 +431,7 @@
+      */
+     return (uintptr_t)tcg_splitwx_to_rx(&s->gen_tb->jmp_target_addr[which]);
+ }
++#endif
+
+ static int __attribute__((unused))
+ tlb_mask_table_ofs(TCGContext *s, int which)
+@@ -1872,11 +1874,31 @@
+ }
+
+ /*
+- * Allocate TBs right before their corresponding translated code, making
+- * sure that TBs and code are on different cache lines.
++ * Keep writes to TB descriptors off the translated code cache lines.
+  */
+ TranslationBlock *tcg_tb_alloc(TCGContext *s)
+ {
++#ifdef SINAPIS_X64_COMPACT_TB
++    /*
++     * Each context owns its region. Grow code up at CODE_GEN_ALIGN and
++     * descriptors down from the page-aligned end. Leave the same overrun
++     * allowance between them that separates code from a guard page.
++     */
++    for (;;) {
++        void *next = QEMU_ALIGN_PTR_UP(s->code_gen_ptr, CODE_GEN_ALIGN);
++        void *limit = s->code_gen_highwater;
++
++        if (likely(limit - next >= (ptrdiff_t)TCG_TB_STRIDE)) {
++            limit -= TCG_TB_STRIDE;
++            qatomic_set(&s->code_gen_highwater, limit);
++            qatomic_set(&s->code_gen_ptr, next);
++            return limit + TCG_HIGHWATER;
++        }
++        if (tcg_region_alloc(s)) {
++            return NULL;
++        }
++    }
++#else
+     uintptr_t align = qemu_icache_linesize;
+     TranslationBlock *tb;
+     void *next;
+@@ -1893,6 +1915,7 @@
+     }
+     qatomic_set(&s->code_gen_ptr, next);
+     return tb;
++#endif
+ }
+
+ void tcg_prologue_init(void)
