@@ -46,29 +46,41 @@ func arm64UEFI(dir string, prepare bool) error {
 }
 
 func checkFlash(path string, flags int) (os.FileInfo, error) {
+	info, _, err := openFlash(path, flags)
+	return info, err
+}
+
+func openFlash(path string, flags int) (os.FileInfo, string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if !info.Mode().IsRegular() || info.Size() != ARM64EFIFlashBytes {
-		return nil, fmt.Errorf("%s 必须是 64 MiB 的普通文件", path)
+	if !info.Mode().IsRegular() || filepath.Base(path) != ARM64EFIVars && info.Size() != ARM64EFIFlashBytes {
+		return nil, "", fmt.Errorf("%s 必须是 64 MiB 的普通文件", path)
 	}
 	if err := CheckPrivateDisk(path); err != nil {
-		return nil, fmt.Errorf("UEFI 文件必须独立存放 %s: %w", path, err)
+		return nil, "", fmt.Errorf("UEFI 文件必须独立存放 %s: %w", path, err)
 	}
 	f, err := os.OpenFile(path, flags, 0)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if !os.SameFile(info, opened) || opened.Size() != ARM64EFIFlashBytes {
-		return nil, fmt.Errorf("打开 UEFI 文件时内容发生变化 %s", path)
+	if !os.SameFile(info, opened) || opened.Size() != info.Size() {
+		return nil, "", fmt.Errorf("打开 UEFI 文件时内容发生变化 %s", path)
 	}
-	return opened, nil
+	if filepath.Base(path) == ARM64EFIVars {
+		kind, err := varsFormat(f, opened.Size())
+		if err != nil {
+			return nil, "", err
+		}
+		return opened, kind, nil
+	}
+	return opened, "raw", nil
 }
 
 func createEFIVars(path string) error {

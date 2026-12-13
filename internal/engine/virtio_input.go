@@ -175,3 +175,25 @@ func (s *NativeDisplay) releaseTablet(ctx context.Context) error {
 	s.tablet = tabletState{sequence: state.sequence}
 	return nil
 }
+
+// QuiesceDesktop orders a snapshot or pause after all accepted input and
+// releases held keys and buttons. The owner gates new sends until resume.
+func (s *NativeDisplay) QuiesceDesktop(ctx context.Context) error {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	if !s.desktop || s.closing || s.ctx.Err() != nil {
+		return nil
+	}
+	return s.releaseTablet(ctx)
+}
+
+// RefreshDesktop requests a fresh generation after a restore. Never block
+// guest control on leases that the window is still presenting.
+func (s *NativeDisplay) RefreshDesktop() {
+	if s.desktop {
+		select {
+		case s.refresh <- struct{}{}:
+		default:
+		}
+	}
+}

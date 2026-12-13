@@ -99,7 +99,7 @@ func platform(shutdown bool) (guestagent.Server, error) {
 }
 
 func resolution(ctx context.Context) (guest.Resolution, error) {
-	const script = `ObjC.import('AppKit'); const screen=$.NSScreen.screens.firstObject; const p=screen.convertRectToBacking(screen.frame).size; JSON.stringify({width:p.width,height:p.height})`
+	const script = `ObjC.import('AppKit'); const screen=$.NSScreen.screens.firstObject; const p=screen.convertRectToBacking(screen.frame).size; JSON.stringify({width:p.width,height:p.height,pixels_per_point:screen.backingScaleFactor})`
 	data, err := desktopCommand(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script)
 	if err != nil {
 		return guest.Resolution{}, err

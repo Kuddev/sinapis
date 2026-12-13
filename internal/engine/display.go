@@ -30,6 +30,7 @@ type NativeDisplay struct {
 	cancel                               context.CancelFunc
 	done                                 chan struct{}
 	updates                              chan NativeDisplayUpdate
+	refresh                              chan struct{}
 	display, fps, scale                  uint32
 	directory                            string
 	endpoint                             string
@@ -81,7 +82,7 @@ func OpenGuestDisplay(ctx context.Context, profile vm.GuestProfileID, endpoint, 
 		return nil, err
 	}
 	sessionCtx, cancel := context.WithCancel(ctx)
-	s := &NativeDisplay{desktop: profile == vm.MacOSARM64, qmp: qmp, ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), updates: make(chan NativeDisplayUpdate, 1), display: display, fps: fps, scale: scale, directory: directory, endpoint: endpoint, lock: owner}
+	s := &NativeDisplay{refresh: make(chan struct{}, 1), desktop: profile == vm.MacOSARM64, qmp: qmp, ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), updates: make(chan NativeDisplayUpdate, 1), display: display, fps: fps, scale: scale, directory: directory, endpoint: endpoint, lock: owner}
 	if err = s.bind(ctx); err != nil {
 		s.retire()
 		qmp.close()
@@ -257,6 +258,17 @@ func (s *NativeDisplay) run() {
 			}
 			s.publish(NativeDisplayUpdate{Err: err})
 			return
+		case <-s.refresh:
+			// A memory restore can change pixels without changing dimensions.
+			// Explicitly detach the producer before retiring the old file.
+			_, err := s.qmp.call(s.ctx, "x-sinapis-display-unbind", map[string]any{"display": s.display})
+			if err == nil {
+				err = s.bind(s.ctx)
+			}
+			if err != nil {
+				s.publish(NativeDisplayUpdate{Err: err})
+				return
+			}
 		case <-s.qmp.wake:
 			if s.qmp.signal(s.display).Mode != s.mode {
 				if err := s.bind(s.ctx); err != nil {

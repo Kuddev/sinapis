@@ -78,7 +78,7 @@ func TestAgentHTTPUpgrade(t *testing.T) {
 	if v, err := c.Version(ctx); err != nil || v.Version != "6.1" || c.Handshake().AgentVersion != "1.3" {
 		t.Fatal(v, err)
 	}
-	if r, err := c.Resolution(ctx); err != nil || r != (Resolution{1920, 1080}) {
+	if r, err := c.Resolution(ctx); err != nil || r != (Resolution{Width: 1920, Height: 1080}) {
 		t.Fatal(r, err)
 	}
 	if pid, err := c.LaunchApp(ctx, "org.example.Editor"); err != nil || pid != 99 {

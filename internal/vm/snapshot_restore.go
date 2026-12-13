@@ -106,8 +106,11 @@ func stageColdFiles(ctx context.Context, dir string, rec SnapshotRecord, files [
 		if want := rec.bootDigest(name); want != "" && digest != want {
 			return fmt.Errorf("快照启动文件 %s 校验失败", name)
 		}
-		if name == ARM64EFIVars && (n != ARM64EFIFlashBytes || !strings.EqualFold(digest, rec.EFIVarsSHA256)) {
-			return errors.New("UEFI VARS 快照校验失败，已中止恢复")
+		if name == ARM64EFIVars {
+			st, err := checkFlash(filepath.Join(stage, name), os.O_RDONLY)
+			if err != nil || n != st.Size() || !strings.EqualFold(digest, rec.EFIVarsSHA256) {
+				return errors.New("UEFI VARS 快照校验失败，已中止恢复")
+			}
 		}
 		if name == "Disk.qcow2" && (n != rec.OverlayBytes || !strings.EqualFold(digest, rec.OverlaySHA256)) {
 			return fmt.Errorf("快照 %q 磁盘校验失败，已中止恢复", rec.Name)

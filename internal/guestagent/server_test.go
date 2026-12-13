@@ -61,7 +61,7 @@ func TestGuestAgentRoundTrip(t *testing.T) {
 			return guest.SystemVersion{Version: "26.6.2", Build: "25G83"}, nil
 		},
 		Resolution: func(context.Context) (guest.Resolution, error) {
-			return guest.Resolution{Width: 1920, Height: 1080}, nil
+			return guest.Resolution{Width: 1920, Height: 1080, PixelsPerPoint: 2}, nil
 		},
 		Screenshot: func(context.Context, int) (guest.Screenshot, error) {
 			return guest.Screenshot{MIMEType: "image/png", Width: 512, Height: 512, Bytes: pngData.Len(), Data: pngData.Bytes()}, nil
@@ -82,7 +82,7 @@ func TestGuestAgentRoundTrip(t *testing.T) {
 	if v, err := c.Version(ctx); err != nil || v.Build != "25G83" {
 		t.Fatal(v, err)
 	}
-	if r, err := c.Resolution(ctx); err != nil || r.Height != 1080 {
+	if r, err := c.Resolution(ctx); err != nil || r.Height != 1080 || r.PixelsPerPoint != 2 {
 		t.Fatal(r, err)
 	}
 	if pid, err := c.LaunchApp(ctx, "org.example.App"); err != nil || pid != 124 {

@@ -33,7 +33,7 @@ while i < len(argv):
     else:
         flags.append(arg)
         i += 1
-libs = shlex.split(subprocess.check_output(['pkg-config', '--libs', 'glib-2.0'], text=True))
+libs = shlex.split(subprocess.check_output(['pkg-config', '--libs', 'glib-2.0', 'pixman-1'], text=True))
 
 
 def run_probe(name, files, *options):

@@ -8,6 +8,9 @@
 #include "qapi/qapi-commands-ui.h"
 #include "qapi/qapi-events-ui.h"
 #include "ui/sinapis-display.h"
+#ifdef CONFIG_PIXMAN
+#include "ui/console.h"
+#endif
 #include "ui/sinapis_frames.h"
 #include <glib/gstdio.h>
 #ifdef _WIN32
@@ -592,6 +595,66 @@ static void benchmark(void)
     g_free(src[1]);
 }
 
+#ifdef CONFIG_PIXMAN
+static DisplayChangeListener *listener;
+static DisplaySurface scanout;
+QemuConsole *qemu_console_lookup_by_index(unsigned int index)
+{
+    return (QemuConsole *)&scanout;
+}
+bool qemu_console_is_graphic(QemuConsole *con) { return true; }
+DisplaySurface *qemu_console_surface(QemuConsole *con) { return &scanout; }
+void register_displaychangelistener(DisplayChangeListener *dcl)
+{
+    listener = dcl;
+    dcl->ops->dpy_gfx_switch(dcl, &scanout);
+}
+
+static void verify_desktop(void)
+{
+    Error *err = NULL;
+    g_setenv("SINAPIS_VIRTIO_SCANOUT", "1", TRUE);
+    g_setenv("SINAPIS_FRAME_TEXTURES", "2", TRUE);
+    scanout.image = pixman_image_create_bits(PIXMAN_x8r8g8b8, 5, 3, NULL, 0);
+    pixman_image_get_data(scanout.image)[0] = 0x00123456;
+    SinapisDisplayInfo *info = qmp_x_sinapis_display_info(0, &err);
+    g_assert_null(err);
+    g_assert_cmpuint(info->width, ==, 5);
+    g_free(info);
+    Mapping a = create_mapping(5, 3);
+    qmp_x_sinapis_display_bind(0, a.path, 60, 1, &err);
+    g_assert_null(err);
+    g_assert_cmpuint(published(&a)[0], ==, 0x56);
+    pixman_image_unref(scanout.image);
+    scanout.image = pixman_image_create_bits(PIXMAN_x8b8g8r8, 3, 5, NULL, 0);
+    pixman_image_get_data(scanout.image)[0] = 0x00563412;
+    listener->ops->dpy_gfx_switch(listener, &scanout);
+    g_assert_false(sinapis_display_watched(0));
+    Mapping b = create_mapping(3, 5);
+    qmp_x_sinapis_display_bind(0, b.path, 60, 1, &err);
+    g_assert_null(err);
+    g_assert_cmpuint(published(&b)[0], ==, 0x56);
+    now_ns += 20000000;
+    pixman_image_get_data(scanout.image)[0] = 0x00773412;
+    listener->ops->dpy_gfx_update(listener, 0, 0, 1, 1);
+    g_assert_cmpuint(published(&b)[0], ==, 0x77);
+    g_assert_cmpuint(published(&a)[0], ==, 0x56);
+    Mapping c = create_mapping(2, 3);
+    pixman_image_get_data(scanout.image)[14] = 0x00ff0000;
+    qmp_x_sinapis_display_bind(0, c.path, 60, 2, &err);
+    g_assert_null(err);
+    g_assert_cmpuint(published(&c)[2 * 64 + 4], ==, 255);
+    qmp_x_sinapis_display_unbind(0, &err);
+    g_assert_null(err);
+    drop_mapping(&c);
+    sinapis_display_unregister(0);
+    pixman_image_unref(scanout.image);
+    drop_mapping(&a);
+    drop_mapping(&b);
+    puts("VirtIO console scanout: BGRA, RGBX, update and mode switch passed");
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -719,6 +782,9 @@ int main(int argc, char **argv)
     verify_box_edges();
     verify_sparse_updates();
     verify_cadence();
+#ifdef CONFIG_PIXMAN
+    verify_desktop();
+#endif
     puts("Native frame publisher: mapping, scale, alpha, leases, 30/60/120 Hz phase, idle and mode tests passed");
     return 0;
 }

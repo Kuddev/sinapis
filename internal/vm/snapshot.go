@@ -195,7 +195,7 @@ func CreateSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOption
 		if err != nil {
 			return rec, err
 		}
-		if n != ARM64EFIFlashBytes {
+		if st, e := checkFlash(filepath.Join(tmpDir, ARM64EFIVars), os.O_RDONLY); e != nil || n != st.Size() {
 			return rec, errors.New("UEFI VARS 大小在快照期间发生变化")
 		}
 		varsHash = digest

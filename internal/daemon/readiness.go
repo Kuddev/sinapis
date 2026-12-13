@@ -146,6 +146,9 @@ func (m *Manager) confirmNativeReady(p *process) {
 		return
 	}
 	p.record.GuestReady = true
+	if p.desktop != nil {
+		p.desktop.requestResolution()
+	}
 	if p.record.State == "starting" {
 		p.record.State = "running"
 	}

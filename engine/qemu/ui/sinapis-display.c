@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Event-driven Apple-PV readback into the versioned Sinapis frame bus.
+ * Event-driven Apple-PV and VirtIO scanout into the versioned Sinapis frame bus.
  * GPU readback and pixel conversion run together on the render worker.
  */
 #include "qemu/osdep.h"
@@ -9,6 +9,9 @@
 #include "qapi/qapi-commands-ui.h"
 #include "qapi/qapi-events-ui.h"
 #include "ui/sinapis-display.h"
+#ifdef CONFIG_PIXMAN
+#include "ui/console.h"
+#endif
 #include "ui/sinapis_frames.h"
 #include "sinapis-pixels.h"
 #ifdef _WIN32
@@ -261,7 +264,7 @@ uint8_t *sinapis_display_readback(SinapisFrameWrite *w, size_t *stride)
 
 static void convert_bgra(SinapisFrameWrite *w, const uint8_t *pixels, size_t stride)
 {
-    if (!w || !pixels || stride < (size_t)w->width * 4) {
+    if (!w || !pixels) {
         return;
     }
     uint8_t *out = slot_pixels(w, w->slot);
@@ -269,7 +272,7 @@ static void convert_bgra(SinapisFrameWrite *w, const uint8_t *pixels, size_t str
     uint64_t *versions = w->row_versions + w->slot * w->out_height;
     size_t row_bytes = w->out_width * 4;
     if (pixels == out) {
-        if (w->scale != 1 || stride != w->stride) {
+        if (stride != w->stride) {
             return;
         }
         unsigned first = 0, end = w->out_height;
@@ -283,7 +286,7 @@ static void convert_bgra(SinapisFrameWrite *w, const uint8_t *pixels, size_t str
             }
             normalize = first;
             while (first < end && same_rgb(out + first * stride,
-                                           previous + first * stride, w->width)) {
+                                           previous + first * stride, w->out_width)) {
                 first++;
             }
             if (first == end) {
@@ -296,21 +299,24 @@ static void convert_bgra(SinapisFrameWrite *w, const uint8_t *pixels, size_t str
             /* A visible change is certain now. Repair alpha-only rows
              * while still in cache, keeping them out of the dirty bounds. */
             while (end > first + 1 && same_rgb(out + (end - 1) * stride,
-                                               previous + (end - 1) * stride, w->width)) {
+                                               previous + (end - 1) * stride, w->out_width)) {
                 end--;
                 uint8_t *row = out + end * stride;
-                opaque_row(row, row, w->width);
+                opaque_row(row, row, w->out_width);
             }
         }
         for (unsigned y = normalize; y < end; y++) {
             uint8_t *row = out + y * stride;
-            opaque_row(row, row, w->width);
+            opaque_row(row, row, w->out_width);
         }
         for (unsigned y = 0; y < w->out_height; y++) {
             versions[y] = w->generation;
         }
         w->first = first;
         w->end = end;
+        return;
+    }
+    if (stride < (size_t)w->width * 4) {
         return;
     }
     for (unsigned y = 0; y < w->out_height; y++) {
@@ -400,7 +406,8 @@ void sinapis_display_convert(SinapisFrameWrite *w, const uint8_t *pixels, size_t
     uint64_t seq = atomic_load_explicit(&w->frames->seq, memory_order_relaxed) + 1;
     uint8_t *out = slot_pixels(w, w->slot);
     sinapis_d3d11_damage(d, w->left, w->first, w->right, w->end);
-    if (sinapis_d3d11_upload(d, w->slot, seq, out, w->stride)) {
+    if ((unsigned)w->slot < d->texture_count &&
+        sinapis_d3d11_upload(d, w->slot, seq, out, w->stride)) {
         w->frames->slots[w->slot].reserved2 = SINAPIS_FRAME_D3D11;
     }
 #endif
@@ -438,8 +445,107 @@ void sinapis_display_finish(int id, SinapisFrameWrite *w, bool present)
     binding_unref(w);
 }
 
+#ifdef CONFIG_PIXMAN
+/* The software VirtIO GPU already owns a CPU surface. Borrow it only inside
+ * the main-loop callback. Never retain a pointer across a surface switch. */
+static DisplayChangeListener desktop_listener;
+
+static void desktop_present(void *opaque)
+{
+    DisplayChangeListener *dcl = opaque;
+    DisplaySurface *s = qemu_console_surface(dcl->con);
+    if (!s || surface_is_placeholder(s) || !sinapis_display_due(0)) {
+        return;
+    }
+    int width = surface_width(s), height = surface_height(s);
+    SinapisFrameWrite *w = sinapis_display_begin(0, width, height);
+    if (!w) {
+        /* The last guest update can arrive with every slot leased. */
+        sinapis_display_due(0);
+        return;
+    }
+    pixman_format_code_t format = surface_format(s);
+    if (format == PIXMAN_x8r8g8b8 || format == PIXMAN_a8r8g8b8) {
+        sinapis_display_convert(w, surface_data(s), surface_stride(s));
+    } else {
+        /* Convert unusual channel layouts directly into the leased slot at
+         * 1:1. Box filtering needs at most four temporary source rows. */
+        size_t pitch = 0;
+        uint8_t *dst = sinapis_display_readback(w, &pitch);
+        pixman_image_t *image = pixman_image_create_bits(PIXMAN_x8r8g8b8,
+                                    width, dst ? height : w->scale, (uint32_t *)dst, pitch);
+        if (!image) {
+            sinapis_display_finish(0, w, false);
+            return;
+        }
+        if (dst) {
+            pixman_image_composite32(PIXMAN_OP_SRC, s->image, NULL, image,
+                                     0, 0, 0, 0, 0, 0, width, height);
+        } else {
+            dst = slot_pixels(w, w->slot);
+            pitch = w->stride;
+            memset(w->row_versions + w->slot * w->out_height, 0,
+                   w->out_height * sizeof(*w->row_versions));
+            for (unsigned y = 0; y < w->out_height; y++) {
+                unsigned src_y = y * w->scale;
+                unsigned n = MIN(w->scale, w->height - src_y);
+                pixman_image_composite32(PIXMAN_OP_SRC, s->image, NULL, image,
+                                         0, src_y, 0, 0, 0, 0, width, n);
+                box_row(dst + y * pitch, (uint8_t *)pixman_image_get_data(image),
+                        pixman_image_get_stride(image), width, n, w->scale);
+            }
+        }
+        sinapis_display_convert(w, dst, pitch);
+        pixman_image_unref(image);
+    }
+    sinapis_display_finish(0, w, true);
+}
+
+static void desktop_switch(DisplayChangeListener *dcl, DisplaySurface *s)
+{
+    bool active = s && !surface_is_placeholder(s);
+    sinapis_display_mode(0, active ? surface_width(s) : 0,
+                            active ? surface_height(s) : 0);
+    if (active) {
+        sinapis_display_invalidate(0);
+        desktop_present(dcl);
+    }
+}
+
+static void desktop_update(DisplayChangeListener *dcl, int x, int y, int w, int h)
+{
+    if (sinapis_display_watched(0)) {
+        desktop_present(dcl);
+    }
+}
+
+static const DisplayChangeListenerOps desktop_ops = {
+    .dpy_name = "sinapis-virtio",
+    .dpy_gfx_switch = desktop_switch,
+    .dpy_gfx_update = desktop_update,
+};
+
+static void desktop_attach(void)
+{
+    QemuConsole *con = qemu_console_lookup_by_index(0);
+    if (!con || !qemu_console_is_graphic(con) || desktop_listener.ops) {
+        return;
+    }
+    desktop_listener.ops = &desktop_ops;
+    desktop_listener.con = con;
+    sinapis_display_register(&desktop_listener, desktop_present);
+    register_displaychangelistener(&desktop_listener);
+}
+#endif
+
 SinapisDisplayInfo *qmp_x_sinapis_display_info(uint32_t display, Error **errp)
 {
+#ifdef CONFIG_PIXMAN
+    if (!display && !displays[0].request &&
+        g_strcmp0(g_getenv("SINAPIS_VIRTIO_SCANOUT"), "1") == 0) {
+        desktop_attach();
+    }
+#endif
     SinapisDisplay *d = selected(display, errp);
     if (!d) {
         return NULL;

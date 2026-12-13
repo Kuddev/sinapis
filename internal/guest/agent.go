@@ -164,8 +164,9 @@ func (c *AgentClient) Version(ctx context.Context) (SystemVersion, error) {
 }
 
 type Resolution struct {
-	Width  int `json:"width"`
-	Height int `json:"height"`
+	PixelsPerPoint float32 `json:"pixels_per_point,omitempty"`
+	Width          int     `json:"width"`
+	Height         int     `json:"height"`
 }
 
 func (c *AgentClient) Resolution(ctx context.Context) (Resolution, error) {
@@ -173,7 +174,7 @@ func (c *AgentClient) Resolution(ctx context.Context) (Resolution, error) {
 	if err := c.request(ctx, "display.info", nil, &r); err != nil {
 		return Resolution{}, err
 	}
-	if r.Width <= 0 || r.Height <= 0 || r.Width > 65536 || r.Height > 65536 {
+	if r.Width <= 0 || r.Height <= 0 || r.Width > 65536 || r.Height > 65536 || r.PixelsPerPoint < 0 || r.PixelsPerPoint > 16 {
 		return Resolution{}, errors.New("无效的客体分辨率")
 	}
 	return r, nil

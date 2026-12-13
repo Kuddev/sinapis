@@ -64,6 +64,9 @@ func TestGuestProfileMacOSARM64(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if slices.Contains(cmd.Environ(), "SINAPIS_VIRTIO_SCANOUT=1") == headless {
+			t.Fatal("scanout environment disagrees with display mode")
+		}
 		args := strings.Join(cmd.Args[1:], "\n")
 		for _, want := range []string{
 			"-accel\ntcg,thread=multi,tb-size=512\n-smp\n4\n-m\n4G\n-cpu\nmax\n",

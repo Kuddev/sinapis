@@ -19,7 +19,7 @@ func ListenBoundVSock(b agentproto.Bootstrap) (net.Listener, error) {
 }
 
 func validResolution(v guest.Resolution) bool {
-	return v.Width > 0 && v.Height > 0 && max(v.Width, v.Height) <= 65536
+	return v.Width > 0 && v.Height > 0 && max(v.Width, v.Height) <= 65536 && v.PixelsPerPoint >= 0 && v.PixelsPerPoint <= 16
 }
 
 func operationTimeout(method string) time.Duration {

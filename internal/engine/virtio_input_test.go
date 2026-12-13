@@ -55,3 +55,28 @@ func TestVirtioProfileInputCapabilities(t *testing.T) {
 		t.Fatal("unverified IME")
 	}
 }
+
+func TestVirtioRestoreRefreshesStaticScanout(t *testing.T) {
+	f := newDisplayFixture(t)
+	s, err := OpenGuestDisplay(t.Context(), vm.MacOSARM64, f.endpoint, t.TempDir(), 0, 60, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	old := receiveNativeFrame(t, s)
+	defer old.Frame.Release()
+	if err := s.SendInput(t.Context(), []*pb.InputEvent{{Sequence: 1, Event: &pb.InputEvent_Key{Key: &pb.Key{Code: 0xe3, UsagePage: 7, Pressed: true}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.QuiesceDesktop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.RefreshDesktop()
+	fresh := receiveNativeFrame(t, s)
+	defer fresh.Frame.Release()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.inputs) != 2 || f.inputs[1][0].Data.(map[string]any)["down"] != false || fresh.Generation != old.Generation+1 || fresh.Path == old.Path || fresh.Frame.Width != old.Frame.Width || old.Frame.Pixels[0] != 1 || fresh.Frame.Pixels[0] != 2 {
+		t.Fatal(f.inputs, old, fresh)
+	}
+}

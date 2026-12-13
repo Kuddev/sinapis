@@ -72,7 +72,7 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 		return nil, engine.ErrSnapshotBusy
 	}
 	defer p.control.Unlock()
-	state, endpoint := p.record.State, p.qmp
+	state, endpoint, desktop := p.record.State, p.qmp, p.desktop
 	if request.Action == "snapshot.restore" && p.channels != nil && (state == "paused" || state == "running") && endpoint != "" {
 		if p.readiness != nil {
 			m.mu.Unlock()
@@ -93,6 +93,13 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 	}
 	if endpoint == "" || (spec.Engine != "sinapis-ios" && spec.Engine != "vphone-linux") {
 		return nil, engine.ErrLiveSnapshotUnsupported
+	}
+	if desktop != nil && (request.Action == "snapshot.create" || request.Action == "snapshot.restore") {
+		end, err := desktop.quiesce(ctx, request.Action == "snapshot.restore")
+		if err != nil {
+			return nil, err
+		}
+		defer end()
 	}
 	return engine.GuestLiveSnapshot(ctx, endpoint, request.Action, request.Name, profile)
 }

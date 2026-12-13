@@ -24,6 +24,7 @@ type process struct {
 	done           chan struct{}
 	qmp            string
 	channels       *nativeChannels
+	desktop        *displaySession
 	readiness      *readyCheck
 	restoring      bool
 	cancelTrim     func()
@@ -350,8 +351,15 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 	if !paused {
 		p.stopIdleTrim()
 	}
-	qmp := p.qmp
+	qmp, desktop := p.qmp, p.desktop
 	m.mu.Unlock()
+	if desktop != nil {
+		end, err := desktop.quiesce(ctx, false)
+		if err != nil {
+			return vm.Record{}, err
+		}
+		defer end()
+	}
 	var state engine.MonitorState
 	var err error
 	if paused {
@@ -402,8 +410,14 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 	}
 	defer p.control.Unlock()
 	p.stopIdleTrim()
-	spec, done, qmp := p.record.Spec, p.done, p.qmp
+	spec, done, qmp, desktop := p.record.Spec, p.done, p.qmp, p.desktop
 	m.mu.Unlock()
+	// A wedged console must not prevent the agent shutdown or ACPI fallback.
+	if desktop != nil {
+		if end, err := desktop.quiesce(ctx, false); err == nil {
+			defer end()
+		}
+	}
 	grace, cancel := context.WithTimeout(ctx, 10*time.Second)
 	var err error
 	if p.channels != nil {
