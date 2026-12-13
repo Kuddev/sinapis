@@ -88,6 +88,11 @@ _start:
     tbz w6, #20, 2b
     mov w6, #0x100000
     str w6, [x4, #0x284]
+    /* APSTS_EL1 starts at 1. Tie its writable sink to the AP counter. */
+    mrs x22, S3_6_C15_C12_4
+    cmp x22, #1
+    b.ne error
+    msr S3_6_C15_C12_4, x2
 1:
     /* Losing the FIFO on resume leaves the guest unable to submit. */
     ldr w18, [x16, #0x1000]
@@ -103,7 +108,12 @@ _start:
     ldr w10, [x11]
     cmp w10, w14
     b.ne error
+    /* A missing restore leaves the later value or the power-on default. */
+    mrs x22, S3_6_C15_C12_4
+    cmp x22, x2
     add x2, x2, #1
+    msr S3_6_C15_C12_4, x2
+    b.ne error
     orr w20, w2, #0xff000000
     str w20, [x19, #8]
     b 1b
