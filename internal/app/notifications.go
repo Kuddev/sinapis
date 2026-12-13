@@ -9,7 +9,7 @@ import (
 
 func (m *Model) operationVisible() bool {
 	switch m.lastRequest.Action {
-	case "start", "stop", "pause", "resume", "restart":
+	case "start", "start.warm", "start.cold", "stop", "pause", "resume", "restart":
 		return (m.page == "detail" || m.page == "device") && m.selected == m.lastRequest.ID
 	case "install":
 		return m.selected == m.lastRequest.ID && (m.page == "device" || (m.page == "detail" && m.detailTab == "apps"))

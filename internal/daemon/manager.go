@@ -119,7 +119,11 @@ func (m *Manager) listStates() ([]vm.Record, error) {
 
 func (m *Manager) Start(id string) (vm.Record, error) { return m.StartWithOptions(id, false) }
 func (m *Manager) StartWithOptions(id string, force bool) (vm.Record, error) {
-	return m.start(context.Background(), id, force, "")
+	return m.start(context.Background(), id, force, "", false)
+}
+
+func (m *Manager) StartCold(ctx context.Context, id string, force bool) (vm.Record, error) {
+	return m.start(ctx, id, force, "", true)
 }
 
 func (m *Manager) StartWarm(ctx context.Context, id, slot string) (vm.Record, error) {
@@ -127,16 +131,16 @@ func (m *Manager) StartWarm(ctx context.Context, id, slot string) (vm.Record, er
 	if err != nil {
 		return vm.Record{}, err
 	}
-	return m.start(ctx, id, false, tag)
+	return m.start(ctx, id, false, tag, false)
 }
 
-func (m *Manager) start(ctx context.Context, id string, force bool, warmTag string) (vm.Record, error) {
+func (m *Manager) start(ctx context.Context, id string, force bool, warmTag string, cold bool) (vm.Record, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.startLocked(ctx, id, force, warmTag, false)
+	return m.startLocked(ctx, id, force, warmTag, false, cold)
 }
 
-func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTag string, first bool) (vm.Record, error) {
+func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTag string, first, cold bool) (vm.Record, error) {
 	if err := ctx.Err(); err != nil {
 		return vm.Record{}, err
 	}
@@ -196,7 +200,7 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		prior.reclaim = nil
 	}
 	m.mu.Unlock()
-	err = start.prepare(ctx, m.library, &spec, dir, warmTag, first, force)
+	err = start.prepare(ctx, m.library, &spec, dir, warmTag, first, force, cold)
 	m.mu.Lock()
 	if errors.Is(err, errStartSpecChanged) {
 		// Drop the old stopped record so List reads the new configuration.
@@ -214,10 +218,11 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	// Keep spawn, ownership binding and publication atomic for Stop and List.
 	cmd, channels, qmp := start.command, start.channels, start.qmp
 	lock, packageLock := start.owner, start.packageLock
-	if warmTag != "" {
+	effectiveWarm := start.warmTag
+	if effectiveWarm != "" {
 		// QEMU must restore before the first instruction. Missing or incompatible
 		// state fails startup; never retry as an ordinary boot on that disk.
-		cmd.Args = append(cmd.Args, "-loadvm", warmTag)
+		cmd.Args = append(cmd.Args, "-loadvm", effectiveWarm)
 	}
 	log, err := os.OpenFile(filepath.Join(dir, "logs", "engine.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
@@ -263,12 +268,18 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		log.Close()
 		return vm.Record{}, err
 	}
-	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: "引擎进程已创建；客体就绪须另行检查"}, command: cmd, done: make(chan struct{}), qmp: qmp, channels: channels}
+	detail := "引擎进程已创建；客体就绪须另行检查"
+	if start.quickBootSlot != "" {
+		detail = fmt.Sprintf("正在从预热快照槽位 %s 快速恢复；客体就绪须另行检查", start.quickBootSlot)
+	} else if effectiveWarm != "" {
+		detail = "正在从预热快照恢复；客体就绪须另行检查"
+	}
+	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: detail}, command: cmd, done: make(chan struct{}), qmp: qmp, channels: channels}
 	if spec.Engine == "sinapis-ios" && len(cmd.Args) >= 3 && cmd.Args[1] == "-accel" && cmd.Args[2] == "whpx" {
 		p.record.Accelerator = "whpx"
 	}
 	p.bootLog, p.bootStart, p.bootCaches = bootLog, bootStart, caches
-	p.warmStart = warmTag != ""
+	p.warmStart = effectiveWarm != ""
 	p.record.CaptureMemoryBudget(cmd)
 	m.active[id] = p
 	m.syncDaemonPowerPolicyLocked()
@@ -319,11 +330,13 @@ type preparedStart struct {
 	command            *exec.Cmd
 	channels           *nativeChannels
 	qmp                string
+	warmTag            string
+	quickBootSlot      string
 }
 
 var errStartSpecChanged = errors.New("启动准备期间设备配置已变化，请刷新后重新启动")
 
-func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *vm.Spec, dir, warmTag string, first, force bool) error {
+func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *vm.Spec, dir, warmTag string, first, force, cold bool) error {
 	// Another library client may have committed a configuration change
 	// between resolving the ID and joining an in-flight disk reclaim.
 	var err error
@@ -342,7 +355,8 @@ func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *v
 	if err := engine.Validate(*spec); err != nil {
 		return err
 	}
-	if warmTag != "" {
+	s.warmTag = warmTag
+	if s.warmTag != "" {
 		switch spec.Engine {
 		case "vphone-cli":
 			return engine.ErrLiveSnapshotUnsupported
@@ -359,6 +373,9 @@ func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *v
 	s.owner, err = filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
 	if err != nil {
 		return err
+	}
+	if s.warmTag == "" && !cold && !first && !force {
+		s.warmTag, s.quickBootSlot = resolveQuickBootTag(*spec)
 	}
 	if s.admission != nil {
 		memory := spec.MemoryMB
@@ -381,7 +398,7 @@ func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *v
 		return err
 	}
 	if spec.NativeGuestID() == vm.MacOSARM64 {
-		if err := prepareDesktopStart(ctx, *spec, warmTag != ""); err != nil {
+		if err := prepareDesktopStart(ctx, *spec, s.warmTag != ""); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {

@@ -347,7 +347,7 @@ func (m *Model) run(request uiapi.Request) {
 	op := m.operation
 	m.lastRequest = request
 	m.operationStarted = m.now
-	if request.Action == "vm.compact" || (request.Action == "start" && request.ID == m.disk.deviceID) {
+	if request.Action == "vm.compact" || (isStartAction(request.Action) && request.ID == m.disk.deviceID) {
 		m.disk = diskFeedback{}
 	}
 	if request.Action == "install" {
@@ -358,7 +358,7 @@ func (m *Model) run(request uiapi.Request) {
 		m.installation.active, m.installation.failed, m.installation.dismissed = true, false, false
 		m.installation.stage = "启动应用"
 	}
-	if request.Action == "start" {
+	if isStartAction(request.Action) {
 		m.deviceView.autoOpen = request.ID
 		m.deviceView.err = ""
 	}
@@ -585,7 +585,7 @@ func (m *Model) accept(msg message) {
 		m.status = "就绪"
 	}
 	if e.Err != nil {
-		if m.lastRequest.Action == "start" {
+		if isStartAction(m.lastRequest.Action) {
 			m.deviceView.autoOpen = ""
 		}
 		if m.hwDeviceID == m.lastRequest.ID && (m.lastRequest.Action == "snapshot.create" || m.lastRequest.Action == "snapshot.restore") {
@@ -726,7 +726,7 @@ func actionLabel(action string) string {
 		return "正在安装应用"
 	case "launch":
 		return "正在启动应用"
-	case "start":
+	case "start", "start.warm", "start.cold":
 		return "正在启动设备"
 	case "stop":
 		return "正在关闭设备"
