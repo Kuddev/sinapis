@@ -2,17 +2,39 @@
 
 补丁对应 [vphone-cli 2.17.1](https://github.com/Lakr233/vphone-cli/tree/1316940501398ea279f960ee7d838f93885730d4)
 和该版本锁定的 [icli](https://github.com/owngoal-dev/icli/tree/bd25a1d08ce951e10ac4ee572f432550525bd353)。
-在两个独立的源码副本上，先核对输入，再同时应用两份补丁。把 Xcode 工程的 icli 依赖指向修补后的本地包，按上游流程构建 vphoned。两个项目的 MIT 许可证随补丁保留。
+
+## 部署到 23G90 开发机
+
+[签名程序与校验清单](https://github.com/Kuddev/sinapis/releases/tag/guest-ios-arm64-409bcc6)
+来自 [Xcode 26.6 构建](https://github.com/Kuddev/sinapis/actions/runs/49067877106)。
+`vphoned` 是客体服务，已静态链接修补后的 icli 库。独立的 `icli` 是可选客体命令行工具。
+
+已安装 2.17.1 的设备可直接通过该设备的回环端点或 vsock 更新。解压签名包后，
+在仓库根目录执行以下命令。省略 `-apply` 只核验当前服务。加上 `-launch BUNDLE_ID`
+会在核验通过后启动该应用一次，并输出 JSON 计时和前台证据。
 
 ```sh
-patches="$PWD/engine/vphoned"
-(cd "$ICLI" && shasum -a 256 -c "$patches/icli.sha256")
-(cd "$VPHONE" && shasum -a 256 -c "$patches/vphone.sha256")
-git -C "$ICLI" apply --check --whitespace=error-all "$patches/icli-launch.patch"
-git -C "$VPHONE" apply --check --whitespace=error-all "$patches/vphone-launch.patch"
-git -C "$ICLI" apply "$patches/icli-launch.patch"
-git -C "$VPHONE" apply "$patches/vphone-launch.patch"
+go build -mod=vendor -o /tmp/sinapis-guest-update ./engine/vphoned/update
+/tmp/sinapis-guest-update -endpoint "$GUEST_ENDPOINT" -apply "$GUEST_DIR/vphoned"
+/tmp/sinapis-guest-update -endpoint "$GUEST_ENDPOINT" -launch "$BUNDLE_ID"
 ```
+
+更新器核对本机文件的长度和固定 SHA-256，只对已识别的原版代理提交
+`agent.apply_update`。客体将签名文件写入自己的缓存并重启服务，原系统程序保留为回退。
+更新成功需要新的进程实例、匹配的 `binary_hash` 与设备信息。重复执行会直接核验已更新的实例。
+确认新版正常后重建热快照，恢复旧快照会带回旧进程。
+
+解锁设备后再使用 `-launch`。若客体只确认了 PID，更新器最多再用 60 秒只读查询前台，
+要求 bundle ID、PID 和代理实例一致。`host_foreground_ms` 从宿主发出启动请求计至取得前台证据，
+包括采样间隔。原始客体回执和 `timing.guest.stages_ms` 保持原值。
+
+新盘沿用 `ios stage-agent` 的原版归档、服务配置和 Swift 兼容库，程序改用固定摘要的
+Sinapis 版本。首次制备从 GitHub 下载，离线制备时指定 `SINAPIS_IOS_GUEST_DIR`
+为解压后的绝对目录。源码重建在 macOS 的全新目录运行
+`bash engine/vphoned/build.sh "$OUTPUT_DIR"`，输出目录须为尚不存在的绝对路径。
+新构建产物需要独立核验后更新固定摘要。
+
+## 启动分段
 
 `apps.launch` 和 `apps.terminate` 按 bundle ID 查询 `LSApplicationProxy` 和 RunningBoard。
 已经停止的应用直接返回 `already_stopped`。仅在 RunningBoard 单点查询不可用时查运行进程，
@@ -25,7 +47,11 @@ git -C "$VPHONE" apply "$patches/vphone-launch.patch"
 `apps.launch` 普通启动回执增加可选 `sinapis_timing`。三个微秒字段按客体单调时钟划分。
 `preflight_us` 到提交系统请求为止，`launch_app_us` 计系统接受请求的耗时，
 `foreground_us` 含等待前台与 PID 取证。用 `sinapisctl ios launch --timings` 查看结果。
-URL 启动不报告前台成功。原版发布包的哈希和安装准入保持不变，客体补丁只随重新构建和验证的版本生效。
+URL 启动不报告前台成功。
+
+`stages_ms` 报告 `ls_query`、`rbs_before`、`spawn`、`pid_queries` 和 `total`。
+`pid_ready` 与 `foreground_confirm` 都从系统接受启动请求起算，可与查询耗时重叠，
+只有取得对应证据才返回。
 
 ## 设备查询
 

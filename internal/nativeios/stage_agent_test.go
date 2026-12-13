@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/Kuddev/sinapis/internal/iosbuild"
 	"howett.net/plist"
@@ -48,9 +49,12 @@ func agentFixture(t *testing.T) (agentSource, AgentStageOptions) {
 		}
 		return pin(name, mode, data)
 	}
+	t.Setenv("SINAPIS_IOS_GUEST_DIR", dir)
+	write(t, filepath.Join(dir, "vphoned"), []byte("agent"))
+	member("vphoned", 0755, []byte("stock"))
 	s := agentSource{
 		cacheHash:  pin("cache", 0644, cache).sum,
-		executable: member("vphoned", 0755, []byte("agent")),
+		executable: pin("vphoned", 0755, []byte("agent")),
 		job:        member("vphoned.plist", 0644, job),
 		swift:      member("libswiftCompatibilitySpan.dylib", 0755, []byte("swift")),
 	}
@@ -132,12 +136,16 @@ func TestStageAgent(t *testing.T) {
 }
 
 func TestStageAgentRejectsInvalidInputs(t *testing.T) {
-	for _, tc := range []string{"archive", "agent", "job", "library", "cache", "missing", "cancel", "relative"} {
+	for _, tc := range []string{"archive", "agent", "job", "library", "cache", "missing", "cancel", "relative", "corrupt-runtime", "missing-runtime"} {
 		t.Run(tc, func(t *testing.T) {
 			s, o := agentFixture(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			switch tc {
+			case "corrupt-runtime":
+				write(t, filepath.Join(o.Originals, "vphoned"), []byte("stock"))
+			case "missing-runtime":
+				t.Setenv("SINAPIS_IOS_GUEST_DIR", t.TempDir())
 			case "archive":
 				s.archive.sum = ""
 			case "agent":
@@ -214,11 +222,56 @@ func TestStageAgentRealInputs(t *testing.T) {
 		t.Skip("requires local VPhone resources and captured guest originals")
 	}
 	got, err := StageAgent(t.Context(), o)
-	if err != nil || got.Files != 4 || got.Bytes != 12145843 {
+	if err != nil || got.Files != 4 || got.Bytes != 12233411 {
 		t.Fatal(got, err)
 	}
 	p, err := readBulkManifest(filepath.Dir(o.Output), o.Output)
 	if err != nil || len(p.Files) != 4 || p.Files[1].SHA256 != "0561ab7f373c00776a0241be7b17bdfad3d3a126f8db5b4bbbe39b079f0bf271" {
 		t.Fatal(p, err)
+	}
+}
+
+func TestStageAgentSignedRuntime(t *testing.T) {
+	image := os.Getenv("SINAPIS_TEST_VPHONED")
+	if image == "" {
+		t.Skip("requires the signed guest binary")
+	}
+	s, opts := agentFixture(t)
+	s.executable = agent23G90().executable
+	t.Setenv("SINAPIS_IOS_GUEST_DIR", filepath.Dir(image))
+	got, err := s.stage(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := readBulkManifest(filepath.Dir(got.Manifest), got.Manifest)
+	if err != nil || len(payload.Files) != 4 {
+		t.Fatal(err)
+	}
+	f := payload.Files[2]
+	if f.Target != agentTarget || f.Mode != 0755 || f.SHA256 != s.executable.sum || f.Bytes != s.executable.size {
+		t.Fatal(f)
+	}
+	if err := s.executable.verify(t.Context(), filepath.Join(filepath.Dir(got.Manifest), f.Source)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStageAgentSignedDownload(t *testing.T) {
+	if os.Getenv("SINAPIS_TEST_GUEST_DOWNLOAD") != "1" {
+		t.Skip("requires GitHub release access")
+	}
+	t.Setenv("SINAPIS_IOS_GUEST_DIR", "")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	s := agent23G90()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	for range 2 {
+		data, err := s.runtime(ctx)
+		if err != nil || int64(len(data)) != s.executable.size {
+			t.Fatal(err, len(data))
+		}
+		if err := s.executable.write(ctx, t.TempDir(), data); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

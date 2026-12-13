@@ -5,16 +5,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 
 	"github.com/Kuddev/sinapis/internal/guest"
 	"github.com/Kuddev/sinapis/internal/iosbuild"
+	"github.com/Kuddev/sinapis/internal/store"
 	"howett.net/plist"
 )
 
 const (
+	agentTarget       = "/mnt1/usr/bin/vphoned"
+	agentRuntimeURL   = "https://github.com/Kuddev/sinapis/releases/download/guest-ios-arm64-409bcc6/vphoned"
 	agentJob          = "/System/Library/LaunchDaemons/vphoned.plist"
 	guestServiceCache = "mnt1/System/Library/xpc/launchd.plist"
 )
@@ -34,16 +38,50 @@ type agentSource struct {
 	cacheHash                       string
 }
 
-// StageAgent preserves the release executable and its embedded signature.
-// The service cache is a copy specific to the restored 23G90 guest.
-func StageAgent(ctx context.Context, o AgentStageOptions) (AgentStage, error) {
-	return (agentSource{
+func agent23G90() agentSource {
+	return agentSource{
 		archive:    vphoneArchive(),
-		executable: guestMember{"vphoned", 10760800, 0755, guest.Vphoned2171SHA256},
+		executable: guestMember{"vphoned", guest.SinapisVphonedSize, 0755, guest.SinapisVphonedSHA256},
 		job:        guestMember{"vphoned.plist", 630, 0644, "e1ca8cbd6fe37bc4062a80d8d434bf4b653f42ce2b4efb5e4bb01cf23d1ea3b4"},
 		swift:      guestMember{"libswiftCompatibilitySpan.dylib", 137632, 0755, "fe9be7c7823a8c3f53b5e63f7eb53dd43e22636e3a9f883030fd36fc042c5da8"},
 		cacheHash:  "12ded958abb69dc40e5c60664d8e2260a6f6214b6a2a52eabc9940f2621f2119",
-	}).stage(ctx, o)
+	}
+}
+
+// StageAgent keeps the pinned release job and Swift library, but ships the
+// signed Sinapis agent with its statically linked icli implementation.
+func StageAgent(ctx context.Context, o AgentStageOptions) (AgentStage, error) {
+	return agent23G90().stage(ctx, o)
+}
+
+// An explicit offline directory never falls back to the network or to the
+// unpatched binary in the upstream zip. The same digest gates both sources.
+func (s agentSource) runtime(ctx context.Context) ([]byte, error) {
+	f := s.executable
+	var source string
+	if dir := os.Getenv("SINAPIS_IOS_GUEST_DIR"); dir != "" {
+		if !absolute(dir) {
+			return nil, errors.New("SINAPIS_IOS_GUEST_DIR 必须是绝对路径")
+		}
+		source = filepath.Join(dir, f.name)
+	} else {
+		cache, err := store.New("", "")
+		if err != nil {
+			return nil, err
+		}
+		defer cache.Close()
+		result, err := cache.Fetch(ctx, store.Artifact{
+			ID: "sinapis-vphoned", Name: f.name, URLs: []string{agentRuntimeURL}, Size: f.size, SHA256: f.sum,
+		}, nil)
+		if err != nil {
+			return nil, fmt.Errorf("下载签名客体服务失败，可通过 SINAPIS_IOS_GUEST_DIR 提供离线包：%w", err)
+		}
+		source = result.Path
+	}
+	if err := f.verify(ctx, source); err != nil {
+		return nil, err
+	}
+	return readSmall(source, f.size)
 }
 
 func (s agentSource) stage(ctx context.Context, o AgentStageOptions) (AgentStage, error) {
@@ -116,20 +154,19 @@ func (s agentSource) stage(ctx context.Context, o AgentStageOptions) (AgentStage
 	// vphoned loads @rpath/libswiftCompatibilitySpan.dylib from /usr/lib/vphone.
 	const libDir = "/mnt1/usr/lib/vphone"
 	base.Directories = append(base.Directories, GuestDirectory{Path: libDir})
-	for _, item := range []struct {
-		file   guestMember
-		target string
-	}{
-		{s.executable, "/mnt1/usr/bin/vphoned"},
-		{s.swift, libDir + "/" + s.swift.name},
-	} {
-		data, err := item.file.readResource(o.Resources)
-		if err != nil {
-			return empty, err
-		}
-		if err := add(item.file, data, item.target, ""); err != nil {
-			return empty, err
-		}
+	binary, err := s.runtime(ctx)
+	if err != nil {
+		return empty, err
+	}
+	if err := add(s.executable, binary, agentTarget, ""); err != nil {
+		return empty, err
+	}
+	swift, err := s.swift.readResource(o.Resources)
+	if err != nil {
+		return empty, err
+	}
+	if err := add(s.swift, swift, libDir+"/"+s.swift.name, ""); err != nil {
+		return empty, err
 	}
 	if err := checkPayloadLayout(base); err != nil {
 		return empty, err

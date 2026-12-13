@@ -175,7 +175,7 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		err := &httpStatusError{resp.StatusCode, fmt.Errorf("客体返回 HTTP %d：%s", resp.StatusCode, limited(data, 1024))}
 		// APIWire returns RPC errors as HTTP 400. Keep small envelopes for
-		// callers that can validate the request ID before a read-only fallback.
+		// callers that can distinguish a rejection from a lost reply by ID.
 		if path == "/v1/rpc" && resp.StatusCode == http.StatusBadRequest && len(data) <= 4096 {
 			return data, err
 		}
@@ -303,7 +303,7 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 		defer requestClient.Close()
 	}
 	data, err := requestClient.request(ctx, http.MethodPost, "/v1/rpc", "application/json", bytes.NewReader(body), int64(len(body)))
-	if err != nil && (method != "device.screen" || len(data) == 0) {
+	if err != nil && (len(data) == 0 || (method != "device.screen" && method != "agent.apply_update")) {
 		return nil, err
 	}
 	var reply map[string]json.RawMessage
