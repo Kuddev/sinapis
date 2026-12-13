@@ -8,9 +8,10 @@ import (
 )
 
 var (
-	ipsProcess = regexp.MustCompile(`(?i)^(?:process|command|task):\s*([^\[]+?)(?:\s*\[(\d+)\])?$`)
-	ipsThread  = regexp.MustCompile(`(?i)^thread\s+([a-f0-9x]+)\b(?:\s+(?:name:|dispatch queue:))?\s*(.*)$`)
-	ipsTime    = regexp.MustCompile(`(?i)^cpu (?:time|usage):\s*([0-9.]+)\s*(ms|s|seconds?)\b`)
+	ipsMigration = regexp.MustCompile(`(?i)\bdatamigrator plugin (?:SpringBoard|MobileMailMigrator)\.migrator hang\b`)
+	ipsProcess   = regexp.MustCompile(`(?i)^(?:process|command|task):\s*([^\[]+?)(?:\s*\[(\d+)\])?$`)
+	ipsThread    = regexp.MustCompile(`(?i)^thread\s+([a-f0-9x]+)\b(?:\s+(?:name:|dispatch queue:))?\s*(.*)$`)
+	ipsTime      = regexp.MustCompile(`(?i)^cpu (?:time|usage):\s*([0-9.]+)\s*(ms|s|seconds?)\b`)
 )
 
 func (r *CrashDiagnosis) parseText(data []byte) {
@@ -61,7 +62,7 @@ func (r *CrashDiagnosis) parseText(data []byte) {
 					proc.Seconds = n
 					r.TopProcesses = topCPU(r.TopProcesses, proc)
 				}
-			} else if len(evidence) < 12 && strings.Contains(strings.ToLower(line), "datamigrator plugin springboard.migrator hang") {
+			} else if len(evidence) < 12 && ipsMigration.MatchString(line) {
 				evidence = append(evidence, ipsShort(line))
 			}
 		}

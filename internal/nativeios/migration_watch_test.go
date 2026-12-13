@@ -27,7 +27,7 @@ func (c *watchedBoot) FirstBoot(ctx context.Context, id string, start bool) (dae
 		}
 	}
 	info, err := os.Stat(c.record.Log)
-	return daemon.BootWatch{Record: c.record, LogStart: info, Ready: func(ctx context.Context) (vm.Record, error) { return c.WaitReady(ctx, id) }, Stop: func(context.Context) error { c.stops++; return c.stopErr }}, err
+	return daemon.BootWatch{Record: c.record, LogStart: info, Ready: func(ctx context.Context) (vm.Record, error) { return c.WaitReady(ctx, id) }, Stop: func(context.Context, string) error { c.stops++; return c.stopErr }}, err
 }
 
 func TestMigrationRetries(t *testing.T) {
@@ -60,7 +60,11 @@ func TestMigrationRetries(t *testing.T) {
 						return errors.New("unrelated failure")
 					}
 					if c.starts <= tc.failures {
-						if _, err := log.WriteString(strings.Repeat(" ", (5<<15)-8) + panicLine + "\n"); err != nil {
+						line := panicLine
+						if c.starts > 1 {
+							line = strings.Replace(line, "SpringBoard.migrator", "MobileMailMigrator.migrator", 1)
+						}
+						if _, err := log.WriteString(strings.Repeat(" ", (5<<15)-44) + line + "\n"); err != nil {
 							return err
 						}
 						return errors.New("lost guest during setup.status")
@@ -82,6 +86,15 @@ func TestMigrationRetries(t *testing.T) {
 					t.Fatal("overwrote panic")
 				}
 			}
+			if tc.stops >= 2 {
+				var report migrationReport
+				if err := readJSON(migrationPath(dir, 2), &report); err != nil || report.WatchdogPlugin != "MobileMailMigrator.migrator" || report.Outcome != "watchdog_panic" {
+					t.Fatal(report, err)
+				}
+			}
+			if tc.name == "exhausted" && !strings.Contains(err.Error(), "MobileMailMigrator.migrator") {
+				t.Fatal(err)
+			}
 			if tc.name == "exhausted" && (run() == nil || c.starts != 3) {
 				t.Fatal("restart reset budget")
 			}
@@ -97,7 +110,7 @@ func TestMigrationCancelsWait(t *testing.T) {
 	defer f.Close()
 	info, _ := f.Stat()
 	done := make(chan struct{})
-	w := daemon.BootWatch{Record: vm.Record{Log: f.Name()}, LogStart: info, Done: done, Stop: func(context.Context) error { return nil }}
+	w := daemon.BootWatch{Record: vm.Record{Log: f.Name()}, LogStart: info, Done: done, Stop: func(context.Context, string) error { return nil }}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	trace := traceMigration(t.TempDir(), 1, w, func(string, int64, int64) {})

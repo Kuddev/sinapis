@@ -20,6 +20,18 @@ func TestIPSMigrationStackshot(t *testing.T) {
 	}
 }
 
+func TestIPSMailMigration(t *testing.T) {
+	for _, in := range []string{
+		`panic(cpu 1 caller 0x0): userspace panic: datamigrator plugin MobileMailMigrator.migrator hang`,
+		`{"bug_type":"288","reason":"userspace panic: datamigrator plugin MobileMailMigrator.migrator hang"}`,
+	} {
+		r, err := DiagnoseIPS([]byte(in))
+		if err != nil || r.Cause != "migration_watchdog" || !strings.Contains(r.Advice, "MobileMailMigrator") || strings.Contains(r.Advice, "MTLCompilerService") {
+			t.Fatal(r, err)
+		}
+	}
+}
+
 func TestIPSDecisions(t *testing.T) {
 	for _, v := range []struct{ cause, data string }{
 		{"jetsam_oom", `{"exception":{"type":"EXC_RESOURCE","subtype":"RESOURCE_TYPE_MEMORY"}}`},

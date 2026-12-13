@@ -17,6 +17,7 @@ type readyAction func(context.Context, vm.Record, *migrationTrace) error
 // Host observations only. Log mentions measure neither CPU time nor GPU hits.
 // These reports never authorize a retry or stand in for a guest receipt.
 type migrationReport struct {
+	WatchdogPlugin    string            `json:"watchdog_plugin,omitempty"`
 	VMID              string            `json:"vm_id"`
 	Attempt           int               `json:"attempt"`
 	StartedAt         time.Time         `json:"started_at"`

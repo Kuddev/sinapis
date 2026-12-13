@@ -247,6 +247,9 @@ func (r *CrashDiagnosis) classify() {
 		return false
 	}
 	switch {
+	case has("mobilemailmigrator.migrator") && has("hang", "watchdog", "timed out"):
+		r.Cause = "migration_watchdog"
+		r.Advice = "MobileMailMigrator 首次迁移超时。检查 datamigrator 的线程栈、磁盘余量和 I/O 等待，保留现有写层，待数据迁移完成后再部署应用。"
 	case has("springboard.migrator") && has("hang", "watchdog", "timed out"):
 		r.Cause = "migration_watchdog"
 		r.Advice = "检查 backboardd、MTLCompilerService 和 iconservicesagent 的 CPU 时间，保留着色器缓存并核对首启线程预算。"

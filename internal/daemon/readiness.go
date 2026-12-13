@@ -16,7 +16,7 @@ type readyCheck struct {
 
 // Caller holds m.mu.
 func (m *Manager) canProbe(p *process) bool {
-	return !p.restoring && m.active[p.record.ID] == p &&
+	return !p.restoring && p.migrationPlugin == "" && m.active[p.record.ID] == p &&
 		(p.record.State == "starting" || p.record.State == "running" || p.record.State == "paused")
 }
 

@@ -17,7 +17,7 @@ import (
 const migrationRetryLimit = 2
 const panicContext = 128 << 10
 
-var migrationHang = regexp.MustCompile(`\buserspace panic: datamigrator plugin SpringBoard\.migrator hang\b`)
+var migrationHang = regexp.MustCompile(`\buserspace panic: datamigrator plugin (SpringBoard\.migrator|MobileMailMigrator\.migrator) hang\b`)
 
 type firstBootManager interface {
 	FirstBoot(context.Context, string, bool) (daemon.BootWatch, error)
@@ -44,6 +44,7 @@ func (d Driver) bootWatch(ctx context.Context, selected vm.Record) (daemon.BootW
 // Keep the retry counter across both provision steps and daemon restarts.
 // Each private archive is also the durable record of a failed attempt.
 func (d Driver) watchFirstBoot(ctx context.Context, selected vm.Record, work string, progress func(string, int64, int64), afterReady readyAction) error {
+	lastPlugin := ""
 	for attempt := 1; attempt <= migrationRetryLimit+1; attempt++ {
 		path := filepath.Join(work, fmt.Sprintf("migration-panic-%d.log", attempt))
 		if info, err := os.Lstat(path); err == nil {
@@ -75,6 +76,14 @@ func (d Driver) watchFirstBoot(ctx context.Context, selected vm.Record, work str
 			trace.ready()
 			return afterReady(ctx, ready, trace)
 		})
+		if excerpt != nil {
+			match := migrationHang.FindSubmatch(excerpt)
+			if len(match) != 2 {
+				return errors.New("迁移异常缺少已知插件名称")
+			}
+			lastPlugin = string(match[1])
+			trace.report.WatchdogPlugin = lastPlugin
+		}
 		trace.finish(excerpt != nil, err)
 		if err != nil || excerpt == nil {
 			return err
@@ -84,17 +93,20 @@ func (d Driver) watchFirstBoot(ctx context.Context, selected vm.Record, work str
 		}
 		archiveErr := archivePanic(path, excerpt)
 		shutdown, cancel := context.WithTimeout(ctx, 30*time.Second)
-		stopErr := w.Stop(shutdown)
+		stopErr := w.Stop(shutdown, lastPlugin)
 		cancel()
 		if err := errors.Join(archiveErr, stopErr); err != nil {
-			return fmt.Errorf("SpringBoard.migrator 触发客体看门狗，日志归档或停机失败，已中止重启: %w", err)
+			return fmt.Errorf("%s 触发客体看门狗，日志归档或停机失败，已中止重启: %w", lastPlugin, err)
 		}
 		if attempt <= migrationRetryLimit {
-			progress(fmt.Sprintf("SpringBoard.migrator 触发客体看门狗，已归档 %s，重试 %d/%d", path, attempt, migrationRetryLimit), 0, 0)
+			progress(fmt.Sprintf("%s 触发客体看门狗，已归档 %s，重试 %d/%d", lastPlugin, path, attempt, migrationRetryLimit), 0, 0)
 			selected.State = "stopped"
 		}
 	}
-	return fmt.Errorf("首次数据迁移 SpringBoard.migrator 触发客体看门狗，已用完 %d 次自动重试，请检查宿主 CPU 负载与 %s", migrationRetryLimit, filepath.Join(work, "migration-panic-3.log"))
+	if lastPlugin != "" {
+		lastPlugin += " "
+	}
+	return fmt.Errorf("首次数据迁移 %s触发客体看门狗，已用完 %d 次自动重试，请检查宿主 CPU 负载与 %s", lastPlugin, migrationRetryLimit, filepath.Join(work, fmt.Sprintf("migration-panic-%d.log", migrationRetryLimit+1)))
 }
 
 func archivePanic(path string, data []byte) error {
@@ -203,7 +215,7 @@ func (s *migrationScan) read(ctx context.Context, f *os.File, end int64) ([]byte
 			prev -= drop
 		}
 		// Count each match when its last byte arrives, including split tokens.
-		for _, name := range [...]string{"backboardd", "MTLCompilerService", "iconservicesagent", "datamigrator", "SpringBoard.migrator"} {
+		for _, name := range [...]string{"backboardd", "MTLCompilerService", "iconservicesagent", "datamigrator", "SpringBoard.migrator", "MobileMailMigrator.migrator"} {
 			if n := bytes.Count(s.tail[max(0, prev-len(name)+1):], []byte(name)); n > 0 {
 				if s.mentions == nil {
 					s.mentions = make(map[string]int)

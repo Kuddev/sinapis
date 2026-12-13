@@ -33,19 +33,27 @@ func TestFirstBootProcessOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.active["vm"] = &process{}
-	if w.Stop(t.Context()) == nil {
+	if w.Stop(t.Context(), "MobileMailMigrator.migrator") == nil {
 		t.Fatal("stopped replacement")
 	}
 	m.active["vm"] = p
 	p.control.Lock()
-	if w.Stop(t.Context()) == nil {
+	if w.Stop(t.Context(), "MobileMailMigrator.migrator") == nil {
 		t.Fatal("overlapping control")
 	}
 	p.control.Unlock()
-	if err := w.Stop(t.Context()); err != nil || p.recovering {
+	if err := w.Stop(t.Context(), "Other.migrator"); err == nil {
+		t.Fatal("unexpected plugin authorized shutdown")
+	}
+	p.record.GuestReady = true
+	if err := w.Stop(t.Context(), "MobileMailMigrator.migrator"); err != nil || p.recovering {
 		t.Fatal(err)
 	}
-	if err := w.Stop(t.Context()); err != nil {
+	m.confirmNativeReady(p)
+	if p.record.GuestReady || m.canProbe(p) {
+		t.Fatal("stale health revived a panicked guest")
+	}
+	if err := w.Stop(t.Context(), "MobileMailMigrator.migrator"); err != nil {
 		t.Fatal(err)
 	}
 }

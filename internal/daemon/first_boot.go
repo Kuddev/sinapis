@@ -23,7 +23,7 @@ type BootWatch struct {
 	LogStart os.FileInfo
 	Done     <-chan struct{}
 	Ready    func(context.Context) (vm.Record, error)
-	Stop     func(context.Context) error
+	Stop     func(context.Context, string) error
 }
 
 func (m *Manager) FirstBoot(ctx context.Context, id string, start bool) (BootWatch, error) {
@@ -37,7 +37,7 @@ func (m *Manager) FirstBoot(ctx context.Context, id string, start bool) (BootWat
 		id = r.ID
 	}
 	p := m.active[id]
-	if p == nil || p.record.NativeGuestID() != vm.IOSARM64 || p.channels == nil ||
+	if p == nil || p.record.NativeGuestID() != vm.IOSARM64 || p.channels == nil || p.migrationPlugin != "" ||
 		(p.record.State != "starting" && p.record.State != "running") {
 		return BootWatch{}, errors.New("首次启动的 iOS 进程不可用")
 	}
@@ -45,7 +45,7 @@ func (m *Manager) FirstBoot(ctx context.Context, id string, start bool) (BootWat
 		Ready: func(ctx context.Context) (vm.Record, error) { return m.waitProcessReady(ctx, p) }}
 	// A manual launch may be probed, but never stopped by provisioning.
 	if p.bootLog != nil {
-		w.Stop = func(ctx context.Context) error { return m.stopMigration(ctx, id, p) }
+		w.Stop = func(ctx context.Context, plugin string) error { return m.stopMigration(ctx, id, p, plugin) }
 	}
 	return w, nil
 }
@@ -53,10 +53,14 @@ func (m *Manager) FirstBoot(ctx context.Context, id string, start bool) (BootWat
 // A clean QMP quit after a guest panic is still a failed boot.
 func (p *process) markMigrationFailure() {
 	p.record.State = "failed"
-	p.record.Detail = "首次数据迁移 SpringBoard.migrator 挂起，请检查任务日志和 engine.log"
+	p.record.GuestReady = false
+	p.record.Detail = "首次数据迁移 " + p.migrationPlugin + " 挂起，请检查任务日志和 engine.log"
 }
 
-func (m *Manager) stopMigration(ctx context.Context, id string, p *process) error {
+func (m *Manager) stopMigration(ctx context.Context, id string, p *process, plugin string) error {
+	if plugin != "SpringBoard.migrator" && plugin != "MobileMailMigrator.migrator" {
+		return errors.New("未识别的首次迁移看门狗事件")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -70,6 +74,7 @@ func (m *Manager) stopMigration(ctx context.Context, id string, p *process) erro
 	case <-p.done:
 		err := m.interruptReclaim(ctx, p)
 		if err == nil {
+			p.migrationPlugin = plugin
 			p.markMigrationFailure()
 			if m.OnState != nil {
 				m.OnState(p.record)
@@ -84,7 +89,12 @@ func (m *Manager) stopMigration(ctx context.Context, id string, p *process) erro
 		return errors.New("迁移进程已离开运行状态")
 	}
 	p.recovering = true
-	p.migrationPanic = true
+	p.migrationPlugin = plugin
+	p.record.GuestReady = false
+	p.record.Detail = "首次数据迁移 " + plugin + " 挂起，正在停机"
+	if m.OnState != nil {
+		m.OnState(p.record)
+	}
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); p.recovering = false; m.mu.Unlock() }()
 	// Give the agent or ACPI a chance to shut down. A panicked kernel may

@@ -18,22 +18,22 @@ import (
 )
 
 type process struct {
-	control        sync.Mutex
-	record         vm.Record
-	command        *exec.Cmd
-	done           chan struct{}
-	qmp            string
-	channels       *nativeChannels
-	desktop        *displaySession
-	readiness      *readyCheck
-	restoring      bool
-	cancelTrim     func()
-	reclaim        *diskReclaim
-	bootLog        os.FileInfo
-	bootStart      time.Time
-	bootCaches     BootCaches
-	recovering     bool
-	migrationPanic bool
+	control         sync.Mutex
+	record          vm.Record
+	command         *exec.Cmd
+	done            chan struct{}
+	qmp             string
+	channels        *nativeChannels
+	desktop         *displaySession
+	readiness       *readyCheck
+	restoring       bool
+	cancelTrim      func()
+	reclaim         *diskReclaim
+	bootLog         os.FileInfo
+	bootStart       time.Time
+	bootCaches      BootCaches
+	recovering      bool
+	migrationPlugin string
 }
 type Manager struct {
 	Admission          *scheduler.Admission
@@ -333,7 +333,7 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 			p.record.State = "failed"
 			p.record.Detail = err.Error()
 		}
-		if p.migrationPanic {
+		if p.migrationPlugin != "" {
 			p.markMigrationFailure()
 		}
 		if m.OnState != nil {
