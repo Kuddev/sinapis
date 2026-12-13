@@ -20,6 +20,7 @@ NEON_RESULTS = {
 EXPECTED_RESULTS = {
     **NEON_RESULTS,
     "cold": (8192, 17428480),
+    "tlb-user": (4096, 8448016),
     "ctz": (1048576, 1047962),
 }
 
@@ -294,7 +295,7 @@ def main():
         # The control deliberately takes a slow lookup on nearly every call.
         args.branch_pages = args.branch_pages or 4
         args.branch_passes = args.branch_passes or 128
-    if args.case in ("tlb-grow", "tlb-sparse", "tlb-conflict") and not args.apple:
+    if args.case in ("tlb-grow", "tlb-sparse", "tlb-conflict", "tlb-user") and not args.apple:
         parser.error(f"{args.case} needs --apple")
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
         parser.error("contention needs --cpus 2 or more")
