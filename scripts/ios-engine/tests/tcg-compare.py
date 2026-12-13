@@ -19,6 +19,7 @@ NEON_RESULTS = {
 }
 EXPECTED_RESULTS = {
     **NEON_RESULTS,
+    "cold": (8192, 17428480),
     "ctz": (1048576, 1047962),
 }
 
@@ -135,7 +136,7 @@ def measure(qemu, args, elf, before=False):
         env = dict(os.environ, VPHONE_IBC="1", VPHONE_IBC_JCACHE="1",
                    VPHONE_IBC_STATS="10", VPHONE_IBC_VICTIM="0" if before else "1")
     # Full invalidations and large indirect calls can exceed 30s under nested emulation.
-    timeout = 180 if args.case in ("flush", "branch", "branch-remap") else 30
+    timeout = 180 if args.case in ("cold", "flush", "branch", "branch-remap") else 30
     out = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=timeout,
                          env=env, stderr=subprocess.PIPE if growth else None)
     if out.returncode:
