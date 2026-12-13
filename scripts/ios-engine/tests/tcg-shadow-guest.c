@@ -443,6 +443,16 @@ static int check_stores(unsigned aps)
     volatile uint64_t *a = &data[original][off / 8], *b = &data[moved][off / 8];
     __asm__ volatile("msr daifset, #15; msr vbar_el1, %0; isb"
                      :: "r"(vectors) : "memory");
+#ifdef TEST_FAULT
+    /* The chain workload can evict a sibling from the direct TLB.
+     * Refill the other three leaves before requesting a grouped grant. */
+    for (unsigned i = 1; i < 4; i++) {
+        remap(slot + i, original + i, 0);
+        if (load_word(va + i * page) != 0) {
+            return 0;
+        }
+    }
+#endif
     remap(slot, original, 0);
     /* After TLBI only a 128-bit load can grant this page to the loop. */
     int valid = pair_matches(va, 0, 0);

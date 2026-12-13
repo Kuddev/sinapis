@@ -138,7 +138,7 @@ static void sinapis_shadow_vm_changed(void *opaque, bool running, RunState state
             unsigned size;
             if (cfg->fault64) {
                 size = sinapis_shadow_probe_views(cfg->file, cfg->file_start,
-                                                  false, true) ?
+                                                  cfg->rw, true) ?
                        SINAPIS_SHADOW_GUARD : 0;
             } else {
                 size = sinapis_shadow_view_size(
@@ -271,8 +271,8 @@ void sinapis_tcg_shadow_register(MemoryRegion *ram, unsigned ap_count)
 #ifdef CONFIG_PLUGIN
         return;
 #else
-        if (cfg->rw || ap_count > SINAPIS_FAULT_APS) {
-            warn_report("shadow: fault layout requires read mode and at most 8 APs");
+        if (ap_count > SINAPIS_FAULT_APS) {
+            warn_report("shadow: fault layout requires at most 8 APs");
             return;
         }
         cfg->fault = true;

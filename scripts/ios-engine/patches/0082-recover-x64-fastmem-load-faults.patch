@@ -92,19 +92,20 @@ diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
          mode = !g_strcmp0(v, "fastverify") ? SH_READ | SH_COUNT :
                 !g_strcmp0(v, "fastread") ? SH_READ :
                 !g_strcmp0(v, "fastrwverify") ? SH_RW | SH_COUNT :
-@@ -2617,6 +2619,11 @@
+@@ -2617,6 +2619,12 @@
          return false;
      }
 
-+    if (fault) {
-+        /* No split instructions, stores or alternate permissions. */
-+        return is_ld && width <= 8 && (mode & ~SH_COUNT) == SH_READ &&
++    if (fault && is_ld) {
++        /* Fault recovery is scalar and read-only. Stores below still
++         * require a matching, independently revocable write tag. */
++        return width <= 8 &&
 +               sinapis_out_fault_load(s, l, ofs, align, width, mode & SH_COUNT);
 +    }
      if (mode & SH_COUNT) {
          int checks = is_ld ? offsetof(CPUTLBDescFast, shadow_checks) :
                       offsetof(CPUTLBDescFast, shadow_st_checks);
-@@ -2718,13 +2725,18 @@
+@@ -2718,13 +2726,18 @@
  #if defined(SINAPIS_SHADOW_INLINE) && !defined(CONFIG_PLUGIN)
      if (l->shadow_resume) {
          TCGLabel *helper = gen_new_label();

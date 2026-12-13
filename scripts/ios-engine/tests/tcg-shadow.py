@@ -98,7 +98,7 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
         layout = "auto"
     # Separate the section slot from the VA index, including on a host
     # where groups must start on 64 KiB boundaries.
-    fixed = "0x5fffc000" if indexed else "0x5fff0000" if rw else "0x60000000"
+    fixed = "0x5fffc000" if indexed else "0x5fff0000" if rw and not fault else "0x60000000"
     env = dict(os.environ, SINAPIS_TCG_SHADOW=mode,
                SINAPIS_TCG_SHADOW_BASE="auto" if automatic else fixed,
                SINAPIS_TCG_SHADOW_LAYOUT=layout,
@@ -154,13 +154,15 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
             sizes = re.findall(r"shadow: view_kib=(\d+)", log)
             if sizes != ["64"] and (fault == "fault64" or sizes != ["16"]):
                 raise RuntimeError(("missing hardware window", mode, log))
+            grouped_views = sizes == ["64"]
             for row in rows:
                 if row["failed"] or not row["mapped"] or not row["faults"]:
                     raise RuntimeError(("missing JIT fault recovery", mode, log))
-                if mode == "fastverify" and not (
+                if mode.endswith("verify") and not (
                         1_000_000 < row["hits"] - row["faults"] < row["checks"]):
                     raise RuntimeError(("missing direct reads", mode, log))
-        return times, rows
+        if not rw:
+            return times, rows
     # Older prebuilt guests exercise the four scalar widths only.
     pair_stores = 4096 if "pair_stores" in values else 0
     if pair_stores and values["pair_stores"] != str(pair_stores):
@@ -268,8 +270,8 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
         if values.get("stores") != "1":
             raise RuntimeError(("missing --rw test load", mode, values))
         for row in rows:
-            if (row["failed"] or row["faults"] or
-                    (not adaptive and not indexed and row["mapped"] < 480)):
+            if (row["failed"] or (not fault and row["faults"]) or
+                    (not adaptive and not indexed and not fault and row["mapped"] < 480)):
                 raise RuntimeError(("unexpected mapping failure", mode, log))
             if mode == "fastrwverify" and not row["ap"]:
                 # Aligned widths, then two writes after BBM. Neither
@@ -277,6 +279,10 @@ def measure(qemu, mode, directory, aps, automatic, rw, adaptive, group64=False,
                 expected = 4 * 4096 + pair_stores + 2 + cold_stores + changes // 2
                 if after_scatter or "group64" in values:
                     expected += 4096 + 1 + (0 if grouped_views else 512)
+                if fault and grouped_views:
+                    # The relocated leaf is no longer 64 KiB aligned.
+                    # Both stores before code protection stay on SoftMMU.
+                    expected -= 2
                 if indexed:
                     expected += 128
                     # Protecting code retires both aliases but leaves
@@ -367,8 +373,8 @@ def main():
                              "or allow either view size with --adaptive")
     parser.add_argument("--rw", action="store_true", help="test writes, permissions and code invalidation")
     args = parser.parse_args()
-    if args.fault and (args.rw or args.probe_layout):
-        parser.error("--fault selects a read-only hardware window")
+    if args.fault and args.probe_layout:
+        parser.error("fault recovery already probes hardware views")
     if args.alias_control and not args.group64:
         parser.error("--alias-control requires --group64")
     if args.probe_layout and args.alias_control:
