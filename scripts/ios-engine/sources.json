@@ -19,7 +19,7 @@
     "license": "LGPL-3.0-or-later OR GPL-2.0-or-later"
   },
   "vphone_linux_reference": "5c4e0ec33c0189ee10d484d965848b3b9d37e39f",
-  "display_target_hz": 120,
+  "display_target_hz": 60,
   "capability_status": {
     "native_board": {"state": "implemented", "verification": "synthetic A64 board/QMP gate"},
     "guest_transport": {"state": "implemented", "verification": "synthetic A64 virtqueue gate"},

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Kuddev/sinapis/internal/framebus"
 	"github.com/Kuddev/sinapis/internal/sparse"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"howett.net/plist"
@@ -49,7 +50,7 @@ type Bundle struct {
 func CreateBundle(ctx context.Context, o BundleOptions) (Bundle, error) {
 	var result Bundle
 	if o.DisplayHz == 0 {
-		o.DisplayHz = 120
+		o.DisplayHz = framebus.DefaultFPS
 	}
 	if o.DisplayHz < 30 || o.DisplayHz > 240 {
 		return result, errors.New("显示刷新率必须介于 30 和 240 Hz")

@@ -122,7 +122,7 @@ func TestSubscriptionDemandIsBoundedAndStopsAtZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(last) != 2 || last[0].FPS != 120 || last[1].FPS != 1 {
+	if len(last) != 2 || last[0].FPS != 60 || last[1].FPS != 1 {
 		t.Fatal(last)
 	}
 	if _, err = s.Add(Subscription{FPS: 241, Scale: 1}); err == nil {

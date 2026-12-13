@@ -115,7 +115,7 @@ sinapis-frame-capture --qmp tcp://127.0.0.1:4444 --bundle /data/iPhone \
 # Measure native publications for 10 seconds after capturing the first frame:
 sinapis-frame-capture --qmp tcp://127.0.0.1:4444 --bundle /data/iPhone \
   --output /data/sample-001 --timeout 10m --wait-for-content \
-  --sample-duration 10s --fps 120
+  --sample-duration 10s --fps 60
 ```
 
 Use the selected running engine's local QMP endpoint and an existing VM bundle.
@@ -138,7 +138,7 @@ increments, received frames, sequence gaps, mapping changes and publications per
 second. The initial snapshot and snapshots following a mapping change establish
 baselines; a static guest reports zero subsequent updates. Sequence gaps include
 publications coalesced by the reader. `--fps` sets the publisher's rate limit
-(default 120, range 1–240); the measured rate is subject to that cap. This measures
+(default 60, range 1–240). The measured rate is subject to that cap. This measures
 native frame publications, not the launcher's repaint rate or every application
 render before the publisher's cap. Use an animated guest scene for a throughput
 measurement. Engine timestamps are also retained. Interrupted sampling retains

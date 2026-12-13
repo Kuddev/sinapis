@@ -5,7 +5,7 @@ import (
 	"sync"
 )
 
-const DefaultFPS = 120
+const DefaultFPS = 60
 
 type Subscription struct {
 	FPS   int

@@ -285,7 +285,7 @@ const (
 	TaskHeaderStage          float32 = 64
 	LogSearchWidth           float32 = 160
 	MaxSearchResults                 = 30
-	MotionFPS                        = 120
+	MotionFPS                        = 60
 	MaxCardEntrances                 = 8
 	PhoneWidthRatio          float32 = .4615
 	PhoneRadiusRatio         float32 = .17

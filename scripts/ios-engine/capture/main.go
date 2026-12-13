@@ -216,7 +216,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	timeout := flags.Duration("timeout", 10*time.Minute, "maximum total wait for capture and sampling")
 	waitForContent := flags.Bool("wait-for-content", false, "skip frames containing only one RGB color while waiting for visible content")
 	sampleDuration := flags.Duration("sample-duration", 0, "observe publisher updates for this duration after the first captured frame")
-	fps := flags.Uint("fps", 120, "publisher rate limit while observing frames (1-240)")
+	fps := flags.Uint("fps", framebus.DefaultFPS, "publisher rate limit while observing frames (1-240)")
 	tap := flags.String("tap", "", "tap normalized X,Y after capture and save the first changed frame (requires sample-duration)")
 	swipe := flags.String("swipe", "", "swipe normalized X1,Y1,X2,Y2 during sampling (exclusive with tap)")
 	swipeDuration := flags.Duration("swipe-duration", 500*time.Millisecond, "swipe travel time, 50ms-10s and shorter than sample-duration")

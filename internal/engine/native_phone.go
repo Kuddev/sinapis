@@ -12,12 +12,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Kuddev/sinapis/internal/framebus"
 	"github.com/Kuddev/sinapis/internal/scheduler"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
 const (
-	DefaultDisplayHz   = 60
+	DefaultDisplayHz   = framebus.DefaultFPS
 	DefaultDisplayHz60 = DefaultDisplayHz
 )
 
