@@ -1,0 +1,41 @@
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -782,8 +782,6 @@
+     if (vphone_ras_stats_on()) {
+         tcg_gen_vphone_ras_hit();
+     }
+-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env,
+-                    offsetof(CPUState, neg.can_do_io) - sizeof(CPUState));
+     code = tcg_temp_new_ptr();
+     tcg_gen_ld_ptr(code, rtb, offsetof(TranslationBlock, tc.ptr));
+     tcg_gen_goto_ptr(code);
+@@ -893,8 +891,6 @@
+     if (vphone_ibc_stats_on()) {
+         tcg_gen_vphone_ibc_hit();
+     }
+-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env,
+-                    offsetof(CPUState, neg.can_do_io) - sizeof(CPUState));
+     tcg_gen_ld_ptr(code, rtb, offsetof(TranslationBlock, tc.ptr));
+     tcg_gen_goto_ptr(code);
+ }
+@@ -964,6 +960,11 @@
+     tcg_gen_vphone_ibc_miss(cpu_pc, tb);
+ }
+
++/*
++ * Called only from aarch64_tr_tb_stop for the final instruction.
++ * translator_loop already sets can_do_io before that instruction.
++ * RAS, IBC and jump-cache hits can chain without storing it again.
++ */
+ static void vphone_gen_lookup_and_goto(DisasContext *s)
+ {
+     TranslationBlock *tb = s->base.tb;
+@@ -1029,7 +1030,5 @@
+         tcg_gen_ld_i32(g, jc, offsetof(CPUJumpCache, gen));
+         tcg_gen_brcond_i32(TCG_COND_NE, w, g, slow);
+     }
+-    tcg_gen_st8_i32(tcg_constant_i32(1), tcg_env,
+-                    offsetof(CPUState, neg.can_do_io) - sizeof(CPUState));
+     {
+         TCGv_ptr code = tcg_temp_new_ptr();
