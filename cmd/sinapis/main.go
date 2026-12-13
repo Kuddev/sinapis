@@ -40,7 +40,14 @@ func main() {
 	defer m.Close()
 	var canvas gfx.Canvas
 	config := m.Config()
-	if err := app.RunCanvas(config, &canvas); err != nil {
+	if err := app.RunApplication(func(application *app.Application) error {
+		window, err := application.OpenWindow(config, &canvas)
+		if err != nil {
+			return err
+		}
+		m.SetWindowSizer(window.SetSize)
+		return nil
+	}); err != nil {
 		log.Fatal(err)
 	}
 }

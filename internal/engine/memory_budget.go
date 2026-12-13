@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -27,11 +28,15 @@ func lowMemoryBudget(guestGiB int) (nativeBudget, bool) {
 }
 
 // constrainedMemoryBudget applies low-memory ceilings strictly for 1–3 GiB
-// guests, and for 4 GiB guests only when host available memory cannot be probed
-// or falls below ampleFreeMemoryFor4GiB. On 16–32+ GiB PCs with ample free RAM,
-// a standard 4 GiB phone keeps full pipeline and shader caches instead of
-// thrashing under the 96 MiB / 192M low-memory ceilings.
+// guests, and for 4 GiB guests according to available host RAM. On Windows
+// with 4–6 GiB AvailPhys, the balanced tier keeps metal2vulkan's 256 MiB
+// default pipeline memo capacity instead of dropping to 96 MiB, while capping
+// the Mesa disk shader cache at 256 MiB.
 func constrainedMemoryBudget(guestGiB int, available func() (uint64, error)) (nativeBudget, bool) {
+	return constrainedMemoryBudgetFor(guestGiB, runtime.GOOS, available)
+}
+
+func constrainedMemoryBudgetFor(guestGiB int, goos string, available func() (uint64, error)) (nativeBudget, bool) {
 	budget, low := lowMemoryBudget(guestGiB)
 	if !low {
 		return nativeBudget{}, false
@@ -39,7 +44,20 @@ func constrainedMemoryBudget(guestGiB int, available func() (uint64, error)) (na
 	if guestGiB < 4 || available == nil {
 		return budget, true
 	}
-	if free, err := available(); err == nil && free >= ampleFreeMemoryFor4GiB {
+	free, err := available()
+	if err != nil {
+		return budget, true
+	}
+	if goos == "windows" {
+		if free >= 6<<30 {
+			return nativeBudget{}, false
+		}
+		if free >= 4<<30 {
+			return nativeBudget{768, 32, 3, 256, 768, 256}, true
+		}
+		return budget, true
+	}
+	if free >= ampleFreeMemoryFor4GiB(goos) {
 		return nativeBudget{}, false
 	}
 	return budget, true

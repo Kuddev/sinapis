@@ -176,9 +176,15 @@ func (p GuestProfile) command(spec vm.Spec, options NativeOptions) (*exec.Cmd, e
 	if options.HostCPUs > 0 && spec.NativeGuestID() == vm.IOSARM64 && !options.Headless {
 		options.TranslationThreads, workers = iosThreadsForOS(runtime.GOOS, options.HostCPUs, spec.CPUs, options.TranslationThreads, options.FirstBoot, os.Getenv("LP_NUM_THREADS"), os.Getenv("SINAPIS_SOFTWARE_RENDERER"))
 	}
+	// Sample host available memory once per launch so TCG TB sizing and
+	// display memory budgets agree on the exact same tier.
+	availMem, availErr := scheduler.AvailableMemory()
+	availableSnapshot := func() (uint64, error) { return availMem, availErr }
+
 	tcg, err := p.CPU.TCG(ARM64TCGOptions{
 		CPUs: spec.CPUs, MemoryGiB: memory,
 		TranslationThreads: options.TranslationThreads, TBSizeMB: options.TBSizeMB,
+		available: availableSnapshot,
 	})
 	if err != nil {
 		return nil, err
@@ -272,7 +278,7 @@ func (p GuestProfile) command(spec vm.Spec, options NativeOptions) (*exec.Cmd, e
 			cmd.Env = append(cmd.Env, shaderCacheEnv(spec.Directory, runtime.GOOS, os.Getenv)...)
 		}
 		cmd.Env = append(cmd.Env, pipelineCacheEnv(spec))
-		if budget, ok := constrainedMemoryBudget(memory, scheduler.AvailableMemory); ok {
+		if budget, ok := constrainedMemoryBudget(memory, availableSnapshot); ok {
 			cmd.Env = append(cmd.Env, budget.displayEnv()...)
 		}
 		cmd.Env = append(cmd.Env, boot.displayEnv...)

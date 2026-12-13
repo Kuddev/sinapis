@@ -117,8 +117,14 @@ const (
 	LineLead                 float32 = 24
 	WindowWidth                      = 1280
 	WindowHeight                     = 820
-	MinWidth                         = 1024
+	MinWidth                         = 580
 	MinHeight                        = 680
+	DeviceWindowMinWidth             = 580
+	DeviceWindowMinHeight            = 680
+	DeviceWindowMaxWidth             = 1440
+	DeviceWindowMaxHeight            = 1040
+	DeviceWindowLandscapeMinH        = 680
+	DeviceWindowLandscapeMaxH        = 760
 	WideWidth                float32 = 1440
 	ContentMax               float32 = 1280
 	CompactWidth             float32 = 1100

@@ -43,21 +43,32 @@ func TestNativeMemoryTiers(t *testing.T) {
 			}
 		}
 	}
-	// Verify 4 GiB low-memory budget stays active when host free RAM is tight
-	// or unavailable, and lifts when host free RAM is ample (>= 12 GiB).
+	// Verify 4 GiB low-memory budget tiers on Windows and Linux.
 	noProbe := func() (uint64, error) { return 0, errors.New("unavailable") }
-	tightHost := func() (uint64, error) { return 8 << 30, nil }
+	veryTight := func() (uint64, error) { return 3 << 30, nil }
+	win16Loaded := func() (uint64, error) { return 5 << 30, nil }
+	win16Ample := func() (uint64, error) { return 6 << 30, nil }
+	tightLinux := func() (uint64, error) { return 8 << 30, nil }
 	ampleHost := func() (uint64, error) { return 16 << 30, nil }
-	if b, ok := constrainedMemoryBudget(4, noProbe); !ok || b.pipelineMiB != 96 || b.mesaMiB != 192 {
-		t.Fatalf("4 GiB noProbe: got (%+v, %v), want low-memory tier", b, ok)
+	if b, ok := constrainedMemoryBudgetFor(4, "windows", noProbe); !ok || b.pipelineMiB != 96 || b.mesaMiB != 192 {
+		t.Fatalf("windows 4 GiB noProbe: got (%+v, %v), want low-memory tier", b, ok)
 	}
-	if b, ok := constrainedMemoryBudget(4, tightHost); !ok || b.pipelineMiB != 96 || b.mesaMiB != 192 {
-		t.Fatalf("4 GiB tightHost: got (%+v, %v), want low-memory tier", b, ok)
+	if b, ok := constrainedMemoryBudgetFor(4, "windows", veryTight); !ok || b.pipelineMiB != 96 || b.mesaMiB != 192 {
+		t.Fatalf("windows 4 GiB 3 GiB free: got (%+v, %v), want low-memory tier", b, ok)
 	}
-	if _, ok := constrainedMemoryBudget(4, ampleHost); ok {
-		t.Fatal("4 GiB ampleHost unexpectedly forced low-memory display budget")
+	if b, ok := constrainedMemoryBudgetFor(4, "windows", win16Loaded); !ok || b.pipelineMiB != 256 || b.mesaMiB != 256 {
+		t.Fatalf("windows 4 GiB 5 GiB free: got (%+v, %v), want balanced 256 MiB tier", b, ok)
 	}
-	if b, ok := constrainedMemoryBudget(3, ampleHost); !ok || b.pipelineMiB != 64 {
+	if _, ok := constrainedMemoryBudgetFor(4, "windows", win16Ample); ok {
+		t.Fatal("windows 4 GiB 6 GiB free unexpectedly forced low-memory display budget")
+	}
+	if b, ok := constrainedMemoryBudgetFor(4, "linux", tightLinux); !ok || b.pipelineMiB != 96 || b.mesaMiB != 192 {
+		t.Fatalf("linux 4 GiB 8 GiB free: got (%+v, %v), want low-memory tier", b, ok)
+	}
+	if _, ok := constrainedMemoryBudgetFor(4, "linux", ampleHost); ok {
+		t.Fatal("linux 4 GiB ampleHost unexpectedly forced low-memory display budget")
+	}
+	if b, ok := constrainedMemoryBudgetFor(3, "windows", ampleHost); !ok || b.pipelineMiB != 64 {
 		t.Fatalf("3 GiB ampleHost: got (%+v, %v), want strict low-memory tier", b, ok)
 	}
 	t.Setenv("MESA_SHADER_CACHE_MAX_SIZE", "8M")

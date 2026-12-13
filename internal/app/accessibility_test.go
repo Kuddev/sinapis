@@ -9,6 +9,7 @@ import (
 
 	native "github.com/Kuddev/mujica-ui/app"
 	"github.com/Kuddev/mujica-ui/gfx"
+	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
@@ -87,7 +88,7 @@ func TestAccessibilityMajorControlsAtSpecificationSizes(t *testing.T) {
 		{"onboarding-storage", []string{"更改…", "完成", "跳过"}},
 	}
 
-	for _, size := range [][2]int{{1024, 680}, {1280, 800}} {
+	for _, size := range [][2]int{{design.MinWidth, design.MinHeight}, {1024, 680}, {1280, 800}} {
 		for _, appearance := range []string{"light", "dark"} {
 			for _, scenario := range cases {
 				t.Run(fmt.Sprintf("%s/%s/%dx%d", scenario.name, appearance, size[0], size[1]), func(t *testing.T) {
@@ -96,7 +97,7 @@ func TestAccessibilityMajorControlsAtSpecificationSizes(t *testing.T) {
 					if err := d.Advance(2 * time.Second); err != nil {
 						t.Fatal(err)
 					}
-					if strings.HasSuffix(scenario.name, "-bottom") || scenario.name == "wizard-confirm" || (scenario.name == "empty" && size[0] == 1024) {
+					if strings.HasSuffix(scenario.name, "-bottom") || scenario.name == "wizard-confirm" || (scenario.name == "empty" && size[0] <= 1024) {
 						if err := d.Scroll(gfx.ScrollEvent{X: float32(size[0] / 2), Y: float32(size[1] / 2), DeltaY: 2000, Precise: true}); err != nil {
 							t.Fatal(err)
 						}
@@ -145,7 +146,7 @@ func TestAccessibilityMajorControlsAtSpecificationSizes(t *testing.T) {
 }
 
 func TestAccessibilityThousandDevicesAreBoundedOnTheFirstFrame(t *testing.T) {
-	for _, size := range [][2]int{{1024, 680}, {1280, 800}} {
+	for _, size := range [][2]int{{design.MinWidth, design.MinHeight}, {1024, 680}, {1280, 800}} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			m := configured(1000)
 			d := driver(t, m, size[0], size[1])
@@ -204,7 +205,7 @@ func TestAccessibilityReducedMotionSettlesAfterHoverAndNavigation(t *testing.T) 
 }
 
 func TestAccessibilityWizardTrapsAndRestoresKeyboardFocus(t *testing.T) {
-	for _, size := range [][2]int{{1024, 680}, {1280, 800}} {
+	for _, size := range [][2]int{{design.MinWidth, design.MinHeight}, {1024, 680}, {1280, 800}} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			m := configured(3)
 			d := driver(t, m, size[0], size[1])

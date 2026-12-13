@@ -24,6 +24,7 @@ type ARM64TCGOptions struct {
 	CPUs, TranslationThreads int
 	MemoryGiB                int // Configured guest RAM, independent of board topology.
 	TBSizeMB                 int // Explicit override; zero selects the automatic budget.
+	available                func() (uint64, error)
 }
 
 type ARM64TCGConfig struct {
@@ -71,7 +72,11 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 	if cfg.CPUs <= 0 {
 		cfg.CPUs = RecommendedTranslationThreads(runtime.NumCPU())
 	}
-	cfg.Accel = fmt.Sprintf("tcg,thread=multi,tb-size=%d", resolveTBSizeMB(opts, scheduler.AvailableMemory))
+	available := opts.available
+	if available == nil {
+		available = scheduler.AvailableMemory
+	}
+	cfg.Accel = fmt.Sprintf("tcg,thread=multi,tb-size=%d", resolveTBSizeMB(opts, available))
 	return cfg, nil
 }
 
@@ -117,12 +122,16 @@ func recommendedTBSizeMB(hostMemoryGiB int, goos, arch string) int {
 	}
 }
 
-// ampleFreeMemoryFor4GiB is the minimum available host RAM required before a
-// standard 4 GiB guest is allowed to exceed the 512 MiB low-memory TB ceiling.
-// Leaving >= 12 GiB available guarantees >= 6 GiB spare after 4 GiB guest RAM
-// plus scheduler headroom, avoiding TB cache thrashing on 16–32+ GiB PCs while
-// still protecting constrained 8–12 GiB hosts from OOM.
-const ampleFreeMemoryFor4GiB uint64 = 12 << 30
+// ampleFreeMemoryFor4GiB returns the minimum available host RAM required before
+// a standard 4 GiB guest lifts low-memory ceilings.
+// On Windows, 6 GiB matches the 4 GiB guest + 2 GiB scheduler headroom admission
+// threshold; the 4–6 GiB band uses a balanced 768 MiB TB / 256 MiB pipeline tier.
+func ampleFreeMemoryFor4GiB(goos string) uint64 {
+	if goos == "windows" {
+		return 6 << 30
+	}
+	return 12 << 30
+}
 
 func resolveTBSizeMB(opts ARM64TCGOptions, available func() (uint64, error)) int {
 	return resolveTBSizeMBFor(opts, runtime.GOOS, runtime.GOARCH, available)
@@ -137,9 +146,13 @@ func resolveTBSizeMBFor(opts ARM64TCGOptions, goos, arch string, available func(
 	}
 	free, freeErr := available()
 	budget, low := lowMemoryBudget(opts.MemoryGiB)
-	strictLow := low && (opts.MemoryGiB < 4 || freeErr != nil || free < ampleFreeMemoryFor4GiB)
+	winBalanced4GiB := goos == "windows" && opts.MemoryGiB == 4 && freeErr == nil && free >= 4<<30 && free < 6<<30
+	strictLow := low && (opts.MemoryGiB < 4 || freeErr != nil || free < ampleFreeMemoryFor4GiB(goos))
 	if option > 0 {
 		limit := 4096
+		if winBalanced4GiB {
+			return min(768, max(256, option))
+		}
 		if strictLow {
 			return min(budget.tbMiB, max(256, option))
 		}
@@ -147,6 +160,28 @@ func resolveTBSizeMBFor(opts ARM64TCGOptions, goos, arch string, available func(
 			limit = 2048
 		}
 		return min(limit, max(256, option))
+	}
+
+	// On Windows hosts, a 4 GiB iOS guest with >= 4 GiB AvailPhys avoids
+	// collapsing to 256–512 MiB TB caches on iOS 26's ~1.39 GiB working set,
+	// while keeping the 4–6 GiB band capped at 768 MiB under memory pressure.
+	if goos == "windows" && opts.MemoryGiB == 4 && freeErr == nil {
+		switch {
+		case free >= 24<<30:
+			return 2048
+		case free >= 12<<30:
+			return 1536
+		case free >= 8<<30:
+			return 1280
+		case free >= 6<<30:
+			return 1024
+		case free >= 4<<30:
+			return 768
+		case free >= 2<<30:
+			return 512
+		default:
+			return 256
+		}
 	}
 
 	// Leave space for guest RAM and the scheduler before rounding down

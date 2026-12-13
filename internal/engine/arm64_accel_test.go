@@ -9,17 +9,18 @@ import (
 
 func TestARM64MemoryBudgets(t *testing.T) {
 	t.Setenv("SINAPIS_TCG_TB_SIZE", "bad")
-	for _, tt := range []struct {
+	linuxCases := []struct {
 		guest, freeMB, want int
 	}{
 		{2, 32 << 10, 256}, {3, 32 << 10, 384},
-		{4, 32 << 10, RecommendedTBSizeMB(32)}, {4, 16 << 10, RecommendedTBSizeMB(16)}, {4, 10 << 10, 512},
-		{6, 32 << 10, RecommendedTBSizeMB(32)}, {6, 12 << 10, 1024}, {6, 9 << 10, 512},
+		{4, 32 << 10, recommendedTBSizeMB(32, "linux", "amd64")}, {4, 16 << 10, recommendedTBSizeMB(16, "linux", "amd64")}, {4, 10 << 10, 512},
+		{6, 32 << 10, recommendedTBSizeMB(32, "linux", "amd64")}, {6, 12 << 10, 1024}, {6, 9 << 10, 512},
 		{4, 6<<10 + 400, 384}, {4, 6 << 10, 256}, {4, 0, 256},
-	} {
+	}
+	for _, tt := range linuxCases {
 		free := func() (uint64, error) { return uint64(tt.freeMB) << 20, nil }
-		if n := resolveTBSizeMB(ARM64TCGOptions{MemoryGiB: tt.guest}, free); n != tt.want {
-			t.Errorf("guest=%d GiB free=%d MiB: tb-size=%d, want %d", tt.guest, tt.freeMB, n, tt.want)
+		if n := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: tt.guest}, "linux", "amd64", free); n != tt.want {
+			t.Errorf("linux guest=%d GiB free=%d MiB: tb-size=%d, want %d", tt.guest, tt.freeMB, n, tt.want)
 		}
 	}
 	noProbe := func() (uint64, error) { return 0, errors.New("unavailable") }
@@ -55,9 +56,15 @@ func TestWindows4GiBAmpleMemoryTBSize(t *testing.T) {
 	for _, tt := range []struct {
 		freeGiB, want int
 	}{
-		{8, 512},
-		{10, 512},
-		{12, 1024},
+		{1, 256},
+		{2, 512},
+		{3, 512},
+		{4, 768},
+		{5, 768},
+		{6, 1024},
+		{8, 1280},
+		{10, 1280},
+		{12, 1536},
 		{16, 1536},
 		{24, 2048},
 		{32, 2048},
@@ -67,14 +74,19 @@ func TestWindows4GiBAmpleMemoryTBSize(t *testing.T) {
 			t.Errorf("windows 4 GiB guest free=%d GiB: tb-size=%d, want %d", tt.freeGiB, got, tt.want)
 		}
 	}
-	// Explicit override on ample-memory Windows host is honored up to the 2048 MiB x64 cap.
-	free16 := func() (uint64, error) { return 16 << 30, nil }
-	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 4096}, "windows", "amd64", free16); got != 2048 {
-		t.Errorf("windows 4 GiB explicit override on 16 GiB free: got %d, want 2048", got)
+	// Explicit override on 4–6 GiB balanced band stays capped at 768 MiB;
+	// >= 6 GiB (normal admission) honors explicit overrides up to the 2048 MiB x64 cap.
+	free6 := func() (uint64, error) { return 6 << 30, nil }
+	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 4096}, "windows", "amd64", free6); got != 2048 {
+		t.Errorf("windows 4 GiB explicit override on 6 GiB free: got %d, want 2048", got)
 	}
-	free8 := func() (uint64, error) { return 8 << 30, nil }
-	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 2048}, "windows", "amd64", free8); got != 512 {
-		t.Errorf("windows 4 GiB explicit override on 8 GiB free: got %d, want 512", got)
+	free5 := func() (uint64, error) { return 5 << 30, nil }
+	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 2048}, "windows", "amd64", free5); got != 768 {
+		t.Errorf("windows 4 GiB explicit override on 5 GiB free: got %d, want 768", got)
+	}
+	free3 := func() (uint64, error) { return 3 << 30, nil }
+	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 2048}, "windows", "amd64", free3); got != 512 {
+		t.Errorf("windows 4 GiB explicit override on 3 GiB free: got %d, want 512", got)
 	}
 }
 

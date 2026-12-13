@@ -95,14 +95,14 @@ func (m *Model) settingsAppearance(c ui.C) {
 		ui.Row(c).FillWidth().Pad(design.S20).Gap(design.S16).Children(func() {
 			for _, option := range appearanceOptions {
 				option := option
-				ui.Column(c.Key(option.id)).Width(design.ThemePreviewWidth).Gap(design.S6).Children(func() {
+				ui.Column(c.Key(option.id)).Basis(design.Zero).Grow(1).MaxWidth(design.ThemePreviewWidth).Gap(design.S6).Children(func() {
 					lightP := design.Colors(design.Light, false)
 					darkP := design.Colors(design.Dark, false)
 					p := lightP
 					if option.id == "dark" {
 						p = darkP
 					}
-					b := ui.Row(c).Size(design.ThemePreviewWidth, design.ThemePreviewHeight).Radius(design.RNav).Clip().Hit(ui.ID(c), m.tr(option.label)).Background(p.Canvas).Border(design.Hairline, m.palette.Hairline).Children(func() {
+					b := ui.Row(c).FillWidth().Height(design.ThemePreviewHeight).Radius(design.RNav).Clip().Hit(ui.ID(c), m.tr(option.label)).Background(p.Canvas).Border(design.Hairline, m.palette.Hairline).Children(func() {
 						if option.id == "system" {
 							ui.Row(c).Basis(design.Zero).Grow(1).FillHeight().Background(lightP.Canvas).Children(func() {
 								ui.Column(c).Width(design.ThemePreviewSidebar).FillHeight().Background(lightP.Sidebar)

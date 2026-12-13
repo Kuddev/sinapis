@@ -19,6 +19,7 @@ type queuedInput struct {
 type displayInputs struct {
 	mu      sync.Mutex
 	ready   chan struct{}
+	urgent  chan struct{}
 	items   []queuedInput
 	head    int
 	count   int
@@ -27,7 +28,11 @@ type displayInputs struct {
 }
 
 func newDisplayInputs(capacity int) *displayInputs {
-	return &displayInputs{ready: make(chan struct{}, 1), items: make([]queuedInput, capacity)}
+	return &displayInputs{
+		ready:  make(chan struct{}, 1),
+		urgent: make(chan struct{}, 1),
+		items:  make([]queuedInput, capacity),
+	}
 }
 
 func touchMotion(input uiapi.DisplayInput) bool {
@@ -91,6 +96,13 @@ func (q *displayInputs) push(input uiapi.DisplayInput) bool {
 	q.count++
 	if q.count == 1 {
 		q.ready <- struct{}{}
+	} else if !item.move {
+		// Wake a sender pacing a queued MOVE so transitions (END, CANCEL, keys,
+		// buttons) flush immediately without waiting out the MOVE interval.
+		select {
+		case q.urgent <- struct{}{}:
+		default:
+		}
 	}
 	return true
 }
@@ -103,10 +115,17 @@ func (q *displayInputs) next(ctx context.Context, moveAt time.Time) (queuedInput
 	}
 	q.mu.Lock()
 	// Keep the head replaceable while waiting for the next input tick.
-	// No timer runs between gestures, and transitions never start a timer.
+	// No timer runs between gestures, and transitions never start a timer
+	// or wait behind a paced MOVE.
 	var delay time.Duration
-	if q.items[q.head].move {
+	if q.items[q.head].move && q.count == 1 {
 		delay = time.Until(moveAt)
+		if delay > 0 {
+			select {
+			case <-q.urgent:
+			default:
+			}
+		}
 	}
 	if delay > 0 {
 		q.mu.Unlock()
@@ -120,6 +139,8 @@ func (q *displayInputs) next(ctx context.Context, moveAt time.Time) (queuedInput
 			q.timer.Stop()
 			return queuedInput{}, false
 		case <-q.timer.C:
+		case <-q.urgent:
+			q.timer.Stop()
 		}
 		q.mu.Lock()
 	}

@@ -32,6 +32,7 @@ type deviceView struct {
 	screenID                                          gfx.ID
 	geometry                                          deviceGeometry
 	area                                              gfx.Rect
+	window                                            deviceWindowState
 	pixelScale, pixelsPerPoint                        float32
 	focused, hidden, healthKnown, healthy, freshFrame bool
 	focusHintShown, systemCursor, pointerInside       bool
@@ -256,8 +257,8 @@ func (m *Model) devicePage(c ui.C) {
 	if v.healthKnown && !v.healthy && v.frame != nil && m.now-v.lastFrame < design.DeviceUnresponsive {
 		c.Canvas().RequestFrameIn(design.DeviceUnresponsive - (m.now - v.lastFrame))
 	}
-	if v.input.tick(m.now) {
-		c.Canvas().RequestFrameIn(min(design.DeviceInputInterval, v.input.wheelAt+design.DeviceWheelEnd-m.now))
+	if v.input.tickWithInterval(m.now, v.inputInterval()) {
+		c.Canvas().RequestFrameIn(min(v.inputInterval(), v.input.wheelAt+design.DeviceWheelEnd-m.now))
 	}
 	width, height := 0, 0
 	if v.frame != nil {
@@ -480,6 +481,16 @@ func clampFloat32(v, lo, hi float32) float32 {
 	return v
 }
 
+func (v *deviceView) inputInterval() time.Duration {
+	if v.stream != nil && v.stream.fps > 0 {
+		return deviceInputInterval(v.stream.fps)
+	}
+	if d := v.model.currentDevice(); d != nil && d.DisplayHz > 0 {
+		return deviceInputInterval(uint32(d.DisplayHz))
+	}
+	return deviceInputInterval(0)
+}
+
 // The bitmap API clips rectangles. Opaque inverse corner paths keep BGRA pixels
 // inside the phone screen without copying or resampling them on the CPU.
 func maskScreenCorners(c *gfx.Canvas, r gfx.Rect, radius float32, color gfx.Color) {
@@ -531,6 +542,8 @@ func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
 	if e.Kind == gfx.PointerExit {
 		inside = false
 	}
+	wasInside := v.pointerInside
+	prevCursor := v.cursor
 	v.pointerInside = inside
 	v.cursor = gfx.Point{X: e.X, Y: e.Y}
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary {
@@ -551,7 +564,15 @@ func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
 	} else if v.canInput(uiapi.InputTouch) {
 		handled = v.input.pointer(e, v.geometry.screen)
 	}
-	result := gfx.EventResult{Handled: handled, Repaint: true}
+	// Avoid redundant full-window repaints on system-cursor or out-of-screen
+	// PointerMove bursts. Custom touch-cursor motion inside the screen requests
+	// a repaint; Mujica's input coalescing folds bursts onto the frame clock
+	// while guaranteeing the resting cursor always lands on the final coordinate.
+	repaint := e.Kind != gfx.PointerMove || inside != wasInside
+	if !repaint && !v.systemCursor && inside && v.canInput(uiapi.InputTouch) && v.cursor != prevCursor {
+		repaint = true
+	}
+	result := gfx.EventResult{Handled: handled, Repaint: repaint}
 	if inside && e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary {
 		result.Focus = v.screenID
 		result.Handled = true

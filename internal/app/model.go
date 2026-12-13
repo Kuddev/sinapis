@@ -233,6 +233,7 @@ func (m *Model) Config() native.Config {
 		m.canvas = canvas
 		paint(canvas, size)
 		m.deviceView.releaseRetired()
+		m.syncWindowSize(size)
 	}
 	pointer := config.OnPointer
 	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
@@ -250,6 +251,27 @@ func (m *Model) Config() native.Config {
 			return result
 		}
 		return key(event)
+	}
+	resize := config.OnResize
+	config.OnResize = func(size gfx.Size) {
+		if resize != nil {
+			resize(size)
+		}
+		m.handleWindowResize(size)
+	}
+	maximize := config.OnMaximize
+	config.OnMaximize = func(maximized bool) {
+		if maximize != nil {
+			maximize(maximized)
+		}
+		m.handleWindowMaximize(maximized)
+	}
+	fullscreen := config.OnFullscreen
+	config.OnFullscreen = func(fs bool) {
+		if fullscreen != nil {
+			fullscreen(fs)
+		}
+		m.handleWindowFullscreen(fs)
 	}
 	config.OnMinimize = m.minimizeDevice
 	config.OnVisibility = func(visible bool) { m.minimizeDevice(!visible) }

@@ -16,6 +16,7 @@ const deviceInputQueue = 128
 // retains at most one unread lease and never replaces an input transition.
 type displayStream struct {
 	id         string
+	fps        uint32
 	cancel     context.CancelFunc
 	input      *displayInputs
 	done       chan struct{}
@@ -23,6 +24,24 @@ type displayStream struct {
 	pending    uiapi.DisplayUpdate
 	hasPending bool
 	stopped    bool
+}
+
+// deviceInputInterval aligns continuous MOVE coalescing with the active display
+// refresh rate so 60 Hz guests are not flooded with 120 Hz USB interrupts while
+// explicit 120 Hz sessions retain 8.33 ms motion pacing. Transitions (BEGIN,
+// END, CANCEL, keys, buttons) bypass pacing and are transmitted immediately.
+func deviceInputInterval(fps uint32) time.Duration {
+	if fps == 0 {
+		fps = 60
+	}
+	interval := time.Second / time.Duration(fps)
+	if interval < design.DeviceInputInterval {
+		return design.DeviceInputInterval
+	}
+	if maxInterval := time.Second / 30; interval > maxInterval {
+		return maxInterval
+	}
+	return interval
 }
 
 func releaseDisplayFrame(f *uiapi.DisplayFrame) {
@@ -90,6 +109,7 @@ func (s *displayStream) stop() {
 // latest-frame mailbox during touch enumeration or a delayed acknowledgement.
 func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySession) error {
 	timeout := uiapi.DisplayFirstInputTimeout
+	interval := deviceInputInterval(s.fps)
 	var moveAt time.Time
 	for {
 		input, ok := s.input.next(ctx, moveAt)
@@ -97,7 +117,7 @@ func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySes
 			return ctx.Err()
 		}
 		if input.move {
-			moveAt = time.Now().Add(design.DeviceInputInterval)
+			moveAt = time.Now().Add(interval)
 		}
 		inputCtx, cancel := context.WithTimeout(ctx, timeout)
 		err := session.Send(inputCtx, input.DisplayInput)
@@ -126,7 +146,7 @@ func (v *deviceView) newDisplayStream(ctx context.Context, backend uiapi.Display
 		v.bindings[id] = slot
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	s := &displayStream{id: id, cancel: cancel, input: newDisplayInputs(deviceInputQueue), done: make(chan struct{})}
+	s := &displayStream{id: id, fps: fps, cancel: cancel, input: newDisplayInputs(deviceInputQueue), done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
 		defer cancel()
