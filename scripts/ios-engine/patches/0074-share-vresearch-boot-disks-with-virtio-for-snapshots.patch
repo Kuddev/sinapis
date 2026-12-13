@@ -1,0 +1,131 @@
+diff --git a/include/hw/vmapple/vmapple.h b/include/hw/vmapple/vmapple.h
+--- a/include/hw/vmapple/vmapple.h
++++ b/include/hw/vmapple/vmapple.h
+@@ -15,6 +15,8 @@
+ #define TYPE_VMAPPLE_AES "vmapple-aes"
+
+ #define TYPE_VMAPPLE_BDIF "vmapple-bdif"
++void vmapple_bdif_share_pci(DeviceState *dev, BlockBackend *aux,
++                            BlockBackend *root);
+
+ #define TYPE_VMAPPLE_CFG "vmapple-cfg"
+
+diff --git a/hw/vmapple/bdif.c b/hw/vmapple/bdif.c
+--- a/hw/vmapple/bdif.c
++++ b/hw/vmapple/bdif.c
+@@ -28,6 +28,8 @@
+
+     BlockBackend *aux;
+     BlockBackend *root;
++    BlockBackend *pci_aux;
++    BlockBackend *pci_root;
+     MemoryRegion mmio;
+ };
+
+@@ -223,10 +225,10 @@
+     case REG_CMD:
+         switch (devid) {
+         case DEVID_ROOT:
+-            vblk_cmd(devid, s->root, value, 0x0);
++            vblk_cmd(devid, s->pci_root ?: s->root, value, 0x0);
+             break;
+         case DEVID_AUX:
+-            vblk_cmd(devid, s->aux, value, 0x0);
++            vblk_cmd(devid, s->pci_aux ?: s->aux, value, 0x0);
+             break;
+         }
+         break;
+@@ -256,10 +258,42 @@
+     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
+ }
+
++/*
++ * The firmware and the OS access the same sectors at different boot stages.
++ * VirtIO owns the drive properties and permissions. Keep references here,
++ * without attaching a second device or opening another qcow2 metadata cache.
++ */
++void vmapple_bdif_share_pci(DeviceState *dev, BlockBackend *aux,
++                            BlockBackend *root)
++{
++    VMAppleBdifState *s = VMAPPLE_BDIF(dev);
++
++    assert(!dev->realized && !s->pci_aux && !s->pci_root);
++    blk_ref(aux);
++    blk_ref(root);
++    s->pci_aux = aux;
++    s->pci_root = root;
++}
++
++static void bdif_finalize(Object *obj)
++{
++    VMAppleBdifState *s = VMAPPLE_BDIF(obj);
++
++    if (s->pci_aux) {
++        blk_unref(s->pci_aux);
++        blk_unref(s->pci_root);
++    }
++}
++
+ static void bdif_realize(DeviceState *dev, Error **errp)
+ {
+     VMAppleBdifState *s = VMAPPLE_BDIF(dev);
+     BlockBackend *blks[] = { s->aux, s->root };
++
++    if (s->pci_aux && (s->aux || s->root)) {
++        error_setg(errp, "BDIF cannot mix shared PCI disks and private drives");
++        return;
++    }
+
+     /* iBoot saves NVRAM to the aux device, so both can be written */
+     for (int i = 0; i < ARRAY_SIZE(blks); i++) {
+@@ -290,6 +324,7 @@
+     .parent        = TYPE_SYS_BUS_DEVICE,
+     .instance_size = sizeof(VMAppleBdifState),
+     .instance_init = bdif_init,
++    .instance_finalize = bdif_finalize,
+     .class_init    = bdif_class_init,
+ };
+
+diff --git a/hw/vmapple/vresearch101.c b/hw/vmapple/vresearch101.c
+--- a/hw/vmapple/vresearch101.c
++++ b/hw/vmapple/vresearch101.c
+@@ -179,17 +179,21 @@
+     DriveInfo *di_aux = drive_get(IF_PFLASH, 0, 0);
+     DriveInfo *di_root = drive_get(IF_PFLASH, 0, 1);
+
+-    if (!di_aux) {
+-        error_report("No AUX device. Please specify one as pflash drive.");
++    BlockBackend *aux = blk_by_name("aux-pci");
++    BlockBackend *root = blk_by_name("root-pci");
++    bool shared = !di_aux && !di_root && aux && root;
++
++    if (!shared && !di_aux) {
++        error_report("Provide both aux-pci and root-pci, or an AUX pflash drive.");
+         exit(1);
+     }
+
+-    if (!di_root) {
++    if (!shared && !di_root) {
+         /* Fall back to the first IF_VIRTIO device as root device */
+         di_root = drive_get(IF_VIRTIO, 0, 0);
+     }
+
+-    if (!di_root) {
++    if (!shared && !di_root) {
+         error_report("No root device. Please specify one as virtio drive.");
+         exit(1);
+     }
+@@ -198,7 +202,11 @@
+     bdif_sb = SYS_BUS_DEVICE(bdif);
+     sysbus_mmio_map(bdif_sb, 0, vms->memmap[VR_BDOOR].base);
+
+-    qdev_prop_set_drive(DEVICE(bdif), "aux", blk_by_legacy_dinfo(di_aux));
+-    qdev_prop_set_drive(DEVICE(bdif), "root", blk_by_legacy_dinfo(di_root));
++    if (shared) {
++        vmapple_bdif_share_pci(bdif, aux, root);
++    } else {
++        qdev_prop_set_drive(bdif, "aux", blk_by_legacy_dinfo(di_aux));
++        qdev_prop_set_drive(bdif, "root", blk_by_legacy_dinfo(di_root));
++    }
+
+     sysbus_realize_and_unref(bdif_sb, &error_fatal);
