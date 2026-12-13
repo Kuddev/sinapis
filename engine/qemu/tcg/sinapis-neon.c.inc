@@ -3,22 +3,23 @@
 #include "tcg/sinapis-neon.h"
 
 #ifdef SINAPIS_X64_NEON
-bool sinapis_neon_available(bool permute)
+bool sinapis_neon_available(SinapisNeonLevel required)
 {
-    enum { UNSET, SCALAR, TABLE, ALL };
-    static __thread int mode;
+    static __thread SinapisNeonLevel mode;
 
     if (!mode) {
         const char *opt = g_getenv("SINAPIS_TCG_NEON");
 
-        /* The short-vector permutations are opt-in for native comparison. */
-        if (!have_avx1 || !have_avx2 || !g_strcmp0(opt, "0")) {
-            mode = SCALAR;
+        if (!g_strcmp0(opt, "0")) {
+            mode = SINAPIS_NEON_OFF;
+        } else if (!have_avx1 || !have_avx2) {
+            mode = SINAPIS_NEON_INTEGER;
         } else {
-            mode = !g_strcmp0(opt, "1") ? ALL : TABLE;
+            /* The short-vector permutations are opt-in for native comparison. */
+            mode = !g_strcmp0(opt, "1") ? SINAPIS_NEON_ALL : SINAPIS_NEON_TABLE;
         }
     }
-    return mode >= (permute ? ALL : TABLE);
+    return mode >= required;
 }
 
 void sinapis_neon_tbl(TCGArg rd, TCGArg rm, const TCGArg *regs,
