@@ -1,8 +1,8 @@
 package vm
 
 import (
-	"encoding/binary"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -30,10 +30,10 @@ func diskAllocation(path string, _ os.FileInfo) (int64, bool, bool) {
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_SPARSE_FILE|windows.FILE_ATTRIBUTE_COMPRESSED) != 0 {
 		class = windows.FileCompressionInfo
 	}
-	var data [24]byte
-	if err := windows.GetFileInformationByHandleEx(h, class, &data[0], uint32(len(data))); err != nil {
+	// 两种结构都以 LARGE_INTEGER 开头，字节数组无法保证 Win64 要求的 8 字节对齐。
+	var data [3]int64
+	if err := windows.GetFileInformationByHandleEx(h, class, (*byte)(unsafe.Pointer(&data)), uint32(unsafe.Sizeof(data))); err != nil {
 		return 0, false, false
 	}
-	n := int64(binary.LittleEndian.Uint64(data[:8]))
-	return n, info.NumberOfLinks > 1, n >= 0
+	return data[0], info.NumberOfLinks > 1, data[0] >= 0
 }
