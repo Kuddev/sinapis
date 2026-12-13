@@ -1,0 +1,83 @@
+diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
+--- a/hw/display/apple-gfx.h
++++ b/hw/display/apple-gfx.h
+@@ -71,4 +71,7 @@
+     VMChangeStateEntry *state_change;
+     bool quiescing;
++#ifdef _WIN32
++    bool paused;
++#endif
+     RvgBytes suspended;
+     uint32_t blob_size;
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -331,7 +331,21 @@
+ }
+
++#ifdef _WIN32
++static void apple_gfx_unpause(AppleGFXState *s)
++{
++    if (s->paused) {
++        rvg_device_unpause(s->pgdev);
++        s->paused = false;
++    }
++}
++#endif
++
+ void apple_gfx_drain(AppleGFXState *s)
+ {
+     s->quiescing = true;
++#ifdef _WIN32
++    /* 从暂停进入快照或重置时先配对解暂停，避免对同一显示端口暂停两次。 */
++    apple_gfx_unpause(s);
++#endif
+     for (unsigned port = 0; port < s->num_displays; port++) {
+         AIO_WAIT_WHILE(qemu_get_aio_context(), s->displays[port].rendering);
+@@ -351,14 +365,19 @@
+ }
+
+-static int apple_gfx_resume(AppleGFXState *s, const uint8_t *data, size_t len)
+-{
+-    if (rvg_device_will_resume(s->pgdev, data, len, NULL) != RVG_OK) {
+-        return -EINVAL;
+-    }
+-    rvg_device_did_resume(s->pgdev);
++static void apple_gfx_restart_frames(AppleGFXState *s)
++{
+     s->quiescing = false;
+     for (unsigned port = 0; port < s->num_displays; port++) {
+         new_frame_handler_bh(&s->displays[port]);
+     }
++}
++
++static int apple_gfx_resume(AppleGFXState *s, const uint8_t *data, size_t len)
++{
++    if (rvg_device_will_resume(s->pgdev, data, len, NULL) != RVG_OK) {
++        return -EINVAL;
++    }
++    rvg_device_did_resume(s->pgdev);
++    apple_gfx_restart_frames(s);
+     return 0;
+ }
+@@ -368,4 +387,20 @@
+     AppleGFXState *s = opaque;
+
++#ifdef _WIN32
++    /* 普通暂停必须保留 GPU 任务和完成标记映射。只有迁移和快照才需要序列化。 */
++    if (!running && state == RUN_STATE_PAUSED) {
++        if (!s->paused && !s->suspended.data) {
++            apple_gfx_drain(s);
++            rvg_device_pause(s->pgdev);
++            s->paused = true;
++        }
++        return 0;
++    }
++    if (running && s->paused) {
++        apple_gfx_unpause(s);
++        apple_gfx_restart_frames(s);
++        return 0;
++    }
++#endif
+     if (!running && (state == RUN_STATE_SAVE_VM || state == RUN_STATE_PAUSED ||
+                      state == RUN_STATE_FINISH_MIGRATE)) {
