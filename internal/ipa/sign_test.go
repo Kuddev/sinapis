@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -54,7 +55,7 @@ func TestAdHocPageAndResourceDigests(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return checkCodeHashes(t.Context(), io.NewSectionReader(bytes.NewReader(code), 0, int64(len(code))), directory, map[int][]byte{3: seal[:]})
+		return checkCodeHashes(t.Context(), io.NewSectionReader(bytes.NewReader(code), 0, int64(len(code))), directory, map[int][]byte{3: seal[:]}, make([]byte, 128<<10))
 	}
 	if err := check(); err != nil {
 		t.Fatal(err)
@@ -116,5 +117,69 @@ func TestPrepareFilePinnedSource(t *testing.T) {
 	}
 	if n, err := f.Seek(0, io.SeekCurrent); n != 7 || err != nil {
 		t.Fatal(n, err)
+	}
+}
+
+func TestPrivateInstallArchive(t *testing.T) {
+	signer, src := os.Getenv("SINAPIS_TEST_RCODESIGN"), os.Getenv("SINAPIS_TEST_SIGN_IPA")
+	if signer == "" || src == "" {
+		t.Skip("requires rcodesign and a development IPA")
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	a, err := PrepareForInstall(t.Context(), f, Options{Signer: signer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	dir := a.privateDir
+	if dir == "" || a.Prepared.Output != "" || !a.App.CodeSigned || !a.Prepared.AdHocSigned {
+		t.Fatal(a.Prepared, a.App)
+	}
+	info, err := Read(a, a.App.Bytes)
+	if err != nil || info.BundleID != a.App.BundleID || !info.CodeSigned {
+		t.Fatal(info, err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ReadAt(make([]byte, 1), 0); !errors.Is(err, os.ErrClosed) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("private archive still present", err)
+	}
+}
+
+func TestCodePageBatches(t *testing.T) {
+	const pages = 65
+	code := make([]byte, (pages-1)*4096+17)
+	cd := make([]byte, 44+pages*sha256.Size)
+	binary.BigEndian.PutUint32(cd[16:], 44)
+	binary.BigEndian.PutUint32(cd[28:], pages)
+	binary.BigEndian.PutUint32(cd[32:], uint32(len(code)))
+	cd[39] = 12
+	for i := range pages {
+		code[i*4096] = byte(i)
+		h := sha256.Sum256(code[i*4096 : min((i+1)*4096, len(code))])
+		copy(cd[44+i*sha256.Size:], h[:])
+	}
+	check := func() error {
+		src := &countedIPA{ReaderAt: bytes.NewReader(code)}
+		err := checkCodeHashes(t.Context(), io.NewSectionReader(src, 0, int64(len(code))), cd, nil, make([]byte, 128<<10))
+		if src.reads != 3 {
+			t.Fatalf("reads=%d", src.reads)
+		}
+		return err
+	}
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	code[len(code)-1] ^= 1
+	if err := check(); err == nil || !strings.Contains(err.Error(), "64") {
+		t.Fatal(err)
 	}
 }

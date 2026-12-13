@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/Kuddev/sinapis/internal/engine"
 	"github.com/Kuddev/sinapis/internal/guest"
 )
 
@@ -64,16 +65,19 @@ func (s *displaySession) resolveDesktop(m *Manager, p *process) {
 }
 
 func (s *displaySession) quiesce(ctx context.Context, restore bool) (func(), error) {
-	s.inputMu.Lock()
+	if !s.inputMu.TryLock() {
+		return nil, engine.ErrSnapshotBusy
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := s.native.QuiesceDesktop(ctx); err != nil {
+	if err := s.native.QuiesceInput(ctx); err != nil {
 		s.inputMu.Unlock()
 		return nil, err
 	}
 	return func() {
 		if restore {
-			s.native.RefreshDesktop()
+			s.inputReady = false
+			s.native.RefreshAfterRestore()
 		}
 		s.inputMu.Unlock()
 	}, nil

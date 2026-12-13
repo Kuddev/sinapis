@@ -5,12 +5,38 @@ import (
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
-func frameDescriptor(d *uiapi.FrameDescriptor) *pb.FrameDescriptor {
-	if d == nil {
-		return nil
+// All fields in each message travel together. Give gRPC a fresh allocation
+// per send so a retained message never observes a later lease.
+func displayFrameMessage(id uint64, d *uiapi.FrameDescriptor) *pb.DisplayServerMessage {
+	var m struct {
+		message    pb.DisplayServerMessage
+		kind       pb.DisplayServerMessage_Frame
+		frame      pb.DisplayFrame
+		descriptor pb.FrameDescriptor
 	}
-	return &pb.FrameDescriptor{Path: d.Path, Generation: d.Generation, Sequence: d.Sequence, Revision: d.Revision, Width: d.Width, Height: d.Height, Stride: d.Stride, TimestampNs: d.TimestampNS, AbiVersion: d.ABIVersion, Format: d.Format}
+	m.descriptor = pb.FrameDescriptor{
+		Path: d.Path, Generation: d.Generation, Sequence: d.Sequence, Revision: d.Revision,
+		Width: d.Width, Height: d.Height, Stride: d.Stride, TimestampNs: d.TimestampNS,
+		AbiVersion: d.ABIVersion, Format: d.Format,
+	}
+	m.frame.LeaseId, m.frame.Descriptor_ = id, &m.descriptor
+	m.kind.Frame = &m.frame
+	m.message.Message = &m.kind
+	return &m.message
 }
+
+func displayReleaseMessage(id uint64) *pb.DisplayClientMessage {
+	var m struct {
+		message pb.DisplayClientMessage
+		kind    pb.DisplayClientMessage_Release
+		release pb.DisplayRelease
+	}
+	m.release.LeaseId = id
+	m.kind.Release = &m.release
+	m.message.Message = &m.kind
+	return &m.message
+}
+
 func frameDescriptorUI(d *pb.FrameDescriptor) *uiapi.FrameDescriptor {
 	if d == nil {
 		return nil

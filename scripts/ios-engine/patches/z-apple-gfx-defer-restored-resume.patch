@@ -1,0 +1,122 @@
+diff --git a/hw/display/apple-gfx-mmio.c b/hw/display/apple-gfx-mmio.c
+index 9c2c32a..f8f4696 100644
+--- a/hw/display/apple-gfx-mmio.c
++++ b/hw/display/apple-gfx-mmio.c
+@@ -205,6 +205,12 @@ static void apple_gfx_mmio_reset(Object *obj, ResetType type)
+     apple_gfx_drain(&s->common);
+     rvg_bytes_free(s->common.suspended);
+     s->common.suspended = (RvgBytes) { 0 };
++    if (s->common.resume_pending && type != RESET_TYPE_SNAPSHOT_LOAD) {
++        /* A cold boot must leave reims' no-mapping phase before guest MMIO.
++         * Another snapshot replaces the staged registers in will_resume. */
++        rvg_device_did_resume(s->common.pgdev);
++    }
++    s->common.resume_pending = false;
+     rvg_device_reset(s->common.pgdev);
+     s->common.quiescing = false;
+ }
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+index 5af5f50..998a927 100644
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -428,6 +428,9 @@ static int apple_gfx_save_mapper(AppleGFXState *s)
+
+ static int apple_gfx_suspend(AppleGFXState *s)
+ {
++    if (s->resume_pending) {
++        return 0; /* Still paused with accepted GPU and mapper blobs. */
++    }
+     if (!s->suspended.data) {
+         apple_gfx_drain(s);
+         rvg_device_will_suspend(s->pgdev);
+@@ -459,13 +462,16 @@ static void apple_gfx_restart_frames(AppleGFXState *s)
+     }
+ }
+
+-static int apple_gfx_resume(AppleGFXState *s, const uint8_t *data, size_t len)
++static int apple_gfx_prepare_resume(AppleGFXState *s, const uint8_t *data,
++                                    size_t len)
+ {
++    /* Drop any live root before will_resume restores FIFO enable and IRQs,
++     * covering both save+cont and cross-process -loadvm. */
++    rvg_device_stop(s->pgdev);
+     if (rvg_device_will_resume(s->pgdev, data, len, NULL) != RVG_OK) {
+         return -EINVAL;
+     }
+-    rvg_device_did_resume(s->pgdev);
+-    apple_gfx_restart_frames(s);
++    s->resume_pending = true;
+     return 0;
+ }
+
+@@ -475,7 +481,7 @@ static int apple_gfx_vm_changed(void *opaque, bool running, RunState state)
+
+     /* A normal pause keeps the FIFOs and guest task mappings alive. */
+     if (!running && state == RUN_STATE_PAUSED && !migration_is_running()) {
+-        if (!s->paused && !s->suspended.data) {
++        if (!s->paused && !s->suspended.data && !s->resume_pending) {
+             apple_gfx_drain(s);
+             rvg_device_pause(s->pgdev);
+             s->paused = true;
+@@ -492,10 +498,20 @@ static int apple_gfx_vm_changed(void *opaque, bool running, RunState state)
+         return apple_gfx_suspend(s);
+     }
+     if (running && s->suspended.data) {
+-        int ret = apple_gfx_resume(s, s->suspended.data, s->suspended.length);
++        int ret = apple_gfx_prepare_resume(s, s->suspended.data,
++                                           s->suspended.length);
+         rvg_bytes_free(s->suspended);
+         s->suspended = (RvgBytes) { 0 };
+-        return ret;
++        if (ret < 0) {
++            return ret;
++        }
++    }
++    /* did_resume starts FIFOs and raises an IRQ. Wait for all VMState
++     * sections to load and for cont when the VM was paused. */
++    if (running && s->resume_pending) {
++        s->resume_pending = false;
++        rvg_device_did_resume(s->pgdev);
++        apple_gfx_restart_frames(s);
+     }
+     return 0;
+ }
+@@ -522,6 +538,9 @@ static int apple_gfx_pre_save(void *opaque)
+ {
+     AppleGFXState *s = opaque;
+
++    if (s->resume_pending) {
++        return 0; /* Still paused with the original blobs and display modes. */
++    }
+     if (apple_gfx_suspend(s) < 0 || !s->suspended.length ||
+         s->suspended.length > sizeof(s->blob)) {
+         return -EIO;
+@@ -546,6 +565,7 @@ static int apple_gfx_pre_load(void *opaque)
+
+     apple_gfx_drain(s);
+     /* The incoming blob supersedes any local pause, even without a reset. */
++    s->resume_pending = false;
+     rvg_bytes_free(s->suspended);
+     s->suspended = (RvgBytes) { 0 };
+     return 0;
+@@ -584,7 +604,7 @@ static int apple_gfx_post_load(void *opaque, int version_id)
+         sinapis_display_mode(display->sinapis_display, width, height);
+         sinapis_display_invalidate(display->sinapis_display);
+     }
+-    return apple_gfx_resume(s, s->blob, s->blob_size);
++    return apple_gfx_prepare_resume(s, s->blob, s->blob_size);
+ }
+
+ static const VMStateDescription vmstate_apple_display = {
+diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
+index a515bf7..5744c6e 100644
+--- a/hw/display/apple-gfx.h
++++ b/hw/display/apple-gfx.h
+@@ -73,6 +73,7 @@ struct AppleGFXState {
+     VMChangeStateEntry *state_change;
+     bool quiescing;
+     bool paused;
++    bool resume_pending;
+     NotifierWithReturn precopy;
+     RvgBytes suspended;
+     uint32_t blob_size;

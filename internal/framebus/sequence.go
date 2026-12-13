@@ -26,8 +26,18 @@ func (b *Buffer) AcquireSequenceAfter(sequence, after uint64) (*Frame, error) {
 	if sequence == 0 {
 		return nil, ErrNoFrame
 	}
+	// Try the published slot first to avoid writing unrelated reader counts.
+	// A later publish, a skipped slot or a torn hint can only reorder the
+	// search. Still pin and verify the exact sequence before reading pixels.
+	first := atomic.LoadUint32(b.u32(24))
+	if first >= 3 {
+		first = 0
+	} else if atomic.LoadUint64(b.u64(16)) > sequence {
+		first = (first + 2) % 3
+	}
 	for attempt := 0; attempt < 8; attempt++ {
-		for slot := 0; slot < 3; slot++ {
+		for i := range 3 {
+			slot := (int(first) + i) % 3
 			offset := 128 + 320*slot
 			state := b.u32(offset)
 			readers := atomic.LoadUint32(state)

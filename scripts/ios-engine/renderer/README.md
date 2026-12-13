@@ -33,3 +33,31 @@ renderer disk caching. An unusable cache directory also selects in-memory
 caching. This setting is independent of the graphics driver's own disk cache.
 For a cold-cache measurement, stop the VM and clear only its pipeline cache
 subdirectory under `sinapis/pipeline-v1/`.
+
+## Asynchronous pipeline predictions
+
+Set `SINAPIS_PIPELINE_ASYNC=1` in the engine environment before launch to let
+the guest continue encoding while Vulkan compiles predicted graphics and
+compute pipelines. Predictions use background compiler slots until a draw,
+dispatch or submission needs them. The existing 4.5 s submission deadline
+still applies. Strict mode and `REIMS_VGPU_EXACT=pipeline_waits` or `all` keep
+their synchronous behavior.
+
+The setting is off by default. Rebuild the renderer for Linux or Windows
+before using it. Compare cold and warm launches separately and check for
+`draw-dropped-still-making` and `dispatch-dropped-still-making` when a cold
+compile misses its deadline.
+
+## IOSurface snapshots
+
+Build QEMU against the matching renderer headers and deploy the library with
+the engine. Apple-PV MMIO snapshot version 2 restores the mapper registers,
+cached page addresses, live surface descriptors and CPU-visible host pixels
+before restarting the graphics FIFO. Version 1 lacks this state. Create a
+fresh snapshot after upgrading. A protected host-only surface or mapper state
+larger than 64 MiB prevents saving.
+
+Run `scripts/ios-engine/tests/vresearch-snapshot.py` with `--qemu PATH` and
+`--qemu-img PATH` on Linux. The default ROM checks active scanout, AP and SEP
+progress and the vsock stream. Repeat with `--iosurface` to check DMA through
+the first and last valid slots after save, in-process load and process restart.

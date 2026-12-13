@@ -79,6 +79,7 @@ func MergeRestoreTree(ctx context.Context, iphoneDirectory, cloudDirectory strin
 			return HybridManifests{}, err
 		}
 	}
+	buf := make([]byte, firmwareChunk)
 	copyFile := func(source *os.Root, sourceName, target string, overwrite bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -114,16 +115,13 @@ func MergeRestoreTree(ctx context.Context, iphoneDirectory, cloudDirectory strin
 		if err != nil {
 			return err
 		}
-		defer phone.Remove(temp)
-		_, copyErr := io.CopyBuffer(out, &contextReader{ctx: ctx, r: in}, make([]byte, 64<<10))
-		closeErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
+		_, copyErr := copyFirmware(ctx, out, in, buf)
+		if err := errors.Join(copyErr, out.Close()); err != nil {
+			_ = phone.Remove(temp)
+			return err
 		}
 		if err := phone.Rename(temp, target); err != nil {
+			_ = phone.Remove(temp)
 			return err
 		}
 		if progress != nil {

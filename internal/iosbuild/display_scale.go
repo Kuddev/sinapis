@@ -87,6 +87,11 @@ func ConfigureOwnedDisplayScale(directory string, scale int) (DisplayScaleUpdate
 		if err := atomicReplaceFile(nvramPath, updatedNVRAM); err != nil {
 			return DisplayScaleUpdate{}, fmt.Errorf("写入 nvram.bin 失败：%w", err)
 		}
+		// Drop any derived snapshot aux-pci.qcow2 so the next live-snapshot
+		// preparation re-imports the updated NVRAM sectors cleanly.
+		if err := os.Remove(filepath.Join(directory, "aux-pci.qcow2")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return DisplayScaleUpdate{}, fmt.Errorf("清理过期 aux-pci.qcow2 失败：%w", err)
+		}
 	}
 	if resChanged {
 		if err := atomicReplaceFile(resPath, wantRes); err != nil {

@@ -117,3 +117,42 @@ func TestStopCancelsProbeAndRetainsControlUntilExit(t *testing.T) {
 		p.control.Unlock()
 	})
 }
+
+func TestReadinessDetectionWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		warm          bool
+		ready, maxLag time.Duration
+		maxProbes     int
+	}{
+		{"resume", true, 3160 * time.Millisecond, 250 * time.Millisecond, 18},
+		{"cold", false, 193160 * time.Millisecond, time.Second, 200},
+		{"long outage", true, 600 * time.Second, 2 * time.Second, 345},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			synctest.Test(t, func(t *testing.T) {
+				ready := make(chan struct{})
+				close(ready)
+				start := time.Now()
+				calls := 0
+				health := warmHealthProbe{health: func(context.Context) error {
+					calls++
+					if time.Since(start) < tc.ready {
+						return errors.New("not listening")
+					}
+					return nil
+				}}
+				p := &process{record: vm.Record{Spec: vm.Spec{ID: "vm", Engine: "sinapis-ios"}, State: "starting"}, warmStart: tc.warm,
+					done: make(chan struct{}), channels: &nativeChannels{ready: ready, probe: health}}
+				m.active["vm"] = p
+				record, err := m.WaitReady(t.Context(), "vm")
+				lag := time.Since(start) - tc.ready
+				t.Logf("detection lag %v after %v, %d probes", lag, tc.ready, calls)
+				if err != nil || !record.GuestReady || lag < 0 || lag > tc.maxLag || calls > tc.maxProbes {
+					t.Fatal("readiness outside probe budget", err)
+				}
+			})
+		})
+	}
+}

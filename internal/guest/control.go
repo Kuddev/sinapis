@@ -93,6 +93,8 @@ func (c VphonedControl) Version(ctx context.Context) (SystemVersion, error) {
 
 func (c VphonedControl) Resolution(ctx context.Context) (Resolution, error) {
 	// Screen geometry can change without an agent restart.
+	ctx, cancel := context.WithTimeout(ctx, deviceReadTimeout)
+	defer cancel()
 	data, err := c.RPC(ctx, "device.screen", map[string]any{})
 	var rejected *RPCRejection
 	if errors.As(err, &rejected) && (rejected.Code == "not_found" || rejected.Code == "method_not_found") {

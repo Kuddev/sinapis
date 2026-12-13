@@ -74,3 +74,33 @@ func enginePriorityClass(active bool, override string) uint32 {
 	}
 	return winAboveNormalPriorityClass
 }
+
+func hasActiveEngine(active map[string]*process) bool {
+	for _, p := range active {
+		if p == nil || p.command == nil {
+			continue
+		}
+		switch p.record.State {
+		case "starting", "running", "stopping":
+			return true
+		}
+	}
+	return false
+}
+
+// syncDaemonPowerPolicyLocked toggles the daemon's own Windows 11 EcoQoS /
+// timer-resolution throttling override so detached sinapisd frame forwarding,
+// touch input, and vsock RPC do not suffer 15.6 ms timer coarsening while any
+// engine is running, while restoring default power savings once idle.
+func (m *Manager) syncDaemonPowerPolicyLocked() {
+	want := hasActiveEngine(m.active)
+	if want == m.daemonPowerActive {
+		return
+	}
+	m.daemonPowerActive = want
+	apply := m.applyDaemonPower
+	if apply == nil {
+		apply = setDaemonPowerPolicy
+	}
+	apply(want)
+}

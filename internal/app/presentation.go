@@ -18,7 +18,11 @@ func (m *Model) refreshPresentation() {
 		m.disk = diskFeedback{}
 	}
 	running, total := 0, 0
-	for _, d := range m.state.Devices {
+	// Labels depend on both the snapshot and language. Format only rows
+	// that actually enter the viewport before the next reindex.
+	clear(m.deviceLabels)
+	for i := range m.state.Devices {
+		d := &m.state.Devices[i]
 		if !releasedSystem(d.System) {
 			continue
 		}
@@ -26,12 +30,15 @@ func (m *Model) refreshPresentation() {
 		if d.State == "running" {
 			running++
 		}
-		m.deviceLabels[d.ID] = deviceLabels{m.resourceValue(d.Resources.CPUs, m.tr("核")), m.resourceValue(d.Resources.MemoryGiB, "GB"), m.resourceValue(d.Resources.DiskGiB, "GB"), d.Name + " · " + m.tr(stateLabel(d.State))}
 	}
 	m.librarySubtitle = fmt.Sprintf(m.tr("共 %d 台"), total)
 	if running > 0 {
 		m.librarySubtitle = fmt.Sprintf(m.tr("%d 台运行中 · 共 %d 台"), running, total)
 	}
+	m.refreshHostValues()
+}
+
+func (m *Model) refreshHostValues() {
 	cpuText := m.tr("检测中…")
 	if m.state.Environment.CPUs > 0 {
 		cpuText = fmt.Sprintf(m.tr("%d 线程"), m.state.Environment.CPUs)
@@ -46,7 +53,6 @@ func (m *Model) refreshPresentation() {
 	}
 	accelText := m.tr("Vulkan · ARM64 转译")
 	m.hostValues = [4]string{cpuText, memText, diskText, accelText}
-	m.taskCount = countLabel(m.activeTasks())
 }
 func (m *Model) labels(d *uiapi.Device) deviceLabels {
 	if v, ok := m.deviceLabels[d.ID]; ok {

@@ -95,17 +95,22 @@ expectFailure { try Guest.executeCore(.appsLaunch, params) }
 precondition(requests == 0)
 registered = true
 expectFailure { try killApp(target+"\0other", force: true) }
-pids = [[],[pid1]]
+pids = [[],[pid1],[pid1]]
 let priorQueries = queries, priorLookups = lookups
 let launched = try Guest.executeCore(.appsLaunch, params)
 precondition(launched["frontmost_verified"] as? Bool == true && launched["pid"] as? Int == pid1)
-precondition(queries == priorQueries + 2 && lookups == priorLookups + 1)
-precondition(launched["sinapis_timing"] != nil && requests == 1 && focusReads == 1)
+precondition(queries == priorQueries + 3 && lookups == priorLookups + 1)
+precondition(requests == 1 && focusReads == 1)
+let durations = launched["sinapis_timing"] as! Object
+let ms = durations["stages_ms"] as! [String: Double]
+precondition(ms.count == 7 && ms["pid_ready"]! <= ms["foreground_confirm"]!)
+precondition(ms["ls_query"]! + ms["rbs_before"]! + ms["spawn"]! <= ms["total"]!)
+precondition(JSONSerialization.isValidJSONObject(launched))
 pids = [[pid1]]
 let front = try Guest.executeCore(.appsForeground, [:])
 precondition(front["pid"] as? Int == pid1 && front["name"] as? String == "Test" && focusReads == 2)
 verified = false
-pids = [[], [pid1]]
+pids = [[], [pid1], [pid1]]
 let weak = try Guest.executeCore(.appsLaunch, params)
 precondition(weak["frontmost_verified"] as? Bool == false && focusReads == 4)
 verified = true
@@ -117,13 +122,29 @@ status = IcliLaunchLocked
 expectFailure { try Guest.executeCore(.appsLaunch, params) }
 status = IcliLaunchAccepted
 focus = "other"
-pids = [[pid1],[pid1]]
+pids = [[pid1],[pid1],[pid1]]
 expectFailure { try Guest.executeCore(.appsLaunch, params) }
-pids = [[],[pid1]]
+pids = [[],[pid1],[pid1]]
 let processOnly = try Guest.executeCore(.appsLaunch, params)
 precondition(processOnly["frontmost_verified"] as? Bool == false && processOnly["warning"] != nil)
+let partial = processOnly["sinapis_timing"] as! Object
+precondition((partial["stages_ms"] as! Object)["foreground_confirm"] == nil)
 predicates = false
 focus = target
 let fallback = try Guest.executeCore(.appsForeground, [:])
 precondition(fallback["pid"] as? Int == pid1)
 print("launch, termination and foreground fixtures passed")
+
+let stalled = DispatchSemaphore(value: 0)
+private let first = FocusRead().read(.milliseconds(20)) {
+    stalled.wait()
+    return ["bundle_id": "late"]
+}
+precondition(first["source"] as? String == "focus_timeout")
+let busy = FocusRead().read(.seconds(1)) { fatalError("second blocked scan") }
+precondition(busy["source"] as? String == "focus_busy")
+stalled.signal()
+precondition(FocusRead.available.wait(timeout: .now() + .seconds(2)) == .success)
+FocusRead.available.signal()
+let fresh = FocusRead().read(.seconds(1)) { ["bundle_id": "fresh"] }
+precondition(fresh["bundle_id"] as? String == "fresh")

@@ -61,6 +61,9 @@ func TestRestrictedEngineToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow || cmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+		t.Fatalf("restrictEngine must suppress console window creation: %+v", cmd.SysProcAttr)
+	}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("restricted engine launch: %v\n%s", err, output)
 	}

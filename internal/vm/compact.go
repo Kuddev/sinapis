@@ -42,6 +42,7 @@ type compactImage struct {
 
 func imageCommand(ctx context.Context, dir, tool string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, tool, args...)
+	hideProcessWindow(cmd)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if ctx.Err() != nil {

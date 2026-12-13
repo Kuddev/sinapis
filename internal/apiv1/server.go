@@ -28,7 +28,7 @@ type Server struct {
 	DisplayBackend uiapi.DisplayBackend
 	Tokens         *Tokens
 	Bus            *eventbus.Bus
-	Audit          *audit.Writer
+	Audit          interface{ Append(audit.Entry) error }
 }
 
 type policy struct {

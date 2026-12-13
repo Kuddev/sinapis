@@ -125,3 +125,43 @@ func TestARM64AccelProfiles(t *testing.T) {
 		t.Fatal("accepted an unknown CPU profile")
 	}
 }
+
+func TestWindowsShadowDefaults(t *testing.T) {
+	const layout = "SINAPIS_TCG_SHADOW_LAYOUT"
+	const base = "SINAPIS_TCG_SHADOW_BASE"
+	env := map[string]string{}
+	get := func(key string) string { return env[key] }
+	for _, mode := range []string{"", "off", "observe", "read", "verify", "unknown", "FASTRW"} {
+		env["SINAPIS_TCG_SHADOW"] = mode
+		if got := windowsShadowDefaults("windows", "amd64", get); len(got) != 0 {
+			t.Errorf("mode %q: unexpected defaults %v", mode, got)
+		}
+	}
+	for _, mode := range []string{"fastread", "fastverify", "fastrw", "fastrwverify"} {
+		env["SINAPIS_TCG_SHADOW"] = mode
+		for _, tc := range []struct {
+			layout, base string
+			want         []string
+		}{
+			{"", "", []string{layout + "=auto", base + "=auto"}},
+			{"indexed", "", []string{base + "=auto"}},
+			{"", "0x400000", []string{layout + "=auto"}},
+			{"adaptive", "0x800000", nil},
+		} {
+			env[layout], env[base] = tc.layout, tc.base
+			if got := windowsShadowDefaults("windows", "amd64", get); !slices.Equal(got, tc.want) {
+				t.Errorf("%v: got %v want %v", env, got, tc.want)
+			}
+		}
+	}
+	delete(env, layout)
+	delete(env, base)
+	if len(windowsShadowDefaults("linux", "amd64", get)) != 0 || len(windowsShadowDefaults("windows", "arm64", get)) != 0 {
+		t.Fatal("unexpected shadow defaults on other hosts")
+	}
+	t.Setenv("SINAPIS_TCG_SHADOW", "fastread")
+	cfg, err := ARM64Generic.TCG(ARM64TCGOptions{})
+	if err != nil || len(cfg.Env) != 0 {
+		t.Fatal(cfg, err)
+	}
+}

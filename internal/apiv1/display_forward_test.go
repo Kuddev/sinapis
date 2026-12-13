@@ -31,11 +31,15 @@ func (b liveDisplayController) List(context.Context) ([]vm.Record, error) {
 	return nil, errors.New("unexpected library scan")
 }
 
-func (b liveDisplayController) ActiveDisplayDevice(id string) *uiapi.Device {
+func (b liveDisplayController) ActiveDisplayTarget(id string) (uiapi.DisplayBackend, *uiapi.Device) {
 	if id != displayVM {
-		return nil
+		return nil, nil
 	}
-	return &b.device
+	return b.displayBackendFixture, &b.device
+}
+
+func (b liveDisplayController) OpenDisplay(context.Context, uiapi.DisplayRequest) (uiapi.DisplaySession, error) {
+	return nil, errors.New("unexpected second display lookup")
 }
 
 func TestDisplayChecksLiveDeviceWithoutLibraryScan(t *testing.T) {

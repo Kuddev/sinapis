@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -53,4 +54,36 @@ func TestTouchscreenPreparationUsesGuestReadback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTouchscreenReadbackLatency(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var plugged time.Time
+		calls := 0
+		err := prepareTouchscreen(t.Context(), func(context.Context) (bool, error) {
+			calls++
+			return !plugged.IsZero() && time.Since(plugged) >= 10*time.Millisecond, nil
+		}, func(context.Context) error {
+			plugged = time.Now()
+			return nil
+		})
+		t.Logf("first touch ready after %v, %d reads", time.Since(plugged), calls)
+		if err != nil || calls != 3 || time.Since(plugged) > 20*time.Millisecond {
+			t.Fatal("missed early HID enumeration", err)
+		}
+	})
+}
+
+func TestTouchscreenMissingReadbackBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		reads := 0
+		err := prepareTouchscreen(t.Context(), func(context.Context) (bool, error) {
+			reads++
+			return false, nil
+		}, func(context.Context) error { return nil })
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 5*time.Second || reads > 55 {
+			t.Fatal("unbounded HID polling", err, time.Since(start), reads)
+		}
+	})
 }

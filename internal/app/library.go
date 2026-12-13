@@ -1,13 +1,15 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
+	"strings"
+
 	"github.com/Kuddev/mujica-ui/icons/lucide"
 	"github.com/Kuddev/mujica-ui/ui"
 	"github.com/Kuddev/sinapis/internal/design"
 	"github.com/Kuddev/sinapis/internal/uiapi"
-	"sort"
-	"strings"
 )
 
 func isActiveDeviceState(state string) bool {
@@ -33,10 +35,12 @@ func (m *Model) reindex() {
 	m.indexDock()
 	m.refreshPresentation()
 	m.updateTaskCaption()
-	m.visibleDevices = m.visibleDevices[:0]
-	m.deviceRows = m.deviceRows[:0]
+	m.visibleDevices = slices.Grow(m.visibleDevices[:0], len(m.state.Devices))
+	clear(m.deviceRows)
+	m.deviceRows = slices.Grow(m.deviceRows[:0], len(m.state.Devices))
 	query := strings.ToLower(strings.TrimSpace(m.query))
-	for i, d := range m.state.Devices {
+	for i := range m.state.Devices {
+		d := &m.state.Devices[i]
 		if !releasedSystem(d.System) {
 			continue
 		}
@@ -52,12 +56,18 @@ func (m *Model) reindex() {
 		m.visibleDevices = append(m.visibleDevices, i)
 	}
 	if m.sortOrder == "name" {
-		sort.SliceStable(m.visibleDevices, func(i, j int) bool {
-			return strings.ToLower(m.state.Devices[m.visibleDevices[i]].Name) < strings.ToLower(m.state.Devices[m.visibleDevices[j]].Name)
+		// Reuse the row storage for sort keys before binding display labels.
+		keys := m.deviceRows[:len(m.state.Devices)]
+		for _, i := range m.visibleDevices {
+			keys[i] = strings.ToLower(m.state.Devices[i].Name)
+		}
+		slices.SortStableFunc(m.visibleDevices, func(i, j int) int {
+			return strings.Compare(keys[i], keys[j])
 		})
+		clear(keys)
 	} else if m.sortOrder == "state" {
-		sort.SliceStable(m.visibleDevices, func(i, j int) bool {
-			return dockRank(m.state.Devices[m.visibleDevices[i]].State) < dockRank(m.state.Devices[m.visibleDevices[j]].State)
+		slices.SortStableFunc(m.visibleDevices, func(i, j int) int {
+			return cmp.Compare(dockRank(m.state.Devices[i].State), dockRank(m.state.Devices[j].State))
 		})
 	}
 	for _, idx := range m.visibleDevices {
@@ -219,9 +229,10 @@ func (m *Model) deviceCard(c ui.C, device *uiapi.Device, height float32) ui.Box 
 					m.cardMetric(c, device, "cpu", "CPU")
 					m.cardMetric(c, device, "memory", "内存")
 				} else {
-					m.specChip(c, lucide.Cpu, m.labels(device).CPU)
-					m.specChip(c, lucide.MemoryStick, m.labels(device).Memory)
-					m.specChip(c, lucide.HardDrive, m.labels(device).Disk)
+					labels := m.labels(device)
+					m.specChip(c, lucide.Cpu, labels.CPU)
+					m.specChip(c, lucide.MemoryStick, labels.Memory)
+					m.specChip(c, lucide.HardDrive, labels.Disk)
 				}
 			})
 		})
@@ -265,8 +276,9 @@ func (m *Model) deviceRow(c ui.C, device *uiapi.Device) {
 		})
 		ui.Column(c).Width(design.RowStatusWidth).Children(func() { m.statusPill(c, device.State) })
 		ui.Row(c).Width(design.RowSpecsWidth).Gap(design.S6).Children(func() {
-			m.specChip(c, lucide.Cpu, m.labels(device).CPU)
-			m.specChip(c, lucide.MemoryStick, m.labels(device).Memory)
+			labels := m.labels(device)
+			m.specChip(c, lucide.Cpu, labels.CPU)
+			m.specChip(c, lucide.MemoryStick, labels.Memory)
 		})
 		ui.Row(c).Size(design.ButtonS, design.ButtonS).Reveal(row.State().HoverWithin || row.State().FocusWithin).Children(func() { m.powerButton(c, device) })
 	})

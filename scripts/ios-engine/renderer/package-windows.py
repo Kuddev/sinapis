@@ -19,7 +19,9 @@ library = target / 'x86_64-pc-windows-msvc/release/reims_vgpu_c.dll'
 exports = subprocess.check_output(['llvm-readobj', '--coff-exports', str(library)], text=True)
 symbols = set(re.findall(r'^\s*Name:\s*(\S+)\s*$', exports, re.M))
 required = {'rvg_device_create', 'rvg_device_release', 'rvg_display_create',
-            'rvg_frame_release', 'rvg_iosurface_device_create', 'sinapis_rvg_device_create_with_sections'}
+            'rvg_frame_release', 'rvg_iosurface_device_create',
+            'rvg_iosurface_device_save', 'rvg_iosurface_device_load',
+            'sinapis_rvg_device_create_with_sections'}
 if required - symbols:
     raise SystemExit('Missing native Apple-PV exports: ' + str(sorted(required - symbols)))
 output.mkdir(parents=True, exist_ok=False)

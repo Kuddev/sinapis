@@ -259,8 +259,9 @@ func cloneSnapshot(ctx context.Context, source, name, target string, opts cloneO
 	if os.SameFile(parents[0].original, parents[1].original) {
 		return empty, errors.New("快照与根基盘不能使用同一文件")
 	}
+	buf := new(snapshotBuffer)
 	if !nested {
-		n, hash, err := hashFile(ctx, overlay)
+		n, hash, err := buf.hashFile(ctx, overlay)
 		if err != nil {
 			return empty, err
 		}
@@ -307,7 +308,7 @@ func cloneSnapshot(ctx context.Context, source, name, target string, opts cloneO
 	if nested {
 		saved = overlayName
 		dst := filepath.Join(stage, saved)
-		n, hash, err := copyFileHashed(ctx, overlay, dst)
+		n, hash, err := buf.copyFileHashed(ctx, overlay, dst)
 		if err != nil {
 			return empty, err
 		}
@@ -343,7 +344,7 @@ func cloneSnapshot(ctx context.Context, source, name, target string, opts cloneO
 				return empty, err
 			}
 		}
-		_, digest, err := copyFileHashed(ctx, from, filepath.Join(stage, file))
+		_, digest, err := buf.copyFileHashed(ctx, from, filepath.Join(stage, file))
 		if err != nil {
 			return empty, err
 		}
@@ -356,19 +357,11 @@ func cloneSnapshot(ctx context.Context, source, name, target string, opts cloneO
 			return empty, err
 		}
 	}
-	reset, err := CreateSnapshot(ctx, stage, "clean", opts.SnapshotOptions)
+	reset, err := createSnapshot(ctx, stage, "clean", opts.SnapshotOptions, opts.taskID, buf)
 	if err != nil {
 		return empty, err
 	}
 	reset.Directory = filepath.Join(dest, snapshotsDirName, reset.Name)
-	reset.CloneTaskID = opts.taskID
-	encoded, err := json.MarshalIndent(reset, "", "  ")
-	if err != nil {
-		return empty, err
-	}
-	if err := os.WriteFile(filepath.Join(stage, snapshotsDirName, reset.Name, snapshotMetaFile), encoded, 0600); err != nil {
-		return empty, err
-	}
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
@@ -442,6 +435,7 @@ func validateCloneParent(ctx context.Context, img, stage string, base DiskBase) 
 
 func createCloneLeaf(ctx context.Context, img, stage, parentImage string) error {
 	cmd := exec.CommandContext(ctx, img, "create", "-f", "qcow2", "-F", "qcow2", "-b", parentImage, "Disk.qcow2")
+	hideProcessWindow(cmd)
 	cmd.Dir = stage
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("创建克隆独立写层失败：%w (%s)", err, strings.TrimSpace(string(out)))

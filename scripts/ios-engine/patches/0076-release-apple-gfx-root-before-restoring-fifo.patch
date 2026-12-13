@@ -1,0 +1,17 @@
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -346,6 +346,13 @@
+         if (rvg_device_finish_suspend(s->pgdev, &s->suspended) != RVG_OK) {
+             return -EIO;
+         }
++        /*
++         * finish_suspend drops the FIFOs but retains the root node.
++         * If did_resume replaces a live root, its teardown clears the
++         * newly restored FIFO enable and interrupt state. Drop the old
++         * root before restoring any registers, including on save + cont.
++         */
++        rvg_device_stop(s->pgdev);
+     }
+     return 0;
+ }

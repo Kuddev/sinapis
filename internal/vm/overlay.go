@@ -129,6 +129,7 @@ func visitOverlayMap(ctx context.Context, dir, tool string, size int64, maxDepth
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(child, tool, "map", "--output=json", "-f", "qcow2", overlayName)
+	hideProcessWindow(cmd)
 	cmd.Dir = dir
 	out, err := cmd.StdoutPipe()
 	if err != nil {

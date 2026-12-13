@@ -55,3 +55,35 @@ func TestNewEnvironmentReportReplacesPriorChecks(t *testing.T) {
 		t.Fatal("report from a different host was reused")
 	}
 }
+
+type doctorInventory struct {
+	fakeRuntime
+	loads int
+}
+
+func (r *doctorInventory) Load(ctx context.Context) (uiapi.Snapshot, error) {
+	r.loads++
+	return r.fakeRuntime.Load(ctx)
+}
+
+func TestStartupDoctorSkipsInventoryAndKeepsRevision(t *testing.T) {
+	s := New(t.TempDir())
+	r := &doctorInventory{}
+	r.snapshot.Devices = []uiapi.Device{{ID: "existing"}}
+	s.Runtime = r
+	first, err := s.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.Run(t.Context(), uiapi.Request{Action: "doctor", Name: uiapi.DoctorEnvironmentOnly}, nil)
+	if err != nil || e.Snapshot == nil || !e.Snapshot.Environment.Checked || e.Snapshot.Settings.DataDir != first.Settings.DataDir {
+		t.Fatal(err, e)
+	}
+	if r.loads != 1 || len(e.Snapshot.Devices) != 0 || s.last.Revision != first.Revision || s.last.Devices[0].ID != "existing" {
+		t.Fatal("startup report replaced or reloaded the inventory")
+	}
+	full, err := s.Run(t.Context(), uiapi.Request{Action: "doctor"}, nil)
+	if err != nil || r.loads != 2 || len(full.Snapshot.Devices) != 1 || len(full.ResultJSON) == 0 {
+		t.Fatal("manual doctor lost full inventory", err, full)
+	}
+}

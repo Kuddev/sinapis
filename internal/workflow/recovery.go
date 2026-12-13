@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -28,7 +27,7 @@ func InstallWithFallback(ctx context.Context, client Guest, path string, launch 
 	}
 	defer f.Close()
 	var device ipa.Device
-	result, first := installFile(ctx, client, &device, f, "", launch, update)
+	result, first := installFile(ctx, client, &device, f, launch, update)
 	if first == nil || opts.Signer == "" || result.Installed || ctx.Err() != nil {
 		return result, first
 	}
@@ -46,32 +45,27 @@ func InstallWithFallback(ctx context.Context, client Guest, path string, launch 
 		update("按目标设备重新签名", -1, result.App.BundleID, result.App.Bytes)
 	}
 	opts.Device = device
-	dir, err := os.MkdirTemp("", "sinapis-install-")
-	if err != nil {
-		return result, errors.Join(first, err)
-	}
-	defer os.RemoveAll(dir)
-	prepared, err := ipa.PrepareFile(ctx, f, filepath.Join(dir, "prepared.ipa"), opts)
+	rebuilt, err := ipa.PrepareForInstall(ctx, f, opts)
 	if err != nil {
 		if _, plan, e := ipa.PlanFile(ctx, f, opts); e == nil {
 			result.Plan = &plan
 		}
 		return result, errors.Join(first, fmt.Errorf("重新制备 IPA 失败：%w", err))
 	}
-	rebuilt, err := os.Open(prepared.Output)
-	prepared.Output = ""
-	result.Prepared = &prepared
-	result.Plan = &prepared.Plan
-	if err != nil {
-		return result, errors.Join(first, err)
-	}
 	defer rebuilt.Close()
-	retry, err := installFile(ctx, client, &device, rebuilt, result.App.BundleID, launch, update)
-	retry.Plan = result.Plan
-	retry.FallbackReason, retry.Prepared = result.FallbackReason, result.Prepared
-	if retry.App.BundleID == "" {
-		retry.App.BundleID = result.App.BundleID
+	prepared := &rebuilt.Prepared
+	result.Prepared = prepared
+	result.Plan = &prepared.Plan
+	if result.App.BundleID != "" && rebuilt.App.BundleID != result.App.BundleID {
+		return result, errors.Join(first, errors.New("重签前后 IPA 应用标识发生变化"))
 	}
+	// PrepareForInstall already checked the signed output against this
+	// device. Upload from the same descriptor that passed readback.
+	retry := Result{App: rebuilt.App, Plan: result.Plan, Prepared: prepared, FallbackReason: result.FallbackReason}
+	if unknown := prepared.Plan.Unknown; len(unknown) > 0 {
+		retry.Warning = "客体未报告应用要求的设备能力：" + strings.Join(unknown, "、")
+	}
+	retry, err = installVerified(ctx, client, rebuilt, retry, launch, update)
 	retry.warn(fmt.Sprintf("使用临时重签副本，移除 %d 个组件、调整 %d 个切片的权限", len(prepared.Removed), len(prepared.Entitlements)))
 	if err != nil {
 		return retry, errors.Join(first, err)
@@ -131,7 +125,7 @@ func installDiagnostic(err error) error {
 
 // Replay an interrupted PUT from byte zero. The same random destination
 // bounds partial uploads. Retry install only on an explicit busy rejection.
-func uploadAndInstall(ctx context.Context, client Guest, path string, f *os.File, size int64, notify Update) (json.RawMessage, error) {
+func uploadAndInstall(ctx context.Context, client Guest, path string, f io.ReaderAt, size int64, notify Update) (json.RawMessage, error) {
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err

@@ -73,3 +73,26 @@ func TestRequireDiskSpaceChecksSelectedAncestor(t *testing.T) {
 	}
 	t.Fatal("target volume was not measured")
 }
+
+func BenchmarkIncrementalSpaceCheck(b *testing.B) {
+	dir := filepath.Join(b.TempDir(), "new-device")
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := RequireDiskBytes(dir, 1<<20); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestCapacityForFutureVolume(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "future", "machine")
+	memory, free := Capacity(dir)
+	if memory == 0 || free == 0 {
+		t.Fatalf("missing counters: memory=%d, free=%d", memory, free)
+	}
+	for _, check := range InspectDirectory(dir).Checks {
+		if check.Resource == "memory" && check.Bytes != memory {
+			t.Fatalf("capacity and doctor disagree: %d vs %d", memory, check.Bytes)
+		}
+	}
+}

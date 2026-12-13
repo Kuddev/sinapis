@@ -1,0 +1,125 @@
+diff --git a/include/exec/tlb-common.h b/include/exec/tlb-common.h
+--- a/include/exec/tlb-common.h
++++ b/include/exec/tlb-common.h
+@@ -21,6 +21,8 @@
+
+ #include "qemu/atomic.h"
+
++/* The x86 JIT forms the byte index from this many low VA bits. */
++#define CPU_TLB_INDEX_ADDR_BITS 32
+ #define CPU_TLB_ENTRY_BITS (HOST_LONG_BITS == 32 ? 4 : 5)
+
+ /* Minimalized TLB entry for use by TCG fast path. */
+@@ -49,10 +51,6 @@
+  * The structure is aligned to aid loading the pair with one insn.
+  */
+ typedef struct CPUTLBDescFast {
+-    /* Contains (n_entries - 1) << CPU_TLB_ENTRY_BITS */
+-    uintptr_t mask;
+-    /* The array of tlb entries itself. */
+-    CPUTLBEntry *table;
+ #if defined(SINAPIS_TCG_SHADOW) && defined(__x86_64__) && !defined(__ILP32__)
+ #define SINAPIS_SHADOW_INLINE
+     /* Derived translations. Never shared across CPUs or MMU modes. */
+@@ -70,6 +68,12 @@
+     /* Both tag arrays validate the same indexed RAM addend. */
+     uintptr_t shadow_page_addend[512];
+ #endif
++    /* Keep MMU 0's mask and table nearest to env. The x64 JIT can use
++     * disp8 for both even with the inline shadow arrays enabled. */
++    /* Contains (n_entries - 1) << CPU_TLB_ENTRY_BITS */
++    uintptr_t mask;
++    /* The array of tlb entries itself. */
++    CPUTLBEntry *table;
+ } CPUTLBDescFast QEMU_ALIGNED(2 * sizeof(void *));
+
+ /* Grants run on the owner under the TLB lock, excluding both local
+diff --git a/accel/tcg/tlb-bounds.h b/accel/tcg/tlb-bounds.h
+--- a/accel/tcg/tlb-bounds.h
++++ b/accel/tcg/tlb-bounds.h
+@@ -13,7 +13,7 @@
+  * flushes' memsets and the larger tables made boot 13% slower.
+  */
+ #define CPU_TLB_DYN_MIN_BITS 10
+-#define CPU_TLB_DYN_MAX_BITS (32 - TARGET_PAGE_BITS)
++#define CPU_TLB_DYN_MAX_BITS (CPU_TLB_INDEX_ADDR_BITS - TARGET_PAGE_BITS)
+ #define CPU_TLB_DYN_DEFAULT_BITS 10
+
+ #endif /* ACCEL_TCG_TLB_BOUNDS_H */
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -2294,6 +2294,22 @@
+
+ #define MIN_TLB_MASK_TABLE_OFS  INT_MIN
+
++/* At most 2^(32 - page_bits) entries. A 32-bit shift retains every
++ * possible index bit, including for high canonical addresses. Only the
++ * index is narrow. Keep the table pointer and the access tag full width. */
++static void tcg_out_tlb_index(TCGContext *s, TCGReg entry, TCGReg addr, int ofs)
++{
++    int rexw = TCG_TYPE_PTR == TCG_TYPE_I64 ? P_REXW : 0;
++
++    QEMU_BUILD_BUG_ON(CPU_TLB_INDEX_ADDR_BITS > 32);
++    tcg_out_mov(s, TCG_TYPE_I32, entry, addr);
++    tcg_out_shifti(s, SHIFT_SHR, entry, TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
++    tcg_out_modrm_offset(s, OPC_AND_GvEv, entry, TCG_AREG0,
++                         ofs + offsetof(CPUTLBDescFast, mask));
++    tcg_out_modrm_offset(s, OPC_ADD_GvEv | rexw, entry, TCG_AREG0,
++                         ofs + offsetof(CPUTLBDescFast, table));
++}
++
+ #if TCG_TARGET_REG_BITS == 64 && UINTPTR_MAX == UINT64_MAX && \
+     defined(CONFIG_SOFTMMU) && defined(CONFIG_ATOMIC64) && !defined(CONFIG_PLUGIN)
+ #define TCG_TARGET_HAS_inline_atomic 1
+@@ -2414,13 +2430,7 @@
+     slow = gen_new_label();
+     done = gen_new_label();
+
+-    tcg_out_mov(s, TCG_TYPE_I64, entry, addr);
+-    tcg_out_shifti(s, SHIFT_SHR | P_REXW, entry,
+-                   TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
+-    tcg_out_modrm_offset(s, OPC_AND_GvEv | P_REXW, entry, TCG_AREG0,
+-                         ofs + offsetof(CPUTLBDescFast, mask));
+-    tcg_out_modrm_offset(s, OPC_ADD_GvEv | P_REXW, entry, TCG_AREG0,
+-                         ofs + offsetof(CPUTLBDescFast, table));
++    tcg_out_tlb_index(s, entry, addr, ofs);
+
+     /*
+      * Require natural and guest alignment (therefore no page crossing).
+@@ -2610,8 +2620,7 @@
+     int cmp_ofs = is_ld ? offsetof(CPUTLBEntry, addr_read)
+                         : offsetof(CPUTLBEntry, addr_write);
+     TCGType ttype = TCG_TYPE_I32;
+-    TCGType tlbtype = TCG_TYPE_I32;
+-    int trexw = 0, hrexw = 0, tlbrexw = 0;
++    int trexw = 0;
+     unsigned mem_index = get_mmuidx(oi);
+     unsigned s_mask = (1 << s_bits) - 1;
+     int fast_ofs = tlb_mask_table_ofs(s, mem_index);
+@@ -2619,22 +2628,9 @@
+     if (TCG_TARGET_REG_BITS == 64) {
+         ttype = s->addr_type;
+         trexw = (ttype == TCG_TYPE_I32 ? 0 : P_REXW);
+-        if (TCG_TYPE_PTR == TCG_TYPE_I64) {
+-            hrexw = P_REXW;
+-            tlbtype = TCG_TYPE_I64;
+-            tlbrexw = P_REXW;
+-        }
+-    }
+-
+-    tcg_out_mov(s, tlbtype, TCG_REG_L0, addr);
+-    tcg_out_shifti(s, SHIFT_SHR + tlbrexw, TCG_REG_L0,
+-                    TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
+-
+-    tcg_out_modrm_offset(s, OPC_AND_GvEv + trexw, TCG_REG_L0, TCG_AREG0,
+-                            fast_ofs + offsetof(CPUTLBDescFast, mask));
+-
+-    tcg_out_modrm_offset(s, OPC_ADD_GvEv + hrexw, TCG_REG_L0, TCG_AREG0,
+-                            fast_ofs + offsetof(CPUTLBDescFast, table));
++    }
++
++    tcg_out_tlb_index(s, TCG_REG_L0, addr, fast_ofs);
+
+     /* A shadow miss leaves the naturally aligned tag in L1. A weaker
+      * alignment still needs the last-byte check for page crossing. */

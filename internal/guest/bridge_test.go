@@ -240,3 +240,87 @@ func TestBridgeTimingInvalidMeasurements(t *testing.T) {
 		}
 	}
 }
+
+// Capture the exact fixed-length reader that the native vsock connection
+// receives from net/http after the daemon proxy has forwarded the request.
+type countedUploadConn struct {
+	net.Conn
+	streamed *atomic.Int64
+}
+
+func (c countedUploadConn) ReadFrom(r io.Reader) (int64, error) {
+	_, limited := r.(*io.LimitedReader)
+	n, err := io.Copy(c.Conn, r)
+	if limited {
+		c.streamed.Add(n)
+	}
+	return n, err
+}
+
+func TestBridgeAllowsHealthDuringUploads(t *testing.T) {
+	const size = 2 << 20
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			io.WriteString(w, `{"ok":true}`)
+			return
+		}
+		if n, err := io.Copy(io.Discard, r.Body); err != nil || n != size || r.ContentLength != size {
+			t.Error(n, err, r.ContentLength)
+			return
+		}
+		arrived <- struct{}{}
+		select {
+		case <-release:
+			io.WriteString(w, `{"ok":true}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	var streamed atomic.Int64
+	backend := NewWithDialer(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		return countedUploadConn{c, &streamed}, nil
+	})
+	defer backend.Close()
+	bridge := httptest.NewServer(backend.BridgeHandler())
+	defer bridge.Close()
+	client, err := New(bridge.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 2)
+	payload := make([]byte, size)
+	for _, path := range []string{"/tmp/one.ipa", "/tmp/two.ipa"} {
+		go func() { done <- client.Upload(ctx, path, bytes.NewReader(payload), size) }()
+	}
+	for range 2 {
+		select {
+		case <-arrived:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	health, cancelHealth := context.WithTimeout(ctx, time.Second)
+	_, err = client.Health(health)
+	cancelHealth()
+	close(release)
+	for range 2 {
+		if uploadErr := <-done; uploadErr != nil {
+			t.Error(uploadErr)
+		}
+	}
+	if streamed.Load() < 2*(size-64<<10) {
+		t.Errorf("only %d bytes took the fixed-length path", streamed.Load())
+	}
+	if err != nil {
+		t.Fatal("health blocked behind PUT receipts", err)
+	}
+}

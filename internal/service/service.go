@@ -120,7 +120,7 @@ func (s *Service) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 			}
 		}
 	case "doctor":
-		event, err = s.doctor(ctx)
+		event, err = s.doctor(ctx, request.Name == uiapi.DoctorEnvironmentOnly)
 	case "guest.health", "ipa.inspect", "ipa.install", "app.launch", "connect", "inspect", "install", "launch", "apps.list", "input.type", "device.screenshot":
 		event, err = s.guest(ctx, request, emit)
 	case "path.open":
@@ -185,9 +185,19 @@ func finished(event uiapi.Event, err error) (uiapi.Event, error) {
 	return event, err
 }
 
-func (s *Service) doctor(ctx context.Context) (uiapi.Event, error) {
+func (s *Service) doctor(ctx context.Context, environmentOnly bool) (uiapi.Event, error) {
 	started := time.Now()
-	snapshot, err := s.Load(ctx)
+	var snapshot uiapi.Snapshot
+	var err error
+	if environmentOnly {
+		// The first desktop inventory just loaded. Never take VM locks or
+		// query QMP again to check the host's graphics and storage.
+		var settings uiapi.Settings
+		settings, err = s.loadSettings()
+		snapshot.Settings.DataDir = settings.DataDir
+	} else {
+		snapshot, err = s.Load(ctx)
+	}
 	if err != nil {
 		return uiapi.Event{}, err
 	}
@@ -212,6 +222,9 @@ func (s *Service) doctor(ctx context.Context) (uiapi.Event, error) {
 		environment.Checks = append(environment.Checks, row)
 	}
 	snapshot.Environment = environment
+	if environmentOnly {
+		return uiapi.Event{Snapshot: &snapshot, Stage: "环境检测完成"}, nil
+	}
 	snapshot = s.remember(snapshot)
 	data, _ := json.Marshal(report)
 	return uiapi.Event{ResultJSON: data, Snapshot: &snapshot, Stage: "环境检测完成", Detail: report.Next}, nil

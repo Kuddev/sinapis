@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
@@ -108,10 +110,13 @@ func (c *Client) openSession(ctx context.Context) (*grpc.ClientConn, string, err
 	// The endpoint is a local socket or named pipe. A just-spawned daemon
 	// normally starts listening long before gRPC's default one-second retry.
 	retry := backoff.DefaultConfig
-	retry.BaseDelay = 15 * time.Millisecond
+	retry.BaseDelay = 10 * time.Millisecond
+	var starting atomic.Bool
 	conn, err := grpc.NewClient("passthrough:///sinapis",
 		grpc.WithTransportCredentials(localCredentials{}),
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return dialLocal(ctx, path) }),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return dialSession(ctx, path, &starting)
+		}),
 		grpc.WithConnectParams(grpc.ConnectParams{Backoff: retry, MinConnectTimeout: 8 * time.Second}),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(16<<20)))
 	if err != nil {
@@ -139,7 +144,10 @@ func (c *Client) openSession(ctx context.Context) (*grpc.ClientConn, string, err
 			if owner != nil {
 				defer owner.Close()
 			}
+			starting.Store(true)
+			conn.ResetConnectBackoff()
 			session, err = open(sessionTimeout, true)
+			starting.Store(false)
 		}
 	}
 	if err != nil {
@@ -148,6 +156,25 @@ func (c *Client) openSession(ctx context.Context) (*grpc.ClientConn, string, err
 	}
 	return conn, session.Token, nil
 }
+
+// Only accelerate a missing endpoint during the startup handshake. gRPC
+// retains its normal long backoff after a connected daemon disconnects.
+func dialSession(ctx context.Context, path string, starting *atomic.Bool) (net.Conn, error) {
+	delay := 10 * time.Millisecond
+	for {
+		conn, err := dialLocal(ctx, path)
+		if err == nil || !starting.Load() || !(errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
+			return conn, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+			delay = min(2*delay, 40*time.Millisecond)
+		}
+	}
+}
+
 func startDaemon(root string) (*filelock.Lock, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err

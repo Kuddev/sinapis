@@ -75,6 +75,7 @@ func FirmwareCommand(ctx context.Context, o FirmwareOptions) (*exec.Cmd, error) 
 		args = append(args, "--records-out", o.RecordsPath)
 	}
 	cmd := exec.CommandContext(ctx, o.Helper, args...)
+	hideProcessWindow(cmd)
 	cmd.Dir = o.VMDirectory
 	// Bound output-pipe shutdown if a helper descendant retains a descriptor.
 	cmd.WaitDelay = 2 * time.Second

@@ -144,3 +144,24 @@ func TestAcquireSequenceSurvivesContextRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAcquireSequenceTreatsPublishedSlotAsHint(t *testing.T) {
+	_, b := mapping(t)
+	binary.LittleEndian.PutUint64(b.data[136+320*2:], 17)
+	for _, hint := range []uint32{0, 1, 2, ^uint32(0)} {
+		for _, latest := range []uint64{16, 17, 18} {
+			atomic.StoreUint32(b.u32(24), hint)
+			atomic.StoreUint64(b.u64(16), latest)
+			f, err := b.AcquireSequence(17)
+			if err != nil || f.slot != 2 {
+				t.Fatal("missed exact frame", hint, latest, err)
+			}
+			f.Release()
+			for i := range 3 {
+				if atomic.LoadUint32(b.u32(128+320*i)) != 0 {
+					t.Fatal("leaked reader pin", i)
+				}
+			}
+		}
+	}
+}

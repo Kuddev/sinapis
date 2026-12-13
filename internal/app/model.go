@@ -55,6 +55,7 @@ type Model struct {
 	canvas                     *gfx.Canvas
 	operationStarted           time.Duration
 	dockDevices                []int
+	dockCount, deviceHint      int
 	deviceView                 deviceView
 	observing                  bool
 	miniGraphs                 map[badgeKey]*miniGraph
@@ -140,6 +141,8 @@ type Model struct {
 	snapshotName, snapActive, snapPrevActive, snapEjectName string
 	snapSwitchAt, snapFlashAt, snapEjectAt                 time.Duration
 	mcpCopiedAt                                            time.Duration
+	settingsSectionAt                                      time.Duration
+	settingsShortcutsOpen                                  bool
 	ipaPaths                                               map[string]string
 	ctx                                                    context.Context
 	close                                                  context.CancelFunc
@@ -325,7 +328,7 @@ func isBackgroundAction(action string) bool {
 }
 
 func (m *Model) run(request uiapi.Request) {
-	if m.loading || m.backend == nil {
+	if m.loading || m.backend == nil || (request.Action == "doctor" && m.doctorUI.startup) {
 		return
 	}
 	if isBackgroundAction(request.Action) {
@@ -465,6 +468,13 @@ func (m *Model) accept(msg message) {
 			return
 		}
 		e := msg.event
+		if op.action == "doctor" {
+			if e.Finished {
+				delete(m.bgOps, msg.operation)
+				m.acceptStartupDoctor(e)
+			}
+			return
+		}
 		if e.Snapshot != nil && e.Err == nil && e.Snapshot.Revision >= m.state.Revision {
 			dirty := m.settings != m.state.Settings
 			environment := retainEnvironmentReport(m.state.Environment, e.Snapshot.Environment)
@@ -635,7 +645,7 @@ func (m *Model) accept(msg message) {
 		m.run(uiapi.Request{Action: "settings", Settings: next})
 	}
 	if msg.operation == 0 && e.Err == nil && m.state.Settings.Onboarded {
-		m.checkEnvironmentIfStale()
+		m.startEnvironmentCheck()
 	}
 }
 

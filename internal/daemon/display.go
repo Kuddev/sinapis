@@ -15,36 +15,58 @@ import (
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
-// ActiveDisplayDevice returns the fields needed for display admission. The
-// active process owns the launch spec. OpenDisplay rechecks the VM and QMP.
-func (m *Manager) ActiveDisplayDevice(id string) *uiapi.Device {
+var errInactiveDisplay = errors.New("设备没有可连接的原生显示进程")
+
+// ActiveDisplayTarget reads the manifest once per subscription. Bind to the
+// process that supplied the capabilities, even if the VM ID is reused.
+func (m *Manager) ActiveDisplayTarget(id string) (uiapi.DisplayBackend, *uiapi.Device) {
 	m.mu.Lock()
 	p := m.active[id]
-	if p == nil || p.record.Engine != uiapi.NativeIOSEngine {
+	if p == nil || p.record.Engine != uiapi.NativeIOSEngine || p.record.ID != id {
 		m.mu.Unlock()
-		return nil
+		return nil, nil
 	}
 	r := p.record
 	m.mu.Unlock()
-	return &uiapi.Device{
-		ID: r.ID, State: r.State, DisplayHz: engine.DisplayHz(r.DisplayHz),
-		Capabilities: engine.Capabilities(r.Engine, r.Runtime),
-	}
+	caps := engine.Capabilities(r.Engine, r.Runtime)
+	available := caps["console.embed"].Available && caps["frames.shm"].Available
+	touch := caps[uiapi.InputTouch].Available
+	open := uiapi.DisplayBackendFunc(func(ctx context.Context, req uiapi.DisplayRequest) (uiapi.DisplaySession, error) {
+		if req.ID != id || !available {
+			return nil, errors.New("设备未提供该原生共享画面")
+		}
+		return m.openActiveDisplay(ctx, req, p, touch)
+	})
+	return open, &uiapi.Device{ID: id, State: r.State, DisplayHz: engine.DisplayHz(r.DisplayHz), Capabilities: caps}
 }
 
 func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiapi.DisplaySession, error) {
-	spec, err := m.library.Read(r.ID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	id, err := m.activeID(r.ID)
 	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	p := m.active[spec.ID]
-	if p == nil || p.record.Engine != "sinapis-ios" || p.qmp == "" ||
-		(p.record.State != "starting" && p.record.State != "running" && p.record.State != "paused") {
-		m.mu.Unlock()
-		return nil, errors.New("设备没有可连接的原生显示进程")
+	r.ID = id
+	target, _ := m.ActiveDisplayTarget(r.ID)
+	if target == nil {
+		return nil, errInactiveDisplay
 	}
-	profile := p.record.Spec.NativeGuestID()
+	return target.OpenDisplay(ctx, r)
+}
+
+func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest, p *process, touch bool) (uiapi.DisplaySession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	if p.qmp == "" || !m.canProbe(p) {
+		m.mu.Unlock()
+		return nil, errInactiveDisplay
+	}
+	spec := p.record.Spec
+	profile := spec.NativeGuestID()
 	desktop := profile == vm.MacOSARM64
 	if desktop {
 		if !p.control.TryLock() {
@@ -52,17 +74,22 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 			return nil, errors.New("设备正在处理另一项控制操作")
 		}
 		defer p.control.Unlock()
+	} else if p.channels != nil {
+		if !p.channels.displayGate.TryRLock() {
+			m.mu.Unlock()
+			return nil, engine.ErrSnapshotBusy
+		}
+		defer p.channels.displayGate.RUnlock()
 	}
 	qmp, done := p.qmp, p.done
 	var guestClient *guest.Client
 	if p.channels != nil {
 		guestClient = p.channels.client
+		if p.channels.displayQMP != "" {
+			qmp = p.channels.displayQMP
+		}
 	}
 	m.mu.Unlock()
-	caps := engine.Capabilities(spec.Engine, spec.Runtime)
-	if !caps["console.embed"].Available {
-		return nil, errors.New("此引擎产物尚未提供原生共享画面")
-	}
 	sessionCtx, cancel := context.WithCancel(ctx)
 	if r.FPS == 0 {
 		r.FPS = uint32(engine.DisplayHz(spec.DisplayHz))
@@ -72,29 +99,27 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 		cancel()
 		return nil, err
 	}
-	s := &displaySession{native: native, guest: guestClient, updates: make(chan uiapi.DisplayUpdate, 1), ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), caps: caps}
+	s := &displaySession{native: native, guest: guestClient, updates: make(chan uiapi.DisplayUpdate, 1), ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), touch: touch}
 	if desktop {
 		s.desktop = true
 		s.scale = int(r.Scale)
 		s.rescan = make(chan struct{}, 1)
 		s.resolved = make(chan desktopResolution, 1)
-		m.mu.Lock()
-		if m.active[spec.ID] != p || !m.canProbe(p) {
-			m.mu.Unlock()
-			cancel()
-			native.Close()
-			return nil, errors.New("连接画面时客体已退出")
-		}
-		p.desktop = s
+	}
+	m.mu.Lock()
+	if !m.canProbe(p) {
 		m.mu.Unlock()
-		go func() {
-			<-s.done
-			m.mu.Lock()
-			if p.desktop == s {
-				p.desktop = nil
-			}
-			m.mu.Unlock()
-		}()
+		cancel()
+		native.Close()
+		return nil, errors.New("连接画面时客体已退出")
+	}
+	if desktop {
+		p.desktop = s
+	} else if p.channels != nil {
+		p.channels.phones[r.Display] = s
+	}
+	m.mu.Unlock()
+	if desktop {
 		go s.resolveDesktop(m, p)
 	} else {
 		s.guestReady = func() bool {
@@ -109,6 +134,14 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 			cancel()
 		case <-sessionCtx.Done():
 		}
+		<-s.done
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if p.desktop == s {
+			p.desktop = nil
+		} else if p.channels != nil && p.channels.phones[r.Display] == s {
+			p.channels.phones[r.Display] = nil
+		}
 	}()
 	go s.forward()
 	return s, nil
@@ -120,7 +153,7 @@ type displaySession struct {
 	cancel     context.CancelFunc
 	done       chan struct{}
 	updates    chan uiapi.DisplayUpdate
-	caps       map[string]uiapi.Capability
+	touch      bool
 	guest      *guest.Client
 	guestReady func() bool
 	inputMu    sync.Mutex
@@ -137,18 +170,15 @@ func (s *displaySession) Send(ctx context.Context, input uiapi.DisplayInput) err
 	if input.Button != "" {
 		return errors.New("此原生引擎尚未实现该设备按键")
 	}
-	if !s.caps[uiapi.InputTouch].Available {
+	if !s.touch {
 		return errors.New("此引擎产物尚未验证触摸输入")
 	}
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
-	if s.desktop {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return s.native.SendInput(ctx, input.Events)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if !s.inputReady {
+	if !s.desktop && !s.inputReady {
 		if s.guest == nil {
 			return errors.New("客体触屏通道尚未就绪")
 		}
@@ -175,12 +205,24 @@ func prepareTouchscreen(ctx context.Context, ready func(context.Context) (bool, 
 	if err := reconnect(ctx); err != nil {
 		return err
 	}
+	// A QMP reconnect can finish just before HID enumeration. Retry early,
+	// then return to the normal 100 ms cadence if the guest stays busy.
+	delay := 10 * time.Millisecond
+	var timer *time.Timer
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		available, err = ready(ctx)
 		if err != nil || available {
 			return err
 		}
-		timer := time.NewTimer(100 * time.Millisecond)
+		if timer == nil {
+			timer = time.NewTimer(delay)
+		} else {
+			timer.Reset(delay)
+		}
+		delay = min(delay*2, 100*time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -267,13 +309,19 @@ func (s *displaySession) forwardUpdates(source <-chan engine.NativeDisplayUpdate
 						s.requestResolution()
 					}
 				}
-				out.Frame = &uiapi.DisplayFrame{
-					Dirty: f.Dirty, Texture: f.SharedTexture(),
-					Frame: &uiapi.Frame{Revision: update.Revision, Width: f.Width, Height: f.Height, Stride: f.Stride, BGRA: f.Pixels},
-					Descriptor: &uiapi.FrameDescriptor{Path: update.Path, Generation: update.Generation, Sequence: f.Sequence, Revision: update.Revision,
+				// Pixels stay mapped. The three metadata records have one lease
+				// lifetime, so allocate them together on the forwarding path.
+				lease := &struct {
+					frame      uiapi.DisplayFrame
+					pixels     uiapi.Frame
+					descriptor uiapi.FrameDescriptor
+				}{
+					pixels: uiapi.Frame{Revision: update.Revision, Width: f.Width, Height: f.Height, Stride: f.Stride, BGRA: f.Pixels},
+					descriptor: uiapi.FrameDescriptor{Path: update.Path, Generation: update.Generation, Sequence: f.Sequence, Revision: update.Revision,
 						Width: uint32(f.Width), Height: uint32(f.Height), Stride: uint32(f.Stride), TimestampNS: f.TimestampNS, ABIVersion: uiapi.FrameABIVersion, Format: uiapi.FrameBGRA8},
-					Release: f.Release,
 				}
+				lease.frame = uiapi.DisplayFrame{Frame: &lease.pixels, Descriptor: &lease.descriptor, Dirty: f.Dirty, Texture: f.SharedTexture(), Release: f.Release}
+				out.Frame = &lease.frame
 			}
 			s.updates <- out
 		}

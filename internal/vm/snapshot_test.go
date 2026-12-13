@@ -15,7 +15,8 @@ import (
 )
 
 func TestSparseSnapshotPreservesOffsetsLengthAndHash(t *testing.T) {
-	for _, name := range []string{"empty", "zero", "mixed", "last-byte"} {
+	buf := new(snapshotBuffer)
+	for _, name := range []string{"empty", "zero", "mixed", "last-byte", "dense", "interleaved"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
@@ -26,17 +27,21 @@ func TestSparseSnapshotPreservesOffsetsLengthAndHash(t *testing.T) {
 				data = nil
 			case "mixed":
 				data[size], data[2*size-1], data[3*size+1] = 1, 2, 3
+			case "dense":
+				data = bytes.Repeat([]byte{0xd2}, len(data))
+			case "interleaved":
+				data[0], data[3*size], data[4*size], data[len(data)-1] = 1, 2, 3, 4
 			case "last-byte":
 				data[len(data)-1] = 42
 			}
 			if err := os.WriteFile(src, data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			n, digest, err := copyFileHashed(t.Context(), src, dst)
+			n, digest, err := buf.copyFileHashed(t.Context(), src, dst)
 			if err != nil || n != int64(len(data)) || digest != fmt.Sprintf("%x", sha256.Sum256(data)) {
 				t.Fatal(n, digest, err)
 			}
-			if _, _, err := copyFileHashed(t.Context(), src, dst); !errors.Is(err, os.ErrExist) {
+			if _, _, err := buf.copyFileHashed(t.Context(), src, dst); !errors.Is(err, os.ErrExist) {
 				t.Fatal("must not overwrite existing data when skipping zeros", err)
 			}
 			got, err := os.ReadFile(dst)
@@ -211,5 +216,20 @@ func TestCreateSnapshotInitializesOverlayWithQEMUImg(t *testing.T) {
 	}
 	if rec.OverlayBytes != int64(len(overlay)) {
 		t.Fatalf("overlay bytes mismatch: %d vs %d", rec.OverlayBytes, len(overlay))
+	}
+}
+
+func TestSnapshotPersistsCloneTaskInFirstPublication(t *testing.T) {
+	dir := cloneSource(t)
+	if err := os.WriteFile(filepath.Join(dir, overlayName), []byte("delta"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := createSnapshot(t.Context(), dir, "clean", SnapshotOptions{}, "provision-1", new(snapshotBuffer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := ListSnapshots(dir)
+	if err != nil || len(list) != 1 || list[0].CloneTaskID != "provision-1" || list[0] != rec {
+		t.Fatalf("published clone metadata: %+v, %v", list, err)
 	}
 }

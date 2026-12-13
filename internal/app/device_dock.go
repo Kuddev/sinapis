@@ -2,7 +2,7 @@ package app
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/Kuddev/mujica-ui/gfx"
 	"github.com/Kuddev/mujica-ui/icons/lucide"
@@ -26,19 +26,32 @@ func dockRank(state string) int {
 	}
 }
 func (m *Model) indexDock() {
+	// The dock displays only the first few rows. Insert in input order so
+	// equal state and last-use timestamps keep the library's stable order.
 	m.dockDevices = m.dockDevices[:0]
-	for i, d := range m.state.Devices {
-		if releasedSystem(d.System) {
-			m.dockDevices = append(m.dockDevices, i)
+	m.dockCount = 0
+	for i := range m.state.Devices {
+		d := &m.state.Devices[i]
+		if !releasedSystem(d.System) {
+			continue
+		}
+		m.dockCount++
+		rank := dockRank(d.State)
+		pos := len(m.dockDevices)
+		for pos > 0 {
+			prev := &m.state.Devices[m.dockDevices[pos-1]]
+			if r := dockRank(prev.State); r < rank || r == rank && !d.LastUsed.After(prev.LastUsed) {
+				break
+			}
+			pos--
+		}
+		if pos < design.SidebarLimit {
+			if len(m.dockDevices) == design.SidebarLimit {
+				m.dockDevices = m.dockDevices[:design.SidebarLimit-1]
+			}
+			m.dockDevices = slices.Insert(m.dockDevices, pos, i)
 		}
 	}
-	sort.SliceStable(m.dockDevices, func(i, j int) bool {
-		a, b := m.state.Devices[m.dockDevices[i]], m.state.Devices[m.dockDevices[j]]
-		if dockRank(a.State) != dockRank(b.State) {
-			return dockRank(a.State) < dockRank(b.State)
-		}
-		return a.LastUsed.After(b.LastUsed)
-	})
 }
 
 func (m *Model) deviceDock(c ui.C, compact bool) {
@@ -65,7 +78,7 @@ func (m *Model) deviceDock(c ui.C, compact bool) {
 		return
 	}
 	limit := design.SidebarLimit
-	if len(m.dockDevices) > limit {
+	if m.dockCount > limit {
 		limit--
 	}
 	for _, index := range m.dockDevices[:min(limit, len(m.dockDevices))] {
@@ -74,8 +87,8 @@ func (m *Model) deviceDock(c ui.C, compact bool) {
 		// identity, so painting a stopped row cannot overwrite a running row.
 		ui.Column(c.Key(device.ID)).FillWidth().Children(func() { m.dockRow(c, device, compact) })
 	}
-	if len(m.dockDevices) > design.SidebarLimit {
-		label := fmt.Sprintf(m.tr("全部设备 · %d"), len(m.dockDevices))
+	if m.dockCount > design.SidebarLimit {
+		label := fmt.Sprintf(m.tr("全部设备 · %d"), m.dockCount)
 		b := ui.Button(c, label).Ghost().Small().FillWidth()
 		if compact {
 			b.Icon(lucide.ChevronRight).IconOnly().Tooltip(label)

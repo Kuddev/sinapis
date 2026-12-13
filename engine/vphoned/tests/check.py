@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import shutil
+import sys
 import subprocess
 import tempfile
 
@@ -34,7 +35,8 @@ def fixture(icli, vphone):
     launch = (icli / "IcliLaunch/Launch.swift").read_text()
     guest = (vphone / "VPhoneDaemon/Daemon/GuestAPI.swift").read_text()
     code = (
-        section(system, "public func registeredApplication", "/// LaunchServices' registrations")
+        section(launch, "private final class FocusRead", "public func frontmostApp")
+        + section(system, "public func registeredApplication", "/// LaunchServices' registrations")
         + section(apps, "private func liveApplicationPIDs", "public func runningApps")
         + section(apps, "public func killApp", "/// Installs a .deb")
         + launch[launch.index("public func launchApp("):]
@@ -80,7 +82,10 @@ def main():
         test = work / "main.swift"
         for program in (fixture(work / "icli/Sources", work / "vphone"), device_fixture(work / "vphone")):
             test.write_text(program)
-            subprocess.run([opt.frontend, "-swift-version", "5", "-interpret", str(test)], check=True)
+            sdk = []
+            if sys.platform == "darwin":
+                sdk = ["-sdk", subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()]
+            subprocess.run([opt.frontend, *sdk, "-swift-version", "5", "-interpret", str(test)], check=True)
 
 
 if __name__ == "__main__":

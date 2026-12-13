@@ -111,22 +111,20 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 	if err := ctx.Err(); err != nil {
 		return finish(uiapi.Event{}, err)
 	}
+	if request.Action == "refresh" {
+		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		snapshot, err := b.load(bounded, true)
+		if err != nil {
+			return finish(uiapi.Event{Stage: "资料库刷新失败"}, err)
+		}
+		return finish(uiapi.Event{Stage: "资料库已更新", Snapshot: &snapshot}, nil)
+	}
 	options, _, _, _ := b.config()
 	controller := b.controller(options)
 	var event uiapi.Event
 	var err error
 	switch request.Action {
-	case "refresh":
-		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		var records []vm.Record
-		records, err = controller.List(bounded)
-		if err == nil {
-			b.setRecords(records)
-			event, err = b.snapshotEvent(ctx, "资料库已更新")
-		} else {
-			event.Stage = "资料库刷新失败"
-		}
 	case "ai.ui_snapshot":
 		event, err = readUITree(ctx, controller, request.ID)
 	case "vm.display-scale", "vm.configure":

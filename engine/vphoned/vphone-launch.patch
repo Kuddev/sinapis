@@ -1,6 +1,6 @@
 --- a/VPhoneDaemon/Daemon/APIWire.swift
 +++ b/VPhoneDaemon/Daemon/APIWire.swift
-@@ -38,7 +38,18 @@
+@@ -38,7 +38,18 @@ enum APIWire {
 
      static func execute(_ request: APIRequest) -> APIReply {
 +        encode(responseBody(request), id: request.id)
@@ -20,7 +20,7 @@
 +            return ["result": result]
          } catch {
              var body: [String: Any]
-@@ -58,8 +69,5 @@
+@@ -58,8 +69,5 @@ enum APIWire {
                  body = ["code": "operation_failed", "message": String(describing: error)]
              }
 -            return .json(status: 400, [
@@ -32,7 +32,7 @@
      }
 --- a/VPhoneDaemon/Daemon/GuestAPI+Device.swift
 +++ b/VPhoneDaemon/Daemon/GuestAPI+Device.swift
-@@ -66,6 +66,13 @@
+@@ -66,6 +66,13 @@ extension GuestAPI {
              info["jailbreak"] = jailbreakInfo()
              info["network"] = networkInfo()
 -            info["screen"] = activeScreenState(lock: info["lock"] as? [String: Any])
@@ -50,7 +50,7 @@
              info["volume"] = volume()
 --- a/VPhoneDaemon/Daemon/GuestAPI+PointGeometry.swift
 +++ b/VPhoneDaemon/Daemon/GuestAPI+PointGeometry.swift
-@@ -22,6 +22,8 @@
+@@ -22,6 +22,8 @@ extension GuestAPI {
      }
 
 -    static func activeScreenState(lock existingLock: [String: Any]? = nil) -> [String: Any] {
@@ -63,7 +63,7 @@
              let failure = error as? IcliError
 --- a/VPhoneDaemon/Daemon/GuestAPI.swift
 +++ b/VPhoneDaemon/Daemon/GuestAPI.swift
-@@ -54,6 +54,9 @@
+@@ -54,6 +54,9 @@ enum GuestAPI {
          let ip = preferredAddress(networkInfo()["addresses"] as? [String] ?? [])
          let version = ProcessInfo.processInfo.operatingSystemVersion
 -        return [
@@ -74,7 +74,7 @@
 +            "sinapis_device": ["ios_version": ios, "product_type": machine],
              "api_version": 1,
              "status": "ok",
-@@ -61,9 +64,13 @@
+@@ -61,9 +64,13 @@ enum GuestAPI {
              "binary_hash": binaryHash,
              "instance": instance,
 -            "ios": "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)",
@@ -90,7 +90,7 @@
 +            var capabilities = [
                  "touch",
                  "touch2",
-@@ -126,7 +133,14 @@
+@@ -126,7 +133,14 @@ enum GuestAPI {
                  "motion_attitude",
                  "methods",
 -            ] + pointerCapabilities() + scriptCapabilities() + GuestHomePodDisplay.capabilities
@@ -108,7 +108,7 @@
 +        return report
      }
 
-@@ -134,6 +148,5 @@
+@@ -134,6 +148,5 @@ enum GuestAPI {
      /// AssistiveTouch, but may explicitly opt in to host pointer forwarding.
      /// Advertising the transport does not promise that iOS consumes it.
 -    private static func pointerCapabilities() -> [String] {
@@ -116,54 +116,94 @@
 +    private static func pointerCapabilities(_ machine: String) -> [String] {
          if machine.hasPrefix("iPad") { return ["pointer_scroll", "pointer_buttons"] }
          guard machine.hasPrefix("iPhone"),
-@@ -178,4 +191,46 @@
-             pointSize: (Double(pointWidth), Double(pointHeight)),
-         )
-+    }
-+
+@@ -180,4 +193,86 @@ enum GuestAPI {
+     }
+
 +    private static func launchWithEvidence(_ id: String) throws -> [String: Any] {
 +        let start = DispatchTime.now().uptimeNanoseconds
 +        var wasRunning = false
++        var registered = start
 +        var request = start
 +        var accepted = start
++        var firstPID: UInt64?
++        var focal: UInt64?
++        var checkingPID = true
++        var pidQueryNS: UInt64 = 0
 +        var verified = false
 +        var timeout: IcliError?
 +        do {
 +            _ = try launchAppObserving(
 +                id,
 +                willRequest: {
++                    registered = DispatchTime.now().uptimeNanoseconds
 +                    wasRunning = try runningAppPID(id) != nil
 +                    request = DispatchTime.now().uptimeNanoseconds
 +                },
 +                accepted: { accepted = DispatchTime.now().uptimeNanoseconds },
++                observing: {
++                    // Only a targeted RBS read while the launch is pending. Never
++                    // fall back to a process scan inside the observation loop.
++                    guard checkingPID, firstPID == nil else { return }
++                    let begin = DispatchTime.now().uptimeNanoseconds
++                    let ids = applicationProcessIDs(id)
++                    let end = DispatchTime.now().uptimeNanoseconds
++                    pidQueryNS += end - begin
++                    if let ids {
++                        if !ids.isEmpty { firstPID = end }
++                    } else {
++                        checkingPID = false
++                    }
++                },
 +                matched: { front in
 +                    verified = front["verified"] as? Bool == true && front["bundle_id"] as? String == id
++                    if verified { focal = DispatchTime.now().uptimeNanoseconds }
 +                }
 +            )
 +        } catch let IcliError.failed(message) where message == "app did not become frontmost: \(id)" {
 +            timeout = .failed(message)
 +        }
++        let lookup = DispatchTime.now().uptimeNanoseconds
 +        let pid = (try? runningAppPID(id)) ?? 0
++        let observed = DispatchTime.now().uptimeNanoseconds
++        pidQueryNS += observed - lookup
++        if pid > 0, firstPID == nil { firstPID = observed }
 +        if let timeout, pid <= 0 { throw timeout }
 +        // A weak match or a timeout can become verifiable during the PID lookup.
 +        if !verified {
 +            let front = frontmostApp()
 +            verified = front["verified"] as? Bool == true && front["bundle_id"] as? String == id
++            if verified { focal = DispatchTime.now().uptimeNanoseconds }
 +        }
 +        var reply: [String: Any] = ["pid": pid, "frontmost_verified": verified]
 +        if let timeout, !verified {
 +            guard !wasRunning else { throw timeout }
 +            reply["warning"] = "App process started, but foreground state could not be confirmed"
 +        }
-+        reply["sinapis_timing"] = [
++        let end = DispatchTime.now().uptimeNanoseconds
++        func ms(_ ns: UInt64) -> Double { Double(ns) / 1_000_000 }
++        var stages = [
++            "ls_query": ms(registered - start),
++            "rbs_before": ms(request - registered),
++            "spawn": ms(accepted - request),
++            "pid_queries": ms(pidQueryNS),
++            "total": ms(end - start),
++        ]
++        // These milestones share the system acceptance origin, not additive spans.
++        if let firstPID { stages["pid_ready"] = ms(firstPID - accepted) }
++        if let focal { stages["foreground_confirm"] = ms(focal - accepted) }
++        let timing: [String: Any] = [
++            "stages_ms": stages,
 +            "preflight_us": (request - start) / 1000,
 +            "launch_app_us": (accepted - request) / 1000,
-+            "foreground_us": (DispatchTime.now().uptimeNanoseconds - accepted) / 1000,
++            "foreground_us": (end - accepted) / 1000,
 +        ]
++        reply["sinapis_timing"] = timing
 +        return reply
-     }
-
-@@ -238,35 +293,8 @@
++    }
++
+     static func executeCore(_ m: CoreMethod, _ params: [String: Any]) throws -> [String: Any] {
+         switch m {
+@@ -238,35 +333,8 @@ enum GuestAPI {
              if let url = params["url"] as? String {
                  _ = try openAppURL(url, bundleID: id)
 -            } else {
@@ -188,7 +228,9 @@
 -                        "warning": "App process started, but foreground state could not be confirmed",
 -                    ]
 -                }
--            }
++                let pid = try? runningAppPID(id)
++                return ["pid": pid ?? 0, "frontmost_verified": false]
+             }
 -            let running = try? runningApps()["apps"] as? [[String: Any]]
 -            let front = frontmostApp()
 -            return [
@@ -197,14 +239,15 @@
 -                    && front["verified"] as? Bool == true
 -                    && front["bundle_id"] as? String == id,
 -            ]
-+                let pid = try? runningAppPID(id)
-+                return ["pid": pid ?? 0, "frontmost_verified": false]
-+            }
 +            return try launchWithEvidence(id)
          case .appsTerminate:
              return try killApp(string(params, "bundle_id"), force: true)
-@@ -277,14 +305,16 @@
+@@ -276,15 +344,20 @@ enum GuestAPI {
+         case .appsForeground:
              let front = frontmostApp()
++            if let source = front["source"] as? String, source == "focus_busy" || source == "focus_timeout" {
++                throw IcliError.failed(source)
++            }
              let id = front["bundle_id"] as? String ?? ""
 -            let apps = try searchApps(id)["apps"] as? [[String: Any]] ?? []
 -            let running = try runningApps()["apps"] as? [[String: Any]] ?? []
@@ -229,7 +272,7 @@
                  "source": front["source"] ?? "",
 --- a/VPhoneDaemon/Daemon/GuestAPICoreMethods.swift
 +++ b/VPhoneDaemon/Daemon/GuestAPICoreMethods.swift
-@@ -103,4 +103,5 @@
+@@ -103,4 +103,5 @@ enum CoreMethod: String, GuestMethod {
                                           .required("frontmost_verified", .boolean),
                                           .required("pid", .integer),
 +                                         .optional("sinapis_timing", .object).open(),
@@ -237,7 +280,7 @@
          case .appsTerminate: MethodSpec(.required("bundle_id", .string, "Bundle id of the app to stop"),
 --- a/VPhoneDaemon/Daemon/GuestHyperTextHandler.swift
 +++ b/VPhoneDaemon/Daemon/GuestHyperTextHandler.swift
-@@ -335,6 +335,29 @@
+@@ -335,6 +335,29 @@ private final class HTTPJob: @unchecked Sendable {
      }
 
 +    // Never queue full snapshots behind a stuck system service or hold up

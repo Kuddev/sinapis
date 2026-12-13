@@ -18,17 +18,21 @@ import (
 
 // nativeChannels lives with the engine process, independent of any UI window.
 type nativeChannels struct {
-	mu       sync.Mutex
-	listener net.Listener
-	http     *http.Server
-	client   *guest.Client
-	probe    guestProbe
-	ram      *os.File
-	mux      *nativevsock.Mux
-	ready    chan struct{}
-	closed   chan struct{}
-	once     sync.Once
-	wg       sync.WaitGroup
+	// Opening a phone display and freezing existing input must not overlap.
+	displayQMP  string
+	displayGate sync.RWMutex
+	phones      [16]*displaySession // protected by Manager.mu
+	mu          sync.Mutex
+	listener    net.Listener
+	http        *http.Server
+	client      *guest.Client
+	probe       guestProbe
+	ram         *os.File
+	mux         *nativevsock.Mux
+	ready       chan struct{}
+	closed      chan struct{}
+	once        sync.Once
+	wg          sync.WaitGroup
 }
 
 func prepareNative(spec *vm.Spec, qmp string, translationThreads int) (*exec.Cmd, *nativeChannels, error) {
@@ -58,6 +62,19 @@ func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first 
 		s.Close()
 		return nil, nil, err
 	}
+	if qmp != "" {
+		s.displayQMP, err = nativeMonitorAddress()
+		if err == nil && s.displayQMP == qmp {
+			err = errors.New("显示与控制端口冲突，请重试启动")
+		}
+		if err == nil {
+			err = engine.ConfigureDisplayMonitor(cmd, s.displayQMP)
+		}
+		if err != nil {
+			s.Close()
+			return nil, nil, err
+		}
+	}
 	engine.ConfigureFrameTextures(cmd)
 	if ram != nil {
 		// The first ExtraFile becomes fd 3. Ownership locks are appended later.
@@ -79,7 +96,7 @@ func (s *nativeChannels) dialGuest(ctx context.Context, port uint32) (net.Conn, 
 		return nil, ctx.Err()
 	case <-s.closed:
 		return nil, net.ErrClosed
-	case <-s.ready:
+	case <-s.bindingReady():
 	}
 	s.mu.Lock()
 	mux := s.mux
@@ -90,8 +107,38 @@ func (s *nativeChannels) dialGuest(ctx context.Context, port uint32) (net.Conn, 
 	return mux.DialContext(ctx, port)
 }
 
+// Each disconnected interval has its own signal. A first-boot notification
+// cannot establish that the transport survived a loadvm.
+func (s *nativeChannels) bindingReady() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ready
+}
+
+// Capture the pre-load transport. The replacement can arrive before the QMP
+// reply on Windows. Never retire that new socket or wait for the old TCP EOF.
+func (s *nativeChannels) beforeRestore() func() {
+	s.mu.Lock()
+	old := s.mux
+	s.mu.Unlock()
+	return func() {
+		if old != nil {
+			s.unbind(old)
+			old.Close()
+		}
+	}
+}
+
+func (s *nativeChannels) unbind(old *nativevsock.Mux) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mux == old {
+		s.mux = nil
+		s.ready = make(chan struct{})
+	}
+}
+
 func (s *nativeChannels) acceptLoop(cid uint32) {
-	first := true
 	for {
 		conn, err := s.listener.Accept()
 		if err != nil {
@@ -115,9 +162,8 @@ func (s *nativeChannels) acceptLoop(cid uint32) {
 		// Accept immediately and replace the stale mux instead of blocking on it.
 		previous := s.mux
 		s.mux = mux
-		if first {
+		if previous == nil {
 			close(s.ready)
-			first = false
 		}
 		s.mu.Unlock()
 		if previous != nil {
@@ -131,11 +177,7 @@ func (s *nativeChannels) acceptLoop(cid uint32) {
 			case <-current.Done():
 			}
 			current.Close()
-			s.mu.Lock()
-			if s.mux == current {
-				s.mux = nil
-			}
-			s.mu.Unlock()
+			s.unbind(current)
 		}(mux)
 	}
 }

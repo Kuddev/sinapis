@@ -68,16 +68,12 @@ func (m *Manager) checkProcessReady(ctx context.Context, p *process, background 
 			probeCtx, cancel := context.WithCancel(ctx)
 			check = &readyCheck{done: make(chan struct{}), cancel: cancel}
 			p.readiness = check
-			timeout := 30 * time.Second
-			warm := p.warmStart && p.record.State == "starting"
-			shortDial := warm && p.record.NativeGuestID() == vm.IOSARM64
-			if warm && p.record.NativeGuestID() == vm.MacOSARM64 {
-				// A restored vsock can accept a stream before the guest is
-				// listening. Retry a stalled first request on a fresh stream.
-				timeout = 2 * time.Second
+			var resume vm.GuestProfileID
+			if p.warmStart && p.record.State == "starting" {
+				resume = p.record.NativeGuestID()
 			}
 			m.mu.Unlock()
-			err := check.probe(probeCtx, p, timeout, shortDial)
+			err := check.probe(probeCtx, p, resume)
 			cancel()
 			if err == nil {
 				m.confirmNativeReady(p)
@@ -118,7 +114,7 @@ func (m *Manager) checkProcessReady(ctx context.Context, p *process, background 
 	}
 }
 
-func (check *readyCheck) probe(ctx context.Context, p *process, timeout time.Duration, shortDial bool) error {
+func (check *readyCheck) probe(ctx context.Context, p *process, resume vm.GuestProfileID) error {
 	go func() {
 		select {
 		case <-p.done:
@@ -127,11 +123,26 @@ func (check *readyCheck) probe(ctx context.Context, p *process, timeout time.Dur
 		}
 	}()
 	select {
-	case <-p.channels.ready:
+	case <-p.channels.bindingReady():
+	case <-p.channels.closed:
+		return errors.New("引擎客体通道已关闭")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	delay := 50 * time.Millisecond
+	timeout := 30 * time.Second
+	shortDial := resume == vm.IOSARM64
+	if resume == vm.MacOSARM64 {
+		// A restored vsock can accept a stream before the guest is listening.
+		timeout = 2 * time.Second
+	}
+
+	// Bound detection lag during startup, then return to a low probe rate
+	// during long migrations or outages. Start the window at channel binding.
+	delay, ceiling, window := 50*time.Millisecond, time.Second, 5*time.Minute
+	if resume != "" {
+		delay, ceiling, window = 25*time.Millisecond, 250*time.Millisecond, 10*time.Second
+	}
+	until := time.Now().Add(window)
 	var timer *time.Timer
 	for {
 		if err := ctx.Err(); err != nil {
@@ -156,7 +167,10 @@ func (check *readyCheck) probe(ctx context.Context, p *process, timeout time.Dur
 		}
 		// Back off between attempt starts. A slow failure already paid the delay.
 		wait := delay - time.Since(start)
-		delay = min(delay*2, 2*time.Second)
+		if !start.Before(until) {
+			ceiling = 2 * time.Second
+		}
+		delay = min(delay*2, ceiling)
 		if wait <= 0 {
 			continue
 		}

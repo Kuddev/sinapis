@@ -68,7 +68,7 @@ func InstallWithProgress(ctx context.Context, client Guest, path string, launch 
 
 type Progress func(stage string, progress float32, bundleID string, size int64)
 
-func installFile(ctx context.Context, client Guest, device *ipa.Device, f *os.File, expectedID string, launch bool, update Progress) (Result, error) {
+func installFile(ctx context.Context, client Guest, device *ipa.Device, f *os.File, launch bool, update Progress) (Result, error) {
 	var result Result
 	notify := func(stage string, progress float32) {
 		if update != nil {
@@ -102,9 +102,6 @@ func installFile(ctx context.Context, client Guest, device *ipa.Device, f *os.Fi
 	if err != nil && !(errors.Is(err, ipa.ErrMissingDependency) && result.App.HasAlternateSlices()) {
 		return preflightFailure(err)
 	}
-	if expectedID != "" && expectedID != result.App.BundleID {
-		return result, errors.New("重签前后 IPA 应用标识发生变化")
-	}
 	if !result.App.CodeSigned {
 		return preflightFailure(ipa.ErrUnsigned)
 	}
@@ -117,6 +114,15 @@ func installFile(ctx context.Context, client Guest, device *ipa.Device, f *os.Fi
 	}
 	plan := result.App.Compatibility(*device)
 	result.Plan = &plan
+	return installVerified(ctx, client, f, result, launch, update)
+}
+
+func installVerified(ctx context.Context, client Guest, f io.ReaderAt, result Result, launch bool, update Progress) (Result, error) {
+	notify := func(stage string, progress float32) {
+		if update != nil {
+			update(stage, progress, result.App.BundleID, result.App.Bytes)
+		}
+	}
 	if weak := result.App.MissingWeakLibraries; len(weak) != 0 {
 		result.warn("缺少可选动态库：" + strings.Join(weak, "\n"))
 	}
@@ -128,7 +134,7 @@ func installFile(ctx context.Context, client Guest, device *ipa.Device, f *os.Fi
 		return result, err
 	}
 	guestPath := "/var/root/Library/Caches/sinapis-" + hex.EncodeToString(suffix[:]) + ".ipa"
-	data, err := uploadAndInstall(ctx, client, guestPath, f, s.Size(), notify)
+	data, err := uploadAndInstall(ctx, client, guestPath, f, result.App.Bytes, notify)
 	if err != nil {
 		return result, err
 	}

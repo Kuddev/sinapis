@@ -1,0 +1,251 @@
+diff --git a/hw/display/apple-gfx.h b/hw/display/apple-gfx.h
+--- a/hw/display/apple-gfx.h
++++ b/hw/display/apple-gfx.h
+@@ -77,6 +77,13 @@
+     RvgBytes suspended;
+     uint32_t blob_size;
+     uint8_t blob[65536];
++    RvgIOSurfaceDevice *mapper;
++    unsigned irq_pending; /* atomic, includes both MMIO interrupt sources */
++    uint32_t mapper_size;
++    uint8_t *mapper_blob;
++#ifndef RVG_IOSURFACE_SNAPSHOT_VERSION
++    bool mapper_used;
++#endif
+     AppleGFXDisplayMode *display_modes;
+     uint32_t num_display_modes;
+     uint32_t num_displays; /* 1 to RVG_MAX_DISPLAY_PORTS, on ports 0 up */
+diff --git a/hw/display/apple-gfx-mmio.c b/hw/display/apple-gfx-mmio.c
+--- a/hw/display/apple-gfx-mmio.c
++++ b/hw/display/apple-gfx-mmio.c
+@@ -33,7 +33,6 @@
+     qemu_irq irq_gfx;
+     qemu_irq irq_iosfc;
+     MemoryRegion iomem_iosfc;
+-    RvgIOSurfaceDevice *pgiosfc;
+     /* log2 of the guest's page size; arm64 guests use 16 KiB pages */
+     uint32_t guest_page_shift;
+     bool process_isolation;
+@@ -49,7 +48,7 @@
+ static uint64_t iosfc_read(void *opaque, hwaddr offset, unsigned size)
+ {
+     AppleGFXMMIOState *s = opaque;
+-    uint64_t value = (uint32_t)rvg_iosurface_device_mmio_read(s->pgiosfc,
++    uint64_t value = (uint32_t)rvg_iosurface_device_mmio_read(s->common.mapper,
+                                                               offset);
+
+     trace_apple_gfx_mmio_iosfc_read(offset, value);
+@@ -61,7 +60,10 @@
+ {
+     AppleGFXMMIOState *s = opaque;
+
+-    rvg_iosurface_device_mmio_write(s->pgiosfc, offset, (uint32_t)val);
++#ifndef RVG_IOSURFACE_SNAPSHOT_VERSION
++    s->common.mapper_used = true;
++#endif
++    rvg_iosurface_device_mmio_write(s->common.mapper, offset, (uint32_t)val);
+     trace_apple_gfx_mmio_iosfc_write(offset, val);
+ }
+
+@@ -81,9 +83,18 @@
+
+ static void raise_irq_bh(void *opaque)
+ {
+-    qemu_irq *irq = opaque;
+-
+-    qemu_irq_pulse(*irq);
++    AppleGFXMMIOState *s = opaque;
++
++    qemu_irq_pulse(s->irq_gfx);
++    qatomic_dec(&s->common.irq_pending);
++}
++
++static void raise_iosfc_irq_bh(void *opaque)
++{
++    AppleGFXMMIOState *s = opaque;
++
++    qemu_irq_pulse(s->irq_iosfc);
++    qatomic_dec(&s->common.irq_pending);
+ }
+
+ /* On the IOSurface device's own thread. */
+@@ -92,8 +103,8 @@
+     AppleGFXMMIOState *s = ctx;
+
+     trace_apple_gfx_iosfc_raise_irq(vector);
+-    aio_bh_schedule_oneshot(qemu_get_aio_context(),
+-                            raise_irq_bh, &s->irq_iosfc);
++    qatomic_inc(&s->common.irq_pending);
++    aio_bh_schedule_oneshot(qemu_get_aio_context(), raise_iosfc_irq_bh, s);
+ }
+
+ static bool apple_gfx_mmio_create_iosurface_device(AppleGFXMMIOState *s,
+@@ -118,7 +129,7 @@
+     };
+     RvgStatus status;
+
+-    status = rvg_iosurface_device_create(&config, &s->pgiosfc);
++    status = rvg_iosurface_device_create(&config, &s->common.mapper);
+     if (status != RVG_OK) {
+         error_setg(errp, "apple-gfx-mmio: rvg_iosurface_device_create: %s",
+                    rvg_status_message(status));
+@@ -137,8 +148,8 @@
+     AppleGFXMMIOState *s = ctx;
+
+     trace_apple_gfx_raise_irq(vector);
+-    aio_bh_schedule_oneshot(qemu_get_aio_context(),
+-                            raise_irq_bh, &s->irq_gfx);
++    qatomic_inc(&s->common.irq_pending);
++    aio_bh_schedule_oneshot(qemu_get_aio_context(), raise_irq_bh, s);
+ }
+
+ static void apple_gfx_mmio_realize(DeviceState *dev, Error **errp)
+@@ -190,6 +201,7 @@
+ {
+     AppleGFXMMIOState *s = APPLE_GFX_MMIO(obj);
+
++    g_clear_pointer(&s->common.mapper_blob, g_free);
+     apple_gfx_drain(&s->common);
+     rvg_bytes_free(s->common.suspended);
+     s->common.suspended = (RvgBytes) { 0 };
+@@ -199,8 +211,14 @@
+
+ static const VMStateDescription vmstate_apple_gfx_mmio = {
+     .name = TYPE_APPLE_GFX_MMIO,
++#ifdef RVG_IOSURFACE_SNAPSHOT_VERSION
++    /* v1 omitted the mapper. Its guest mappings cannot be reconstructed. */
++    .version_id = 2,
++    .minimum_version_id = 2,
++#else
+     .version_id = 1,
+     .minimum_version_id = 1,
++#endif
+     .fields = (const VMStateField[]) {
+         VMSTATE_UINT32_EQUAL(guest_page_shift, AppleGFXMMIOState, NULL),
+         VMSTATE_STRUCT(common, AppleGFXMMIOState, 1, vmstate_apple_gfx,
+diff --git a/hw/display/apple-gfx.c b/hw/display/apple-gfx.c
+--- a/hw/display/apple-gfx.c
++++ b/hw/display/apple-gfx.c
+@@ -17,6 +17,7 @@
+ #include "qemu/error-report.h"
+ #include "qemu/lockable.h"
+ #include "qemu/log.h"
++#include "qemu/units.h"
+ #include "qemu/main-loop.h"
+ #include "qemu/timer.h"
+ #include "qapi/visitor.h"
+@@ -392,6 +393,39 @@
+     }
+ }
+
++#define APPLE_GFX_MAPPER_MAX (64 * MiB)
++
++static int apple_gfx_save_mapper(AppleGFXState *s)
++{
++#ifdef RVG_IOSURFACE_SNAPSHOT_VERSION
++    RvgBytes state = { 0 };
++
++    if (!s->mapper_blob) {
++        if (rvg_iosurface_device_save(s->mapper, &state) != RVG_OK ||
++            !state.length || state.length > APPLE_GFX_MAPPER_MAX) {
++            rvg_bytes_free(state);
++            error_report("apple-gfx: cannot snapshot the IOSurface mapper");
++            return -EIO;
++        }
++        s->mapper_size = state.length;
++        s->mapper_blob = g_memdup2(state.data, state.length);
++        rvg_bytes_free(state);
++    }
++#else
++    if (s->mapper_used) {
++        error_report("apple-gfx: active IOSurfaces need a snapshot-capable renderer");
++        return -ENOTSUP;
++    }
++#endif
++    /*
++     * The GPU has stopped and the mapper has joined its hardware queue.
++     * Deliver their last IRQs before the interrupt controller is saved.
++     * Only main-loop BHs decrement the count, under the BQL.
++     */
++    AIO_WAIT_WHILE(qemu_get_aio_context(), qatomic_read(&s->irq_pending));
++    return 0;
++}
++
+ static int apple_gfx_suspend(AppleGFXState *s)
+ {
+     if (!s->suspended.data) {
+@@ -408,11 +442,12 @@
+          */
+         rvg_device_stop(s->pgdev);
+     }
+-    return 0;
++    return apple_gfx_save_mapper(s);
+ }
+
+ static void apple_gfx_restart_frames(AppleGFXState *s)
+ {
++    g_clear_pointer(&s->mapper_blob, g_free);
+     s->quiescing = false;
+     for (unsigned port = 0; port < s->num_displays; port++) {
+         AppleGFXDisplay *d = &s->displays[port];
+@@ -507,6 +542,8 @@
+ {
+     AppleGFXState *s = opaque;
+
++    g_clear_pointer(&s->mapper_blob, g_free);
++
+     apple_gfx_drain(s);
+     /* The incoming blob supersedes any local pause, even without a reset. */
+     rvg_bytes_free(s->suspended);
+@@ -521,6 +558,14 @@
+     if (!s->blob_size || s->blob_size > sizeof(s->blob)) {
+         return -EINVAL;
+     }
++#ifdef RVG_IOSURFACE_SNAPSHOT_VERSION
++    /* Rebind guest physical pages before the root FIFO and displays resume. */
++    if (rvg_iosurface_device_load(s->mapper, s->mapper_blob,
++                                  s->mapper_size) != RVG_OK) {
++        error_report("apple-gfx: invalid IOSurface mapper state");
++        return -EINVAL;
++    }
++#endif
+     for (unsigned port = 0; port < s->num_displays; port++) {
+         AppleGFXDisplay *display = &s->displays[port];
+         uint32_t width = display->saved_width, height = display->saved_height;
+@@ -552,6 +597,15 @@
+         VMSTATE_END_OF_LIST()
+     },
+ };
++
++#ifdef RVG_IOSURFACE_SNAPSHOT_VERSION
++static bool mapper_size_valid(void *opaque, int version_id)
++{
++    AppleGFXState *s = opaque;
++
++    return s->mapper_size && s->mapper_size <= APPLE_GFX_MAPPER_MAX;
++}
++#endif
+
+ const VMStateDescription vmstate_apple_gfx = {
+     .name = "apple-gfx",
+@@ -566,6 +620,12 @@
+                              1, vmstate_apple_display, AppleGFXDisplay),
+         VMSTATE_UINT32(blob_size, AppleGFXState),
+         VMSTATE_BUFFER(blob, AppleGFXState),
++#ifdef RVG_IOSURFACE_SNAPSHOT_VERSION
++        VMSTATE_UINT32(mapper_size, AppleGFXState),
++        VMSTATE_VALIDATE("mapper-size", mapper_size_valid),
++        VMSTATE_VBUFFER_ALLOC_UINT32(mapper_blob, AppleGFXState, 1, NULL,
++                                     mapper_size),
++#endif
+         VMSTATE_END_OF_LIST()
+     },
+ };
+@@ -1455,6 +1515,7 @@
+         s->displays[i].sinapis_display = -1;
+         g_clear_pointer(&s->displays[i].readback, g_free);
+     }
++    g_clear_pointer(&s->mapper_blob, g_free);
+     if (s->holds_activity) {
+         s->holds_activity = false;
+         apple_gfx_activity_end();

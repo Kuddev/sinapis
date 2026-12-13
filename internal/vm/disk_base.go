@@ -128,6 +128,7 @@ func packBase(ctx context.Context, img, stage string, base DiskBase, saved, code
 		{"compare", "-f", "qcow2", "-F", "qcow2", saved, tmp},
 	} {
 		cmd := exec.CommandContext(ctx, img, args...)
+		hideProcessWindow(cmd)
 		cmd.Dir = stage
 		if out, err := cmd.CombinedOutput(); err != nil {
 			if ctx.Err() != nil {

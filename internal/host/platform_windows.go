@@ -29,20 +29,34 @@ type memoryStatus struct {
 	TotalPhys, AvailPhys, TotalPageFile, AvailPageFile, TotalVirtual, AvailVirtual, AvailExtendedVirtual uint64
 }
 
-func platformChecks(directory string) []Check {
-	var checks []Check
+var globalMemoryStatusEx = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
+
+func physicalMemory() uint64 {
 	var memory memoryStatus
 	memory.Length = uint32(unsafe.Sizeof(memory))
-	if value, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx").Call(uintptr(unsafe.Pointer(&memory))); value != 0 {
-		checks = append(checks, Check{Name: "物理内存", Resource: "memory", Bytes: memory.TotalPhys, Available: memory.TotalPhys >= 16<<30, Detail: fmt.Sprintf("%.1f GiB；建议宿主至少 16 GiB", float64(memory.TotalPhys)/(1<<30))})
+	if value, _, _ := globalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&memory))); value == 0 {
+		return 0
 	}
-	{
-		if path, err := windows.UTF16PtrFromString(directory); err == nil {
-			var free, total, allFree uint64
-			if err := windows.GetDiskFreeSpaceEx(path, &free, &total, &allFree); err == nil {
-				checks = append(checks, preparationDisk(free))
-			}
-		}
+	return memory.TotalPhys
+}
+
+func freeDiskBytes(directory string) (uint64, error) {
+	path, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		return 0, err
+	}
+	var free uint64
+	err = windows.GetDiskFreeSpaceEx(path, &free, nil, nil)
+	return free, err
+}
+
+func platformChecks(directory string) []Check {
+	var checks []Check
+	if total := physicalMemory(); total > 0 {
+		checks = append(checks, Check{Name: "物理内存", Resource: "memory", Bytes: total, Available: total >= 16<<30, Detail: fmt.Sprintf("%.1f GiB；建议宿主至少 16 GiB", float64(total)/(1<<30))})
+	}
+	if free, err := freeDiskBytes(directory); err == nil {
+		checks = append(checks, preparationDisk(free))
 	}
 	loader, err := windows.LoadLibraryEx("vulkan-1.dll", 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 	if err == nil {

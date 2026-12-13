@@ -72,20 +72,25 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 		return nil, engine.ErrSnapshotBusy
 	}
 	defer p.control.Unlock()
-	state, endpoint, desktop := p.record.State, p.qmp, p.desktop
-	if request.Action == "snapshot.restore" && p.channels != nil && (state == "paused" || state == "running") && endpoint != "" {
-		if p.readiness != nil {
-			m.mu.Unlock()
-			return nil, engine.ErrSnapshotBusy
+	state, endpoint := p.record.State, p.qmp
+	restore := request.Action == "snapshot.restore"
+	var screens []*displaySession
+	if restore || request.Action == "snapshot.create" {
+		if p.desktop != nil {
+			screens = append(screens, p.desktop)
 		}
-		p.restoring = true
-		p.record.GuestReady = false
-		p.record.Detail = "正在恢复客体，等待重新确认就绪"
-		if m.OnState != nil {
-			m.OnState(p.record)
+		if profile == vm.IOSARM64 && p.channels != nil {
+			if !p.channels.displayGate.TryLock() {
+				m.mu.Unlock()
+				return nil, engine.ErrSnapshotBusy
+			}
+			defer p.channels.displayGate.Unlock()
+			for _, screen := range p.channels.phones {
+				if screen != nil {
+					screens = append(screens, screen)
+				}
+			}
 		}
-		// A lost QMP response may still mean that the guest rolled back.
-		defer m.finishRestore(p)
 	}
 	m.mu.Unlock()
 	if state != "running" && state != "paused" {
@@ -94,20 +99,43 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 	if endpoint == "" || (spec.Engine != "sinapis-ios" && spec.Engine != "vphone-linux") {
 		return nil, engine.ErrLiveSnapshotUnsupported
 	}
-	if desktop != nil && (request.Action == "snapshot.create" || request.Action == "snapshot.restore") {
-		end, err := desktop.quiesce(ctx, request.Action == "snapshot.restore")
+	for _, screen := range screens {
+		end, err := screen.quiesce(ctx, restore)
 		if err != nil {
 			return nil, err
 		}
 		defer end()
 	}
-	return engine.GuestLiveSnapshot(ctx, endpoint, request.Action, request.Name, profile)
+	var retire func()
+	if restore && p.channels != nil {
+		m.mu.Lock()
+		if !m.canProbe(p) || p.readiness != nil {
+			m.mu.Unlock()
+			return nil, engine.ErrSnapshotBusy
+		}
+		retire = p.channels.beforeRestore()
+		p.restoring = true
+		p.record.GuestReady = false
+		p.record.Detail = "正在恢复客体，等待重新确认就绪"
+		if m.OnState != nil {
+			m.OnState(p.record)
+		}
+		m.mu.Unlock()
+		// A lost QMP response may still mean that the guest rolled back.
+		defer m.finishRestore(p)
+	}
+	result, err := engine.GuestLiveSnapshot(ctx, endpoint, request.Action, request.Name, profile)
+	if err == nil && retire != nil {
+		retire()
+	}
+	return result, err
 }
 
 func (m *Manager) finishRestore(p *process) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p.restoring = false
+	p.warmStart = true
 	if m.canProbe(p) && p.record.State == "running" {
 		p.record.State = "starting"
 		go m.awaitNativeReady(p)

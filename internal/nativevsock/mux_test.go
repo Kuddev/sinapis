@@ -577,3 +577,55 @@ func TestUploadRechecksCreditAfterRead(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type batchSink func([]byte) (int, error)
+
+func (f batchSink) Write(b []byte) (int, error) { return f(b) }
+
+func TestMixedWireBatch(t *testing.T) {
+	var batch wireBatch
+	for _, stop := range []int{0, 1, 2, 3} {
+		q := make(chan packet, 2)
+		makeData := func(value byte) packet {
+			owned := outputPool.Get().(*wireFrame)
+			owned[headerSize] = value
+			return packet{op: data, owned: owned, payload: owned[headerSize : headerSize+1]}
+		}
+		first, last := makeData(1), makeData(3)
+		q <- packet{op: creditRequest}
+		q <- last
+		calls := 0
+		err := batch.write(batchSink(func(wire []byte) (int, error) {
+			calls++
+			p, n, err := decodeHeader(wire[:headerSize])
+			if err != nil || len(wire) != headerSize+n {
+				t.Fatal(calls, err, n)
+			}
+			if calls == 2 {
+				if p.op != creditRequest || n != 0 {
+					t.Fatal("control packet changed")
+				}
+			} else {
+				want := first.owned
+				if calls == 3 {
+					want = last.owned
+				}
+				if p.op != data || n != 1 || &wire[0] != &want[0] || wire[headerSize] != byte(calls) {
+					t.Fatal("data copied or reordered", calls)
+				}
+			}
+			if calls == stop {
+				return 0, io.ErrClosedPipe
+			}
+			return len(wire), nil
+		}), first, q)
+		if stop == 0 && (err != nil || calls != 3) || stop > 0 && (!errors.Is(err, io.ErrClosedPipe) || calls != stop) {
+			t.Fatal(stop, calls, err)
+		}
+		for i := range batch.parts {
+			if batch.frames[i] != nil || batch.parts[i] != nil || batch.vec != nil {
+				t.Fatal("batch retained a released frame", i)
+			}
+		}
+	}
+}

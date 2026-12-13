@@ -24,8 +24,18 @@ var detailTabs = []struct{ id, label string }{
 }
 
 func (m *Model) currentDevice() *uiapi.Device {
+	return m.deviceByID(m.selected)
+}
+
+// Display, input and paint usually access one device throughout a frame.
+// Keep only the index and verify its identity against each new snapshot.
+func (m *Model) deviceByID(id string) *uiapi.Device {
+	if i := m.deviceHint; i < len(m.state.Devices) && m.state.Devices[i].ID == id {
+		return &m.state.Devices[i]
+	}
 	for i := range m.state.Devices {
-		if m.state.Devices[i].ID == m.selected {
+		if m.state.Devices[i].ID == id {
+			m.deviceHint = i
 			return &m.state.Devices[i]
 		}
 	}

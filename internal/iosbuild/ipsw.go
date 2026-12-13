@@ -199,7 +199,8 @@ func extractIPSW(ctx context.Context, filename, destination, expectedProduct, ex
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err = io.CopyBuffer(h, &contextReader{ctx: ctx, r: f}, make([]byte, 64<<10)); err != nil {
+	buffer := make([]byte, firmwareChunk)
+	if _, err = copyFirmware(ctx, h, f, buffer); err != nil {
 		return result, err
 	}
 	observed := hex.EncodeToString(h.Sum(nil))
@@ -236,7 +237,7 @@ func extractIPSW(ctx context.Context, filename, destination, expectedProduct, ex
 	}
 	defer root.Close()
 	var written int64
-	buffer := make([]byte, 64<<10)
+	lastDir := "."
 	for _, entry := range reader.File {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -250,8 +251,11 @@ func extractIPSW(ctx context.Context, filename, destination, expectedProduct, ex
 			}
 			continue
 		}
-		if err := root.MkdirAll(path.Dir(entry.Name), 0700); err != nil {
-			return result, err
+		if dir := path.Dir(entry.Name); dir != lastDir {
+			if err := root.MkdirAll(dir, 0700); err != nil {
+				return result, err
+			}
+			lastDir = dir
 		}
 		source, err := entry.Open()
 		if err != nil {
@@ -262,7 +266,7 @@ func extractIPSW(ctx context.Context, filename, destination, expectedProduct, ex
 			source.Close()
 			return result, err
 		}
-		n, copyErr := io.CopyBuffer(out, &contextReader{ctx: ctx, r: source}, buffer)
+		n, copyErr := copyFirmware(ctx, out, source, buffer)
 		readErr, writeErr := source.Close(), out.Close()
 		if copyErr != nil {
 			return result, copyErr

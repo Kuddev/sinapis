@@ -29,11 +29,16 @@ func TestPrepareNativeFrameTextures(t *testing.T) {
 	for _, setting := range []string{"", "0", "1"} {
 		t.Setenv(key, setting)
 		spec := vm.Spec{Name: "device", Engine: "sinapis-ios", Directory: dir, Runtime: dir, CID: 3, MemoryGiB: 2}
-		cmd, channels, err := prepareNative(&spec, "", 1)
+		const control = "tcp://127.0.0.1:1338"
+		cmd, channels, err := prepareNative(&spec, control, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		channels.Close()
+		if channels.displayQMP == "" || channels.displayQMP == control ||
+			!slices.Contains(cmd.Args, "chardev=qmp,mode=control") || !slices.Contains(cmd.Args, "chardev=f7-qmp,mode=control") {
+			t.Fatal("F7 and lifecycle monitors must use independent sockets", cmd.Args)
+		}
 		want := setting
 		if runtime.GOOS == "windows" {
 			want = "0"

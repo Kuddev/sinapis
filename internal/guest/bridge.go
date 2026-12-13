@@ -25,6 +25,12 @@ func (c *Client) BridgeHandler() http.Handler {
 		ModifyResponse: reportBridgeTiming,
 		Transport:      transport,
 	}
+	// A long PUT holds its connection through the guest disk receipt.
+	// Give uploads their own bounded transport so two active transfers
+	// cannot consume both control slots.
+	uploads := transport.Clone()
+	uploadProxy := *proxy
+	uploadProxy.Transport = uploads
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// No browser origin is required by the native desktop or CLI. Refuse web
 		// origins rather than allowing pages to operate a local guest via fetch.
@@ -39,9 +45,13 @@ func (c *Client) BridgeHandler() http.Handler {
 			http.Error(w, "unsupported bridge route", http.StatusNotFound)
 			return
 		}
-		proxy.ServeHTTP(w, r)
+		handler, active := proxy, transport
+		if r.Method == http.MethodPut {
+			handler, active = &uploadProxy, uploads
+		}
+		handler.ServeHTTP(w, r)
 		if r.Context().Err() != nil {
-			transport.CloseIdleConnections()
+			active.CloseIdleConnections()
 		}
 	})
 }

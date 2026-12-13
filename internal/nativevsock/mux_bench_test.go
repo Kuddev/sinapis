@@ -13,7 +13,7 @@ import (
 
 // echoGuest uses the same wire peer for both mux revisions. Its reply also
 // acknowledges the echoed bytes, as a guest that has consumed them would.
-func echoGuest(conn net.Conn) error {
+func echoGuest(conn net.Conn, acknowledgeEvery uint32) error {
 	var frame [headerSize + maxPayload]byte
 	h := frame[:headerSize]
 	var forwarded uint32
@@ -34,6 +34,18 @@ func echoGuest(conn net.Conn) error {
 			op = response
 		case data:
 			forwarded += size
+			if acknowledgeEvery != 0 {
+				// Simulate a draining upload peer. Return credit after half
+				// a window, and one receipt byte per complete upload.
+				if forwarded%acknowledgeEvery == 0 {
+					size = 1
+				} else if forwarded%(windowSize/2) == 0 {
+					op, size = creditUpdate, 0
+				} else {
+					continue
+				}
+				binary.LittleEndian.PutUint32(h[24:], size)
+			}
 		case creditRequest:
 			op = creditUpdate
 		default:
@@ -55,9 +67,10 @@ func echoGuest(conn net.Conn) error {
 
 func BenchmarkMux(b *testing.B) {
 	for _, tc := range []struct {
-		name string
-		size int
-	}{{"RPC64", 64}, {"Bulk64KiB", 64 << 10}} {
+		name   string
+		size   int
+		upload bool
+	}{{"RPC64", 64, false}, {"Bulk64KiB", 64 << 10, false}, {"Upload8MiB", 8 << 20, true}} {
 		b.Run(tc.name, func(b *testing.B) {
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
@@ -77,7 +90,11 @@ func BenchmarkMux(b *testing.B) {
 			go func() {
 				defer close(done)
 				defer peer.Close()
-				_ = echoGuest(peer)
+				var interval uint32
+				if tc.upload {
+					interval = uint32(tc.size)
+				}
+				_ = echoGuest(peer, interval)
 			}()
 			defer func() { peer.Close(); <-done }()
 			mux, err := New(host, 3)
@@ -100,10 +117,16 @@ func BenchmarkMux(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				start := time.Now()
-				if _, err := stream.Write(buf); err != nil {
+				reply := buf
+				if tc.upload {
+					if n, err := io.Copy(stream, io.LimitReader(bytes.NewReader(buf), int64(tc.size))); err != nil || n != int64(tc.size) {
+						b.Fatal(n, err)
+					}
+					reply = buf[:1]
+				} else if _, err := stream.Write(buf); err != nil {
 					b.Fatal(err)
 				}
-				if _, err := io.ReadFull(stream, buf); err != nil {
+				if _, err := io.ReadFull(stream, reply); err != nil {
 					b.Fatal(err)
 				}
 				samples[n%len(samples)] = time.Since(start)
