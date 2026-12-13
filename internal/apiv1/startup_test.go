@@ -35,7 +35,11 @@ func TestConcurrentLocalRequestsShareOneSession(t *testing.T) {
 }
 
 func TestDisplayWaiterCanCancelDuringLocalHandshake(t *testing.T) {
-	root := t.TempDir()
+	root, err := os.MkdirTemp("", "sp-hs-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
 	l, err := Listen(root)
 	if err != nil {
 		t.Fatal(err)

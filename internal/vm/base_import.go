@@ -52,9 +52,6 @@ func (b BaseImport) WriteBase(ctx context.Context, stage string, produce func(io
 	if err = sparse.Enable(f); err != nil {
 		return err
 	}
-	if err = f.Truncate(b.VirtualBytes); err != nil {
-		return err
-	}
 	disk := &sectorWriter{ctx: ctx, file: f}
 	buf := bufio.NewWriterSize(disk, 128<<10)
 	digest := sha256.New()
@@ -72,6 +69,12 @@ func (b BaseImport) WriteBase(ctx context.Context, stage string, produce func(io
 		return errors.New("expanded disk SHA-256 mismatch")
 	}
 	if err = buf.Flush(); err != nil {
+		return err
+	}
+	// Extend to VirtualBytes only after streaming sparse writes so writes
+	// past skipped zero runs advance EOF and preserve holes on APFS as well
+	// as ext4 and NTFS.
+	if err = f.Truncate(b.VirtualBytes); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
