@@ -19,17 +19,17 @@ func TestARM64MemoryBudgets(t *testing.T) {
 	}
 	for _, tt := range linuxCases {
 		free := func() (uint64, error) { return uint64(tt.freeMB) << 20, nil }
-		if n := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: tt.guest}, "linux", "amd64", free); n != tt.want {
+		if n := ARM64Generic.resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: tt.guest}, "linux", "amd64", free); n != tt.want {
 			t.Errorf("linux guest=%d GiB free=%d MiB: tb-size=%d, want %d", tt.guest, tt.freeMB, n, tt.want)
 		}
 	}
 	noProbe := func() (uint64, error) { return 0, errors.New("unavailable") }
 	opts := ARM64TCGOptions{MemoryGiB: 3}
-	if n := resolveTBSizeMB(opts, noProbe); n != 384 {
+	if n := ARM64AppleGXF.resolveTBSizeMB(opts, noProbe); n != 384 {
 		t.Errorf("no host reading: tb-size=%d", n)
 	}
 	t.Setenv("SINAPIS_TCG_TB_SIZE", "8192")
-	if n := resolveTBSizeMB(opts, noProbe); n != 384 {
+	if n := ARM64AppleGXF.resolveTBSizeMB(opts, noProbe); n != 384 {
 		t.Fatalf("low-memory tier bypassed by environment: %d", n)
 	}
 	opts.MemoryGiB = 6
@@ -37,21 +37,20 @@ func TestARM64MemoryBudgets(t *testing.T) {
 	if runtime.GOARCH == "amd64" || runtime.GOOS == "windows" {
 		want = 2048
 	}
-	if n := resolveTBSizeMB(opts, noProbe); n != want {
+	if n := ARM64AppleGXF.resolveTBSizeMB(opts, noProbe); n != want {
 		t.Errorf("environment upper bound: tb-size=%d", n)
 	}
 	opts.TBSizeMB = 1
-	if n := resolveTBSizeMB(opts, noProbe); n != 256 {
+	if n := ARM64AppleGXF.resolveTBSizeMB(opts, noProbe); n != 256 {
 		t.Errorf("option lower bound: tb-size=%d", n)
 	}
-	// A 4 GiB guest still respects the 512 MiB ceiling when host memory cannot
-	// be probed or falls below ampleFreeMemoryFor4GiB.
-	if n := resolveTBSizeMB(ARM64TCGOptions{MemoryGiB: 4}, noProbe); n != 512 {
+	// A failed host probe keeps the 512 MiB ceiling for a 4 GiB guest.
+	if n := ARM64AppleGXF.resolveTBSizeMB(ARM64TCGOptions{MemoryGiB: 4}, noProbe); n != 512 {
 		t.Errorf("4 GiB no host reading: tb-size=%d, want 512", n)
 	}
 }
 
-func TestWindows4GiBAmpleMemoryTBSize(t *testing.T) {
+func TestWindowsGeneric4GiBTBSize(t *testing.T) {
 	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
 	for _, tt := range []struct {
 		freeGiB, want int
@@ -70,23 +69,93 @@ func TestWindows4GiBAmpleMemoryTBSize(t *testing.T) {
 		{32, 2048},
 	} {
 		free := func() (uint64, error) { return uint64(tt.freeGiB) << 30, nil }
-		if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4}, "windows", "amd64", free); got != tt.want {
+		if got := ARM64Generic.resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4}, "windows", "amd64", free); got != tt.want {
 			t.Errorf("windows 4 GiB guest free=%d GiB: tb-size=%d, want %d", tt.freeGiB, got, tt.want)
 		}
 	}
 	// Explicit override on 4–6 GiB balanced band stays capped at 768 MiB;
 	// >= 6 GiB (normal admission) honors explicit overrides up to the 2048 MiB x64 cap.
 	free6 := func() (uint64, error) { return 6 << 30, nil }
-	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 4096}, "windows", "amd64", free6); got != 2048 {
+	if got := ARM64Generic.resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 4096}, "windows", "amd64", free6); got != 2048 {
 		t.Errorf("windows 4 GiB explicit override on 6 GiB free: got %d, want 2048", got)
 	}
 	free5 := func() (uint64, error) { return 5 << 30, nil }
-	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 2048}, "windows", "amd64", free5); got != 768 {
+	if got := ARM64Generic.resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 2048}, "windows", "amd64", free5); got != 768 {
 		t.Errorf("windows 4 GiB explicit override on 5 GiB free: got %d, want 768", got)
 	}
 	free3 := func() (uint64, error) { return 3 << 30, nil }
-	if got := resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 2048}, "windows", "amd64", free3); got != 512 {
+	if got := ARM64Generic.resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 4, TBSizeMB: 2048}, "windows", "amd64", free3); got != 512 {
 		t.Errorf("windows 4 GiB explicit override on 3 GiB free: got %d, want 512", got)
+	}
+}
+
+func TestAppleAutomaticTBSize(t *testing.T) {
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	opts := ARM64TCGOptions{MemoryGiB: 4}
+	for _, tt := range []struct {
+		free           uint64
+		linux, windows int
+	}{
+		{3 << 30, 256, 512},
+		{5 << 30, 256, 768},
+		{6 << 30, 256, 1024},
+		{7 << 30, 512, 1024},
+		{7680<<20 - 1, 512, 1024},
+		{7680 << 20, 1536, 1536},
+		{8<<30 - 1, 1536, 1536},
+		{8 << 30, 2048, 2048},
+		{12 << 30, 2048, 2048},
+		{32 << 30, 2048, 2048},
+	} {
+		for goos, want := range map[string]int{"linux": tt.linux, "windows": tt.windows} {
+			calls := 0
+			free := func() (uint64, error) {
+				calls++
+				return tt.free, nil
+			}
+			got := ARM64AppleGXF.resolveTBSizeMBFor(opts, goos, "amd64", free)
+			if got != want || calls != 1 {
+				t.Errorf("%s free=%d: tb-size=%d, probes=%d, want %d and one probe", goos, tt.free, got, calls, want)
+			}
+		}
+	}
+}
+
+func TestAppleTBSizeScope(t *testing.T) {
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	free := func() (uint64, error) { return 8 << 30, nil }
+	for _, tt := range []struct {
+		goos, arch  string
+		guest, want int
+	}{
+		{"linux", "arm64", 4, 512},
+		{"windows", "arm64", 4, 1280},
+		{"darwin", "amd64", 4, 512},
+		{"linux", "amd64", 3, 384},
+		{"windows", "amd64", 3, 384},
+		{"linux", "amd64", 6, 256},
+		{"windows", "amd64", 6, 256},
+	} {
+		opts := ARM64TCGOptions{MemoryGiB: tt.guest}
+		if got := ARM64AppleGXF.resolveTBSizeMBFor(opts, tt.goos, tt.arch, free); got != tt.want {
+			t.Errorf("%s/%s guest=%d GiB: tb-size=%d, want %d", tt.goos, tt.arch, tt.guest, got, tt.want)
+		}
+	}
+	noProbe := func() (uint64, error) { return 8 << 30, errors.New("unavailable") }
+	for _, goos := range []string{"linux", "windows"} {
+		t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+		opts := ARM64TCGOptions{MemoryGiB: 4}
+		if got := ARM64AppleGXF.resolveTBSizeMBFor(opts, goos, "amd64", noProbe); got != 512 {
+			t.Errorf("%s failed probe: tb-size=%d, want 512", goos, got)
+		}
+		t.Setenv("SINAPIS_TCG_TB_SIZE", " 512 ")
+		if got := ARM64AppleGXF.resolveTBSizeMBFor(opts, goos, "amd64", free); got != 512 {
+			t.Errorf("%s ignored environment: tb-size=%d, want 512", goos, got)
+		}
+		opts.TBSizeMB = 384
+		if got := ARM64AppleGXF.resolveTBSizeMBFor(opts, goos, "amd64", free); got != 384 {
+			t.Errorf("%s ignored explicit option: tb-size=%d, want 384", goos, got)
+		}
 	}
 }
 

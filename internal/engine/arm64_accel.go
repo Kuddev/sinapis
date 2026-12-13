@@ -97,7 +97,7 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 	if available == nil {
 		available = scheduler.AvailableMemory
 	}
-	cfg.Accel = fmt.Sprintf("tcg,thread=multi,tb-size=%d", resolveTBSizeMB(opts, available))
+	cfg.Accel = fmt.Sprintf("tcg,thread=multi,tb-size=%d", profile.resolveTBSizeMB(opts, available))
 	return cfg, nil
 }
 
@@ -154,11 +154,11 @@ func ampleFreeMemoryFor4GiB(goos string) uint64 {
 	return 12 << 30
 }
 
-func resolveTBSizeMB(opts ARM64TCGOptions, available func() (uint64, error)) int {
-	return resolveTBSizeMBFor(opts, runtime.GOOS, runtime.GOARCH, available)
+func (profile ARM64AccelProfile) resolveTBSizeMB(opts ARM64TCGOptions, available func() (uint64, error)) int {
+	return profile.resolveTBSizeMBFor(opts, runtime.GOOS, runtime.GOARCH, available)
 }
 
-func resolveTBSizeMBFor(opts ARM64TCGOptions, goos, arch string, available func() (uint64, error)) int {
+func (profile ARM64AccelProfile) resolveTBSizeMBFor(opts ARM64TCGOptions, goos, arch string, available func() (uint64, error)) int {
 	option := opts.TBSizeMB
 	if option <= 0 {
 		if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SINAPIS_TCG_TB_SIZE"))); err == nil {
@@ -183,9 +183,21 @@ func resolveTBSizeMBFor(opts ARM64TCGOptions, goos, arch string, available func(
 		return min(limit, max(256, option))
 	}
 
-	// On Windows hosts, a 4 GiB iOS guest with >= 4 GiB AvailPhys avoids
-	// collapsing to 256–512 MiB TB caches on iOS 26's ~1.39 GiB working set,
-	// while keeping the 4–6 GiB band capped at 768 MiB under memory pressure.
+	reserved := uint64(max(0, opts.MemoryGiB))<<30 + scheduler.HeadroomBytes
+	// A 4 GiB iOS guest on x86-64 translates ~1.39 GiB of code at boot.
+	// Grow the cache only if the whole tier fits beyond guest RAM and
+	// scheduler headroom. Smaller hosts keep their existing pressure tiers.
+	if profile == ARM64AppleGXF && opts.MemoryGiB == 4 && arch == "amd64" &&
+		(goos == "linux" || goos == "windows") && freeErr == nil {
+		switch {
+		case free >= reserved+2048<<20:
+			return 2048
+		case free >= reserved+1536<<20:
+			return 1536
+		}
+	}
+
+	// Windows keeps a balanced tier when only 4–6 GiB is available.
 	if goos == "windows" && opts.MemoryGiB == 4 && freeErr == nil {
 		switch {
 		case free >= 24<<30:
@@ -209,7 +221,6 @@ func resolveTBSizeMBFor(opts ARM64TCGOptions, goos, arch string, available func(
 	// to 128 MiB increments. Keep the platform fallback if probing fails.
 	limit := recommendedTBSizeMB(0, goos, arch)
 	if freeErr == nil {
-		reserved := uint64(max(0, opts.MemoryGiB))<<30 + scheduler.HeadroomBytes
 		if free <= reserved {
 			return 256
 		}
