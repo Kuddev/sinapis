@@ -27,7 +27,7 @@ IMPORTS = {
     "QuartzCore": ("_CACurrentMediaTime", "CADisplayLink"),
     "AVFoundation": ("", "AVPlayer AVPlayerLayer"),
     "/usr/lib/libSystem.B.dylib": ("dyld_stub_binder _bzero _cos _free _mach_task_self_ _malloc "
-                                   "_memcmp _memcpy _qsort _sin _task_info", ""),
+                                   "_clock_gettime_nsec_np _memcmp _memcpy _qsort _sin _task_info", ""),
     "/usr/lib/libobjc.A.dylib": ("__objc_empty_cache _objc_alloc _objc_alloc_init _objc_autoreleasePoolPop "
                                  "_objc_autoreleasePoolPush _objc_autoreleaseReturnValue _objc_getProperty "
                                  "_objc_msgSend _objc_msgSendSuper2 _objc_release _objc_retain "
@@ -94,7 +94,7 @@ def build(args):
             "CFBundleDevelopmentRegion": "zh_CN", "CFBundleDisplayName": "芥子性能测试",
             "CFBundleExecutable": APP, "CFBundleIdentifier": ID, "CFBundleName": APP,
             "CFBundleInfoDictionaryVersion": "6.0", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
+            "CFBundleShortVersionString": "1.1", "CFBundleVersion": "2",
             "CFBundleSupportedPlatforms": ["iPhoneOS"], "DTPlatformName": "iphoneos",
             "LSRequiresIPhoneOS": True, "MinimumOSVersion": "15.0", "UIDeviceFamily": [1],
             "UIRequiredDeviceCapabilities": ["arm64"], "UILaunchScreen": {},

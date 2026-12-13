@@ -5,6 +5,8 @@
 
 int main(void)
 {
+    assert(cpuMS(0, 1234) == -1 && cpuMS(30, 29) == -1);
+    assert(cpuMS(11, 11) == 0 && cpuMS(11, 2500011) == 2.5);
     Series s = {0};
     record(&s, -1);
     assert(!s.count && rankMS(&s, 95) == 0);

@@ -100,7 +100,9 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     unsigned _pass, _frames, _warnings;
     double _runStart, _sceneWall, _setup, _started, _previous, _lastUI;
     double _videoStart, _videoEnd, _peak, _rss, _width, _height, _baseline;
-    Series _deltas, _work;
+    Series _deltas, _work, _lag;
+    double _itemMS, _displayMS, _clockMS;
+    uint64_t _mainCPU, _processCPU;
     unsigned long _units;
     uint32_t *_nodes, _cursor, _hash;
     unsigned char *_dst;
@@ -142,7 +144,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         @"schema":@1, @"run_id":_runID, @"complete":@(done),
         @"started_unix_ms":@(_runStart), @"updated_unix_ms":@(wallMS()),
         @"active":_running && _scene < SceneCount ? tests[_scene].key : @"",
-        @"target_hz":@60, @"scenes":_results
+        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.1"
     };
     _json = [NSJSONSerialization dataWithJSONObject:report options:0 error:0];
     if (![_json writeToFile:_path atomically:YES]) {
@@ -314,6 +316,9 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     _hash = 1234567;
     _work = (Series){0};
     _deltas = (Series){0};
+    _lag = (Series){0};
+    _itemMS = _displayMS = _clockMS = -1;
+    _mainCPU = _processCPU = 0;
     [self save:NO];
     _title.text = tests[_scene].title;
     _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     载入中",_scene+1,SceneCount];
@@ -365,8 +370,10 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         NSString *path = resource(@"motion",@"mp4");
         if (!path) { _error = @"缺少视频"; return; }
         _player = [AVPlayer playerWithURL:[NSURL fileURLWithPath:path]];
+        if (!_player) { _error = @"无法创建视频播放器"; return; }
         _player.muted = YES;
         _screen = [AVPlayerLayer playerLayerWithPlayer:_player];
+        if (!_screen) { _error = @"无法创建视频图层"; return; }
         double height = _scene == Video ? _height : _width*9/16;
         _screen.frame = rect(0,0,_width,height);
         [_canvas.layer addSublayer:_screen];
@@ -468,26 +475,46 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
 }
 
 - (void)tick:(CADisplayLink *)sender {
-    (void)sender;
     if (!_running) return;
     double now = CACurrentMediaTime();
     if (_player) {
         _videoEnd = [self mediaPosition];
-        if (_player.currentItem.status == 2) _error = @"视频解码或播放失败";
+        NSInteger status = _player.currentItem.status;
+        if (status == 2) _error = @"视频解码或播放失败";
+        if (_waiting) {
+            double ms = 1000*(now-_setup);
+            if (_itemMS < 0 && status == 1) _itemMS = ms;
+            if (_displayMS < 0 && _screen.readyForDisplay) _displayMS = ms;
+            if (_clockMS < 0 && _videoEnd > 0) _clockMS = ms;
+        }
     }
     if (_error) { [self finish:@"failed" reason:_error]; return; }
     if (_waiting) {
-        if (now-_setup > 90) { [self finish:@"failed" reason:@"场景就绪超时"]; return; }
+        if (now-_setup > 90) {
+            NSString *reason = @"场景就绪超时";
+            if (_player) {
+                reason = _itemMS < 0 ? @"视频资源准备超时" :
+                         _displayMS < 0 ? @"视频首帧显示超时" :
+                         _clockMS < 0 ? @"视频播放时钟未启动" : @"视频就绪超过 90 秒";
+            }
+            [self finish:@"failed" reason:reason];
+            return;
+        }
         if (now-_setup < .4 ||
             (_web && (!_loaded || _scroll.contentSize.height <= _height)) ||
             (_player && (!_screen.readyForDisplay || _videoEnd <= 0))) return;
         _waiting = NO;
         _videoStart = _videoEnd;
         _started = now;
+        _mainCPU = clock_gettime_nsec_np(ThreadCPUClock);
+        _processCPU = clock_gettime_nsec_np(ProcessCPUClock);
         _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     采集中",_scene+1,SceneCount];
     }
     double elapsed = now-_started;
-    if (_previous > 0) record(&_deltas,1000*(now-_previous));
+    if (_previous > 0) {
+        record(&_deltas,1000*(now-_previous));
+        record(&_lag,1000*(now-sender.timestamp));
+    }
     _previous = now;
     _frames++;
     if ((elapsed >= 6 && _deltas.count >= 32) || elapsed >= 18 ||
@@ -517,12 +544,15 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
 
 - (void)finish:(NSString *)status reason:(NSString *)reason {
     double end = CACurrentMediaTime();
+    uint64_t mainEnd = clock_gettime_nsec_np(ThreadCPUClock);
+    uint64_t processEnd = clock_gettime_nsec_np(ProcessCPUClock);
     double setupMS = 1000*((_started ?: end)-_setup);
     double duration = _started ? 1000*(end-_started) : 0;
     double mb = memoryMiB();
     if (mb > _peak) _peak = mb;
     summarize(&_deltas);
     summarize(&_work);
+    summarize(&_lag);
     double p95 = rankMS(&_deltas,95);
     double work95 = rankMS(&_work,95);
     BOOL ok = [status isEqualToString:@"ok"];
@@ -546,7 +576,16 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         @"unit":tests[_scene].unit, @"units":@(_units),
         @"extra":@{@"rss_before_mib":@(_rss), @"rss_peak_mib":@(_peak),
                    @"memory_warnings":@(_warnings), @"checksum":@(_hash ^ _cursor),
-                   @"media_ms":@((_videoEnd-_videoStart)*1000)}
+                   @"callback_lag_p95_ms":@(rankMS(&_lag,95)),
+                   @"main_cpu_ms":@(cpuMS(_mainCPU,mainEnd)),
+                   @"process_cpu_ms":@(cpuMS(_processCPU,processEnd)),
+                   @"media_ms":@((_videoEnd-_videoStart)*1000),
+                   @"player":_player ? @{
+                       @"item_ready_ms":@(_itemMS), @"display_ready_ms":@(_displayMS),
+                       @"clock_start_ms":@(_clockMS), @"item_status":@(_player.currentItem.status),
+                       @"time_control_status":@(_player.timeControlStatus),
+                       @"wait_reason":_player.reasonForWaitingToPlay ?: @""
+                   } : [[NSDictionary alloc] init]}
     }];
     NSLog(@"[SinapisBench] %@ %@ p95=%.2f count=%u",tests[_scene].key,status,p95,_deltas.count);
     BOOL interrupted = [status isEqualToString:@"interrupted"];

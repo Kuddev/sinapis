@@ -10,6 +10,8 @@ typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch
 extern NSString *NSHomeDirectory(void);
 extern NSString *NSTemporaryDirectory(void);
 extern double CACurrentMediaTime(void);
+extern uint64_t clock_gettime_nsec_np(int clock_id);
+enum { ProcessCPUClock = 12, ThreadCPUClock = 16 };
 extern void *malloc(unsigned long);
 extern void free(void *);
 extern void *memcpy(void *, const void *, unsigned long);
@@ -38,6 +40,7 @@ extern double sin(double), cos(double);
 + (instancetype)numberWithInt:(int)n;
 + (instancetype)numberWithUnsignedInt:(unsigned)n;
 + (instancetype)numberWithLong:(long)n;
++ (instancetype)numberWithInteger:(NSInteger)n;
 + (instancetype)numberWithUnsignedLong:(unsigned long)n;
 + (instancetype)numberWithLongLong:(long long)n;
 + (instancetype)numberWithBool:(BOOL)b;
@@ -156,6 +159,7 @@ extern NSString *const NSRunLoopCommonModes;
 @interface CADisplayLink : NSObject
 + (instancetype)displayLinkWithTarget:(id)target selector:(SEL)selector;
 @property NSInteger preferredFramesPerSecond;
+@property(readonly) double timestamp;
 - (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode;
 - (void)invalidate;
 @end
@@ -176,6 +180,8 @@ extern NSString *const NSRunLoopCommonModes;
 + (instancetype)playerWithURL:(NSURL *)url;
 @property(getter=isMuted) BOOL muted;
 @property(readonly) AVPlayerItem *currentItem;
+@property(readonly) NSInteger timeControlStatus;
+@property(readonly) NSString *reasonForWaitingToPlay;
 - (CMTime)currentTime;
 - (void)play;
 - (void)pause;

@@ -9,6 +9,12 @@ typedef struct {
     double values[MaxSamples], total, maximum;
 } Series;
 
+// CPU clocks are sampled only at scene boundaries.
+static double cpuMS(uint64_t start, uint64_t end)
+{
+    return start && end >= start ? (end - start) / 1000000.0 : -1;
+}
+
 static void record(Series *s, double ms)
 {
     if (ms < 0 || s->count == MaxSamples) return;
