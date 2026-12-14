@@ -122,9 +122,11 @@ cloudOS 26.4 (23E5207q) 组合，设备分区预留 20 GiB，包含系统恢复�
 
 ## 已准备的 SSH ramdisk 与 CFW 文件
 
-安装阶段需要原任务的独立 `Disk.img`、`nvram.bin` 和 `SEPStorage`。离线操作直接访问原始盘，
-所以绑定安装输入、写入和断点续装时都会检查磁盘布局。已有 qcow2 写层、克隆基盘或共享
-硬链接时会停止安装。保留已有写层，在独立恢复副本上继续；安装完成后可按正常流程创建快照。
+安装前会核对恢复任务 ID、设备目录、ECID、固件完成清单和安装输入摘要。`nvram.bin`
+和 `SEPStorage` 必须是独立的常规文件。独立原始盘可使用离线 APFS 安装。以只读
+`Disk.img` 为基盘的设备可以使用经过验证的私有 `Disk.qcow2` 写层，安装器通过
+SSH ramdisk 访问合并后的块设备，并在关机后对写层切换根快照。克隆设备仍须有匹配
+的恢复任务，不能直接复用其他目录的 `restore.json`。
 
 在输入清单加入下列字段。SSH 恢复目录须已包含 ramdisk、对应 trust cache、research
 restore kernel 和 TXM 补丁，且与完整恢复目录分开保存。SSH 公钥必须来自该 ramdisk
@@ -280,10 +282,11 @@ sinapis ios stage-agent --resources /data/work/VPhone-2.17.1.zip \
   --apfs-helper /opt/sinapis/sinapis-apfs --output /data/work/cfw/agent.json
 ```
 
-命令只读校验发布归档和 23G90 原始服务缓存，保留发行版 vphoned、服务配置和
-Swift 兼容库的原始字节，在缓存副本中追加服务。新清单与 `guest-agent-*` 目录
-须一起保留。省略 `--payload` 时只输出这四份文件的清单；只有使用流式镜像时才需要
-`--apfs-helper`。这一步保留发行版签名，客体内的代理权限和启动仍需实测。
+命令只读校验发布归档和 23G90 原始服务缓存，在缓存副本中追加服务。省略 `--payload`
+时生成七项文件清单，包含固定版本的签名 Sinapis `vphoned`、服务配置、服务缓存、
+Swift 兼容库和 `VPhoneVirtIOSound.driver` 的三个原始成员。新清单与 `guest-agent-*`
+目录须一起保留。只有流式镜像来源需要 `--apfs-helper`。准备安装清单不会更改在用设备，
+服务启动和声音输出都需在安装后分别验证。
 
 ### 跨主机只传新增文件
 
