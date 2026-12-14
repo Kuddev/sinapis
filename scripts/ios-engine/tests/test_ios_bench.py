@@ -411,6 +411,28 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(buttons, [True, False] * 3)
         self.assertTrue(all(e[0]["data"]["axis"] == "x" and e[1]["data"]["axis"] == "y" for e in events))
 
+    def test_typing_needs_focus_and_exact_edits(self):
+        addr, events = self.serve_qmp()
+        driver = bench.TouchDriver(addr, typing=True)
+        doc = report(complete=False, active="typing", measuring=True, scenes=[])
+        guest = mock.Mock(deadline=time.monotonic()+10)
+        guest.rpc.return_value = {"bundle_id": "other", "verified": True}
+        with self.assertRaisesRegex(ValueError, "foreground"):
+            driver.observe(doc, guest, time.monotonic())
+        self.assertEqual(events, [])
+        guest.rpc.return_value = {"bundle_id": bench.BUNDLE, "verified": True}
+        with mock.patch.object(bench.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                driver.observe(doc, guest, time.monotonic())
+        actual = [(e[0]["data"]["key"]["data"], e[0]["data"]["down"]) for e in events]
+        codes = (*"fastx", "backspace", *"qvm", "ret")
+        self.assertEqual(actual, [(code, down) for code in codes for down in (True, False)])
+        row = dict(edits=9, submitted=True, mismatches=0)
+        result = report(scenes=[scene("typing", extra={"typing": row})])
+        self.assertTrue(driver.summarize(result))
+        row["mismatches"] = 1
+        self.assertFalse(driver.summarize(result))
+
     def test_slow_foreground_rechecks_the_same_live_touch_scene(self):
         addr, _ = self.serve_qmp()
         touch = bench.TouchDriver(addr)

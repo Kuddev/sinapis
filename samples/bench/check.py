@@ -49,7 +49,10 @@ def check(ipa):
                              b"dataTaskWithRequest:completionHandler:", b"loadRequest:"):
                 assert selector in binary, selector
         if version >= (1, 4):
-            assert info["BenchSuite"] in {"auto", "touch", "daily"}
+            assert info["BenchSuite"] in {"auto", "touch", "daily", "typing"}
+            if info["BenchSuite"] == "typing":
+                for key in (b"becomeFirstResponder", b"first_edit_ms", b"mismatches", b"submit_ms"):
+                    assert key in binary
             if info["BenchSuite"] == "daily":
                 import io
                 import wave

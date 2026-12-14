@@ -315,6 +315,17 @@ class Tablet:
             events.append(dict(type="btn", data=dict(button="left", down=down)))
         self.command("input-send-event", events=events)
 
+    def type_search(self):
+        # 只发送 IPA 预设的序列，每次按下都在独立的 QMP 事件中释放。
+        for code in (*"fastx", "backspace", *"qvm", "ret"):
+            key = dict(type="qcode", data=code)
+            try:
+                self.command("input-send-event", events=[dict(type="key", data=dict(key=key, down=True))])
+                time.sleep(.035)
+            finally:
+                self.command("input-send-event", events=[dict(type="key", data=dict(key=key, down=False))])
+            time.sleep(.115)
+
     def swipe(self, scene, index, duration):
         pos = position(scene, index, 0)
         try:
@@ -348,17 +359,21 @@ def position(scene, index, t):
 
 
 class TouchDriver:
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, typing=False):
         self.family, self.address = touch_endpoint(endpoint)
-        self.sent = dict.fromkeys(TOUCH_SCENES, 0)
+        self.sent = dict.fromkeys(("typing",) if typing else TOUCH_SCENES, 0)
 
     def observe(self, doc, guest, sampled, path=None):
         active = doc.get("active")
-        if (doc["complete"] or doc.get("measuring") is not True or active not in TOUCH_SCENES
+        if (doc["complete"] or doc.get("measuring") is not True or active not in self.sent
                 or any(s["id"] == active or s.get("status") == "interrupted" for s in doc["scenes"])):
             return
         index = self.sent[active]
+        if active == "typing" and index:
+            return
         duration = 1.35 if active == "touch-drag" else (.61 if index % 4 < 2 else .26)
+        if active == "typing":
+            duration = 2
         if guest.deadline - time.monotonic() < duration + 1:
             return
         try:
@@ -393,7 +408,10 @@ class TouchDriver:
                 # Windows 的 perf_counter_ns 和引擎 touchrep 都来自 QPC，可逐次核对 USB 收取情况。
                 start_ns = time.perf_counter_ns()
                 first = tablet.sequence
-                tablet.swipe(active, index, duration)
+                if active == "typing":
+                    tablet.type_search()
+                else:
+                    tablet.swipe(active, index, duration)
                 end_ns = time.perf_counter_ns()
                 self.sent[active] += 1
                 print("touch", active, "sent", self.sent[active], "foreground_ms", round(probe_ms, 2),
@@ -404,6 +422,10 @@ class TouchDriver:
         valid = True
         for name, count in self.sent.items():
             extra = rows.get(name, {}).get("extra")
+            if name == "typing":
+                metrics = extra.get("typing") if isinstance(extra, dict) else None
+                return (count == 1 and isinstance(metrics, dict) and metrics.get("edits") == 9
+                        and metrics.get("submitted") is True and metrics.get("mismatches") == 0)
             metrics = extra.get("touch") if isinstance(extra, dict) else None
             if not isinstance(metrics, dict):
                 metrics = {}
@@ -763,7 +785,9 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, help="new local report path for live collection")
     parser.add_argument("--timeout", default=900, type=float, help="overall seconds")
     parser.add_argument("--interval", type=float, help="poll seconds (5, 0.65 with --capture, 0.35 with --touch-qmp)")
-    parser.add_argument("--touch-qmp", help="control QMP socket path or 127.0.0.1:PORT for touch scenes")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--touch-qmp", help="control QMP socket path or 127.0.0.1:PORT for touch scenes")
+    inputs.add_argument("--typing-qmp", help="local control QMP for the native typing suite only")
     parser.add_argument("--baseline", type=Path, help="prior local JSON report for A/B comparison")
     parser.add_argument("--host-samples", type=Path, help="join Windows host JSONL by IPA run and scene")
     parser.add_argument("--cpu-log", type=Path, help="FastQVM engine.log with FASTQVM_CPU_PROFILE=1")
@@ -776,18 +800,19 @@ def main(argv=None):
     if args.capture or args.qmp or args.bundle:
         if args.report or not (args.capture and args.qmp and args.bundle):
             parser.error("--capture, --qmp and --bundle require each other and live collection")
-    if args.report and (args.ipa or args.data_container or args.launch or args.restart or args.out or args.touch_qmp):
+    input_qmp = args.touch_qmp or args.typing_qmp
+    if args.report and (args.ipa or args.data_container or args.launch or args.restart or args.out or input_qmp):
         parser.error("--report cannot be combined with live collection options")
     if not args.report and not args.out:
         parser.error("live collection requires --out")
     if args.interval is None:
-        args.interval = 0.35 if args.touch_qmp else (0.65 if args.capture else 5)
+        args.interval = 0.35 if input_qmp else (0.65 if args.capture else 5)
     if not all(number(n) and n > 0 for n in (args.timeout, args.interval)):
         parser.error("--timeout and --interval must be positive and finite")
     try:
         baseline = validate(json.loads(args.baseline.read_bytes())) if args.baseline else None
         display = DisplaySamples(args) if args.capture else None
-        touch = TouchDriver(args.touch_qmp) if args.touch_qmp else None
+        touch = TouchDriver(input_qmp, typing=bool(args.typing_qmp)) if input_qmp else None
         if display and touch and touch_endpoint(args.qmp) == (touch.family, touch.address):
             raise ValueError("use separate capture and touch QMP sockets")
         report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args, display, touch)

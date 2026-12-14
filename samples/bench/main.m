@@ -6,7 +6,7 @@
 typedef enum {
     Baseline, Settings, Pages, Photos, Decode, Layers, Web, Video, Mixed,
     Compute, Pointer, Copy, Disk, Inertia, Snap, Cards, Reveal, Online, Network,
-    Parallel, Rear, Front, Music, MusicPhotos, MusicWeb, TouchList, TouchPages, TouchDrag, SceneCount
+    Parallel, Rear, Front, Music, MusicPhotos, MusicWeb, Typing, TouchList, TouchPages, TouchDrag, SceneCount
 } Scene;
 
 typedef struct {
@@ -39,6 +39,7 @@ static const Scenario tests[] = {
     {@"music", @"双声道连续播放", @"media_ms"},
     {@"music-photos", @"播放与相册滚动", @"media_ms"},
     {@"music-web", @"播放与网页滚动", @"media_ms"},
+    {@"typing", @"键入、退格和提交", @"edits"},
     {@"touch-list", @"手势 · 上下滚动", @"moving_frames"},
     {@"touch-pages", @"手势 · 左右翻页", @"moving_frames"},
     {@"touch-drag", @"手势 · 拖动卡片", @"moving_frames"},
@@ -117,6 +118,10 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     double _audioStart, _audioLast, _deviceStart, _deviceLast, _worstAudioLag;
     unsigned _audioStalls;
     BOOL _audioUnavailable;
+    UITextField *_field;
+    unsigned _mismatches;
+    BOOL _submitted;
+    double _firstEdit, _lastEdit, _submitMS, _maxEditGap;
     AVPlayerLayer *_screen;
     Scene _scene, _first, _limit;
     Travel _travel;
@@ -183,7 +188,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         @"started_unix_ms":@(_runStart), @"updated_unix_ms":@(wallMS()),
         @"active":_running && _scene < SceneCount ? tests[_scene].key : @"",
         @"measuring":@((BOOL)(_running && !_waiting && _scene < SceneCount)),
-        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.5",
+        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.6",
         @"gmt_offset_seconds":@([NSTimeZone localTimeZone].secondsFromGMT)
     };
     _json = [NSJSONSerialization dataWithJSONObject:report options:0 error:0];
@@ -205,8 +210,9 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     NSString *suite = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"BenchSuite"];
     BOOL touch = [suite isEqualToString:@"touch"];
     BOOL daily = [suite isEqualToString:@"daily"];
-    _first = touch ? TouchList : daily ? Music : Baseline;
-    _limit = touch ? SceneCount : daily ? TouchList : Music;
+    BOOL typing = [suite isEqualToString:@"typing"];
+    _first = typing ? Typing : touch ? TouchList : daily ? Music : Baseline;
+    _limit = typing ? TouchList : touch ? SceneCount : daily ? Typing : Music;
     _scene = _first;
     _runStart = wallMS();
     _runID = [NSUUID UUID].UUIDString;
@@ -239,6 +245,8 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         _audio = nil;
         [[AVAudioSession sharedInstance] setActive:NO error:0];
     }
+    [_field resignFirstResponder];
+    _field = nil;
     [_player pause];
     [_screen removeFromSuperlayer];
     _screen = nil;
@@ -521,6 +529,23 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         }
     }
     switch (_scene) {
+    case Typing:
+        _mismatches = 0;
+        _firstEdit = _lastEdit = _submitMS = -1;
+        _submitted = NO;
+        _maxEditGap = 0;
+        label(_canvas,rect(12,12,_width-24,50),15,0xffffff,@"键入 fastx，退格，再键入 qvm 并回车");
+        _field = [[UITextField alloc] initWithFrame:rect(12,72,_width-24,48)];
+        _field.backgroundColor = color(0xffffff);
+        _field.textColor = color(0x102030);
+        _field.autocapitalizationType = 0;
+        _field.autocorrectionType = 1;
+        _field.spellCheckingType = 1;
+        [_field addTarget:self action:@selector(edited) forControlEvents:UIControlEventEditingChanged];
+        [_field addTarget:self action:@selector(submitted) forControlEvents:UIControlEventEditingDidEndOnExit];
+        [_canvas addSubview:_field];
+        [_field becomeFirstResponder];
+        break;
     case Music:
         label(_canvas,rect(12,18,_width-24,40),16,0xffffff,@"48 kHz 双声道连续性测试");
         break;
@@ -698,7 +723,25 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     }
 }
 
+// 固定序列只做内存比较。报告不包含输入文本或剪贴板内容。
+- (void)edited {
+    if (!_running || _waiting || _scene != Typing) return;
+    static NSString *const prefix[] = {@"f",@"fa",@"fas",@"fast",@"fastx",@"fast",@"fastq",@"fastqv",@"fastqvm"};
+    if (_units >= 9 || ![_field.text isEqualToString:prefix[_units]]) _mismatches++;
+    double at = 1000*(CACurrentMediaTime()-_started);
+    if (!_units) _firstEdit = at;
+    else if (at-_lastEdit > _maxEditGap) _maxEditGap = at-_lastEdit;
+    _lastEdit = at;
+    _units++;
+}
+- (void)submitted {
+    if (!_running || _waiting || _scene != Typing) return;
+    _submitted = YES;
+    _submitMS = 1000*(CACurrentMediaTime()-_started);
+}
+
 - (void)step:(double)t {
+    if (_scene == Typing) return;
     if (_scene >= TouchList) {
         CGPoint pos = _scroll ? _scroll.contentOffset : _marker.center;
         if (_scroll.decelerating) _coasting++;
@@ -844,6 +887,10 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
             [self finish:@"failed" reason:reason];
             return;
         }
+        if (_scene == Typing && ![_field isFirstResponder]) {
+            if (now-_setup >= 5) [self finish:@"failed" reason:@"文本框没有获得焦点"];
+            return;
+        }
         if (_audio && now-_setup >= 2 && _audioLast <= 0) _audioUnavailable = YES;
         if (now-_setup < .4 || (_audio && !_audioUnavailable && _audioLast <= 0) ||
             (_web && (!_loaded || _scroll.contentSize.height <= _height)) ||
@@ -873,11 +920,13 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     }
     _previous = now;
     _frames++;
-    double target = _scene >= TouchList ? 12 : 6;
-    if ((elapsed >= target && (_scene >= TouchList || _deltas.count >= 32) &&
+    double target = _scene == Typing ? 18 : _scene >= TouchList ? 12 : 6;
+    if ((_scene == Typing && _submitted) || (elapsed >= target && (_scene >= TouchList || _deltas.count >= 32) &&
          (!_session || _received == 4)) || elapsed >= 18 ||
         _deltas.count == MaxSamples) {
-        if (_scene >= TouchList && (!_gestures || _travel.distance < 24 || _travel.moves < 3)) {
+        if (_scene == Typing && (!_submitted || _units != 9 || _mismatches || ![_field.text isEqualToString:@"fastqvm"])) {
+            [self finish:@"failed" reason:@"键入次序、退格或提交不匹配"];
+        } else if (_scene >= TouchList && (!_gestures || _travel.distance < 24 || _travel.moves < 3)) {
             [self finish:@"failed" reason:@"手势或有效位移不足"];
         } else if (_audioUnavailable || (_audio && [AVAudioSession sharedInstance].sampleRate <= 0)) {
             [self finish:@"failed" reason:@"音频未播放或输出不可用"];
@@ -963,6 +1012,10 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
                        @"reversals":@(_travel.reversals), @"first_move_ms":@(_travel.first),
                        @"events":@(_eventLag.count), @"event_lag_p95_ms":@(rankMS(&_eventLag,95)),
                        @"event_lag_max_ms":@(_eventLag.maximum)
+                   } : [[NSDictionary alloc] init],
+                   @"typing":_scene == Typing ? @{
+                       @"edits":@(_units), @"mismatches":@(_mismatches), @"submitted":@(_submitted),
+                       @"first_edit_ms":@(_firstEdit), @"submit_ms":@(_submitMS), @"max_gap_ms":@(_maxEditGap)
                    } : [[NSDictionary alloc] init],
                    @"audio":(_audio || _audioUnavailable) ? @{
                        @"port_type":port.portType ?: @"", @"outputs":@(outputs.count),

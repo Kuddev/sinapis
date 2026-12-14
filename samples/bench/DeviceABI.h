@@ -17,6 +17,10 @@
 @interface NSError : NSObject
 @property(readonly) NSInteger code;
 @end
+@interface UIResponder (Keyboard)
+- (BOOL)becomeFirstResponder;
+- (BOOL)isFirstResponder;
+@end
 @interface NSTimeZone : NSObject
 + (instancetype)localTimeZone;
 @property(readonly) NSInteger secondsFromGMT;

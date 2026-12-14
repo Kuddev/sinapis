@@ -30,6 +30,17 @@ python3 -B samples/bench/check.py "$out/SinapisBench.ipa"
 
 在使用 FastQVM DirectSound 后端的隔离机启动前设 `FASTQVM_AUDIO_CHECK=1`，可在引擎日志中按秒查 `fastqvm-audio` 统计。`gaps5ms` 是夹在非静音样本之间的双声道近零段次数，`jumps` 按左声道参考音的峰值统计突变，`resync` 是播放过程中重新定位写游标的次数。这些指标只用于该参考音。没有宿主样本时不能推断音质，写入音频缓冲也不代表物理扬声器已验证。
 
+## 原生打字测试
+
+1.6 的 `--typing` 包使用 UIKit 文本框接收真实按键。先确认前台和 `measuring=true`，再输入 `fastx`、退格、`qvm` 和回车。采集器在一个轮次内只发送一次。应用逐步核对变化并保存 `extra.typing` 的编辑次数、顺序错误次数、提交状态和计时。报告不包含输入内容。首个编辑时间从测量开始计算，包含宿主等待前台的时间。测试包共享同一个应用标识，切换前先保存上一轮的完整报告。
+
+```sh
+python3 samples/bench/build.py --typing --out "$out/typing"
+python3 scripts/ios-engine/tests/ios-bench.py --tcp "$GUEST" --typing-qmp "$QMP" --ipa "$out/typing/SinapisBench.ipa" --launch --out "$out/typing-result.json"
+```
+
+`GUEST` 与 `QMP` 均使用当前隔离机的 `127.0.0.1:端口`，分别对应客体 HTTP 桥接端口和生命周期控制端口。
+
 ## 原生触控专项
 
 1.4 提供单独的触控安装包，两种构建共用应用标识。切换前先保存上一轮报告。

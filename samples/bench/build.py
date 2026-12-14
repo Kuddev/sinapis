@@ -21,7 +21,7 @@ ID = "dev.sinapis.bench"
 # Public arm64 imports. The actual implementations are supplied by iOS.
 IMPORTS = {
     "UIKit": ("_UIApplicationMain", "UIApplication UIButton UIColor UIFont UIImage UIImageView "
-              "UILabel UIPasteboard UIResponder UIScreen UIScrollView UITableView UITableViewCell "
+              "UILabel UIPasteboard UIResponder UIScreen UIScrollView UITableView UITableViewCell UITextField "
               "UIView UIViewController UIWindow UIPanGestureRecognizer"),
     "Foundation": ("_NSHomeDirectory _NSLog _NSRunLoopCommonModes _NSStringFromClass _NSTemporaryDirectory",
                    "NSArray NSBundle NSData NSDate NSDictionary NSFileManager NSJSONSerialization "
@@ -120,8 +120,8 @@ def build(args):
             "CFBundleDevelopmentRegion": "zh_CN", "CFBundleDisplayName": "芥子性能测试",
             "CFBundleExecutable": APP, "CFBundleIdentifier": ID, "CFBundleName": APP,
             "CFBundleInfoDictionaryVersion": "6.0", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.5", "CFBundleVersion": "7",
-            "BenchSuite": "daily" if args.daily else "touch" if args.touch else "auto",
+            "CFBundleShortVersionString": "1.6", "CFBundleVersion": "8",
+            "BenchSuite": "typing" if args.typing else "daily" if args.daily else "touch" if args.touch else "auto",
             "NSCameraUsageDescription": "测试前后摄像头的启动和送帧速度。仅统计时间和帧数，不保存或上传画面。",
             "BenchWebURL": args.web_url, "BenchProbeURL": args.probe_url,
             "CFBundleSupportedPlatforms": ["iPhoneOS"], "DTPlatformName": "iphoneos",
@@ -168,6 +168,7 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=Path.home() / ".local/state/sinapis/bench")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--touch", action="store_true", help="only run the three interactive touch scenes")
+    mode.add_argument("--typing", action="store_true", help="native text entry, backspace and submit")
     mode.add_argument("--daily", action="store_true", help="audio playback alone and with photo and web scrolling")
     parser.add_argument("--assets-ipa", type=Path, help="reuse fixtures from a trusted local SinapisBench IPA")
     parser.add_argument("--ffmpeg", default="ffmpeg")
