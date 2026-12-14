@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 from statistics import median
 import struct
 import subprocess
@@ -121,32 +122,46 @@ def build(args, elf):
 def query_jit(command, serial, env, timeout):
     """Wait for the guest checksum, then stop the CPUs and read the JIT counters."""
     serial.unlink(missing_ok=True)
-    command += ["-serial", f"file:{serial}", "-qmp", "stdio"]
-    ops = ("qmp_capabilities", "stop", "x-query-jit", "quit")
-    requests = "".join(json.dumps({"execute": op, "id": op}) + "\n" for op in ops)
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          text=True, env=env) as proc:
-        try:
-            deadline = time.monotonic() + timeout
-            while True:
-                data = serial.read_text(encoding="ascii") if serial.exists() else ""
-                if re.search(r"^valid=[01]\n", data, re.M):
-                    break
-                if proc.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError(f"{command[0]}: incomplete guest output {data!r}")
-                time.sleep(0.01)
-            output, _ = proc.communicate(requests, timeout=10)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
+    # Windows 的 stdio 管道会在批量写入 QMP 请求后挂起。先监听再启动，
+    # 逐条确认 stop 和计数器结果后才退出，避免丢掉最后一轮统计。
+    with socket.create_server(("127.0.0.1", 0), backlog=1) as listener:
+        listener.settimeout(12)
+        command += ["-serial", f"file:{serial}", "-qmp",
+                    f"tcp:127.0.0.1:{listener.getsockname()[1]},server=off"]
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, env=env) as proc:
+            try:
+                conn, _ = listener.accept()
+                with conn, conn.makefile("rb") as stream:
+                    conn.settimeout(10)
+                    if "QMP" not in json.loads(stream.readline()):
+                        raise RuntimeError("missing QMP greeting")
+                    deadline = time.monotonic() + timeout
+                    while True:
+                        data = serial.read_text(encoding="ascii") if serial.exists() else ""
+                        if re.search(r"^valid=[01]\n", data, re.M):
+                            break
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError(f"{command[0]}: exit={proc.poll()} guest output {data!r}")
+                        time.sleep(0.01)
+                    for op in ("qmp_capabilities", "stop", "x-query-jit", "quit"):
+                        conn.sendall(json.dumps({"execute": op, "id": op}).encode() + b"\n")
+                        if op == "quit":
+                            # quit 允许先关闭连接，仍需验证子进程的退出码。
+                            proc.wait(timeout=10)
+                            break
+                        while True:
+                            reply = json.loads(stream.readline())
+                            if "event" not in reply:
+                                break
+                        if reply.get("id") != op or "return" not in reply:
+                            raise RuntimeError(f"{op} failed: {reply}")
+                        if op == "x-query-jit":
+                            stats = reply["return"]["human-readable-text"]
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
     if proc.returncode or not data.endswith("valid=1\n"):
         raise RuntimeError(f"{command[0]}: exit {proc.returncode}, guest output {data!r}")
-    messages = [json.loads(line) for line in output.splitlines()]
-    replies = {msg["id"]: msg for msg in messages if "id" in msg}
-    if not messages or "QMP" not in messages[0] or any(
-            "return" not in replies.get(op, {}) for op in ops[:-1]):
-        raise RuntimeError(f"incomplete QMP exchange: {messages}")
-    stats = replies["x-query-jit"]["return"]["human-readable-text"]
     space = re.search(r"^gen code size\s+(\d+)/(\d+)$", stats, re.M)
     if not space:
         raise RuntimeError(stats)
