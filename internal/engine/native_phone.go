@@ -120,12 +120,25 @@ func pipelineCacheEnv(spec vm.Spec) string {
 	return key + root
 }
 
+// NativeExecutable prefers standalone builds and supports pinned older packages.
 func NativeExecutable(directory string) string {
-	name := "qemu-system-aarch64"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
+	return nativeExecutableForOS(directory, runtime.GOOS)
+}
+
+func nativeExecutableForOS(directory, goos string) string {
+	suffix := ""
+	if goos == "windows" {
+		suffix = ".exe"
 	}
-	return filepath.Join(directory, name)
+	current := filepath.Join(directory, "sinapis-engine"+suffix)
+	// Keep validation errors visible, including a dangling link at the new path.
+	if _, err := os.Lstat(current); errors.Is(err, os.ErrNotExist) {
+		legacy := filepath.Join(directory, "qemu-system-aarch64"+suffix)
+		if regular(legacy) == nil {
+			return legacy
+		}
+	}
+	return current
 }
 
 func localChardev(id, address string, server bool) (string, error) {
