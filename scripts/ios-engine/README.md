@@ -67,6 +67,20 @@ For a standalone cross-build, export `CC` and source
 `RANLIB` settings take precedence. If changing tools in a configured build,
 regenerate Meson's tool definitions and rebuild the affected archives.
 
+On shared Linux builders with a finite cgroup v2 memory limit, run heavy
+checkouts and builds under the memory guard. For example,
+
+```sh
+python3 scripts/ios-engine/guard-build.py --reserve-mib 1024 -- python3 scripts/ios-engine/renderer/prepare.py WORK
+python3 scripts/ios-engine/guard-build.py --reserve-mib 1024 -- bash scripts/ios-engine/build-linux.sh
+```
+
+The guard checks the smallest remaining allowance across the current group
+and its visible parents before starting and every 100 ms during the build.
+It counts tmpfs and file cache. At the reserve it skips or stops its own
+process group and exits 125. Choose a reserve that covers allocation bursts
+between samples. A missing or unlimited hierarchy fails the guarded command.
+
 ## AArch64 NEON on x86-64
 
 TCG uses packed integer sums for byte ADDV, UADDLV and SADDLV. With AVX2
