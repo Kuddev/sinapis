@@ -191,7 +191,7 @@ func (s *Server) run(service string, r *pb.Operation, stream grpc.ServerStreamin
 			return err
 		}
 	}
-	if r.Resources != nil && (r.Resources.Cpu < 0 || r.Resources.Cpu > 64 || r.Resources.RamMb < 0 || r.Resources.RamMb > 128*1024 || r.Resources.RamMb%1024 != 0 || r.Resources.DiskGb < 0 || r.Resources.DiskGb > 2048) {
+	if r.Resources != nil && (r.Resources.Cpu < 0 || r.Resources.Cpu > 64 || r.Resources.RamMb < 0 || r.Resources.RamMb > 128*1024 || r.Resources.RamMb%1024 != 0 || r.Resources.DiskGb < 0 || r.Resources.DiskGb > 2048 || r.Resources.DisplayScale < 0 || r.Resources.DisplayScale > 3) {
 		return status.Error(codes.InvalidArgument, "invalid resources")
 	}
 	if r.IdempotencyKey != "" {

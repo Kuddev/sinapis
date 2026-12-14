@@ -127,6 +127,23 @@ func TestCreateChecksDiskCapacityAndPersistsCustomCapacity(t *testing.T) {
 	}
 }
 
+func TestCreateRejectsInvalidDisplayScale(t *testing.T) {
+	s, initial := testTask(t)
+	for _, scale := range []int{-1, 4} {
+		r := initial.Request
+		r.Resources.DisplayScale = scale
+		if _, err := s.Create(context.Background(), r); err == nil {
+			t.Fatalf("invalid iOS display scale %d accepted", scale)
+		}
+	}
+	r := initial.Request
+	r.System = "macos"
+	r.Resources.DisplayScale = 1
+	if _, err := s.Create(context.Background(), r); err == nil {
+		t.Fatal("iOS display scale accepted for macOS")
+	}
+}
+
 func TestObserverCannotMutatePersistedTask(t *testing.T) {
 	s, r := testTask(t)
 	_, err := s.Run(context.Background(), r.Task.ID, driverFunc(func(context.Context, Record, string, func(uiapi.Step)) error { return nil }), func(task uiapi.Task) { task.Steps[0].State = "poison" })

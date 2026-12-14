@@ -224,6 +224,10 @@ func (d Driver) RunStep(ctx context.Context, r provision.Record, step string, em
 
 func (d Driver) inputs(r provision.Record, work string) (Inputs, error) {
 	var p Inputs
+	requestedScale := r.Request.Resources.DisplayScale
+	if requestedScale < 0 || requestedScale > 3 {
+		return p, errors.New("native display scale must be 1, 2 or 3")
+	}
 	pin := filepath.Join(work, "inputs.json")
 	err := readJSON(pin, &p)
 	if errors.Is(err, os.ErrNotExist) {
@@ -249,6 +253,10 @@ func (d Driver) inputs(r provision.Record, work string) (Inputs, error) {
 		if p.DisplayHz == 0 {
 			p.DisplayHz = engine.DefaultDisplayHz
 		}
+		// 明确的创建选项只在首次固定输入时覆盖清单；重试需与已固定倍率一致。
+		if requestedScale != 0 {
+			p.Scale = requestedScale
+		}
 		if err = p.validate(); err != nil {
 			return p, err
 		}
@@ -266,6 +274,9 @@ func (d Driver) inputs(r provision.Record, work string) (Inputs, error) {
 	}
 	if !matchesSelection(p, r) {
 		return p, errors.New("pinned native inputs do not match this task")
+	}
+	if requestedScale != 0 && p.Scale != requestedScale {
+		return p, errors.New("pinned native display scale does not match this task")
 	}
 	return p, nil
 }

@@ -21,6 +21,8 @@ type Resources struct {
 	CPUs      int `json:"cpus"`
 	MemoryGiB int `json:"memory_gib"`
 	DiskGiB   int `json:"disk_gib"`
+	// 0 保留准备清单的倍率，避免旧客户端覆盖已有配置。
+	DisplayScale int `json:"display_scale,omitempty"`
 }
 
 type SnapshotInfo struct {

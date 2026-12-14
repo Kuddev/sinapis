@@ -19,8 +19,10 @@ daemon 将 `provision` 请求交给本驱动，顺序建立 VM bundle、取得�
 ```sh
 sinapis vm provision --data-dir /data/sinapis \
   --inputs /data/sinapis/inputs.json \
-  --directory /data/sinapis/iphone16 --version 26.6.2
+  --directory /data/sinapis/iphone16 --version 26.6.2 --scale 2
 ```
+
+`--scale` 可选 1、2 或 3；省略或设为 0 时保留输入清单中的 `scale`。
 
 输入清单示例，路径换成宿主上的实际文件：
 

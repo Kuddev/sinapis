@@ -129,6 +129,52 @@ func fixture(t *testing.T) (Driver, provision.Store, provision.Record, Inputs) {
 	return d, s, r, p
 }
 
+func TestNativePreparationAppliesAndPinsDisplayScale(t *testing.T) {
+	for _, test := range []struct {
+		name                        string
+		requested, configured, want int
+		resolution                  string
+	}{
+		{name: "request overrides manifest", requested: 2, configured: 1, want: 2, resolution: "786x1704\n"},
+		{name: "unspecified keeps manifest", requested: 0, configured: 3, want: 3, resolution: "1179x2556\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d, _, r, inputs := fixture(t)
+			inputs.Scale = test.configured
+			if err := writeJSON(r.Request.Path, inputs); err != nil {
+				t.Fatal(err)
+			}
+			r.Request.Resources.DisplayScale = test.requested
+			if err := d.RunStep(context.Background(), r, "engine", nil); err != nil {
+				t.Fatal(err)
+			}
+			work := filepath.Join(d.Root, "preparation", r.Task.ID)
+			var pinned Inputs
+			if err := readJSON(filepath.Join(work, "inputs.json"), &pinned); err != nil || pinned.Scale != test.want {
+				t.Fatalf("pinned scale=%d want=%d err=%v", pinned.Scale, test.want, err)
+			}
+			var bundle iosbuild.Bundle
+			if err := readJSON(filepath.Join(r.Request.Directory, "sinapis-bundle.json"), &bundle); err != nil || bundle.Scale != test.want {
+				t.Fatalf("bundle scale=%d want=%d err=%v", bundle.Scale, test.want, err)
+			}
+			resolution, err := os.ReadFile(filepath.Join(r.Request.Directory, "gfx-res"))
+			if err != nil || string(resolution) != test.resolution {
+				t.Fatalf("gfx-res=%q want=%q err=%v", resolution, test.resolution, err)
+			}
+			if test.requested != 0 {
+				r.Request.Resources.DisplayScale = 3
+				if err := d.RunStep(context.Background(), r, "engine", nil); err == nil || !strings.Contains(err.Error(), "pinned native display scale") {
+					t.Fatalf("changed scale was accepted on retry: %v", err)
+				}
+				r.Request.Resources.DisplayScale = 0
+				if err := d.RunStep(context.Background(), r, "engine", nil); err != nil {
+					t.Fatalf("unspecified retry did not reuse pinned scale: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestNativePreparationExecutesFirmwareAndWaitsForRestore(t *testing.T) {
 	d, s, r, _ := fixture(t)
 	result, err := s.Run(context.Background(), r.Task.ID, d, nil)

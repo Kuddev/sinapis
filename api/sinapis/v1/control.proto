@@ -35,7 +35,7 @@ service Pool {
 message Empty {}
 message Query {}
 message Capability { bool available = 1; string reason = 2; }
-message Resources { int32 cpu = 1; int64 ram_mb = 2; int64 disk_gb = 3; }
+message Resources { int32 cpu = 1; int64 ram_mb = 2; int64 disk_gb = 3; int32 display_scale = 4; }
 message OS { string family = 1; string version = 2; string build = 3; }
 message VM {
   string id = 1; string name = 2; string engine = 3; OS os = 4;

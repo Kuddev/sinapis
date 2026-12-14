@@ -22,7 +22,7 @@ func (m *Model) openWizard(system string) {
 	if system != "" && !releasedSystem(system) {
 		return
 	}
-	m.form = wizard{Open: true, System: system, Preset: "均衡"}
+	m.form = wizard{Open: true, System: system, Preset: "均衡", DisplayScale: 1}
 	m.wizardPaintStep = -1
 	for _, e := range m.tileEntrances {
 		e.started = false
@@ -98,7 +98,11 @@ func (m *Model) newDevice(c ui.C) {
 			}
 		} else if ui.Button(c, m.tr("创建设备")).Solid().Disabled(!m.form.Accepted || strings.TrimSpace(m.form.Name) == "" || !m.canAdvance() || m.busy || m.blockingEnvironmentCheck() != nil).Clicked() {
 			c.After(func() {
-				request := uiapi.Request{Action: "provision", System: m.form.System, Name: strings.TrimSpace(m.form.Name), Version: m.form.Version, Model: m.form.Model, Directory: strings.TrimSpace(m.form.Directory), Resources: uiapi.Resources{CPUs: int(m.form.CPU.Value), MemoryGiB: int(m.form.Memory.Value), DiskGiB: int(m.form.Disk.Value)}}
+				displayScale := 0
+				if m.form.System == "ios" {
+					displayScale = m.form.DisplayScale
+				}
+				request := uiapi.Request{Action: "provision", System: m.form.System, Name: strings.TrimSpace(m.form.Name), Version: m.form.Version, Model: m.form.Model, Directory: strings.TrimSpace(m.form.Directory), Resources: uiapi.Resources{CPUs: int(m.form.CPU.Value), MemoryGiB: int(m.form.Memory.Value), DiskGiB: int(m.form.Disk.Value), DisplayScale: displayScale}}
 				m.run(request)
 				m.form.Open = false
 				m.navigate("tasks")
@@ -153,7 +157,7 @@ func (m *Model) canAdvance() bool {
 	if m.form.Step == 0 {
 		return releasedSystem(m.form.System)
 	}
-	return m.form.Version != "" && m.form.CPU.Value >= 1 && m.form.Memory.Value >= 1 && m.validDisk()
+	return m.form.Version != "" && m.form.CPU.Value >= 1 && m.form.Memory.Value >= 1 && m.validDisk() && (m.form.System != "ios" || m.form.DisplayScale >= 1 && m.form.DisplayScale <= 3)
 }
 
 func (m *Model) validDisk() bool {
@@ -287,7 +291,16 @@ func (m *Model) presetSpec(name string) (int, int) {
 	return cpu, memory
 }
 func (m *Model) resourcePicker(c ui.C) {
-	m.fieldLabel(c, "性能")
+	ui.Row(c).FillWidth().Gap(design.S8).Items(ui.Center).Children(func() {
+		ui.Text(c, m.tr("性能")).FontSize(design.FontSmall).Weight(gfx.WeightSemibold).Grow(1)
+		if m.form.System == "ios" {
+			ui.Text(c, m.tr("显示倍率")).FontSize(design.FontSmall).Color(m.palette.Secondary)
+			ui.Select(c, &m.form.DisplayScale, []int{1, 2, 3}, func(scale int) string {
+				return fmt.Sprintf("%dx", scale)
+			}).Width(design.SelectMinWidth).Height(design.PathHeight).Label(m.tr("显示倍率"))
+			ui.Text(c, fmt.Sprintf("%d × %d px", 393*m.form.DisplayScale, 852*m.form.DisplayScale)).FontSize(design.FontCaption).Color(m.palette.Tertiary)
+		}
+	})
 	ui.Row(c).FillWidth().Gap(design.S12).Children(func() {
 		for _, preset := range []string{"流畅", "均衡", "节省"} {
 			preset := preset
@@ -384,6 +397,9 @@ func (m *Model) confirmProvision(c ui.C) {
 			}
 		}
 		m.property(c, "系统", version)
+		if m.form.System == "ios" {
+			m.property(c, "显示倍率", displayScaleLabel(m.form.DisplayScale))
+		}
 		m.property(c, "处理器", fmt.Sprintf(m.tr("%.0f 核"), m.form.CPU.Value))
 		m.property(c, "内存", fmt.Sprintf("%.0f GB", m.form.Memory.Value))
 		m.property(c, "磁盘", fmt.Sprintf(m.tr("%.0f GiB · 按需增长"), m.form.Disk.Value))
@@ -413,6 +429,9 @@ func (m *Model) confirmProvision(c ui.C) {
 	})
 	m.callout(c, "芥子不分发任何 Apple 文件，系统由本机直接从 Apple 下载，补丁在本机生成。Apple 许可仅允许在 Apple 硬件上虚拟化，请仅用于个人学习与研究。")
 	ui.Checkbox(c, &m.form.Accepted, m.tr("我已了解"))
+}
+func displayScaleLabel(scale int) string {
+	return fmt.Sprintf("%dx · %d × %d px", scale, 393*scale, 852*scale)
 }
 func (m *Model) property(c ui.C, name, value string) {
 	ui.Row(c).FillWidth().MinHeight(design.SpecRowHeight).Gap(design.S12).Items(ui.Center).Children(func() {

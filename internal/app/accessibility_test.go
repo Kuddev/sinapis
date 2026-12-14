@@ -80,7 +80,7 @@ func TestAccessibilityMajorControlsAtSpecificationSizes(t *testing.T) {
 		{"settings-appearance", []string{"浅色", "深色", "跟随系统", "减少动态效果", "语言"}},
 		{"settings-about", []string{"检查更新", "查看许可", "常见问题"}},
 		{"wizard-system", []string{"iPhone", "下一步", "取消"}},
-		{"wizard-config", []string{"系统版本", "机型", "流畅", "均衡", "节省", "下一步"}},
+		{"wizard-config", []string{"系统版本", "机型", "显示倍率", "流畅", "均衡", "节省", "下一步"}},
 		{"wizard-confirm", []string{"我已了解", "创建设备"}},
 		{"register", []string{"设备名称", "设备目录", "引擎目录", "连接地址"}},
 		{"onboarding-welcome", []string{"开始", "跳过"}},

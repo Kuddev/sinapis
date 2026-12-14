@@ -246,6 +246,7 @@ type Resources struct {
 	Cpu           int32                  `protobuf:"varint,1,opt,name=cpu,proto3" json:"cpu,omitempty"`
 	RamMb         int64                  `protobuf:"varint,2,opt,name=ram_mb,json=ramMb,proto3" json:"ram_mb,omitempty"`
 	DiskGb        int64                  `protobuf:"varint,3,opt,name=disk_gb,json=diskGb,proto3" json:"disk_gb,omitempty"`
+	DisplayScale  int32                  `protobuf:"varint,4,opt,name=display_scale,json=displayScale,proto3" json:"display_scale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -297,6 +298,13 @@ func (x *Resources) GetRamMb() int64 {
 func (x *Resources) GetDiskGb() int64 {
 	if x != nil {
 		return x.DiskGb
+	}
+	return 0
+}
+
+func (x *Resources) GetDisplayScale() int32 {
+	if x != nil {
+		return x.DisplayScale
 	}
 	return 0
 }
@@ -3264,11 +3272,12 @@ const file_api_sinapis_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"Capability\x12\x1c\n" +
 	"\tavailable\x18\x01 \x01(\bR\tavailable\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"M\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"r\n" +
 	"\tResources\x12\x10\n" +
 	"\x03cpu\x18\x01 \x01(\x05R\x03cpu\x12\x15\n" +
 	"\x06ram_mb\x18\x02 \x01(\x03R\x05ramMb\x12\x17\n" +
-	"\adisk_gb\x18\x03 \x01(\x03R\x06diskGb\"L\n" +
+	"\adisk_gb\x18\x03 \x01(\x03R\x06diskGb\x12#\n" +
+	"\rdisplay_scale\x18\x04 \x01(\x05R\fdisplayScale\"L\n" +
 	"\x02OS\x12\x16\n" +
 	"\x06family\x18\x01 \x01(\tR\x06family\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x14\n" +
