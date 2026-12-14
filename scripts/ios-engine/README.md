@@ -108,12 +108,18 @@ Sinapis selects `pixels` for the Apple GXF profile on Windows x64. Set
 `SINAPIS_TCG_NEON=1` before starting the daemon to compare with the previous
 translation path. The engine checks AVX2 support before selecting this path.
 
-For a paired comparison on one host, pass the same emulator twice.
-The runner alternates `1` and `pixels` for neon-pixels, `permute` and `1`
-for neon-wide, or `0` and `1` for the other NEON tests. It checks the
-workload signature in both modes.
+FastQVM builds with `SINAPIS_NEON_NARROW` also accept `SINAPIS_TCG_NEON=narrow`.
+The new mode includes `pixels` and packs integer narrowing operations with
+8- and 16-bit results. The test checks both destination halves, overlapping
+registers, rounding at the limits, and sticky saturation in FPSR.QC.
+
+For a paired comparison on one host, pass the same FastQVM executable twice.
+The runner alternates `pixels` and `narrow` for neon-narrow, `1` and `pixels`
+for neon-pixels, `permute` and `1` for neon-wide, or `0` and `1` for the
+other NEON tests. It checks the workload signature in both modes.
 
 ```sh
+python3 scripts/ios-engine/tests/tcg-compare.py neon-narrow "$FASTQVM" "$FASTQVM" --apple --no-pmu --jit report
 python3 scripts/ios-engine/tests/tcg-compare.py neon-pixels "$QEMU" "$QEMU" --apple --no-pmu --jit report
 python3 scripts/ios-engine/tests/tcg-compare.py neon-wide "$QEMU" "$QEMU" --apple --no-pmu --jit report
 python3 scripts/ios-engine/tests/tcg-compare.py neon-permute "$QEMU" "$QEMU" --apple --no-pmu

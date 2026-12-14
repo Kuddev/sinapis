@@ -26,6 +26,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 NEON_RESULTS = {
+    "neon-narrow": (1048576, 10995706271387654296),
     "neon-pixels": (524288, 102169751682030416),
     "neon-wide": (1572864, 11490767577682400775),
     "neon-table": (786432, 14799672272972340170),
@@ -223,6 +224,9 @@ def measure(qemu, args, elf, before=False):
     elif growth:
         env = dict(os.environ, VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
+    elif args.case == "neon-narrow":
+        env = dict(os.environ, SINAPIS_TCG_NEON="pixels" if before else "narrow",
+                   VPHONE_TARGET_PAGE_BITS="14", SINAPIS_TCG_SHADOW="off")
     elif args.case == "neon-pixels":
         env = dict(os.environ, SINAPIS_TCG_NEON="1" if before else "pixels",
                    VPHONE_TARGET_PAGE_BITS="14", SINAPIS_TCG_SHADOW="off")
