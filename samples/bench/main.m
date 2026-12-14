@@ -6,7 +6,7 @@
 typedef enum {
     Baseline, Settings, Pages, Photos, Decode, Layers, Web, Video, Mixed,
     Compute, Pointer, Copy, Disk, Inertia, Snap, Cards, Reveal, Online, Network,
-    Parallel, Rear, Front, TouchList, TouchPages, TouchDrag, SceneCount
+    Parallel, Rear, Front, Music, MusicPhotos, MusicWeb, TouchList, TouchPages, TouchDrag, SceneCount
 } Scene;
 
 typedef struct {
@@ -36,6 +36,9 @@ static const Scenario tests[] = {
     {@"parallel", @"网络并发请求", @"bytes"},
     {@"rear", @"后置摄像头", @"samples"},
     {@"front", @"前置摄像头", @"samples"},
+    {@"music", @"双声道连续播放", @"media_ms"},
+    {@"music-photos", @"播放与相册滚动", @"media_ms"},
+    {@"music-web", @"播放与网页滚动", @"media_ms"},
     {@"touch-list", @"手势 · 上下滚动", @"moving_frames"},
     {@"touch-pages", @"手势 · 左右翻页", @"moving_frames"},
     {@"touch-drag", @"手势 · 拖动卡片", @"moving_frames"},
@@ -110,6 +113,10 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     WKWebView *_web;
     BOOL _loaded, _began, _waiting, _running;
     AVPlayer *_player;
+    AVAudioPlayer *_audio;
+    double _audioStart, _audioLast, _deviceStart, _deviceLast, _worstAudioLag;
+    unsigned _audioStalls;
+    BOOL _audioUnavailable;
     AVPlayerLayer *_screen;
     Scene _scene, _first, _limit;
     Travel _travel;
@@ -176,7 +183,8 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         @"started_unix_ms":@(_runStart), @"updated_unix_ms":@(wallMS()),
         @"active":_running && _scene < SceneCount ? tests[_scene].key : @"",
         @"measuring":@((BOOL)(_running && !_waiting && _scene < SceneCount)),
-        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.4"
+        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.5",
+        @"gmt_offset_seconds":@([NSTimeZone localTimeZone].secondsFromGMT)
     };
     _json = [NSJSONSerialization dataWithJSONObject:report options:0 error:0];
     if (![_json writeToFile:_path atomically:YES]) {
@@ -196,8 +204,9 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
 - (void)start {
     NSString *suite = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"BenchSuite"];
     BOOL touch = [suite isEqualToString:@"touch"];
-    _first = touch ? TouchList : Baseline;
-    _limit = touch ? SceneCount : TouchList;
+    BOOL daily = [suite isEqualToString:@"daily"];
+    _first = touch ? TouchList : daily ? Music : Baseline;
+    _limit = touch ? SceneCount : daily ? TouchList : Music;
     _scene = _first;
     _runStart = wallMS();
     _runID = [NSUUID UUID].UUIDString;
@@ -224,6 +233,11 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         _cameraOutput = nil;
         _camera = nil;
         [_cameraQueue addOperationWithBlock:^{ [old stopRunning]; }];
+    }
+    if (_audio) {
+        [_audio stop];
+        _audio = nil;
+        [[AVAudioSession sharedInstance] setActive:NO error:0];
     }
     [_player pause];
     [_screen removeFromSuperlayer];
@@ -489,7 +503,28 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     _gestures = _coasting = 0;
     _eventLag = (Series){0};
     _travel = (Travel){.first = -1};
+    _audioStalls = 0;
+    _audioUnavailable = NO;
+    _audioStart = _audioLast = _deviceStart = _deviceLast = _worstAudioLag = 0;
+    if (_scene >= Music && _scene <= MusicWeb) {
+        NSString *path = resource(@"reference", @"wav");
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        if (!path || ![session setCategory:AVAudioSessionCategoryPlayback error:0] ||
+            ![session setActive:YES error:0]) {
+            _audioUnavailable = YES;
+        } else {
+            _audio = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] error:0];
+            if (![_audio play]) {
+                _audioUnavailable = YES;
+                [session setActive:NO error:0];
+            }
+        }
+    }
     switch (_scene) {
+    case Music:
+        label(_canvas,rect(12,18,_width-24,40),16,0xffffff,@"48 kHz 双声道连续性测试");
+        break;
+    case MusicPhotos: [self photos:NO]; break;
     case TouchList:
     case TouchPages:
         if (_scene == TouchList) [self list:0];
@@ -575,6 +610,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         _marker = panel(_canvas,rect(0,0,80,80),0x6aeace,24);
         break;
     }
+    case MusicWeb:
     case Online:
     case Web: {
         _web = [[WKWebView alloc] initWithFrame:_canvas.bounds
@@ -772,6 +808,20 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
             if (_clockMS < 0 && _videoEnd > 0) _clockMS = ms;
         }
     }
+    if (_audio) {
+        double position = _audio.currentTime, clock = _audio.deviceCurrentTime;
+        // 启动允许短暂异步准备，音频不可用时仍完整测量网页和相册。
+        if (!_audio.playing && (!_waiting || now-_setup >= 2)) _audioUnavailable = YES;
+        if (!_waiting) {
+            // 分离主线程掉帧和音频时钟停滞，宿主另查缓冲是否重复播放。
+            double lag = 1000*((clock-_deviceLast)-(position-_audioLast));
+            if (lag > _worstAudioLag) _worstAudioLag = lag;
+            if (lag > 40) _audioStalls++;
+            _units = position > _audioStart ? (position-_audioStart)*1000 : 0;
+        }
+        _audioLast = position;
+        _deviceLast = clock;
+    }
     if (_error) { [self finish:@"failed" reason:_error]; return; }
     if (_waiting) {
         if ((_scene == Rear || _scene == Front) && _firstCameraMS < 0) {
@@ -794,7 +844,8 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
             [self finish:@"failed" reason:reason];
             return;
         }
-        if (now-_setup < .4 ||
+        if (_audio && now-_setup >= 2 && _audioLast <= 0) _audioUnavailable = YES;
+        if (now-_setup < .4 || (_audio && !_audioUnavailable && _audioLast <= 0) ||
             (_web && (!_loaded || _scroll.contentSize.height <= _height)) ||
             (_player && (!_screen.readyForDisplay || _videoEnd <= 0))) return;
         _waiting = NO;
@@ -802,6 +853,10 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         [self save:NO];
         if (_player) _videoEnd = [self mediaPosition];
         _videoStart = _videoEnd;
+        if (_audio) {
+            _audioStart = _audioLast = _audio.currentTime;
+            _deviceStart = _deviceLast = _audio.deviceCurrentTime;
+        }
         now = CACurrentMediaTime();
         _started = now;
         if (_session) {
@@ -824,6 +879,10 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         _deltas.count == MaxSamples) {
         if (_scene >= TouchList && (!_gestures || _travel.distance < 24 || _travel.moves < 3)) {
             [self finish:@"failed" reason:@"手势或有效位移不足"];
+        } else if (_audioUnavailable || (_audio && [AVAudioSession sharedInstance].sampleRate <= 0)) {
+            [self finish:@"failed" reason:@"音频未播放或输出不可用"];
+        } else if (_audio && (_audioStalls || _units < elapsed*950 || _deviceLast <= _deviceStart)) {
+            [self finish:@"failed" reason:@"音频时钟推进不足或发生停顿"];
         } else if (_session && (_received != 4 || _failed)) {
             [self finish:@"failed" reason:_received < 4 ? @"网络请求超时" : @"网络错误或响应无效"];
         } else if (_camera && (_units < 2 || now-_prevCamera > 1)) {
@@ -880,6 +939,8 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         else reason = @"回调平稳";
     }
     if (_scene == Video && _videoEnd > _videoStart) _units = (_videoEnd-_videoStart)*1000;
+    NSArray *outputs = (_audio || _audioUnavailable) ? [AVAudioSession sharedInstance].currentRoute.outputs : nil;
+    AVAudioSessionPortDescription *port = outputs.count ? outputs[0] : nil;
     [_results addObject:@{
         @"id":tests[_scene].key, @"name":tests[_scene].title, @"status":status, @"detail":reason,
         @"started_unix_ms":@(_sceneWall), @"setup_ms":@(setupMS), @"duration_ms":@(duration),
@@ -902,6 +963,14 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
                        @"reversals":@(_travel.reversals), @"first_move_ms":@(_travel.first),
                        @"events":@(_eventLag.count), @"event_lag_p95_ms":@(rankMS(&_eventLag,95)),
                        @"event_lag_max_ms":@(_eventLag.maximum)
+                   } : [[NSDictionary alloc] init],
+                   @"audio":(_audio || _audioUnavailable) ? @{
+                       @"port_type":port.portType ?: @"", @"outputs":@(outputs.count),
+                       @"playing":@(_audio.playing), @"unavailable":@(_audioUnavailable),
+                       @"media_ms":@(_units), @"device_ms":@(_started ? (_deviceLast-_deviceStart)*1000 : 0),
+                       @"max_lag_ms":@(_worstAudioLag), @"stalls_over_40ms":@(_audioStalls),
+                       @"sample_rate":@([AVAudioSession sharedInstance].sampleRate),
+                       @"buffer_ms":@([AVAudioSession sharedInstance].IOBufferDuration*1000)
                    } : [[NSDictionary alloc] init],
                    @"camera":@{@"device_found":@(_cameraFound), @"authorization":@(_permission),
                       @"first_sample_ms":@(_firstCameraMS), @"dropped":@(_dropped),

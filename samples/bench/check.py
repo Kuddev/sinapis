@@ -49,7 +49,14 @@ def check(ipa):
                              b"dataTaskWithRequest:completionHandler:", b"loadRequest:"):
                 assert selector in binary, selector
         if version >= (1, 4):
-            assert info["BenchSuite"] in {"auto", "touch"}
+            assert info["BenchSuite"] in {"auto", "touch", "daily"}
+            if info["BenchSuite"] == "daily":
+                import io
+                import wave
+                with wave.open(io.BytesIO(z.read(root + "reference.wav"))) as tone:
+                    assert tone.getparams()[:4] == (2, 2, 48000, 24 * 48000)
+                for key in (b"music-photos", b"music-web", b"deviceCurrentTime", b"stalls_over_40ms"):
+                    assert key in binary
             for symbol in (b"inertia", b"snap", b"cards", b"reveal", b"touch-list",
                            b"touch-pages", b"touch-drag", b"panGestureRecognizer",
                            b"setPagingEnabled:", b"translationInView:", b"event_lag_p95_ms"):

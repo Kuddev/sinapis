@@ -3,6 +3,9 @@
 """Build the standalone iOS benchmark on Linux with Clang, LLD and FFmpeg."""
 import argparse
 import hashlib
+import math
+import struct
+import wave
 import os
 from pathlib import Path
 import plistlib
@@ -22,10 +25,11 @@ IMPORTS = {
               "UIView UIViewController UIWindow UIPanGestureRecognizer"),
     "Foundation": ("_NSHomeDirectory _NSLog _NSRunLoopCommonModes _NSStringFromClass _NSTemporaryDirectory",
                    "NSArray NSBundle NSData NSDate NSDictionary NSFileManager NSJSONSerialization "
-                   "NSMutableArray NSNumber NSRunLoop NSString NSURL NSUUID NSOperationQueue NSURLRequest NSURLSession NSURLSessionConfiguration"),
+                   "NSMutableArray NSNumber NSRunLoop NSString NSURL NSUUID NSTimeZone NSOperationQueue NSURLRequest NSURLSession NSURLSessionConfiguration"),
     "CoreFoundation": ("___CFConstantStringClassReference", ""),
     "WebKit": ("", "WKWebView WKWebViewConfiguration"),
     "QuartzCore": ("_CACurrentMediaTime", "CADisplayLink"),
+    "AVFAudio": ("_AVAudioSessionCategoryPlayback", "AVAudioPlayer AVAudioSession"),
     "AVFoundation": ("_AVMediaTypeVideo _AVCaptureDeviceTypeBuiltInWideAngleCamera",
                      "AVPlayer AVPlayerLayer AVCaptureDevice AVCaptureDeviceInput AVCaptureSession "
                      "AVCaptureVideoDataOutput"),
@@ -76,6 +80,16 @@ img{width:32%;height:auto;border-radius:9px}p,small{color:#507080;font-size:12px
 </style><body>""" + cards + "</body></html>", encoding="utf-8")
 
 
+def reference_audio(app):
+    # 整秒周期可无缝重复。左右声道频率不同，便于在宿主识别静音和错位。
+    rate = 48000
+    pcm = b''.join(struct.pack('<hh', *(round(1024 * math.sin(2 * math.pi * hz * n / rate))
+                                        for hz in (997, 1501))) for n in range(rate))
+    with wave.open(str(app / 'reference.wav'), 'wb') as output:
+        output.setparams((2, 2, rate, 0, 'NONE', 'not compressed'))
+        output.writeframes(pcm * 24)
+
+
 def endpoint(value):
     url = urlsplit(value)
     if (not url.hostname or url.username is not None or url.password is not None or
@@ -106,8 +120,8 @@ def build(args):
             "CFBundleDevelopmentRegion": "zh_CN", "CFBundleDisplayName": "芥子性能测试",
             "CFBundleExecutable": APP, "CFBundleIdentifier": ID, "CFBundleName": APP,
             "CFBundleInfoDictionaryVersion": "6.0", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.4", "CFBundleVersion": "5",
-            "BenchSuite": "touch" if args.touch else "auto",
+            "CFBundleShortVersionString": "1.5", "CFBundleVersion": "7",
+            "BenchSuite": "daily" if args.daily else "touch" if args.touch else "auto",
             "NSCameraUsageDescription": "测试前后摄像头的启动和送帧速度。仅统计时间和帧数，不保存或上传画面。",
             "BenchWebURL": args.web_url, "BenchProbeURL": args.probe_url,
             "CFBundleSupportedPlatforms": ["iPhoneOS"], "DTPlatformName": "iphoneos",
@@ -122,9 +136,20 @@ def build(args):
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         (app / "PkgInfo").write_bytes(b"APPL????")
         shutil.copyfile(HERE.parent / "hello" / "LICENSE", app / "LICENSE")
-        assets(app, args.ffmpeg)
+        if args.daily:
+            reference_audio(app)
+        if not args.assets_ipa:
+            assets(app, args.ffmpeg)
         archive = folder / (APP + ".ipa")
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            if args.assets_ipa:
+                # 只复用测试资源，禁止导入旧包的可执行文件或签名。
+                with zipfile.ZipFile(args.assets_ipa) as old:
+                    for name in ['motion.mp4', 'page.html', *(f'tile{i}.jpg' for i in range(6))]:
+                        key = f'Payload/{APP}.app/{name}'
+                        if old.getinfo(key).file_size > 64 << 20:
+                            raise ValueError('oversize fixture ' + name)
+                        z.writestr(old.getinfo(key), old.read(key))
             for item in sorted(app.iterdir()):
                 member = zipfile.ZipInfo(item.relative_to(folder).as_posix(), (2026, 1, 1, 0, 0, 0))
                 member.create_system = 3
@@ -141,7 +166,10 @@ def build(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path.home() / ".local/state/sinapis/bench")
-    parser.add_argument("--touch", action="store_true", help="only run the three interactive touch scenes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--touch", action="store_true", help="only run the three interactive touch scenes")
+    mode.add_argument("--daily", action="store_true", help="audio playback alone and with photo and web scrolling")
+    parser.add_argument("--assets-ipa", type=Path, help="reuse fixtures from a trusted local SinapisBench IPA")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--clang", default=os.getenv("CLANG", "clang"))
     parser.add_argument("--linker", default=os.getenv("LD64_LLD", shutil.which("ld64.lld")

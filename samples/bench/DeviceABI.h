@@ -17,6 +17,33 @@
 @interface NSError : NSObject
 @property(readonly) NSInteger code;
 @end
+@interface NSTimeZone : NSObject
++ (instancetype)localTimeZone;
+@property(readonly) NSInteger secondsFromGMT;
+@end
+extern NSString *const AVAudioSessionCategoryPlayback;
+@interface AVAudioSessionPortDescription : NSObject
+@property(readonly) NSString *portType;
+@end
+@interface AVAudioSessionRouteDescription : NSObject
+@property(readonly) NSArray *outputs;
+@end
+@interface AVAudioSession : NSObject
+@property(readonly) AVAudioSessionRouteDescription *currentRoute;
++ (instancetype)sharedInstance;
+- (BOOL)setCategory:(NSString *)category error:(NSError *__autoreleasing *)error;
+- (BOOL)setActive:(BOOL)active error:(NSError *__autoreleasing *)error;
+@property(readonly) double sampleRate;
+@property(readonly) double IOBufferDuration;
+@end
+@interface AVAudioPlayer : NSObject
+- (instancetype)initWithContentsOfURL:(NSURL *)url error:(NSError *__autoreleasing *)error;
+- (BOOL)play;
+- (void)stop;
+@property(readonly) double currentTime;
+@property(readonly) double deviceCurrentTime;
+@property(readonly,getter=isPlaying) BOOL playing;
+@end
 @interface NSURLRequest : NSObject
 + (instancetype)requestWithURL:(NSURL *)url cachePolicy:(NSUInteger)policy timeoutInterval:(double)timeout;
 @end
