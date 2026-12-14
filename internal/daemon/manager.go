@@ -27,6 +27,7 @@ type process struct {
 	channels        *nativeChannels
 	desktop         *displaySession
 	readiness       *readyCheck
+	clockWake       chan struct{}
 	cancelStart     context.CancelFunc
 	warmStart       bool
 	restoring       bool
@@ -534,6 +535,9 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 		m.scheduleIdleTrim(p, engine.QueryState, trimWorkingSet)
 	} else if state.Running && p.command != nil {
 		setEnginePowerPolicy(p.command.Process, true)
+	}
+	if !paused && state.Running && p.record.GuestReady && p.channels != nil && p.channels.client != nil && spec.NativeGuestID() == vm.IOSARM64 {
+		m.requestPhoneClock(p)
 	}
 	if state.Running && p.channels != nil && !p.record.GuestReady {
 		p.record.State = "starting"

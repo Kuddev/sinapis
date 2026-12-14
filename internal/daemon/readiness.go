@@ -202,7 +202,11 @@ func (m *Manager) confirmNativeReady(p *process) {
 	if !m.canProbe(p) {
 		return
 	}
+	firstReady := !p.record.GuestReady
 	p.record.GuestReady = true
+	if firstReady && p.channels != nil && p.channels.client != nil && p.record.Spec.NativeGuestID() == vm.IOSARM64 {
+		m.requestPhoneClock(p)
+	}
 	if p.desktop != nil {
 		p.desktop.requestResolution()
 	}
