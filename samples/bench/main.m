@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 #import "DeviceABI.h"
 #include "Metrics.h"
+#include "Motion.h"
 
 typedef enum {
     Baseline, Settings, Pages, Photos, Decode, Layers, Web, Video, Mixed,
-    Compute, Pointer, Copy, Disk, Online, Network, Parallel, Rear, Front, SceneCount
+    Compute, Pointer, Copy, Disk, Inertia, Snap, Cards, Reveal, Online, Network,
+    Parallel, Rear, Front, TouchList, TouchPages, TouchDrag, SceneCount
 } Scene;
 
 typedef struct {
@@ -25,11 +27,18 @@ static const Scenario tests[] = {
     {@"pointer", @"跨页依赖读取", @"loads"},
     {@"copy", @"内存复制", @"bytes"},
     {@"disk", @"文件写入与读回", @"bytes"},
+    {@"inertia", @"列表甩动与反向", @"updates"},
+    {@"snap", @"连续翻页与吸附", @"updates"},
+    {@"cards", @"多层卡片拖移", @"updates"},
+    {@"reveal", @"模拟解锁上滑", @"updates"},
     {@"online", @"联网网页加载与滚动", @"updates"},
     {@"network", @"网络串行请求", @"bytes"},
     {@"parallel", @"网络并发请求", @"bytes"},
     {@"rear", @"后置摄像头", @"samples"},
     {@"front", @"前置摄像头", @"samples"},
+    {@"touch-list", @"手势 · 上下滚动", @"moving_frames"},
+    {@"touch-pages", @"手势 · 左右翻页", @"moving_frames"},
+    {@"touch-drag", @"手势 · 拖动卡片", @"moving_frames"},
 };
 _Static_assert(sizeof(tests) / sizeof(tests[0]) == SceneCount, "missing scene");
 enum { Nodes = 1 << 20, CopyBytes = 1 << 20, FileBytes = 64 << 10 };
@@ -84,6 +93,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
 
 @interface BenchController : UIViewController
 - (void)suspend;
+- (void)observeTouch:(UIEvent *)event;
 @end
 
 @implementation BenchController {
@@ -101,7 +111,11 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     BOOL _loaded, _began, _waiting, _running;
     AVPlayer *_player;
     AVPlayerLayer *_screen;
-    Scene _scene;
+    Scene _scene, _first, _limit;
+    Travel _travel;
+    Series _eventLag;
+    unsigned _gestures, _coasting;
+    CGPoint _origin;
     unsigned _pass, _frames, _warnings;
     double _runStart, _sceneWall, _setup, _started, _previous, _lastUI;
     double _videoStart, _videoEnd, _peak, _rss, _width, _height, _baseline;
@@ -162,7 +176,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         @"started_unix_ms":@(_runStart), @"updated_unix_ms":@(wallMS()),
         @"active":_running && _scene < SceneCount ? tests[_scene].key : @"",
         @"measuring":@((BOOL)(_running && !_waiting && _scene < SceneCount)),
-        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.3"
+        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.4"
     };
     _json = [NSJSONSerialization dataWithJSONObject:report options:0 error:0];
     if (![_json writeToFile:_path atomically:YES]) {
@@ -180,7 +194,11 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     else [self start];
 }
 - (void)start {
-    _scene = Baseline;
+    NSString *suite = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"BenchSuite"];
+    BOOL touch = [suite isEqualToString:@"touch"];
+    _first = touch ? TouchList : Baseline;
+    _limit = touch ? SceneCount : TouchList;
+    _scene = _first;
     _runStart = wallMS();
     _runID = [NSUUID UUID].UUIDString;
     _results = [NSMutableArray array];
@@ -463,13 +481,60 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     _mainCPU = _processCPU = 0;
     [self save:NO];
     _title.text = tests[_scene].title;
-    _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     载入中",_scene+1,SceneCount];
+    _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     载入中",_scene-_first+1,_limit-_first];
     _live.text = @"正在准备资源";
-    [self setProgress:_scene/(double)SceneCount];
+    [self setProgress:(_scene-_first)/(double)(_limit-_first)];
     _sceneWall = wallMS();
     _setup = CACurrentMediaTime();
+    _gestures = _coasting = 0;
+    _eventLag = (Series){0};
+    _travel = (Travel){.first = -1};
     switch (_scene) {
+    case TouchList:
+    case TouchPages:
+        if (_scene == TouchList) [self list:0];
+        else {
+            [self photos:YES];
+            _scroll.pagingEnabled = YES;
+        }
+        [_scroll.panGestureRecognizer addTarget:self action:@selector(pan:)];
+        break;
+    case TouchDrag: {
+        _marker = panel(_canvas,rect(0,0,116,90),0x197668,18);
+        label(_marker,rect(15,12,86,66),17,0xffffff,@"拖动卡片");
+        double y = self.view.bounds.size.height/2 - _canvas.frame.origin.y;
+        _marker.center = (CGPoint){_width/2,y};
+        _travel.x = _width/2;
+        _travel.y = y;
+        [_canvas addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                               action:@selector(pan:)]];
+        break;
+    }
+    case Cards:
+        [self photos:YES];
+        _items = [NSMutableArray array];
+        for (unsigned i=0; i<16; i++) {
+            UIView *card = panel(_canvas,rect(0,0,144,98),i%2 ? 0x3e7dea : 0x178775,14);
+            card.alpha = .56 + i*.027;
+            label(card,rect(12,12,120,28),16,0xffffff,[NSString stringWithFormat:@"窗口 %02u",i+1]);
+            panel(card,rect(12,56,116,8),0x98d6ec,4);
+            panel(card,rect(12,72,74,8),0x98d6ec,4);
+            [_items addObject:card];
+        }
+        break;
+    case Reveal:
+        [self photos:YES];
+        _marker = panel(_canvas,_canvas.bounds,0x205064,18);
+        label(_marker,rect(22,36,_width-44,92),64,0xe0eafa,@"08:30");
+        for (int i=0; i<3; i++) {
+            UIView *notice = panel(_marker,rect(12,_height*.37+i*56,_width-24,50),0x306074,14);
+            label(notice,rect(12,4,_width-48,42),15,0xe0eafa,@"芥子    ·    设备性能测试");
+        }
+        panel(_marker,rect(_width/2-60,_height-18,120,6),0xffffff,3);
+        break;
+    case Inertia:
     case Settings: [self list:0]; break;
+    case Snap:
     case Pages: [self photos:YES]; break;
     case Photos: [self photos:NO]; break;
     case Decode:
@@ -578,7 +643,52 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     return (t.flags & 1) && t.timescale > 0 ? (double)t.value / t.timescale : 0;
 }
 
+- (void)observeTouch:(UIEvent *)event {
+    if (!_running || _waiting || _scene < TouchList || event.type != 0) return;
+    record(&_eventLag,(CACurrentMediaTime()-event.timestamp)*1000);
+}
+
+- (void)pan:(UIPanGestureRecognizer *)pan {
+    if (!_running || _waiting || _scene < TouchList) return;
+    if (pan.state == 1) {
+        _gestures++;
+        _origin = _marker.center;
+    }
+    if (_scene == TouchDrag && pan.state >= 1 && pan.state <= 3) {
+        CGPoint d = [pan translationInView:_canvas];
+        double x = _origin.x+d.x, y = _origin.y+d.y;
+        _marker.center = (CGPoint){x < 0 ? 0 : x > _width ? _width : x,
+                                   y < 0 ? 0 : y > _height ? _height : y};
+    }
+}
+
 - (void)step:(double)t {
+    if (_scene >= TouchList) {
+        CGPoint pos = _scroll ? _scroll.contentOffset : _marker.center;
+        if (_scroll.decelerating) _coasting++;
+        track(&_travel,pos.x,pos.y,t);
+        _units = _travel.moves;
+        return;
+    }
+    if (_scene == Cards) {
+        for (unsigned i=0; i<16; i++) {
+            UIView *card = _items[i];
+            double phase = 3.14159265*(t-.022*(15-i));
+            card.center = (CGPoint){_width*(.5+.29*sin(phase)),
+                                    _height*(.5+.34*sin(phase*2))};
+        }
+        _units++;
+        return;
+    }
+    if (_scene == Reveal) {
+        double p = swipe(t,1,1);
+        _marker.center = (CGPoint){_width/2,_height*(.5-p)};
+        _marker.alpha = 1-p*p;
+        _scroll.alpha = p;
+        _scroll.center = (CGPoint){_width/2,_height*(.62-.12*p)};
+        _units++;
+        return;
+    }
     // Fixed speed in points per second keeps slower hosts on the same route.
     double progress = 0.5 - 0.5*cos(1.57079632679*t);
     if (_marker) {
@@ -586,7 +696,11 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
                                    _height*.54+(_height*.25)*sin(t*3.14159265)};
     }
     if (_scroll) {
-        if (_scene == Pages) {
+        if (_scene == Inertia) {
+            _scroll.contentOffset = (CGPoint){0,_height*5*swipe(t,1,1.5)};
+        } else if (_scene == Snap) {
+            _scroll.contentOffset = (CGPoint){_width*swipe(t,4,.75),0};
+        } else if (_scene == Pages) {
             _scroll.contentOffset = (CGPoint){4*_width*progress,0};
         } else {
             double end = _scroll.contentSize.height - _scroll.bounds.size.height;
@@ -695,7 +809,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         }
         _mainCPU = clock_gettime_nsec_np(ThreadCPUClock);
         _processCPU = clock_gettime_nsec_np(ProcessCPUClock);
-        _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     采集中",_scene+1,SceneCount];
+        _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     采集中",_scene-_first+1,_limit-_first];
     }
     double elapsed = now-_started;
     if (_previous > 0) {
@@ -704,9 +818,13 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     }
     _previous = now;
     _frames++;
-    if ((elapsed >= 6 && _deltas.count >= 32 && (!_session || _received == 4)) || elapsed >= 18 ||
+    double target = _scene >= TouchList ? 12 : 6;
+    if ((elapsed >= target && (_scene >= TouchList || _deltas.count >= 32) &&
+         (!_session || _received == 4)) || elapsed >= 18 ||
         _deltas.count == MaxSamples) {
-        if (_session && (_received != 4 || _failed)) {
+        if (_scene >= TouchList && (!_gestures || _travel.distance < 24 || _travel.moves < 3)) {
+            [self finish:@"failed" reason:@"手势或有效位移不足"];
+        } else if (_session && (_received != 4 || _failed)) {
             [self finish:@"failed" reason:_received < 4 ? @"网络请求超时" : @"网络错误或响应无效"];
         } else if (_camera && (_units < 2 || now-_prevCamera > 1)) {
             [self finish:@"failed" reason:@"摄像头送帧停滞"];
@@ -731,7 +849,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         if (mb > _peak) _peak = mb;
         double hz = elapsed > 0 ? _deltas.count / elapsed : 0;
         _live.text = [NSString stringWithFormat:@"%.1f Hz    ·    >33 ms   %u    ·    %.0f MiB",hz,_deltas.over33,mb];
-        [self setProgress:(_scene+(elapsed<6 ? elapsed/6 : 1))/SceneCount];
+        [self setProgress:(_scene-_first+(elapsed<target ? elapsed/target : 1))/(_limit-_first)];
     }
 }
 
@@ -747,6 +865,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     summarize(&_work);
     summarize(&_lag);
     summarize(&_cameraDeltas);
+    summarize(&_eventLag);
     double p95 = rankMS(&_deltas,95);
     double work95 = rankMS(&_work,95);
     BOOL ok = [status isEqualToString:@"ok"];
@@ -777,6 +896,13 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
                    @"network":@{@"sent":@(_sent), @"received":@(_received), @"failed":@(_failed),
                       @"elapsed_ms":@(_transferMS), @"requests":_requests ?: [[NSArray alloc] init],
                       @"web_http":@(_httpCode), @"web_load_ms":@(_loadMS)},
+                   @"touch":_scene >= TouchList ? @{
+                       @"gestures":@(_gestures), @"distance_pt":@(_travel.distance),
+                       @"moving_frames":@(_travel.moves), @"decelerating_frames":@(_coasting),
+                       @"reversals":@(_travel.reversals), @"first_move_ms":@(_travel.first),
+                       @"events":@(_eventLag.count), @"event_lag_p95_ms":@(rankMS(&_eventLag,95)),
+                       @"event_lag_max_ms":@(_eventLag.maximum)
+                   } : [[NSDictionary alloc] init],
                    @"camera":@{@"device_found":@(_cameraFound), @"authorization":@(_permission),
                       @"first_sample_ms":@(_firstCameraMS), @"dropped":@(_dropped),
                       @"interval_p95_ms":@(rankMS(&_cameraDeltas,95))},
@@ -789,7 +915,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     }];
     NSLog(@"[SinapisBench] %@ %@ p95=%.2f count=%u",tests[_scene].key,status,p95,_deltas.count);
     BOOL interrupted = [status isEqualToString:@"interrupted"];
-    if (!interrupted && ++_scene < SceneCount) {
+    if (!interrupted && ++_scene < _limit) {
         [self prepare];
         return;
     }
@@ -818,7 +944,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         }
         order[j] = i;
     }
-    _caption.text = [NSString stringWithFormat:@"%u / %d 项有效     ·     按回调间隔 p95 排序",good,SceneCount];
+    _caption.text = [NSString stringWithFormat:@"%u / %d 项有效     ·     按回调间隔 p95 排序",good,_limit-_first];
     UIScrollView *list = [[UIScrollView alloc] initWithFrame:_canvas.bounds];
     list.contentSize = (CGSize){_width,68*count+12};
     [_canvas addSubview:list];
@@ -841,6 +967,16 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
 }
 @end
 
+@interface BenchWindow : UIWindow
+@end
+
+@implementation BenchWindow
+- (void)sendEvent:(UIEvent *)event {
+    [(BenchController *)self.rootViewController observeTouch:event];
+    [super sendEvent:event];
+}
+@end
+
 @interface BenchApp : UIResponder <UIApplicationDelegate>
 @property(strong) UIWindow *window;
 @end
@@ -849,7 +985,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     (void)app;
     (void)options;
-    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    self.window = [[BenchWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.rootViewController = [[BenchController alloc] init];
     [self.window makeKeyAndVisible];
     return YES;

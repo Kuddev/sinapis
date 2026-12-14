@@ -19,7 +19,7 @@ ID = "dev.sinapis.bench"
 IMPORTS = {
     "UIKit": ("_UIApplicationMain", "UIApplication UIButton UIColor UIFont UIImage UIImageView "
               "UILabel UIPasteboard UIResponder UIScreen UIScrollView UITableView UITableViewCell "
-              "UIView UIViewController UIWindow"),
+              "UIView UIViewController UIWindow UIPanGestureRecognizer"),
     "Foundation": ("_NSHomeDirectory _NSLog _NSRunLoopCommonModes _NSStringFromClass _NSTemporaryDirectory",
                    "NSArray NSBundle NSData NSDate NSDictionary NSFileManager NSJSONSerialization "
                    "NSMutableArray NSNumber NSRunLoop NSString NSURL NSUUID NSOperationQueue NSURLRequest NSURLSession NSURLSessionConfiguration"),
@@ -30,7 +30,7 @@ IMPORTS = {
                      "AVPlayer AVPlayerLayer AVCaptureDevice AVCaptureDeviceInput AVCaptureSession "
                      "AVCaptureVideoDataOutput"),
     "/usr/lib/libSystem.B.dylib": ("dyld_stub_binder __NSConcreteStackBlock __NSConcreteGlobalBlock __dispatch_main_q _bzero _cos _free _mach_task_self_ _malloc "
-                                   "_clock_gettime_nsec_np _memcmp _memcpy _qsort _sin _task_info", ""),
+                                   "_clock_gettime_nsec_np _memcmp _memcpy _qsort _sin _sqrt _exp _task_info", ""),
     "/usr/lib/libobjc.A.dylib": ("__objc_empty_cache _objc_alloc _objc_alloc_init _objc_autoreleasePoolPop "
                                  "_objc_autoreleasePoolPush _objc_autoreleaseReturnValue _objc_getProperty "
                                  "_objc_msgSend _objc_msgSendSuper2 _objc_release _objc_retain "
@@ -106,7 +106,8 @@ def build(args):
             "CFBundleDevelopmentRegion": "zh_CN", "CFBundleDisplayName": "芥子性能测试",
             "CFBundleExecutable": APP, "CFBundleIdentifier": ID, "CFBundleName": APP,
             "CFBundleInfoDictionaryVersion": "6.0", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.3", "CFBundleVersion": "4",
+            "CFBundleShortVersionString": "1.4", "CFBundleVersion": "5",
+            "BenchSuite": "touch" if args.touch else "auto",
             "NSCameraUsageDescription": "测试前后摄像头的启动和送帧速度。仅统计时间和帧数，不保存或上传画面。",
             "BenchWebURL": args.web_url, "BenchProbeURL": args.probe_url,
             "CFBundleSupportedPlatforms": ["iPhoneOS"], "DTPlatformName": "iphoneos",
@@ -140,6 +141,7 @@ def build(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path.home() / ".local/state/sinapis/bench")
+    parser.add_argument("--touch", action="store_true", help="only run the three interactive touch scenes")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--clang", default=os.getenv("CLANG", "clang"))
     parser.add_argument("--linker", default=os.getenv("LD64_LLD", shutil.which("ld64.lld")

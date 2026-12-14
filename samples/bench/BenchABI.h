@@ -116,7 +116,26 @@ extern NSString *const NSRunLoopCommonModes;
 @interface UIButton (Bench)
 - (void)setTitleColor:(UIColor *)color forState:(NSUInteger)state;
 @end
+@interface UIEvent : NSObject
+@property(readonly) NSInteger type;
+@property(readonly) double timestamp;
+@end
+@interface UIWindow (Events)
+- (void)sendEvent:(UIEvent *)event;
+@end
+@interface UIPanGestureRecognizer : NSObject
+- (instancetype)initWithTarget:(id)target action:(SEL)action;
+- (void)addTarget:(id)target action:(SEL)action;
+- (CGPoint)translationInView:(UIView *)view;
+@property(readonly) NSInteger state;
+@end
+@interface UIView (Touch)
+- (void)addGestureRecognizer:(UIPanGestureRecognizer *)recognizer;
+@end
 @interface UIScrollView (Bench)
+@property(getter=isPagingEnabled) BOOL pagingEnabled;
+@property(readonly,getter=isDecelerating) BOOL decelerating;
+@property(readonly) UIPanGestureRecognizer *panGestureRecognizer;
 @property CGPoint contentOffset;
 @property CGSize contentSize;
 @property NSInteger contentInsetAdjustmentBehavior;

@@ -25,7 +25,7 @@ def check(ipa):
     with tempfile.TemporaryDirectory() as d:
         binary = Path(d) / "metrics"
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                        HERE / "test_metrics.c", "-o", binary], check=True)
+                        HERE / "test_metrics.c", "-lm", "-o", binary], check=True)
         subprocess.run([binary], check=True)
 
     digest = hashlib.sha256(ipa.read_bytes()).hexdigest()
@@ -35,16 +35,25 @@ def check(ipa):
         root = f"Payload/{APP}.app/"
         info = plistlib.loads(z.read(root + "Info.plist"))
         assert info["CFBundleIdentifier"] == ID and info["CFBundleExecutable"] == APP
-        assert info.get("NSCameraUsageDescription")
-        for key in ("BenchProbeURL", "BenchWebURL"):
-            assert endpoint(info[key]) == info[key]
-        assert not info.get("NSAppTransportSecurity", {}).get("NSAllowsArbitraryLoads")
+        version = tuple(map(int, info["CFBundleShortVersionString"].split(".")))
+        if version >= (1, 3):
+            assert info.get("NSCameraUsageDescription")
+            for key in ("BenchProbeURL", "BenchWebURL"):
+                assert endpoint(info[key]) == info[key]
+            assert not info.get("NSAppTransportSecurity", {}).get("NSAllowsArbitraryLoads")
         assert z.getinfo(root + APP).external_attr >> 16 & 0o111
         binary = z.read(root + APP)
-        for selector in (b"requestAccessForMediaType:completionHandler:",
-                         b"captureOutput:didOutputSampleBuffer:fromConnection:",
-                         b"dataTaskWithRequest:completionHandler:", b"loadRequest:"):
-            assert selector in binary, selector
+        if version >= (1, 3):
+            for selector in (b"requestAccessForMediaType:completionHandler:",
+                             b"captureOutput:didOutputSampleBuffer:fromConnection:",
+                             b"dataTaskWithRequest:completionHandler:", b"loadRequest:"):
+                assert selector in binary, selector
+        if version >= (1, 4):
+            assert info["BenchSuite"] in {"auto", "touch"}
+            for symbol in (b"inertia", b"snap", b"cards", b"reveal", b"touch-list",
+                           b"touch-pages", b"touch-drag", b"panGestureRecognizer",
+                           b"setPagingEnabled:", b"translationInView:", b"event_lag_p95_ms"):
+                assert symbol in binary, symbol
         magic, cpu, _, kind = struct.unpack_from("<IIII", z.read(root + APP))
         assert (magic, cpu, kind) == (0xfeedfacf, 0x100000c, 2)
         video = probe(z.read(root + "motion.mp4"))
