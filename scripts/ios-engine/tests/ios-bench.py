@@ -26,6 +26,10 @@ LIMIT = 4 << 20
 NETWORK = (OSError, http.client.HTTPException)
 
 
+class LaunchUnconfirmed(ValueError):
+    """vphoned refused the launch but the app may still enter the foreground."""
+
+
 def report_path(container):
     # Never use arbitrary guest paths from the CLI or the install receipt.
     if not isinstance(container, str) or not re.fullmatch(
@@ -101,6 +105,9 @@ class Guest:
         if "id" in doc and (type(doc["id"]) is not int or doc["id"] != self.sequence):
             raise ValueError(f"{method} reply ID mismatch")
         if doc.get("error") is not None:
+            if (method == "apps.launch" and params.get("bundle_id") == BUNDLE
+                    and doc["error"] == {"code": "failed", "message": "launch refused: " + BUNDLE}):
+                raise LaunchUnconfirmed(doc["error"]["message"])
             message = str(doc["error"])[:512]
             if (method == "files.read" and "method" not in message.lower() and
                     re.search(r"not[_ ]?found|no such file|ENOENT", message, re.I)):
@@ -395,14 +402,14 @@ def collect(args, display=None, touch=None):
         previous = guest.read(path)
         if previous is not None:
             previous = validate(previous)["run_id"]
-        # A timeout does not establish that launch failed. Never launch twice.
+        # A refusal can race a successful launch. Only a new report confirms a run.
         try:
             result = guest.rpc("apps.launch", bundle_id=BUNDLE)
             if (type(result.get("pid")) is not int or result["pid"] < 0 or
                     type(result.get("frontmost_verified")) is not bool):
                 raise ValueError("invalid launch response")
             print("launch pid", result["pid"], "frontmost_verified", result["frontmost_verified"], flush=True)
-        except NETWORK as error:
+        except (*NETWORK, LaunchUnconfirmed) as error:
             print("launch unconfirmed, polling a new run only", error, file=sys.stderr)
 
     last = None

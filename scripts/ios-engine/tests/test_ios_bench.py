@@ -152,6 +152,55 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(rc, 2, log)
         self.assertFalse(self.out.exists())
 
+    def test_refused_launch_polls_for_new_run_without_replaying(self):
+        calls = []
+        stale = report("old", complete=False, active="touch-list", measuring=True)
+        docs = iter([stale, stale, report()])
+
+        def handle(verb, url, path, data):
+            req = json.loads(data)
+            calls.append(req["method"])
+            if req["method"] == "apps.launch":
+                return 400, dict(id=req["id"], error=dict(code="failed", message="launch refused: " + bench.BUNDLE))
+            content = dict(path=REPORT, content=json.dumps(next(docs)), encoding="utf8", truncated=False)
+            return 200, dict(id=req["id"], result=content)
+
+        rc, log = self.run_cli(*self.serve(handle), "--data-container", CONTAINER, "--launch")
+        self.assertEqual(rc, 0, log)
+        self.assertIn("launch unconfirmed", log)
+        self.assertNotIn("run old", log)
+        self.assertEqual(calls, ["files.read", "apps.launch", "files.read", "files.read"])
+        self.assertEqual(json.loads(self.out.read_bytes()), report())
+
+    def test_refused_launch_needs_new_run_and_verified_foreground_to_touch(self):
+        addr, events = self.serve_qmp()
+        active = report("old", complete=False, active="touch-list", measuring=True)
+        docs = [active, active, dict(active, run_id="new")]
+        responses = [{"error": {"code": "failed", "message": "launch refused: " + bench.BUNDLE}},
+                     {"result": {"bundle_id": bench.BUNDLE, "verified": False}}]
+        with mock.patch.object(bench.Guest, "read", side_effect=docs), \
+                mock.patch.object(bench.Guest, "request", side_effect=responses) as req:
+            rc, log = self.run_cli("--tcp", "127.0.0.1:1234", "--data-container", CONTAINER, "--launch",
+                                   "--out", self.out, "--interval", .001, "--timeout", 10, "--touch-qmp", addr)
+        self.assertEqual(rc, 2, log)
+        self.assertIn("foreground not verified", log)
+        self.assertEqual(json.loads(self.out.read_bytes())["run_id"], "new")
+        self.assertEqual([json.loads(c.args[2])["method"] for c in req.call_args_list],
+                         ["apps.launch", "apps.foreground"])
+        self.assertEqual(events, [])
+
+    def test_other_launch_errors_still_stop_immediately(self):
+        for error in (dict(code="denied", message="launch refused: " + bench.BUNDLE),
+                      dict(code="failed", message="launch refused: other"),
+                      dict(code="failed", message="launch refused: " + bench.BUNDLE + " denied")):
+            with mock.patch.object(bench.Guest, "read", return_value=None) as read, \
+                    mock.patch.object(bench.Guest, "request", return_value={"error": error}):
+                rc, log = self.poll("--launch")
+            self.assertEqual(rc, 2, log)
+            self.assertNotIn("launch unconfirmed", log)
+            read.assert_called_once()
+            self.assertFalse(self.out.exists())
+
     def test_restart_stops_only_bench_then_requests_a_new_run(self):
         acknowledgements = [dict(killed=bench.BUNDLE, already_stopped=False, pids=[42]),
                             dict(pid=43, frontmost_verified=True)]
