@@ -43,11 +43,15 @@ func runRecovery(ctx context.Context, o RecoveryOptions, run func(context.Contex
 	if err := engine.Validate(o.Spec); err != nil {
 		return err
 	}
-	owner, err := filelock.Acquire(filepath.Join(o.Spec.Directory, ".sinapis-owner.lock"))
+	owner, err := filelock.AcquireForEngine(filepath.Join(o.Spec.Directory, ".sinapis-owner.lock"))
 	if err != nil {
 		return err
 	}
 	defer owner.Close()
+	interrupted, err := vm.CheckInterruptedRun(ctx, o.Spec)
+	if err != nil {
+		return fmt.Errorf("上次运行中断，磁盘检查未通过，已停止恢复准备：%w", err)
+	}
 	qmp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -72,7 +76,6 @@ func runRecovery(ctx context.Context, o RecoveryOptions, run func(context.Contex
 	defer log.Close()
 	output := &recoveryLog{writer: log, remaining: 8 << 20}
 	cmd.Stdout, cmd.Stderr = output, output
-	inheritOwnership(cmd, owner)
 	releaseToken, err := restrictEngine(cmd)
 	if err != nil {
 		return err
@@ -86,9 +89,15 @@ func runRecovery(ctx context.Context, o RecoveryOptions, run func(context.Contex
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := vm.MarkNativeRun(o.Spec, interrupted); err != nil {
+		return fmt.Errorf("无法保存恢复引擎启动前的磁盘记录：%w", err)
+	}
 	qmp.Close()
 	usb.Close()
-	if err := cmd.Start(); err != nil {
+	if err := startOwned(cmd, owner); err != nil {
+		if !interrupted {
+			err = errors.Join(err, vm.FinishNativeRun(o.Spec.Directory))
+		}
 		return err
 	}
 	releaseOwner, err := bindProcessOwner(cmd)
@@ -144,6 +153,9 @@ func runRecovery(ctx context.Context, o RecoveryOptions, run func(context.Contex
 		result = errors.Join(result, shutdownErr, exitErr, ctx.Err())
 		if result == nil && o.Finish != nil {
 			result = o.Finish(ctx)
+		}
+		if result == nil {
+			result = vm.FinishNativeRun(o.Spec.Directory)
 		}
 	}()
 	ready, stop := context.WithTimeout(operation, time.Minute)

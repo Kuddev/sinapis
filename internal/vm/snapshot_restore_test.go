@@ -68,6 +68,46 @@ func TestRestoreFailurePreservesLiveBundle(t *testing.T) {
 	}
 }
 
+func TestColdRestoreKeepsGuardUntilCompanionsRetired(t *testing.T) {
+	dir := cloneSource(t)
+	ctx := t.Context()
+	if err := os.WriteFile(filepath.Join(dir, overlayName), []byte("baseline"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateSnapshot(ctx, dir, "clean", SnapshotOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkNativeRun(Spec{Engine: "sinapis-ios", Directory: dir}, false); err != nil {
+		t.Fatal(err)
+	}
+	// Force companion removal to fail after publishing the saved root.
+	blocked := filepath.Join(dir, IOSAuxImage)
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, "keep"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreSnapshot(ctx, dir, "clean"); err == nil {
+		t.Fatal("ignored failed companion retirement")
+	}
+	if _, err := FindDiskBase(dir); err == nil || requireCleanExit(dir) == nil {
+		t.Fatal("boot enabled before companion retirement")
+	}
+	if err := DeleteSnapshot(dir, "clean"); err == nil {
+		t.Fatal("lost restore source while recovery was pending")
+	}
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreSnapshot(ctx, dir, "clean"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FindDiskBase(dir); err != nil || requireCleanExit(dir) != nil {
+		t.Fatal("guard remained after successful retry", err)
+	}
+}
+
 func TestResumeInterruptedColdRestore(t *testing.T) {
 	ctx := t.Context()
 	dir := cloneSource(t)

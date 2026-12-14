@@ -128,6 +128,9 @@ func compactDisk(ctx context.Context, dir string, policy CompactPolicy, opts Sna
 		return result, fmt.Errorf("请先停止设备并释放磁盘锁：%w", err)
 	}
 	defer unlock()
+	if err := requireCleanExit(dir); err != nil {
+		return result, err
+	}
 	if opts.Profile != "" {
 		efi, err := snapshotUEFI(dir, true)
 		if err != nil {

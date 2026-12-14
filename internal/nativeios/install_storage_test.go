@@ -239,6 +239,54 @@ func TestInstallationRechecksStorageBeforeRecovery(t *testing.T) {
 	}
 }
 
+func TestOfflineInstallRejectsDamagedRunRecord(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		stage := "payload"
+		if stopped {
+			stage = "snapshot replay"
+		}
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			d, store, r, input := bindInstallFixture(t)
+			if _, err := store.BindInputs(ctx, r.Task.ID, input, installBinder{d}); err != nil {
+				t.Fatal(err)
+			}
+			work := filepath.Join(d.Root, "preparation", r.Task.ID)
+			inputs, err := d.inputs(r, work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle, _, err := d.completedRestore(ctx, r, work, inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stopped {
+				receipt := installReceipt{TaskID: r.Task.ID, ECID: bundle.ECID, Pin: *inputs.GuestInstallPin, GuestFilesVerified: true, RamdiskStopped: true}
+				if err := writeJSON(filepath.Join(work, "install.json"), receipt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			marker := filepath.Join(bundle.Directory, ".sinapis-run.json")
+			write(t, marker, []byte("{"))
+			d.OfflineAPFS = func(context.Context, string, bool, iosbuild.GPTPartition, uint32) (OfflineAPFSVolume, error) {
+				t.Fatal("opened APFS with a damaged run record")
+				return nil, nil
+			}
+			d.Recovery = func(context.Context, daemon.RecoveryOptions, func(context.Context, string) error) error {
+				t.Fatal("fell through to recovery with a damaged run record")
+				return nil
+			}
+			err = d.RunStep(ctx, r, "install", nil)
+			if err == nil || !strings.Contains(err.Error(), "磁盘记录损坏") || string(readBindingFile(t, marker)) != "{" {
+				t.Fatal("offline installation ignored the interrupted run", err)
+			}
+			if _, err := os.Stat(filepath.Join(work, "snapshot-flip.json")); !os.IsNotExist(err) {
+				t.Fatal("unexpected snapshot journal", err)
+			}
+		})
+	}
+}
+
 func TestInstallationRechecksStorageBeforeOfflineFinish(t *testing.T) {
 	d, _, r, _ := bindInstallFixture(t)
 	work := filepath.Join(d.Root, "preparation", r.Task.ID)

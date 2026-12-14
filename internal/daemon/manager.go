@@ -147,7 +147,7 @@ func (m *Manager) start(ctx context.Context, id string, force bool, warmTag stri
 	return m.startLocked(ctx, id, force, warmTag, false, cold)
 }
 
-func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTag string, first, cold bool) (vm.Record, error) {
+func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTag string, first, cold bool) (_ vm.Record, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return vm.Record{}, err
 	}
@@ -182,9 +182,12 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	}
 	m.active[id] = pending
 	start := preparedStart{threads: m.translationThreads, admission: m.Admission}
-	launched := false
+	launched, undoMarker := false, false
 	defer func() {
 		cancel()
+		if undoMarker {
+			resultErr = errors.Join(resultErr, vm.FinishNativeRun(spec.Directory))
+		}
 		if start.release != nil {
 			start.release()
 		}
@@ -212,6 +215,15 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	}
 	m.mu.Unlock()
 	err = start.prepare(ctx, m.library, &spec, dir, warmTag, first, force, cold)
+	if err == nil && spec.NativeGuestID() != "" {
+		// Sync before spawn, outside the global control lock. The bundle
+		// remains exclusively owned throughout preparation and publication.
+		if err = vm.MarkNativeRun(spec, start.interrupted); err != nil {
+			err = fmt.Errorf("无法保存启动前磁盘记录，已取消启动：%w", err)
+		} else {
+			undoMarker = !start.interrupted
+		}
+	}
 	m.mu.Lock()
 	if errors.Is(err, errStartSpecChanged) {
 		// Drop the old stopped record so List reads the new configuration.
@@ -249,8 +261,6 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		}
 	}
 	cmd.Stdout, cmd.Stderr = log, log
-	inheritOwnership(cmd, lock)
-	inheritOwnership(cmd, packageLock)
 	releaseToken, err := restrictEngine(cmd)
 	if err != nil {
 		log.Close()
@@ -268,10 +278,12 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		log.Close()
 		return vm.Record{}, err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := startOwned(cmd, lock, packageLock); err != nil {
 		log.Close()
 		return vm.Record{}, err
 	}
+	// Even if job binding fails, the child can already have written data.
+	undoMarker = false
 	releaseOwner, err := bindProcessOwner(cmd)
 	if err != nil {
 		cmd.Process.Kill()
@@ -280,7 +292,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		return vm.Record{}, err
 	}
 	detail := "引擎进程已创建；客体就绪须另行检查"
-	if start.quickBootSlot != "" {
+	if start.interrupted {
+		detail = "上次运行中断，已核对磁盘布局和现有 qcow2 镜像，正在冷启动并等待客体就绪"
+	} else if start.quickBootSlot != "" {
 		detail = fmt.Sprintf("正在从预热快照槽位 %s 快速恢复；客体就绪须另行检查", start.quickBootSlot)
 	} else if effectiveWarm != "" {
 		detail = "正在从预热快照恢复；客体就绪须另行检查"
@@ -304,6 +318,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	go func() {
 		err := cmd.Wait()
 		channels.Close()
+		if channels != nil && err == nil {
+			err = vm.FinishNativeRun(spec.Directory)
+		}
 		releaseOwner()
 		log.Close()
 		lock.Close()
@@ -322,6 +339,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		if err != nil {
 			p.record.State = "failed"
 			p.record.Detail = err.Error()
+			if channels != nil {
+				p.record.Detail += "。未确认正常退出，下次启动将先检查磁盘。"
+			}
 		}
 		if p.migrationPlugin != "" {
 			p.markMigrationFailure()
@@ -346,6 +366,7 @@ type preparedStart struct {
 	qmp                string
 	warmTag            string
 	quickBootSlot      string
+	interrupted        bool
 }
 
 var errStartSpecChanged = errors.New("启动准备期间设备配置已变化，请刷新后重新启动")
@@ -354,7 +375,7 @@ func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *v
 	// Another library client may have committed a configuration change
 	// between resolving the ID and joining an in-flight disk reclaim.
 	var err error
-	s.packageLock, err = filelock.Acquire(filepath.Join(dir, ".lock"))
+	s.packageLock, err = filelock.AcquireForEngine(filepath.Join(dir, ".lock"))
 	if err != nil {
 		return err
 	}
@@ -384,11 +405,20 @@ func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *v
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.owner, err = filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
+	s.owner, err = filelock.AcquireForEngine(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
 	if err != nil {
 		return err
 	}
-	if s.warmTag == "" && !cold && !first && !force {
+	if spec.NativeGuestID() != "" {
+		s.interrupted, err = vm.CheckInterruptedRun(ctx, *spec)
+		if err != nil {
+			return fmt.Errorf("上次运行中断，磁盘检查未通过，已阻止启动。请保留原盘及写层：%w", err)
+		}
+		if s.interrupted && warmTag != "" {
+			return errors.New("上次运行中断，请先冷启动以保留当前写层，暂不加载热快照")
+		}
+	}
+	if !s.interrupted && s.warmTag == "" && !cold && !first && !force {
 		s.warmTag, s.quickBootSlot = resolveQuickBootTag(*spec)
 	}
 	if s.admission != nil {
