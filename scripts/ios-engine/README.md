@@ -87,12 +87,20 @@ TCG uses packed integer sums for byte ADDV, UADDLV and SADDLV. With AVX2
 it also accelerates TBL, TBX, EXT.16B, ZIP, UZP and TRN by default.
 Set `SINAPIS_TCG_NEON=table` to keep sums and table lookups including EXT
 while using the original ZIP, UZP and TRN translations. Set it to `0` to
-disable all these optimizations. The value `1` selects the default paths.
+disable all these optimizations. The value `permute` selects the default.
 
-For a paired comparison on one host, pass the same emulator twice. The
-runner alternates modes 0 and 1 and checks the guest workload signature.
+Set `SINAPIS_TCG_NEON=1` to also vectorize widening multiply, multiply-add,
+multiply-subtract, addition, subtraction and absolute differences with
+8- or 16-bit inputs on AVX2. Both vector halves and 16-bit indexed
+multipliers are supported. Saturating and 32-bit operations keep their
+original translations.
+
+For a paired comparison on one host, pass the same emulator twice.
+The runner alternates `permute` and `1` for neon-wide, or `0` and `1` for
+the other NEON tests. It checks the workload signature in both modes.
 
 ```sh
+python3 scripts/ios-engine/tests/tcg-compare.py neon-wide "$QEMU" "$QEMU" --apple --no-pmu --jit report
 python3 scripts/ios-engine/tests/tcg-compare.py neon-permute "$QEMU" "$QEMU" --apple --no-pmu
 ```
 

@@ -17,8 +17,10 @@ bool sinapis_neon_available(SinapisNeonLevel required)
         } else if (!g_strcmp0(opt, "table")) {
             /* Keep TBL/TBX and EXT while isolating ZIP/UZP/TRN regressions. */
             mode = SINAPIS_NEON_TABLE;
-        } else {
+        } else if (!g_strcmp0(opt, "1")) {
             mode = SINAPIS_NEON_ALL;
+        } else {
+            mode = SINAPIS_NEON_PERMUTE;
         }
     }
     return mode >= required;
@@ -167,6 +169,75 @@ void sinapis_neon_permute(SinapisNeonPermute op, TCGArg rd, TCGArg rn,
         neon_trn(a, b, esz, high);
     }
     tcg_gen_stl_vec(a, tcg_env, rd, q ? TCG_TYPE_V128 : TCG_TYPE_V64);
+    tcg_temp_free_vec(b);
+    tcg_temp_free_vec(a);
+}
+
+/* Interleaving with zero widens unsigned lanes. Duplicating a signed
+ * lane into both halves then shifting arithmetically propagates its sign. */
+static void neon_widen_half(TCGv_vec v, unsigned esz, bool sign, bool top)
+{
+    TCGv_vec fill = sign ? v : tcg_constant_vec(TCG_TYPE_V128, esz, 0);
+
+    vec_gen_op3(top ? INDEX_op_x86_punpckh_vec : INDEX_op_x86_punpckl_vec,
+                esz, v, v, fill);
+    if (sign) {
+        tcg_gen_sari_vec(esz + 1, v, v, 8 << esz);
+    }
+}
+
+void sinapis_neon_widen(SinapisNeonWide op, TCGArg rd, TCGArg rn, TCGArg rm,
+                        unsigned esz, bool sign, bool top, int idx)
+{
+    unsigned wide = esz + 1;
+    TCGv_vec a = tcg_temp_new_vec(TCG_TYPE_V128);
+    TCGv_vec b = tcg_temp_new_vec(TCG_TYPE_V128);
+
+    tcg_debug_assert(esz <= MO_16);
+    /* All inputs, including a broadcast lane in Rd, precede the only store. */
+    tcg_gen_ld_vec(a, tcg_env, rn);
+    if (op != SINAPIS_WIDE_ADDW && op != SINAPIS_WIDE_SUBW) {
+        neon_widen_half(a, esz, sign, top);
+    }
+    if (idx >= 0) {
+        tcg_debug_assert(esz == MO_16 && idx < 8);
+        tcg_gen_dup_mem_vec(esz, b, tcg_env, rm + (idx << esz));
+    } else {
+        tcg_gen_ld_vec(b, tcg_env, rm);
+    }
+    neon_widen_half(b, esz, sign, top);
+
+    switch (op) {
+    case SINAPIS_WIDE_ADD:
+    case SINAPIS_WIDE_ADDW:
+        tcg_gen_add_vec(wide, a, a, b);
+        break;
+    case SINAPIS_WIDE_SUB:
+    case SINAPIS_WIDE_SUBW:
+        tcg_gen_sub_vec(wide, a, a, b);
+        break;
+    case SINAPIS_WIDE_ABD:
+    case SINAPIS_WIDE_ABA:
+        /* A difference of two narrow inputs fits in a signed wide lane. */
+        tcg_gen_sub_vec(wide, a, a, b);
+        tcg_gen_abs_vec(wide, a, a);
+        break;
+    case SINAPIS_WIDE_MUL:
+    case SINAPIS_WIDE_MLA:
+    case SINAPIS_WIDE_MLS:
+        tcg_gen_mul_vec(wide, a, a, b);
+        break;
+    default:
+        g_assert_not_reached();
+    }
+    if (op == SINAPIS_WIDE_MLA || op == SINAPIS_WIDE_ABA) {
+        tcg_gen_ld_vec(b, tcg_env, rd);
+        tcg_gen_add_vec(wide, a, b, a);
+    } else if (op == SINAPIS_WIDE_MLS) {
+        tcg_gen_ld_vec(b, tcg_env, rd);
+        tcg_gen_sub_vec(wide, a, b, a);
+    }
+    tcg_gen_st_vec(a, tcg_env, rd);
     tcg_temp_free_vec(b);
     tcg_temp_free_vec(a);
 }

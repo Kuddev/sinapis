@@ -25,6 +25,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 NEON_RESULTS = {
+    "neon-wide": (1572864, 11490767577682400775),
     "neon-table": (786432, 14799672272972340170),
     "neon-permute": (786432, 8112003964995071600),
     "neon-sum": (786432, 155253910540900),
@@ -207,7 +208,8 @@ def measure(qemu, args, elf, before=False):
         env = dict(os.environ, VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
     elif args.case in NEON_RESULTS:
-        env = dict(os.environ, SINAPIS_TCG_NEON="0" if before else "1")
+        control = "permute" if args.case == "neon-wide" else "0"
+        env = dict(os.environ, SINAPIS_TCG_NEON=control if before else "1")
     elif args.case == "nzcv":
         env = dict(os.environ, SINAPIS_TCG_ADDSUB_CV="0" if before else "1")
     elif args.case == "carry":
@@ -223,7 +225,7 @@ def measure(qemu, args, elf, before=False):
     timeout = 180 if args.case in ("cold", "flush", "branch", "branch-remap") else 30
     counters = {}
     if args.jit:
-        env = dict(os.environ, VPHONE_TARGET_PAGE_BITS="14", VPHONE_XPAGE_LINKS="1",
+        env = dict(env or os.environ, VPHONE_TARGET_PAGE_BITS="14", VPHONE_XPAGE_LINKS="1",
                    VPHONE_RAS="1", VPHONE_IBC="1", SINAPIS_TCG_SHADOW="off")
         serial, counters = query_jit(command, elf.with_suffix(".serial"), env, timeout)
         if not 0 < counters["bytes"] <= counters["capacity"] or (
@@ -373,7 +375,7 @@ def main():
     parser.add_argument("--split-wx", choices=("on", "off"),
                         help="set TCG split-wx for both engines")
     parser.add_argument("--jit", choices=("report", "fit", "flush"),
-                        help="query JIT stats for cold or branch-remap, optionally require "
+                        help="query JIT stats for cold, branch-remap or NEON, optionally require "
                              "zero (fit) or at least two (flush) cache flushes after the change")
     parser.add_argument("--stress-remap", action="store_true",
                         help="run 2048 remap/SMC rounds, exercising CBZ and BL with --direct-remap")
@@ -393,8 +395,8 @@ def main():
     args.conflict_policy = args.conflict_policy or "grow"
     if args.shadow and (args.case not in ("fastmem", "pages") or not args.apple):
         parser.error("--shadow requires --apple with fastmem or pages")
-    if args.jit and (not args.apple or args.case not in ("cold", "branch-remap")):
-        parser.error("--jit requires --apple with cold or branch-remap")
+    if args.jit and (not args.apple or args.case not in ("cold", "branch-remap", *NEON_RESULTS)):
+        parser.error("--jit requires --apple with cold, branch-remap or NEON")
     if (args.direct_remap or args.return_remap or args.stress_remap) and args.case != "branch-remap":
         parser.error("remapping options require branch-remap")
     if args.spread and (args.case != "branch" or not args.apple):

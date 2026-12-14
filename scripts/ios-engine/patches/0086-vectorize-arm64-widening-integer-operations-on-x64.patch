@@ -1,0 +1,185 @@
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -5914,7 +5914,7 @@
+     }
+
+ #ifdef SINAPIS_X64_NEON
+-    if (sinapis_neon_available(SINAPIS_NEON_ALL)) {
++    if (sinapis_neon_available(SINAPIS_NEON_PERMUTE)) {
+         sinapis_neon_permute(op, vec_full_reg_offset(s, a->rd),
+                              vec_full_reg_offset(s, a->rn),
+                              vec_full_reg_offset(s, a->rm), esz, part, a->q);
+@@ -7894,11 +7894,9 @@
+ /* For low half, iterating up. */
+ static bool do_3op_widening(DisasContext *s, MemOp memop, int top,
+                             int rd, int rn, int rm, int idx,
+-                            NeonGenTwo64OpFn *fn, bool acc)
+-{
+-    TCGv_i64 tcg_op0 = tcg_temp_new_i64();
+-    TCGv_i64 tcg_op1 = tcg_temp_new_i64();
+-    TCGv_i64 tcg_op2 = tcg_temp_new_i64();
++                            NeonGenTwo64OpFn *fn, bool acc, SinapisNeonWide op)
++{
++    TCGv_i64 tcg_op0, tcg_op1, tcg_op2;
+     MemOp esz = memop & MO_SIZE;
+     int half = 8 >> esz;
+     int top_swap, top_half;
+@@ -7911,6 +7909,20 @@
+         return true;
+     }
+
++#ifdef SINAPIS_X64_NEON
++    if (op != SINAPIS_WIDE_SCALAR && esz <= MO_16 &&
++        sinapis_neon_available(SINAPIS_NEON_ALL)) {
++        sinapis_neon_widen(op, vec_full_reg_offset(s, rd),
++                          vec_full_reg_offset(s, rn), vec_full_reg_offset(s, rm),
++                          esz, memop & MO_SIGN, top, idx);
++        clear_vec_high(s, 1, rd);
++        return true;
++    }
++#endif
++
++    tcg_op0 = tcg_temp_new_i64();
++    tcg_op1 = tcg_temp_new_i64();
++    tcg_op2 = tcg_temp_new_i64();
+     if (idx >= 0) {
+         read_vec_element(s, tcg_op2, rm, idx, memop);
+     }
+@@ -7957,41 +7969,41 @@
+
+ TRANS(SMULL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      tcg_gen_mul_i64, false)
++      tcg_gen_mul_i64, false, SINAPIS_WIDE_MUL)
+ TRANS(UMULL_v, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, -1,
+-      tcg_gen_mul_i64, false)
++      tcg_gen_mul_i64, false, SINAPIS_WIDE_MUL)
+ TRANS(SMLAL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      gen_muladd_i64, true)
++      gen_muladd_i64, true, SINAPIS_WIDE_MLA)
+ TRANS(UMLAL_v, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, -1,
+-      gen_muladd_i64, true)
++      gen_muladd_i64, true, SINAPIS_WIDE_MLA)
+ TRANS(SMLSL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      gen_mulsub_i64, true)
++      gen_mulsub_i64, true, SINAPIS_WIDE_MLS)
+ TRANS(UMLSL_v, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, -1,
+-      gen_mulsub_i64, true)
++      gen_mulsub_i64, true, SINAPIS_WIDE_MLS)
+
+ TRANS(SMULL_vi, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, a->idx,
+-      tcg_gen_mul_i64, false)
++      tcg_gen_mul_i64, false, SINAPIS_WIDE_MUL)
+ TRANS(UMULL_vi, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, a->idx,
+-      tcg_gen_mul_i64, false)
++      tcg_gen_mul_i64, false, SINAPIS_WIDE_MUL)
+ TRANS(SMLAL_vi, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, a->idx,
+-      gen_muladd_i64, true)
++      gen_muladd_i64, true, SINAPIS_WIDE_MLA)
+ TRANS(UMLAL_vi, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, a->idx,
+-      gen_muladd_i64, true)
++      gen_muladd_i64, true, SINAPIS_WIDE_MLA)
+ TRANS(SMLSL_vi, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, a->idx,
+-      gen_mulsub_i64, true)
++      gen_mulsub_i64, true, SINAPIS_WIDE_MLS)
+ TRANS(UMLSL_vi, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, a->idx,
+-      gen_mulsub_i64, true)
++      gen_mulsub_i64, true, SINAPIS_WIDE_MLS)
+
+ static void gen_sabd_i64(TCGv_i64 d, TCGv_i64 n, TCGv_i64 m)
+ {
+@@ -8029,28 +8041,28 @@
+
+ TRANS(SADDL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      tcg_gen_add_i64, false)
++      tcg_gen_add_i64, false, SINAPIS_WIDE_ADD)
+ TRANS(UADDL_v, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, -1,
+-      tcg_gen_add_i64, false)
++      tcg_gen_add_i64, false, SINAPIS_WIDE_ADD)
+ TRANS(SSUBL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      tcg_gen_sub_i64, false)
++      tcg_gen_sub_i64, false, SINAPIS_WIDE_SUB)
+ TRANS(USUBL_v, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, -1,
+-      tcg_gen_sub_i64, false)
++      tcg_gen_sub_i64, false, SINAPIS_WIDE_SUB)
+ TRANS(SABDL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      gen_sabd_i64, false)
++      gen_sabd_i64, false, SINAPIS_WIDE_ABD)
+ TRANS(UABDL_v, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, -1,
+-      gen_uabd_i64, false)
++      gen_uabd_i64, false, SINAPIS_WIDE_ABD)
+ TRANS(SABAL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      gen_saba_i64, true)
++      gen_saba_i64, true, SINAPIS_WIDE_ABA)
+ TRANS(UABAL_v, do_3op_widening,
+       a->esz, a->q, a->rd, a->rn, a->rm, -1,
+-      gen_uaba_i64, true)
++      gen_uaba_i64, true, SINAPIS_WIDE_ABA)
+
+ static void gen_sqdmull_h(TCGv_i64 d, TCGv_i64 n, TCGv_i64 m)
+ {
+@@ -8104,23 +8116,23 @@
+
+ TRANS(SQDMULL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      a->esz == MO_16 ? gen_sqdmull_h : gen_sqdmull_s, false)
++      a->esz == MO_16 ? gen_sqdmull_h : gen_sqdmull_s, false, SINAPIS_WIDE_SCALAR)
+ TRANS(SQDMLAL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      a->esz == MO_16 ? gen_sqdmlal_h : gen_sqdmlal_s, true)
++      a->esz == MO_16 ? gen_sqdmlal_h : gen_sqdmlal_s, true, SINAPIS_WIDE_SCALAR)
+ TRANS(SQDMLSL_v, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, -1,
+-      a->esz == MO_16 ? gen_sqdmlsl_h : gen_sqdmlsl_s, true)
++      a->esz == MO_16 ? gen_sqdmlsl_h : gen_sqdmlsl_s, true, SINAPIS_WIDE_SCALAR)
+
+ TRANS(SQDMULL_vi, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, a->idx,
+-      a->esz == MO_16 ? gen_sqdmull_h : gen_sqdmull_s, false)
++      a->esz == MO_16 ? gen_sqdmull_h : gen_sqdmull_s, false, SINAPIS_WIDE_SCALAR)
+ TRANS(SQDMLAL_vi, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, a->idx,
+-      a->esz == MO_16 ? gen_sqdmlal_h : gen_sqdmlal_s, true)
++      a->esz == MO_16 ? gen_sqdmlal_h : gen_sqdmlal_s, true, SINAPIS_WIDE_SCALAR)
+ TRANS(SQDMLSL_vi, do_3op_widening,
+       a->esz | MO_SIGN, a->q, a->rd, a->rn, a->rm, a->idx,
+-      a->esz == MO_16 ? gen_sqdmlsl_h : gen_sqdmlsl_s, true)
++      a->esz == MO_16 ? gen_sqdmlsl_h : gen_sqdmlsl_s, true, SINAPIS_WIDE_SCALAR)
+
+ static bool do_addsub_wide(DisasContext *s, arg_qrrr_e *a,
+                            MemOp sign, bool sub)
+@@ -8139,5 +8151,15 @@
+     if (!fp_access_check(s)) {
+         return true;
+     }
++#ifdef SINAPIS_X64_NEON
++    if (esz <= MO_16 && sinapis_neon_available(SINAPIS_NEON_ALL)) {
++        sinapis_neon_widen(sub ? SINAPIS_WIDE_SUBW : SINAPIS_WIDE_ADDW,
++                          vec_full_reg_offset(s, a->rd),
++                          vec_full_reg_offset(s, a->rn),
++                          vec_full_reg_offset(s, a->rm), esz, sign, top, -1);
++        clear_vec_high(s, 1, a->rd);
++        return true;
++    }
++#endif
+     tcg_op0 = tcg_temp_new_i64();
+     tcg_op1 = tcg_temp_new_i64();
