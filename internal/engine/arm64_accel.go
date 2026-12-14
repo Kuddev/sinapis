@@ -189,6 +189,13 @@ func (profile ARM64AccelProfile) resolveTBSizeMBFor(opts ARM64TCGOptions, goos, 
 	}
 
 	reserved := uint64(max(0, opts.MemoryGiB))<<30 + scheduler.HeadroomBytes
+	// 3 GiB iOS 来宾在 256 MiB 缓存下反复整表清空。只给自动档使用实际余量，
+	// 不挤占调度器预留，也不放宽手动指定值、图形缓存或其他来宾的限制。
+	if profile == ARM64AppleGXF && opts.MemoryGiB == 3 && goos == "windows" &&
+		arch == "amd64" && freeErr == nil && free >= reserved+512<<20 {
+		spareMiB := (free - reserved) >> 20
+		return min(1536, int(spareMiB/128)*128)
+	}
 	// A 4 GiB iOS guest on x86-64 translates ~1.39 GiB of code at boot.
 	// Grow the cache only if the whole tier fits beyond guest RAM and
 	// scheduler headroom. Smaller hosts keep their existing pressure tiers.

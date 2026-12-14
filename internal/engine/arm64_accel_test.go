@@ -121,6 +121,20 @@ func TestAppleAutomaticTBSize(t *testing.T) {
 	}
 }
 
+func TestWindowsThreeGiBAppleAutomaticCache(t *testing.T) {
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	opts := ARM64TCGOptions{MemoryGiB: 3}
+	for _, tc := range []struct{ freeMiB, want int }{
+		{5120, 256}, {5458, 256}, {5631, 384}, {5632, 512},
+		{5759, 512}, {5760, 640}, {6144, 1024}, {6656, 1536}, {8192, 1536},
+	} {
+		free := func() (uint64, error) { return uint64(tc.freeMiB) << 20, nil }
+		if got := ARM64AppleGXF.resolveTBSizeMBFor(opts, "windows", "amd64", free); got != tc.want {
+			t.Errorf("available=%d MiB: got %d MiB, want %d", tc.freeMiB, got, tc.want)
+		}
+	}
+}
+
 func TestAppleTBSizeScope(t *testing.T) {
 	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
 	free := func() (uint64, error) { return 8 << 30, nil }
@@ -132,7 +146,7 @@ func TestAppleTBSizeScope(t *testing.T) {
 		{"windows", "arm64", 4, 1280},
 		{"darwin", "amd64", 4, 512},
 		{"linux", "amd64", 3, 384},
-		{"windows", "amd64", 3, 384},
+		{"windows", "arm64", 3, 384},
 		{"linux", "amd64", 6, 256},
 		{"windows", "amd64", 6, 256},
 	} {
