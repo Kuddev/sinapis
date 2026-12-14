@@ -67,6 +67,10 @@ func TestNativeCommandTranslationSettings(t *testing.T) {
 	if runtime.GOARCH == "amd64" {
 		prefetch = [2]string{"0", "2"}
 	}
+	neon := [2]string{"1", "0"}
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+		neon[0] = "pixels"
+	}
 	settings := map[string][2]string{
 		"VPHONE_TARGET_PAGE_BITS": {"14", "12"},
 		"VPHONE_TLB_RANGE_PAGES":  {"1", "0"},
@@ -74,7 +78,7 @@ func TestNativeCommandTranslationSettings(t *testing.T) {
 		"VPHONE_FAST_CNT":         {"1", "0"},
 		"VPHONE_RET_PREFETCH":     prefetch,
 		"QEMU_TLB_UNSYNCED":       {"2", "0"},
-		"SINAPIS_TCG_NEON":        {"1", "0"},
+		"SINAPIS_TCG_NEON":        neon,
 	}
 	if got := appleReturnPrefetch("amd64", "", ""); got != "0" {
 		t.Fatalf("amd64 default prefetch = %q, want 0", got)

@@ -104,6 +104,9 @@ Set `SINAPIS_TCG_NEON=pixels` to also accelerate LD4/ST4 byte interleaving
 in system builds without plugins. The packed path requires a single-page
 RAM hit with all TLB flags clear. Cross-page transfers and special mappings
 retain the original byte access order through SoftMMU.
+Sinapis selects `pixels` for the Apple GXF profile on Windows x64. Set
+`SINAPIS_TCG_NEON=1` before starting the daemon to compare with the previous
+translation path. The engine checks AVX2 support before selecting this path.
 
 For a paired comparison on one host, pass the same emulator twice.
 The runner alternates `1` and `pixels` for neon-pixels, `permute` and `1`

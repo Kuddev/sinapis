@@ -66,6 +66,11 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 	var cfg ARM64TCGConfig
 	switch profile {
 	case ARM64AppleGXF:
+		neon := "1"
+		if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+			// 四通道像素读写只在引擎确认 AVX2 和单页普通内存命中后批量执行。
+			neon = "pixels"
+		}
 		for _, setting := range []string{
 			"VPHONE_TARGET_PAGE_BITS=14",
 			"VPHONE_TLB_RANGE_PAGES=1",
@@ -73,7 +78,7 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 			"VPHONE_FAST_CNT=1",
 			"VPHONE_RET_PREFETCH=" + appleReturnPrefetch(runtime.GOARCH, os.Getenv("VPHONE_RAS"), os.Getenv("VPHONE_INLINE_LOOKUP")),
 			"QEMU_TLB_UNSYNCED=2",
-			"SINAPIS_TCG_NEON=1",
+			"SINAPIS_TCG_NEON=" + neon,
 		} {
 			name, _, _ := strings.Cut(setting, "=")
 			if os.Getenv(name) == "" {
