@@ -1,0 +1,204 @@
+diff --git a/migration/qemu-file.c b/migration/qemu-file.c
+--- a/migration/qemu-file.c
++++ b/migration/qemu-file.c
+@@ -48,7 +48,9 @@ struct QEMUFile {
+
+     int buf_index;
+     int buf_size; /* 0 when writing */
+-    uint8_t buf[IO_BUF_SIZE];
++    int capacity;
++    uint64_t snapshot_size;
++    uint64_t snapshot_pos;
+
+     DECLARE_BITMAP(may_free, MAX_IOV_SIZE);
+     struct iovec iov[MAX_IOV_SIZE];
+@@ -59,6 +61,7 @@ struct QEMUFile {
+
+     bool can_pass_fd;
+     QTAILQ_HEAD(, FdEntry) fds;
++    uint8_t buf[];
+ };
+
+ /*
+@@ -108,11 +111,21 @@ int qemu_file_shutdown(QEMUFile *f)
+     return 0;
+ }
+
+-static QEMUFile *qemu_file_new_impl(QIOChannel *ioc, bool is_writable)
++static QEMUFile *qemu_file_new_impl(QIOChannel *ioc, bool is_writable,
++                                    uint64_t snapshot_size)
+ {
+     QEMUFile *f;
+
+-    f = g_new0(QEMUFile, 1);
++    /*
++     * A block snapshot is sequential, with a known upper bound. Batch its
++     * reads to avoid a coroutine and host I/O round trip per 32 KiB. Keep
++     * the normal buffer and peek contract for migration streams.
++     */
++    int capacity = snapshot_size ? 1024 * 1024 : IO_BUF_SIZE;
++
++    f = g_malloc0(sizeof(*f) + capacity);
++    f->capacity = capacity;
++    f->snapshot_size = snapshot_size;
+
+     object_ref(ioc);
+     f->ioc = ioc;
+@@ -129,17 +142,22 @@ static QEMUFile *qemu_file_new_impl(QIOChannel *ioc, bool is_writable)
+  */
+ QEMUFile *qemu_file_get_return_path(QEMUFile *f)
+ {
+-    return qemu_file_new_impl(f->ioc, !f->is_writable);
++    return qemu_file_new_impl(f->ioc, !f->is_writable, 0);
+ }
+
+ QEMUFile *qemu_file_new_output(QIOChannel *ioc)
+ {
+-    return qemu_file_new_impl(ioc, true);
++    return qemu_file_new_impl(ioc, true, 0);
+ }
+
+ QEMUFile *qemu_file_new_input(QIOChannel *ioc)
+ {
+-    return qemu_file_new_impl(ioc, false);
++    return qemu_file_new_impl(ioc, false, 0);
++}
++
++QEMUFile *qemu_file_new_snapshot_input(QIOChannel *ioc, uint64_t size)
++{
++    return qemu_file_new_impl(ioc, false, size);
+ }
+
+ /*
+@@ -339,7 +357,15 @@ static ssize_t coroutine_mixed_fn qemu_fill_buffer(QEMUFile *f)
+     }
+
+     do {
+-        struct iovec iov = { f->buf + pending, IO_BUF_SIZE - pending };
++        struct iovec iov = { f->buf + pending, f->capacity - pending };
++
++        if (f->snapshot_size) {
++            if (f->snapshot_pos >= f->snapshot_size) {
++                qemu_file_set_error(f, -EIO);
++                return -EIO;
++            }
++            iov.iov_len = MIN(iov.iov_len, f->snapshot_size - f->snapshot_pos);
++        }
+         len = qio_channel_readv_full(f->ioc, &iov, 1, pfds, pnfd,
+                                      QIO_CHANNEL_READ_FLAG_FD_PRESERVE_BLOCKING,
+                                      &local_error);
+@@ -356,6 +382,9 @@ static ssize_t coroutine_mixed_fn qemu_fill_buffer(QEMUFile *f)
+
+     if (len > 0) {
+         f->buf_size += len;
++        if (f->snapshot_size) {
++            f->snapshot_pos += len;
++        }
+     } else if (len == 0) {
+         qemu_file_set_error_obj(f, -EIO, local_error);
+     } else {
+@@ -612,6 +641,8 @@ void qemu_set_offset(QEMUFile *f, off_t off, int whence)
+     ret = qio_channel_io_seek(f->ioc, off, whence, &err);
+     if (ret == (off_t)-1) {
+         qemu_file_set_error_obj(f, -EIO, err);
++    } else if (f->snapshot_size) {
++        f->snapshot_pos = ret;
+     }
+ }
+
+@@ -667,21 +698,21 @@ size_t coroutine_mixed_fn qemu_peek_buffer(QEMUFile *f, uint8_t **buf, size_t si
+     /* The 1st byte to read from */
+     index = f->buf_index + offset;
+     /* The number of available bytes starting at index */
+-    pending = f->buf_size - index;
++    pending = (ssize_t)f->buf_size - index;
+
+     /*
+      * qemu_fill_buffer might return just a few bytes, even when there isn't
+      * an error, so loop collecting them until we get enough.
+      */
+-    while (pending < size) {
++    while (pending < (ssize_t)size) {
+         int received = qemu_fill_buffer(f);
+
++        /* Even a short read may have moved the pending bytes to the front. */
++        index = f->buf_index + offset;
++        pending = (ssize_t)f->buf_size - index;
+         if (received <= 0) {
+             break;
+         }
+-
+-        index = f->buf_index + offset;
+-        pending = f->buf_size - index;
+     }
+
+     if (pending <= 0) {
+diff --git a/migration/qemu-file.h b/migration/qemu-file.h
+--- a/migration/qemu-file.h
++++ b/migration/qemu-file.h
+@@ -30,6 +30,7 @@
+ #include "io/channel.h"
+
+ QEMUFile *qemu_file_new_input(QIOChannel *ioc);
++QEMUFile *qemu_file_new_snapshot_input(QIOChannel *ioc, uint64_t size);
+ QEMUFile *qemu_file_new_output(QIOChannel *ioc);
+ int qemu_fclose(QEMUFile *f);
+
+diff --git a/migration/savevm.c b/migration/savevm.c
+--- a/migration/savevm.c
++++ b/migration/savevm.c
+@@ -165,13 +165,18 @@ static bool qemu_loadvm_thread_pool_wait(MigrationState *s,
+ /***********************************************************/
+ /* savevm/loadvm support */
+
+-static QEMUFile *qemu_fopen_bdrv(BlockDriverState *bs, int is_writable)
++static QEMUFile *qemu_fopen_bdrv(BlockDriverState *bs, uint64_t read_size)
+ {
+-    if (is_writable) {
+-        return qemu_file_new_output(QIO_CHANNEL(qio_channel_block_new(bs)));
+-    } else {
+-        return qemu_file_new_input(QIO_CHANNEL(qio_channel_block_new(bs)));
++    g_autoptr(QIOChannel) ioc = QIO_CHANNEL(qio_channel_block_new(bs));
++
++    if (!read_size) {
++        return qemu_file_new_output(ioc);
+     }
++#ifdef __linux__
++    return qemu_file_new_snapshot_input(ioc, read_size);
++#else
++    return qemu_file_new_input(ioc);
++#endif
+ }
+
+
+@@ -3294,7 +3299,7 @@ bool save_snapshot(const char *name, bool overwrite, const char *vmstate,
+     }
+
+     /* save the VM state */
+-    f = qemu_fopen_bdrv(bs, 1);
++    f = qemu_fopen_bdrv(bs, 0);
+     if (!f) {
+         error_setg(errp, "Could not open VM state file");
+         goto the_end;
+@@ -3457,18 +3462,18 @@ bool load_snapshot(const char *name, const char *vmstate,
+     }
+
+     /* restore the VM state */
+-    f = qemu_fopen_bdrv(bs_vm_state, 0);
++    f = qemu_fopen_bdrv(bs_vm_state, sn.vm_state_size);
+     if (!f) {
+         error_setg(errp, "Could not open VM state file");
+         goto err_drain;
+     }
+
+     qemu_system_reset(SHUTDOWN_CAUSE_SNAPSHOT_LOAD);
+-    mis->from_src_file = f;
+-
+     if (!yank_register_instance(MIGRATION_YANK_INSTANCE, errp)) {
++        qemu_fclose(f);
+         ret = -EINVAL;
+         goto err_drain;
+     }
++    mis->from_src_file = f;
+     ret = qemu_loadvm_state(f);
+     migration_incoming_state_destroy();

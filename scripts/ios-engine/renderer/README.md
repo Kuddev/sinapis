@@ -64,6 +64,13 @@ before restarting the graphics FIFO. Version 1 lacks this state. Create a
 fresh snapshot after upgrading. A protected host-only surface or mapper state
 larger than 64 MiB prevents saving.
 
+On Linux Vulkan, the mapper image also records the upper bound of GPU virtual
+addresses allocated before suspend. Display buffers allocated during resume
+stay above that bound so guest tasks can reclaim their original addresses
+when their queues restart. The renderer reads earlier version 2 images by
+reserving the first 1 TiB of the allocation region. Images with the new
+`SNIVA001` header require a renderer with this change.
+
 Run `scripts/ios-engine/tests/vresearch-snapshot.py` with `--qemu PATH` and
 `--qemu-img PATH` on Linux. The default ROM checks active scanout, AP and SEP
 progress and the vsock stream. Repeat with `--iosurface` to check DMA through

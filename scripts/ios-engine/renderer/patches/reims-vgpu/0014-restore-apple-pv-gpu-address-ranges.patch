@@ -1,0 +1,253 @@
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/metal_space/gaps.rs b/crates/reims-vgpu-vulkan/src/gpu/metal_space/gaps.rs
+--- a/crates/reims-vgpu-vulkan/src/gpu/metal_space/gaps.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/metal_space/gaps.rs
+@@ -42,6 +42,8 @@
+ /// The gaps after the held runs, and the gap before every run (module docs).
+ #[derive(Debug)]
+ pub(super) struct Gaps {
++    /// Lower bound for automatic placement. Pins still name absolute addresses.
++    floor: u64,
+     nodes: Vec<Node>,
+     /// The places in `nodes` of the nodes removed, for the next made.
+     free: Vec<usize>,
+@@ -67,9 +69,9 @@
+ /// The start of the gap after a run that ends at `end`: the larger of [`BASE`] and `end` rounded
+ /// up to [`SLOT`]; past every address where that rounding would pass the end of the 64-bit space,
+ /// which no span ends past (module docs).
+-fn gap_at(end: u64) -> u64 {
++fn gap_at(floor: u64, end: u64) -> u64 {
+     end.checked_next_multiple_of(SLOT)
+-        .map_or(u64::MAX, |at| at.max(BASE))
++        .map_or(u64::MAX, |at| at.max(floor))
+ }
+
+ impl Default for Gaps {
+@@ -82,6 +84,7 @@
+     /// No held run: one gap, from [`BASE`], of every byte.
+     pub(super) const fn new() -> Gaps {
+         Gaps {
++            floor: BASE,
+             nodes: Vec::new(),
+             free: Vec::new(),
+             root: NIL,
+@@ -90,11 +93,23 @@
+         }
+     }
+
++    /// Recompute every cached start and its subtree capacity after loading
++    /// a snapshot. A later release can reopen a gap below the old high mark.
++    pub(super) fn restore(&mut self, held: &BTreeMap<u64, u64>, floor: u64) {
++        if floor > self.floor {
++            *self = Self::new();
++            self.floor = floor;
++            for &start in held.keys() {
++                self.made(held, start);
++            }
++        }
++    }
++
+     /// The lowest start the walk takes for `span` bytes (module docs); `None` where no gap's room
+     /// holds them, which only a span of every byte meets.
+     pub(super) fn lowest(&self, span: u64) -> Option<u64> {
+         if self.before > span {
+-            return Some(BASE);
++            return Some(self.floor);
+         }
+         let at = self.first_fit(self.root, span)?;
+         Some(self.node(at).at)
+@@ -109,7 +124,7 @@
+             .range((Bound::Excluded(start), Bound::Unbounded))
+             .next())
+         .map(|(&next, _)| next);
+-        let at = gap_at(end);
++        let at = gap_at(self.floor, end);
+         self.insert(start, at, room(at, next));
+         self.ends_before(held, start, Some(start));
+     }
+@@ -126,8 +141,10 @@
+     /// below it, ends at `next`, a run's start, or runs on past every run.
+     fn ends_before(&mut self, held: &BTreeMap<u64, u64>, start: u64, next: Option<u64>) {
+         match held.range(..start).next_back() {
+-            None => self.before = room(BASE, next),
+-            Some((&prev, &end)) => self.set_room(self.root, prev, room(gap_at(end), next)),
++            None => self.before = room(self.floor, next),
++            Some((&prev, &end)) => {
++                self.set_room(self.root, prev, room(gap_at(self.floor, end), next))
++            }
+         }
+     }
+
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/metal_space.rs b/crates/reims-vgpu-vulkan/src/gpu/metal_space.rs
+--- a/crates/reims-vgpu-vulkan/src/gpu/metal_space.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/metal_space.rs
+@@ -821,6 +821,9 @@
+     /// ([`MetalSpace::lowest_gap`]), changed with `held` alone ([`MetalSpace::hold`],
+     /// [`MetalSpace::unhold`]).
+     gaps: gaps::Gaps,
++    // finish_suspend releases task objects before the mapper is captured.
++    // Keep the upper bound even after the last live reference has gone.
++    high_water: u64,
+     /// Whether the device's heap is held ([`BASE`]): from the space's first use.
+     device: bool,
+     /// Metal's own allocations made ([`FirstUse`]).
+@@ -839,6 +842,7 @@
+         MetalSpace {
+             held: BTreeMap::new(),
+             gaps: gaps::Gaps::new(),
++            high_water: BASE,
+             device: false,
+             own: BTreeSet::new(),
+             pools: Vec::new(),
+@@ -853,6 +857,19 @@
+                 held: Holding::Nothing,
+             },
+         }
++    }
++
++    /// Exclusive end of the address ranges that guest tasks may pin again.
++    pub fn snapshot_floor(&self) -> Option<u64> {
++        let floor = self.high_water.max(BASE).checked_next_multiple_of(SLOT)?;
++        (floor < END).then_some(floor)
++    }
++
++    /// Tasks reattach lazily on their first FIFO commands. Leave their saved
++    /// addresses free while the display and internal buffers are rebuilt.
++    pub fn restore_floor(&mut self, floor: u64) {
++        self.high_water = self.high_water.max(floor);
++        self.gaps.restore(&self.held, floor);
+     }
+
+     /// The device's heap, held from the space's first use: Metal makes it with the device.
+@@ -1056,6 +1073,7 @@
+         if self.held.contains_key(&start) {
+             self.unhold(start);
+         }
++        self.high_water = self.high_water.max(end);
+         self.held.insert(start, end);
+         self.gaps.made(&self.held, start);
+     }
+@@ -1779,6 +1797,38 @@
+             self.hold(start, start + span);
+             start
+         }
++    }
++
++    #[test]
++    fn restore_preserves_late_pins_and_automatic_gap_reuse() {
++        let mut original = MetalSpace::brought_up();
++        let app = original.place(9 * PAGE).unwrap();
++        let va = app.address();
++        original.release(app);
++        let floor = original.snapshot_floor().unwrap();
++
++        let mut restored = MetalSpace::brought_up();
++        restored.restore_floor(floor);
++        let display = restored.place(9 * PAGE).unwrap();
++        assert!(display.address() >= floor);
++        let pinned = restored.pin(va, 9 * PAGE).unwrap();
++        assert!(matches!(
++            restored.pin(va, PAGE),
++            Err(PinRefused::Held { .. })
++        ));
++        restored.release(pinned);
++        let reuse = display.address();
++        restored.release(display);
++        assert_eq!(restored.place(PAGE).unwrap().address(), reuse);
++
++        let next = restored.snapshot_floor().unwrap();
++        assert!(next > floor);
++        let mut twice = MetalSpace::brought_up();
++        twice.restore_floor(next);
++        twice.restore_floor(floor);
++        assert!(twice.place(PAGE).unwrap().address() >= next);
++        assert!(twice.pin(va, 9 * PAGE).is_ok());
++        assert!(twice.pin(reuse, PAGE).is_ok());
+     }
+
+     /// One step of a recorded case or a probe's row, in the order its Metal made it.
+diff --git a/crates/reims-vgpu/src/iosurface.rs b/crates/reims-vgpu/src/iosurface.rs
+--- a/crates/reims-vgpu/src/iosurface.rs
++++ b/crates/reims-vgpu/src/iosurface.rs
+@@ -123,12 +123,36 @@
+
+     /// Snapshot a quiesced mapper. The bytes contain guest addresses, never host pointers.
+     pub fn save_mapper(&self) -> Option<Vec<u8>> {
+-        entry::run(|_| self.inner.save_mapper())
++        let image = entry::run(|_| self.inner.save_mapper())?;
++        #[cfg(all(target_os = "linux", vulkan_platform))]
++        {
++            let floor = reims_vgpu_vulkan::gpu::metal_space::process().snapshot_floor()?;
++            let length = image.len().checked_add(16)?;
++            if length > 64 << 20 {
++                return None;
++            }
++            let mut out = Vec::with_capacity(length);
++            out.extend_from_slice(b"SNIVA001");
++            out.extend_from_slice(&floor.to_le_bytes());
++            out.extend_from_slice(&image);
++            Some(out)
++        }
++        #[cfg(not(all(target_os = "linux", vulkan_platform)))]
++        Some(image)
+     }
+
+     /// Restore the mapper after its guest RAM and before any graphics client resumes.
+     pub fn load_mapper(&self, bytes: &[u8]) -> bool {
+-        entry::run(|_| self.inner.load_mapper(bytes))
++        #[cfg(all(target_os = "linux", vulkan_platform))]
++        let Some((floor, bytes)) = mapper_image(bytes) else {
++            return false;
++        };
++        if !entry::run(|_| self.inner.load_mapper(bytes)) {
++            return false;
++        }
++        #[cfg(all(target_os = "linux", vulkan_platform))]
++        reims_vgpu_vulkan::gpu::metal_space::process().restore_floor(floor);
++        true
+     }
+
+     /// A 64-bit read at `offset` in the device's registers (0x1000 to 0x1030); an offset that
+@@ -145,11 +169,43 @@
+     }
+ }
+
++#[cfg(all(target_os = "linux", vulkan_platform))]
++fn mapper_image(bytes: &[u8]) -> Option<(u64, &[u8])> {
++    use reims_vgpu_vulkan::gpu::metal_space::{BASE, END, SLOT};
++
++    // Early v2 snapshots have only the mapper. Leave the original 1 TiB
++    // allocation region clear for the guest addresses in those images.
++    if bytes.starts_with(b"IOSFC001") {
++        return Some((2 * BASE, bytes));
++    }
++    let (saved, mapper) = bytes.strip_prefix(b"SNIVA001")?.split_at_checked(8)?;
++    let floor = u64::from_le_bytes(saved.try_into().ok()?);
++    ((BASE..END).contains(&floor) && floor.is_multiple_of(SLOT)).then_some((floor, mapper))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use reims_vgpu_core::testkit::FakePlatform;
+
+     use super::*;
++
++    #[cfg(all(target_os = "linux", vulkan_platform))]
++    #[test]
++    fn mapper_image_checks_saved_address_bound() {
++        use reims_vgpu_vulkan::gpu::metal_space::{BASE, END, SLOT};
++
++        let legacy = &b"IOSFC001"[..];
++        assert_eq!(mapper_image(legacy), Some((2 * BASE, legacy)));
++        let image = |bound: u64| [b"SNIVA001".as_slice(), &bound.to_le_bytes(), legacy].concat();
++        let ok = image(BASE + SLOT);
++        assert_eq!(mapper_image(&ok), Some((BASE + SLOT, legacy)));
++        for bound in [0, BASE - SLOT, BASE + 1, END, u64::MAX] {
++            assert_eq!(mapper_image(&image(bound)), None);
++        }
++        for len in 0..16 {
++            assert_eq!(mapper_image(&ok[..len]), None);
++        }
++    }
+
+     /// No memory map refuses, and the closure goes with the refusal
+     #[test]
