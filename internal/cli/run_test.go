@@ -66,8 +66,9 @@ func TestInspectAndInvalidArguments(t *testing.T) {
 			t.Fatalf("accepted invalid arguments: %v", args)
 		}
 	}
+	vmDir := filepath.Join(t.TempDir(), "VM")
 	for _, scale := range []string{"-1", "4"} {
-		args := []string{"vm", "provision", "--directory", filepath.Join(root, "VM"), "--version", "26.6.2", "--scale", scale}
+		args := []string{"vm", "provision", "--directory", vmDir, "--version", "26.6.2", "--scale", scale}
 		if err := Run(context.Background(), args, &out, &stderr); err == nil {
 			t.Fatalf("accepted invalid display scale %s", scale)
 		}
