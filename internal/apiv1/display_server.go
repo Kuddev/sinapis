@@ -30,7 +30,7 @@ type displayInputResult struct {
 // Close and Release during the audit fsync and a slow backend Send.
 func runDisplayInputs(ctx context.Context, session uiapi.DisplaySession, inputs <-chan *pb.DisplayInput, results chan<- displayInputResult, done chan<- struct{}, admit func() error) {
 	defer close(done)
-	inputTimeout := uiapi.DisplayFirstInputTimeout
+	var budget uiapi.DisplayInputBudget
 	for {
 		select {
 		case <-ctx.Done():
@@ -46,10 +46,9 @@ func runDisplayInputs(ctx context.Context, session uiapi.DisplaySession, inputs 
 				if ctx.Err() != nil {
 					return
 				}
-				inputCtx, cancel := context.WithTimeout(ctx, inputTimeout)
+				inputCtx, cancel := context.WithTimeout(ctx, budget.Timeout(input.Events))
 				result.err = session.Send(inputCtx, uiapi.DisplayInput{Events: input.Events, Button: input.Button})
 				cancel()
-				inputTimeout = uiapi.DisplayInputTimeout
 			}
 			select {
 			case results <- result:

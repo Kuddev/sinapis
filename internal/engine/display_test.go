@@ -196,6 +196,46 @@ func TestNativeDisplayRebindKeepsOldFrameAndReleasesTouch(t *testing.T) {
 	}
 }
 
+func TestPhoneKeyboardAndTouchShareSequenceAndRelease(t *testing.T) {
+	f := newDisplayFixture(t)
+	s, err := OpenNativeDisplay(t.Context(), f.endpoint, t.TempDir(), 0, 60, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	receiveNativeFrame(t, s).Frame.Release()
+	key := func(seq uint64, code uint32) *agentv1.InputEvent {
+		return &agentv1.InputEvent{Sequence: seq, Event: &agentv1.InputEvent_Key{Key: &agentv1.Key{UsagePage: 7, Code: code, Pressed: true}}}
+	}
+	press := &agentv1.InputEvent{Sequence: 2, Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{Phase: agentv1.Touch_BEGIN, X: .4, Y: .5}}}
+	if s.SendInput(t.Context(), []*agentv1.InputEvent{key(1, 4), press, key(3, 256)}) == nil {
+		t.Fatal("accepted an invalid key in a mixed batch")
+	}
+	if err := s.SendInput(t.Context(), []*agentv1.InputEvent{key(1, 4), press, key(3, 0x2a)}); err != nil {
+		t.Fatal(err)
+	}
+	if s.SendInput(t.Context(), []*agentv1.InputEvent{key(2, 5)}) == nil {
+		t.Fatal("accepted an out-of-order key")
+	}
+	if err := s.QuiesceInput(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.inputs) != 5 || len(f.inputs[4]) != 2 || f.inputs[3][2].Data.(map[string]any)["down"] != false {
+		t.Fatal("unexpected transmission or touch release", f.inputs)
+	}
+	for i, code := range []string{"a", "backspace"} {
+		up := f.inputs[4][i].Data.(map[string]any)
+		if up["down"] != false || up["key"].(map[string]any)["data"] != code {
+			t.Fatal("missing key release", up)
+		}
+	}
+}
+
 func (f *displayFixture) resize(w, h int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

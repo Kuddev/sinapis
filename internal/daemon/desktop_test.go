@@ -210,7 +210,7 @@ func TestIOSRestoreWhileDisplayAttached(t *testing.T) {
 	m.active[spec.ID] = p
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	d, err := m.openActiveDisplay(ctx, uiapi.DisplayRequest{ID: spec.ID, Scale: 1}, p, true)
+	d, err := m.openActiveDisplay(ctx, uiapi.DisplayRequest{ID: spec.ID, Scale: 1}, p, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}

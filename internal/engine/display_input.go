@@ -31,12 +31,19 @@ func touchInputs(t *agentv1.Touch) []qmpInput {
 	return events
 }
 
-func nextTouch(current nativeTouch, event *agentv1.InputEvent, display uint32) (nativeTouch, error) {
+func nextPhoneInput(current nativeTouch, event *agentv1.InputEvent, display uint32) (nativeTouch, error) {
 	if err := agentproto.ValidateInput(event); err != nil {
 		return current, err
 	}
 	if event.Display != display || event.Sequence <= current.sequence {
 		return current, errors.New("input display or sequence mismatch")
+	}
+	if key := event.GetKey(); key != nil {
+		if display != 0 || key.UsagePage != 7 || hidQCode(key.Code) == "" {
+			return current, errors.New("unsupported keyboard HID usage or display")
+		}
+		current.sequence = event.Sequence
+		return current, nil
 	}
 	t := event.GetTouch()
 	if t == nil || t.Id != 0 {
@@ -61,7 +68,7 @@ func nextTouch(current nativeTouch, event *agentv1.InputEvent, display uint32) (
 	return current, nil
 }
 
-// SendInput translates validated single-touch events to QEMU's absolute tablet.
+// SendInput keeps keyboard and touchscreen events on one ordered QMP stream.
 // Each event has a separate sync so a short begin/end batch remains a real tap.
 func (s *NativeDisplay) SendInput(ctx context.Context, events []*agentv1.InputEvent) error {
 	if len(events) == 0 || len(events) > 256 {
@@ -79,13 +86,21 @@ func (s *NativeDisplay) SendInput(ctx context.Context, events []*agentv1.InputEv
 	next := s.touch
 	for _, event := range events {
 		var err error
-		next, err = nextTouch(next, event, s.display)
+		next, err = nextPhoneInput(next, event, s.display)
 		if err != nil {
 			return err
 		}
 	}
-	for _, event := range events {
-		next, _ = nextTouch(s.touch, event, s.display)
+	for i, event := range events {
+		if event.GetKey() != nil {
+			// 两种客体复用 HID 映射和按键租约，触摸与键盘共用序号。
+			if err := s.sendTablet(ctx, events[i:i+1]); err != nil {
+				return err
+			}
+			s.touch.sequence = event.Sequence
+			continue
+		}
+		next, _ = nextPhoneInput(s.touch, event, s.display)
 		if s.touch.cancelled && !next.active {
 			s.touch = next
 			continue
@@ -105,18 +120,15 @@ func (s *NativeDisplay) SendInput(ctx context.Context, events []*agentv1.InputEv
 }
 
 func (s *NativeDisplay) releaseTouch(ctx context.Context) error {
-	if s.desktop {
+	if s.desktop || !s.touch.active {
 		return s.releaseTablet(ctx)
-	}
-	if !s.touch.active {
-		return nil
 	}
 	t := &agentv1.Touch{Phase: agentv1.Touch_CANCEL, X: s.touch.x, Y: s.touch.y}
 	_, err := s.qmp.call(ctx, "input-send-event", map[string]any{"events": touchInputs(t)})
 	if err == nil {
 		s.touch.active, s.touch.cancelled = false, true
 	}
-	return err
+	return errors.Join(err, s.releaseTablet(ctx))
 }
 
 // QuiesceInput orders a snapshot after the last delivered contact or key.

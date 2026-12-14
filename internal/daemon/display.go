@@ -31,11 +31,12 @@ func (m *Manager) ActiveDisplayTarget(id string) (uiapi.DisplayBackend, *uiapi.D
 	caps := engine.Capabilities(r.Engine, r.Runtime)
 	available := caps["console.embed"].Available && caps["frames.shm"].Available
 	touch := caps[uiapi.InputTouch].Available
+	keyboard := caps[uiapi.InputKeyboard].Available
 	open := uiapi.DisplayBackendFunc(func(ctx context.Context, req uiapi.DisplayRequest) (uiapi.DisplaySession, error) {
 		if req.ID != id || !available {
 			return nil, errors.New("设备未提供该原生共享画面")
 		}
-		return m.openActiveDisplay(ctx, req, p, touch)
+		return m.openActiveDisplay(ctx, req, p, touch, keyboard)
 	})
 	return open, &uiapi.Device{ID: id, State: r.State, DisplayHz: engine.DisplayHz(r.DisplayHz), Capabilities: caps}
 }
@@ -56,7 +57,7 @@ func (m *Manager) OpenDisplay(ctx context.Context, r uiapi.DisplayRequest) (uiap
 	return target.OpenDisplay(ctx, r)
 }
 
-func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest, p *process, touch bool) (uiapi.DisplaySession, error) {
+func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest, p *process, touch, keyboard bool) (uiapi.DisplaySession, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -99,7 +100,7 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 		cancel()
 		return nil, err
 	}
-	s := &displaySession{native: native, guest: guestClient, updates: make(chan uiapi.DisplayUpdate, 1), ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), touch: touch}
+	s := &displaySession{native: native, guest: guestClient, updates: make(chan uiapi.DisplayUpdate, 1), ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), touch: touch, keyboard: keyboard}
 	if desktop {
 		s.desktop = true
 		s.scale = int(r.Scale)
@@ -154,6 +155,7 @@ type displaySession struct {
 	done       chan struct{}
 	updates    chan uiapi.DisplayUpdate
 	touch      bool
+	keyboard   bool
 	guest      *guest.Client
 	guestReady func() bool
 	inputMu    sync.Mutex
@@ -173,6 +175,13 @@ func (s *displaySession) Send(ctx context.Context, input uiapi.DisplayInput) err
 	if !s.touch {
 		return errors.New("此引擎产物尚未验证触摸输入")
 	}
+	if !s.keyboard {
+		for _, event := range input.Events {
+			if event.GetKey() != nil {
+				return errors.New("此引擎产物尚未验证键盘输入")
+			}
+		}
+	}
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -184,7 +193,15 @@ func (s *displaySession) Send(ctx context.Context, input uiapi.DisplayInput) err
 		}
 		// 锁屏可早于 vphoned 出现。启动期沿用原生 QMP 触摸，避免探测失败断开画面。
 		// 就绪后只在新手势开始时检查枚举，防止在手指按下期间重连 USB。
-		if len(input.Events) == 0 || input.Events[0].GetTouch().GetPhase() != agentv1.Touch_BEGIN || !s.guestReady() {
+		// 仅首次按下触点需要检查 USB 枚举，避免键入时等待触屏重连。
+		begin := false
+		for _, event := range input.Events {
+			if touch := event.GetTouch(); touch != nil {
+				begin = touch.Phase == agentv1.Touch_BEGIN
+				break
+			}
+		}
+		if !begin || !s.guestReady() {
 			return s.native.SendInput(ctx, input.Events)
 		}
 		if err := prepareTouchscreen(ctx, s.guest.NativeTouchscreenReady, s.native.ReconnectTouchscreen); err != nil {

@@ -45,6 +45,9 @@ func Capabilities(name, runtimePath string) map[string]uiapi.Capability {
 				result["console.embed"] = uiapi.Capability{Available: true}
 				result[uiapi.InputTouch] = uiapi.Capability{Available: manifest.Capabilities.InputTouch, Reason: "此引擎产物尚未验证触摸输入"}
 				c := manifest.Capabilities
+				if manifest.Schema == 1 && c.Board == "vresearch101" && c.CPU == string(ARM64AppleGXF) && c.Accelerator == "tcg" && c.InputTouch && c.InputKeyboard {
+					result[uiapi.InputKeyboard] = uiapi.Capability{Available: true}
+				}
 				if manifest.Schema == 1 && c.Board == "virt" && c.CPU == string(ARM64Generic) && c.Accelerator == "tcg" {
 					for _, key := range []string{uiapi.InputTouch, uiapi.InputKeyboard, "input.pointer", "input.scroll"} {
 						result[key] = uiapi.Capability{Available: true}
@@ -71,6 +74,8 @@ type Manifest struct {
 		Graphics        bool   `json:"graphics"`
 		FrameBus        bool   `json:"frames_shm"`
 		InputTouch      bool   `json:"input_touch"`
+		InputKeyboard   bool   `json:"input_keyboard"`
+		VirtIOSound     bool   `json:"virtio_sound"`
 		IOSBootVerified bool   `json:"ios_boot_verified"`
 		MemorySnapshot  bool   `json:"memory_snapshot"`
 	} `json:"capabilities"`

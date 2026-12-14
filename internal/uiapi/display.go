@@ -25,6 +25,28 @@ const (
 	DisplayInputTimeout      = 2 * time.Second
 )
 
+// 首次按键和首次按下触点可能分属不同批次，键盘不能消耗触屏枚举的时间。
+type DisplayInputBudget struct {
+	started, touched bool
+}
+
+func (b *DisplayInputBudget) Timeout(events []*agentv1.InputEvent) time.Duration {
+	first := !b.started
+	b.started = true
+	if !b.touched {
+		for _, event := range events {
+			if t := event.GetTouch(); t != nil && t.Phase == agentv1.Touch_BEGIN {
+				b.touched = true
+				return DisplayFirstInputTimeout
+			}
+		}
+	}
+	if first {
+		return DisplayFirstInputTimeout
+	}
+	return DisplayInputTimeout
+}
+
 // DisplayBackend is the optional native display boundary. OpenDisplay runs off
 // the window thread. Implementations subscribe to the shared frame bus through
 // the daemon and route human input through the same agent v1 contract as AI.

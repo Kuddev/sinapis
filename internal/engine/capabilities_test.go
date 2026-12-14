@@ -24,6 +24,23 @@ func TestCapabilitiesDoNotInventFramesOrSnapshots(t *testing.T) {
 	}
 }
 
+func TestPhoneKeyboardRequiresVerifiedManifest(t *testing.T) {
+	root := t.TempDir()
+	for _, enabled := range []bool{false, true} {
+		data := `{"schema":1,"capabilities":{"board":"vresearch101","cpu":"apple-gxf","accelerator":"tcg","graphics":true,"frames_shm":true,"input_touch":true`
+		if enabled {
+			data += `,"input_keyboard":true`
+		}
+		if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(data+`}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		caps := Capabilities("sinapis-ios", root)
+		if caps["input.keyboard"].Available != enabled || caps["input.text"].Available {
+			t.Fatal(caps)
+		}
+	}
+}
+
 func TestNativeDisplayCapabilitiesRequireRuntimeManifest(t *testing.T) {
 	root := t.TempDir()
 	for _, input := range []string{

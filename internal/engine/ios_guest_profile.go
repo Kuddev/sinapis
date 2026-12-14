@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -92,6 +93,14 @@ func iosBoot(spec vm.Spec, cpus, hz int, headless bool) (guestBoot, error) {
 		}
 		if !manifest.Capabilities.Graphics {
 			return guestBoot{}, errors.New("当前引擎核心尚未包含iOS显示组件，无法启动图形桌面")
+		}
+		if runtime.GOOS == "windows" && manifest.Schema == 1 {
+			boot.firmwareArgs = append(boot.firmwareArgs, "-rtc", "base=utc,clock=host")
+			// 客体 HAL 使用 VirtIO。只配置一条播放流，保留旧快照的设备拓扑。
+			if manifest.Capabilities.VirtIOSound && !manifest.Capabilities.MemorySnapshot && !iosSnapshotDrivesEnabled(spec) {
+				boot.firmwareArgs = append(boot.firmwareArgs, "-audiodev", "dsound,id=phone-out,in.voices=0,out.frequency=48000,out.channels=2,out.format=s16",
+					"-device", "virtio-sound-pci,id=phone-audio,audiodev=phone-out,streams=1")
+			}
 		}
 		resolution, err := os.ReadFile(filepath.Join(spec.Directory, "gfx-res"))
 		if err != nil {

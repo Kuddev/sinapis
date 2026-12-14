@@ -108,7 +108,7 @@ func (s *displayStream) stop() {
 // One sender preserves transitions and deadlines without holding up the
 // latest-frame mailbox during touch enumeration or a delayed acknowledgement.
 func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySession) error {
-	timeout := uiapi.DisplayFirstInputTimeout
+	var budget uiapi.DisplayInputBudget
 	interval := deviceInputInterval(s.fps)
 	var moveAt time.Time
 	for {
@@ -126,13 +126,12 @@ func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySes
 		} else {
 			moveAt = time.Time{}
 		}
-		inputCtx, cancel := context.WithTimeout(ctx, timeout)
+		inputCtx, cancel := context.WithTimeout(ctx, budget.Timeout(input.Events))
 		err := session.Send(inputCtx, input.DisplayInput)
 		cancel()
 		if err != nil {
 			return err
 		}
-		timeout = uiapi.DisplayInputTimeout
 	}
 }
 
