@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"unicode/utf8"
+
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 // TypeText commits UTF-8 text through the guest input method. It is a text
@@ -18,13 +20,41 @@ func (c *Client) TypeText(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
-	var result struct {
-		Accepted bool `json:"accepted"`
-	}
-	if err := json.Unmarshal(data, &result); err != nil || !result.Accepted {
+	if !textAcknowledged(data, text) {
 		return errors.New("客体没有确认文本输入")
 	}
 	return nil
+}
+
+func textAcknowledged(data json.RawMessage, text string) bool {
+	var result struct {
+		Accepted json.RawMessage `json:"accepted"`
+		Method   json.RawMessage `json:"method"`
+		Sent     json.RawMessage `json:"sent"`
+	}
+	if json.Unmarshal(data, &result) != nil {
+		return false
+	}
+	// An explicit rejection or malformed acceptance overrides a count.
+	if result.Accepted != nil && string(result.Accepted) != "true" {
+		return false
+	}
+	if result.Method == nil && result.Sent == nil {
+		return result.Accepted != nil
+	}
+	// vphoned 2.17.1 returns icli's Swift String.count, measured in
+	// extended grapheme clusters. A receipt confirms dispatch only.
+	var method string
+	var sent int
+	if json.Unmarshal(result.Method, &method) != nil || method != "unicode_hid" ||
+		json.Unmarshal(result.Sent, &sent) != nil || sent <= 0 {
+		return false
+	}
+	it := graphemes.FromString(text)
+	for it.Next() {
+		sent--
+	}
+	return sent == 0
 }
 
 // NativeTouchscreenReady checks guest enumeration, independently of whether QMP
