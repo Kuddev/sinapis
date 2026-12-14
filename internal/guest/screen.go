@@ -13,7 +13,13 @@ import (
 func (c *Client) UnlockScreen(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	// 锁屏退出通常早于下一次固定轮询。短暂未就绪时快速确认，
+	// 持续启动失败才逐步退回原间隔，避免长时间高频调用。
+	delay := 250 * time.Millisecond
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		response, err := c.RPC(ctx, "screen.unlock", map[string]any{})
 		if err == nil {
 			var status struct {
@@ -30,7 +36,8 @@ func (c *Client) UnlockScreen(ctx context.Context) error {
 			}
 			err = errors.New("guest screen remains locked")
 		}
-		timer := time.NewTimer(5 * time.Second)
+		timer := time.NewTimer(delay)
+		delay = min(2*delay, 5*time.Second)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

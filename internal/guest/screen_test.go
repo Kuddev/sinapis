@@ -31,7 +31,7 @@ func TestUnlockWaitsForExplicitGuestConfirmation(t *testing.T) {
 		if err := client.UnlockScreen(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if calls != 3 || time.Since(start) != 10*time.Second {
+		if calls != 3 || time.Since(start) != 750*time.Millisecond {
 			t.Fatal("unlock did not wait for the confirmed state", calls, time.Since(start))
 		}
 	})
@@ -54,6 +54,9 @@ func TestUnlockDeadlineRetainsLastGuestFailure(t *testing.T) {
 			err := client.UnlockScreen(ctx)
 			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "Lock Screen did not dismiss") {
 				t.Fatal(err)
+			}
+			if calls > 65 {
+				t.Fatalf("failed unlock kept polling at the startup rate: %d calls", calls)
 			}
 			if time.Since(start) != min(duration, 5*time.Minute) {
 				t.Fatal("unlock exceeded the operation budget", time.Since(start))
