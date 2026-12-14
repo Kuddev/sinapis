@@ -11,7 +11,8 @@ import (
 
 type queuedInput struct {
 	uiapi.DisplayInput
-	move bool
+	move           bool
+	text, endpoint string
 }
 
 // One display, one window producer and one ordered sender. Only consecutive,
@@ -69,9 +70,13 @@ func continuesMotion(prev, next queuedInput) bool {
 }
 
 func (q *displayInputs) push(input uiapi.DisplayInput) bool {
+	return q.enqueue(queuedInput{DisplayInput: input, move: touchMotion(input)})
+}
+
+func (q *displayInputs) enqueue(item queuedInput) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	item := queuedInput{DisplayInput: input, move: touchMotion(input)}
+	input := item.DisplayInput
 	// Tablet packets carry the current button mask, not a phase. Preserve
 	// the exact down/up position even when subsequent motion is queued.
 	buttons := q.buttons

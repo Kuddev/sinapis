@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/design"
@@ -24,6 +25,7 @@ type displayStream struct {
 	pending    uiapi.DisplayUpdate
 	hasPending bool
 	stopped    bool
+	textFailed atomic.Bool
 }
 
 // deviceInputInterval aligns continuous MOVE coalescing with the active display
@@ -107,7 +109,7 @@ func (s *displayStream) stop() {
 
 // One sender preserves transitions and deadlines without holding up the
 // latest-frame mailbox during touch enumeration or a delayed acknowledgement.
-func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySession) error {
+func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySession, backend uiapi.Backend, wake func()) error {
 	var budget uiapi.DisplayInputBudget
 	interval := deviceInputInterval(s.fps)
 	var moveAt time.Time
@@ -125,6 +127,21 @@ func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySes
 			moveAt = moveAt.Add(interval)
 		} else {
 			moveAt = time.Time{}
+		}
+		if input.text != "" {
+			// Wait for the commit before sending the next key (especially
+			// Backspace or Enter). A lost reply must never replay text.
+			if backend == nil {
+				return errors.New("设备未提供文本输入接口")
+			}
+			commit, cancel := context.WithTimeout(ctx, 5*time.Second)
+			r := uiapi.Request{Action: "input.type", ID: s.id, Endpoint: input.endpoint, Text: input.text}
+			result, err := backend.Run(commit, r, nil)
+			cancel()
+			if (err != nil || result.Err != nil) && ctx.Err() == nil && !s.textFailed.Swap(true) {
+				wake()
+			}
+			continue
 		}
 		inputCtx, cancel := context.WithTimeout(ctx, budget.Timeout(input.Events))
 		err := session.Send(inputCtx, input.DisplayInput)
@@ -179,7 +196,8 @@ func (v *deviceView) newDisplayStream(ctx context.Context, backend uiapi.Display
 		inputDone := make(chan error, 1)
 		go func() {
 			defer close(inputDone)
-			inputDone <- s.sendInputs(ctx, session)
+			operations, _ := backend.(uiapi.Backend)
+			inputDone <- s.sendInputs(ctx, session, operations, wake)
 		}()
 		defer func() {
 			cancel()
@@ -302,6 +320,9 @@ func (m *Model) drainDisplay() {
 	v := &m.deviceView
 	if v.stream == nil {
 		return
+	}
+	if v.stream.textFailed.Swap(false) {
+		m.textInputFailed()
 	}
 	u, ok := v.stream.take()
 	if !ok {
