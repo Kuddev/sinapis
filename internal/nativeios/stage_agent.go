@@ -36,6 +36,7 @@ type AgentStage struct {
 type agentSource struct {
 	archive, executable, job, swift guestMember
 	cacheHash                       string
+	sound                           []guestMember
 }
 
 func agent23G90() agentSource {
@@ -45,6 +46,11 @@ func agent23G90() agentSource {
 		job:        guestMember{"vphoned.plist", 630, 0644, "e1ca8cbd6fe37bc4062a80d8d434bf4b653f42ce2b4efb5e4bb01cf23d1ea3b4"},
 		swift:      guestMember{"libswiftCompatibilitySpan.dylib", 137632, 0755, "fe9be7c7823a8c3f53b5e63f7eb53dd43e22636e3a9f883030fd36fc042c5da8"},
 		cacheHash:  "12ded958abb69dc40e5c60664d8e2260a6f6214b6a2a52eabc9940f2621f2119",
+		sound: []guestMember{
+			{"VPhoneVirtIOSound.driver/Info.plist", 1447, 0644, "3896a74fddcadf1d851003d679b8f2d8ad198964aaab05ecc875d99db04cb612"},
+			{"VPhoneVirtIOSound.driver/_CodeSignature/CodeResources", 1798, 0644, "1be83a9e20587b256d76febd57d84c3670fb33df617303384fbc4318c5184faf"},
+			{"VPhoneVirtIOSound.driver/VPhoneVirtIOSound", 168880, 0755, "7653d5e4d9c0d1a559fa069248c08e7034a8db2f6ab3dbf1e8e25a9a2edc7eb6"},
+		},
 	}
 }
 
@@ -167,6 +173,23 @@ func (s agentSource) stage(ctx context.Context, o AgentStageOptions) (AgentStage
 	}
 	if err := add(s.swift, swift, libDir+"/"+s.swift.name, ""); err != nil {
 		return empty, err
+	}
+	// 内核枚举 VirtIO 设备后，iOS 仍需配套 HAL 才能把音频路由到宿主。
+	// 使用固定版本原件和签名，不把整份资源包解压到系统目录。
+	if len(s.sound) != 0 {
+		const hal = "/mnt1/System/Library/Audio/Plug-Ins/HAL/"
+		if err := os.MkdirAll(filepath.Join(dir, "VPhoneVirtIOSound.driver", "_CodeSignature"), 0755); err != nil {
+			return empty, err
+		}
+		for _, f := range s.sound {
+			data, err := f.readResource(o.Resources)
+			if err != nil {
+				return empty, err
+			}
+			if err := add(f, data, hal+f.name, ""); err != nil {
+				return empty, err
+			}
+		}
 	}
 	if err := checkPayloadLayout(base); err != nil {
 		return empty, err

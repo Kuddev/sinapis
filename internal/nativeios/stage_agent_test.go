@@ -222,11 +222,11 @@ func TestStageAgentRealInputs(t *testing.T) {
 		t.Skip("requires local VPhone resources and captured guest originals")
 	}
 	got, err := StageAgent(t.Context(), o)
-	if err != nil || got.Files != 4 || got.Bytes != 12233411 {
+	if err != nil || got.Files != 7 || got.Bytes != 12405536 {
 		t.Fatal(got, err)
 	}
 	p, err := readBulkManifest(filepath.Dir(o.Output), o.Output)
-	if err != nil || len(p.Files) != 4 || p.Files[1].SHA256 != "0561ab7f373c00776a0241be7b17bdfad3d3a126f8db5b4bbbe39b079f0bf271" {
+	if err != nil || len(p.Files) != 7 || p.Files[1].SHA256 != "0561ab7f373c00776a0241be7b17bdfad3d3a126f8db5b4bbbe39b079f0bf271" {
 		t.Fatal(p, err)
 	}
 }

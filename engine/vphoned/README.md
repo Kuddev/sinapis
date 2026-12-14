@@ -34,6 +34,8 @@ Sinapis 版本。首次制备从 GitHub 下载，离线制备时指定 `SINAPIS_
 `bash engine/vphoned/build.sh "$OUTPUT_DIR"`，输出目录须为尚不存在的绝对路径。
 新构建产物需要独立核验后更新固定摘要。
 
+Windows 的 `ios stage-agent` 在准备 23G90 新机安装清单时一并校验并加入 VPhone 2.17.1 的 `VPhoneVirtIOSound.driver`、`Info.plist` 和 `_CodeSignature/CodeResources`。客体文件仍由既有的安装和读回校验流程处理。旧虚拟机不会因替换启动器而自动安装 HAL。Windows 引擎清单中 `virtio_sound` 只表示可挂载 VirtIO 声卡，音频输出需在 iOS 中另行确认。
+
 ## 启动分段
 
 `apps.launch` 和 `apps.terminate` 按 bundle ID 查询 `LSApplicationProxy` 和 RunningBoard。
