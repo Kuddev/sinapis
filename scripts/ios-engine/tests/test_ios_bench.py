@@ -351,10 +351,23 @@ class BenchTests(unittest.TestCase):
                                    "--out", self.out, "--interval", .001, "--timeout", 10,
                                    "--touch-qmp", addr)
         self.assertEqual(rc, 0, log)
-        self.assertEqual(rpc.call_args_list, [mock.call("apps.foreground", timeout=2)] * 3)
+        self.assertEqual(rpc.call_args_list, [mock.call("apps.foreground", timeout=10)] * 3)
         buttons = [e[2]["data"]["down"] for e in events if len(e) == 3]
         self.assertEqual(buttons, [True, False] * 3)
         self.assertTrue(all(e[0]["data"]["axis"] == "x" and e[1]["data"]["axis"] == "y" for e in events))
+
+    def test_slow_foreground_rechecks_the_same_live_touch_scene(self):
+        addr, _ = self.serve_qmp()
+        touch = bench.TouchDriver(addr)
+        guest = mock.Mock(deadline=time.monotonic() + 30)
+        guest.rpc.return_value = {"bundle_id": bench.BUNDLE, "verified": True}
+        doc = report(complete=False, active="touch-list", measuring=True, scenes=[])
+        guest.read.side_effect = [dict(doc, run_id="other"), dict(doc, active="touch-pages"),
+                                  dict(doc, measuring=False), doc]
+        with mock.patch.object(bench.Tablet, "swipe") as swipe, contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(4):
+                touch.observe(doc, guest, time.monotonic() - 3, REPORT)
+        swipe.assert_called_once_with("touch-list", 0, .61)
 
     @unittest.skipUnless(hasattr(socketserver, "UnixStreamServer"), "requires Unix sockets")
     def test_no_touch_if_stale_or_unverified_or_other_app(self):
@@ -449,13 +462,30 @@ class BenchTests(unittest.TestCase):
         self.assertIn("over_100ms -2.50pp", log)
         self.assertIn("app_peak_MiB delta -10.00", log)
 
+    def test_host_summary_excludes_boot_other_runs_and_partial_rows(self):
+        host = self.folder / "host.jsonl"
+        sample = dict(run_id="new", scene="scroll", pid=123, interval_ms=1000, cpu_pct=100,
+                      rss_mib=512, private_mib=900, gpu={"card": {"3d_pct": 12}})
+        rows = [dict(sample, scene=None, private_mib=9999), dict(sample, run_id="other", rss_mib=9999),
+                sample, dict(sample, interval_ms=500, cpu_pct=70, gpu={})]
+        host.write_text("".join(json.dumps(row) + "\n" for row in rows) + '{"pid":', encoding="utf-8")
+        self.out.write_text(json.dumps(report()), encoding="utf-8")
+        rc, log = self.run_cli("--report", self.out, "--host-samples", host)
+        self.assertEqual(rc, 0, log)
+        self.assertIn("cpu_pct 90.0 peak_rss_mib 512 peak_private_mib 900", log)
+        self.assertIn('gpu_peak scroll card {"3d_pct": 12}', log)
+        self.out.write_text(json.dumps(report("missing")), encoding="utf-8")
+        rc, log = self.run_cli("--report", self.out, "--host-samples", host)
+        self.assertEqual(rc, 1, log)
+        self.assertIn("no matching intervals", log)
+
     def test_failures_weak_samples_and_incomplete_runs(self):
         baseline = self.folder / "base.json"
         baseline.write_text(json.dumps(report("base")))
         for bad in (report(scenes=[scene(status="failed")]), report(scenes=[scene(intervals=8)]),
                     report(scenes=[scene(p95_ms=-1)]), report(scenes=[]), report(complete=False),
                     report(updated_unix_ms=999), report("base"), report(scenes=[scene(started_unix_ms=900)]),
-                    report(target_hz=120)):
+                    report(target_hz=120), report(bench_version="1.4")):
             self.out.write_text(json.dumps(bad))
             rc, log = self.run_cli("--report", self.out, "--baseline", baseline)
             self.assertEqual(rc, 1, log)

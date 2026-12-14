@@ -157,7 +157,11 @@ def http_json(endpoint: str, path: str, body: dict[str, Any] | None = None, time
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
     t0 = time.monotonic()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    # 本机 vphoned 的健康和 RPC 请求不能送给系统代理，否则会把代理的 502 当成客体故障。
+    open_url = urllib.request.urlopen
+    if urllib.parse.urlsplit(endpoint).hostname in {"localhost", "127.0.0.1", "::1"}:
+        open_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    with open_url(req, timeout=timeout) as resp:
         raw = resp.read()
     elapsed = round(time.monotonic() - t0, 3)
     return elapsed, json.loads(raw.decode("utf-8")) if raw else {}

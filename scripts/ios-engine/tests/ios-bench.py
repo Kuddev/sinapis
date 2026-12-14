@@ -341,7 +341,7 @@ class TouchDriver:
         self.family, self.address = touch_endpoint(endpoint)
         self.sent = dict.fromkeys(TOUCH_SCENES, 0)
 
-    def observe(self, doc, guest, sampled):
+    def observe(self, doc, guest, sampled, path=None):
         active = doc.get("active")
         if (doc["complete"] or doc.get("measuring") is not True or active not in TOUCH_SCENES
                 or any(s["id"] == active or s.get("status") == "interrupted" for s in doc["scenes"])):
@@ -350,6 +350,23 @@ class TouchDriver:
         duration = 1.35 if active == "touch-drag" else (.61 if index % 4 < 2 else .26)
         if guest.deadline - time.monotonic() < duration + 1:
             return
+        try:
+            # Windows 上焦点查询可能超过两秒，不能在等待客体时占用控制端口。
+            front = guest.rpc("apps.foreground", timeout=10)
+            if front.get("bundle_id") != BUNDLE or front.get("verified") is not True:
+                raise ValueError("SinapisBench foreground not verified, touch cancelled")
+            if time.monotonic() - sampled > 2:
+                # 慢响应后必须重新确认轮次和场景，不能把本次手势发到下一场。
+                sampled = time.monotonic()
+                fresh = guest.read(path) if path else None
+                if (not fresh or validate(fresh)["run_id"] != doc["run_id"] or fresh["complete"]
+                        or fresh.get("active") != active or fresh.get("measuring") is not True
+                        or len(fresh["scenes"]) != len(doc["scenes"])):
+                    print("touch", active, "scene changed, skipped", flush=True)
+                    return
+        except NETWORK as error:
+            print("touch", active, "foreground or report unavailable, skipped", error, file=sys.stderr)
+            return
         with socket.socket(self.family) as sock:
             sock.settimeout(1)
             sock.connect(self.address)
@@ -357,13 +374,6 @@ class TouchDriver:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with sock.makefile("rb") as stream:
                 tablet = Tablet(sock, stream)
-                try:
-                    front = guest.rpc("apps.foreground", timeout=2)
-                except NETWORK as error:
-                    print("touch", active, "foreground unavailable, skipped", error, file=sys.stderr)
-                    return
-                if front.get("bundle_id") != BUNDLE or front.get("verified") is not True:
-                    raise ValueError("SinapisBench foreground not verified, touch cancelled")
                 if time.monotonic() - sampled > 2 or guest.deadline - time.monotonic() <= duration:
                     print("touch", active, "stale scene, skipped", flush=True)
                     return
@@ -439,7 +449,7 @@ def collect(args, display=None, touch=None):
                 # Separate F7 and control sockets allow the capture to include the drag.
                 with ThreadPoolExecutor(max_workers=1) as worker:
                     sample = worker.submit(display.observe, doc, guest.deadline)
-                    touch.observe(doc, guest, sampled)
+                    touch.observe(doc, guest, sampled, path)
                     if sample.result():
                         continue
             else:
@@ -447,7 +457,7 @@ def collect(args, display=None, touch=None):
                     # Confirm the scene immediately, before the next polling delay.
                     continue
                 if touch:
-                    touch.observe(doc, guest, sampled)
+                    touch.observe(doc, guest, sampled, path)
             if doc["complete"] or any(s.get("status") == "interrupted" for s in doc["scenes"]):
                 return doc
         time.sleep(min(args.interval, max(0, guest.deadline - time.monotonic())))
@@ -468,6 +478,49 @@ def quality(scene):
         return "invalid"
     # Below 20 intervals nearest-rank p95 is the maximum.
     return "weak" if scene["intervals"] < 20 else "ok"
+
+
+def host_summary(report, path):
+    """Attach PID counters only to the IPA run and scene observed by the sampler."""
+    groups = {s["id"]: [] for s in report["scenes"] if quality(s) == "ok"}
+    pid = None
+    with path.open(encoding="utf-8-sig") as source:
+        for line in source:
+            if not line.endswith("\n"):
+                break  # 采集器可能仍在写入最后一个时间段。
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError("invalid host sample")
+            if row.get("run_id") != report["run_id"] or row.get("scene") not in groups:
+                continue
+            if (type(row.get("pid")) is not int or row["pid"] <= 0 or
+                    any(not number(row.get(k)) for k in ("interval_ms", "rss_mib", "private_mib", "cpu_pct"))
+                    or not row["interval_ms"] or not isinstance(row.get("gpu"), dict)):
+                raise ValueError("invalid process counters")
+            if pid is not None and pid != row["pid"]:
+                raise ValueError("multiple engine PIDs in one run")
+            pid = row["pid"]
+            groups[row["scene"]].append(row)
+
+    valid = bool(groups)
+    for name, rows in groups.items():
+        if not rows:
+            print("host", name, "no matching intervals")
+            valid = False
+            continue
+        elapsed = sum(r["interval_ms"] for r in rows)
+        cpu = sum(r["cpu_pct"] * r["interval_ms"] for r in rows) / elapsed
+        print("host", name, "pid", pid, "samples", len(rows), "observed_ms", round(elapsed),
+              "cpu_pct", round(cpu, 2), "peak_rss_mib", max(r["rss_mib"] for r in rows),
+              "peak_private_mib", max(r["private_mib"] for r in rows))
+        for adapter in sorted({k for r in rows for k in r["gpu"]}):
+            counters = [r["gpu"][adapter] for r in rows if adapter in r["gpu"]]
+            if not all(isinstance(item, dict) for item in counters):
+                raise ValueError("invalid GPU counters")
+            peaks = {k: max(item[k] for item in counters if number(item.get(k)))
+                     for k in sorted({k for item in counters for k, v in item.items() if number(v)})}
+            print("gpu_peak", name, adapter, json.dumps(peaks, sort_keys=True))
+    return valid
 
 
 def summarize(report, baseline=None):
@@ -491,6 +544,9 @@ def summarize(report, baseline=None):
         valid = describe("baseline", baseline) and valid and report["run_id"] != baseline["run_id"]
         if report.get("target_hz") != baseline.get("target_hz"):
             print("target_hz mismatch")
+            valid = False
+        if report.get("bench_version") != baseline.get("bench_version"):
+            print("bench_version mismatch")
             valid = False
     comparable = valid
     if not valid:
@@ -527,6 +583,19 @@ def summarize(report, baseline=None):
                 line.append("baseline " + (quality(old) if old else "missing") + ", no comparison")
                 valid = False
         print(*line, scene.get("detail", ""))
+        if status == "ok":
+            # 只比较相同场景的工作单位。显示回调频率不能代表最终呈现帧率。
+            metrics = {k: round(extra[k], 2) for k in ("callback_lag_p95_ms", "main_cpu_ms", "process_cpu_ms")
+                       if number(extra.get(k))}
+            touch = extra.get("touch")
+            if isinstance(touch, dict):
+                metrics.update({k: round(touch[k], 2) for k in ("event_lag_p95_ms", "gestures", "distance_pt")
+                                if number(touch.get(k))})
+            if scene.get("unit") and number(scene.get("units")):
+                metrics["unit"] = scene["unit"]
+                metrics["units_per_s"] = round(1000 * scene["units"] / scene["duration_ms"], 2)
+            if metrics:
+                print("ipa", key, json.dumps(metrics, ensure_ascii=False, sort_keys=True))
     for key in prior:
         print(key, "missing in current report")
     return valid and not prior
@@ -549,6 +618,7 @@ def main(argv=None):
     parser.add_argument("--interval", type=float, help="poll seconds (5, 0.65 with --capture, 0.35 with --touch-qmp)")
     parser.add_argument("--touch-qmp", help="control QMP socket path or 127.0.0.1:PORT for touch scenes")
     parser.add_argument("--baseline", type=Path, help="prior local JSON report for A/B comparison")
+    parser.add_argument("--host-samples", type=Path, help="join Windows host JSONL by IPA run and scene")
     parser.add_argument("--capture", type=Path, help="sinapis-frame-capture for an F7 sample per scene")
     parser.add_argument("--qmp", help="local engine QMP endpoint for --capture")
     parser.add_argument("--bundle", type=Path, help="VM bundle directory for --capture")
@@ -572,6 +642,8 @@ def main(argv=None):
             raise ValueError("use separate capture and touch QMP sockets")
         report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args, display, touch)
         valid = summarize(report, baseline)
+        if args.host_samples:
+            valid = host_summary(report, args.host_samples) and valid
         if display:
             valid = display.summarize(report) and valid
         if touch:
