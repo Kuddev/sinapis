@@ -31,6 +31,7 @@ typedef enum SinapisNeonLevel {
     SINAPIS_NEON_TABLE,
     SINAPIS_NEON_PERMUTE,
     SINAPIS_NEON_ALL,
+    SINAPIS_NEON_PIXELS,
 } SinapisNeonLevel;
 
 bool sinapis_neon_available(SinapisNeonLevel required);

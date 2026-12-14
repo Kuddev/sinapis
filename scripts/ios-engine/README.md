@@ -100,11 +100,18 @@ multiply-subtract, addition, subtraction and absolute differences with
 multipliers are supported. Saturating and 32-bit operations keep their
 original translations.
 
+Set `SINAPIS_TCG_NEON=pixels` to also accelerate LD4/ST4 byte interleaving
+in system builds without plugins. The packed path requires a single-page
+RAM hit with all TLB flags clear. Cross-page transfers and special mappings
+retain the original byte access order through SoftMMU.
+
 For a paired comparison on one host, pass the same emulator twice.
-The runner alternates `permute` and `1` for neon-wide, or `0` and `1` for
-the other NEON tests. It checks the workload signature in both modes.
+The runner alternates `1` and `pixels` for neon-pixels, `permute` and `1`
+for neon-wide, or `0` and `1` for the other NEON tests. It checks the
+workload signature in both modes.
 
 ```sh
+python3 scripts/ios-engine/tests/tcg-compare.py neon-pixels "$QEMU" "$QEMU" --apple --no-pmu --jit report
 python3 scripts/ios-engine/tests/tcg-compare.py neon-wide "$QEMU" "$QEMU" --apple --no-pmu --jit report
 python3 scripts/ios-engine/tests/tcg-compare.py neon-permute "$QEMU" "$QEMU" --apple --no-pmu
 ```

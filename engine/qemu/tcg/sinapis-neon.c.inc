@@ -17,6 +17,8 @@ bool sinapis_neon_available(SinapisNeonLevel required)
         } else if (!g_strcmp0(opt, "table")) {
             /* Keep TBL/TBX and EXT while isolating ZIP/UZP/TRN regressions. */
             mode = SINAPIS_NEON_TABLE;
+        } else if (!g_strcmp0(opt, "pixels")) {
+            mode = SINAPIS_NEON_PIXELS;
         } else if (!g_strcmp0(opt, "1")) {
             mode = SINAPIS_NEON_ALL;
         } else {

@@ -1,0 +1,107 @@
+diff --git a/target/arm/tcg/helper-a64.c b/target/arm/tcg/helper-a64.c
+--- a/target/arm/tcg/helper-a64.c
++++ b/target/arm/tcg/helper-a64.c
+@@ -40,6 +40,10 @@
+ #include <zlib.h> /* for crc32 */
+ #include "vec_internal.h"
+ #include "WKdm.h"
++
++#if defined(__x86_64__) && !defined(__ILP32__) && defined(CONFIG_SOFTMMU) && !defined(CONFIG_PLUGIN)
++#include "sinapis-pixels.c.inc"
++#endif
+
+ /* C2.4.7 Multiply and divide */
+ /* special cases for 0 and LLONG_MIN are mandated by the standard */
+diff --git a/target/arm/tcg/helper-a64.h b/target/arm/tcg/helper-a64.h
+--- a/target/arm/tcg/helper-a64.h
++++ b/target/arm/tcg/helper-a64.h
+@@ -16,6 +16,10 @@
+  * You should have received a copy of the GNU Lesser General Public
+  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
+  */
++#if defined(__x86_64__) && !defined(__ILP32__) && defined(CONFIG_SOFTMMU) && !defined(CONFIG_PLUGIN)
++DEF_HELPER_5(sinapis_pixels, void, env, i64, i32, i32, i32)
++#endif
++
+ DEF_HELPER_FLAGS_2(udiv64, TCG_CALL_NO_RWG_SE, i64, i64, i64)
+ DEF_HELPER_1(vphone_mark, void, env)
+ DEF_HELPER_FLAGS_2(vphone_cnt_read, TCG_CALL_NO_WG, i64, env, cptr)
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -4932,16 +4932,27 @@
+     }
+     mop = endian | size | align;
+
+-    elements = (a->q ? 16 : 8) >> size;
+-    tcg_ebytes = tcg_constant_i64(1 << size);
+-    for (r = 0; r < a->rpt; r++) {
+-        int e;
+-        for (e = 0; e < elements; e++) {
+-            int xs;
+-            for (xs = 0; xs < a->selem; xs++) {
+-                int tt = (a->rt + r + xs) % 32;
+-                do_vec_ld(s, tt, e, clean_addr, mop);
+-                tcg_gen_add_i64(clean_addr, clean_addr, tcg_ebytes);
++#if defined(SINAPIS_X64_NEON) && defined(CONFIG_SOFTMMU) && !defined(CONFIG_PLUGIN)
++    if (a->selem == 4 && size == MO_8 &&
++        sinapis_neon_available(SINAPIS_NEON_PIXELS)) {
++        tcg_debug_assert(a->rpt == 1);
++        gen_helper_sinapis_pixels(tcg_env, clean_addr, tcg_constant_i32(a->rt),
++                                  tcg_constant_i32(get_mem_index(s)),
++                                  tcg_constant_i32(a->q));
++    } else
++#endif
++    {
++        elements = (a->q ? 16 : 8) >> size;
++        tcg_ebytes = tcg_constant_i64(1 << size);
++        for (r = 0; r < a->rpt; r++) {
++            int e;
++            for (e = 0; e < elements; e++) {
++                int xs;
++                for (xs = 0; xs < a->selem; xs++) {
++                    int tt = (a->rt + r + xs) % 32;
++                    do_vec_ld(s, tt, e, clean_addr, mop);
++                    tcg_gen_add_i64(clean_addr, clean_addr, tcg_ebytes);
++                }
+             }
+         }
+     }
+@@ -5023,16 +5034,27 @@
+     }
+     mop = endian | size | align;
+
+-    elements = (a->q ? 16 : 8) >> size;
+-    tcg_ebytes = tcg_constant_i64(1 << size);
+-    for (r = 0; r < a->rpt; r++) {
+-        int e;
+-        for (e = 0; e < elements; e++) {
+-            int xs;
+-            for (xs = 0; xs < a->selem; xs++) {
+-                int tt = (a->rt + r + xs) % 32;
+-                do_vec_st(s, tt, e, clean_addr, mop);
+-                tcg_gen_add_i64(clean_addr, clean_addr, tcg_ebytes);
++#if defined(SINAPIS_X64_NEON) && defined(CONFIG_SOFTMMU) && !defined(CONFIG_PLUGIN)
++    if (a->selem == 4 && size == MO_8 &&
++        sinapis_neon_available(SINAPIS_NEON_PIXELS)) {
++        tcg_debug_assert(a->rpt == 1);
++        gen_helper_sinapis_pixels(tcg_env, clean_addr, tcg_constant_i32(a->rt),
++                                  tcg_constant_i32(get_mem_index(s)),
++                                  tcg_constant_i32(a->q | 2));
++    } else
++#endif
++    {
++        elements = (a->q ? 16 : 8) >> size;
++        tcg_ebytes = tcg_constant_i64(1 << size);
++        for (r = 0; r < a->rpt; r++) {
++            int e;
++            for (e = 0; e < elements; e++) {
++                int xs;
++                for (xs = 0; xs < a->selem; xs++) {
++                    int tt = (a->rt + r + xs) % 32;
++                    do_vec_st(s, tt, e, clean_addr, mop);
++                    tcg_gen_add_i64(clean_addr, clean_addr, tcg_ebytes);
++                }
+             }
+         }
+     }

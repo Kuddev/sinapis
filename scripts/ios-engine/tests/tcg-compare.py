@@ -25,6 +25,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 NEON_RESULTS = {
+    "neon-pixels": (524288, 102169751682030416),
     "neon-wide": (1572864, 11490767577682400775),
     "neon-table": (786432, 14799672272972340170),
     "neon-permute": (786432, 8112003964995071600),
@@ -207,6 +208,9 @@ def measure(qemu, args, elf, before=False):
     elif growth:
         env = dict(os.environ, VPHONE_TLB_LIVE_GROW="0" if before else "1",
                    VPHONE_TLB_GROW_STATS="1", VPHONE_TARGET_PAGE_BITS="14")
+    elif args.case == "neon-pixels":
+        env = dict(os.environ, SINAPIS_TCG_NEON="1" if before else "pixels",
+                   VPHONE_TARGET_PAGE_BITS="14", SINAPIS_TCG_SHADOW="off")
     elif args.case in NEON_RESULTS:
         control = "permute" if args.case == "neon-wide" else "0"
         env = dict(os.environ, SINAPIS_TCG_NEON=control if before else "1")
@@ -411,7 +415,7 @@ def main():
         # The control deliberately takes a slow lookup on nearly every call.
         args.branch_pages = args.branch_pages or 4
         args.branch_passes = args.branch_passes or 128
-    if args.case in ("tlb-grow", "tlb-sparse", "tlb-conflict", "tlb-user") and not args.apple:
+    if args.case in ("tlb-grow", "tlb-sparse", "tlb-conflict", "tlb-user", "neon-pixels") and not args.apple:
         parser.error(f"{args.case} needs --apple")
     if args.case == "contention" and min(args.before_cpus or args.cpus, args.cpus) < 2:
         parser.error("contention needs --cpus 2 or more")
