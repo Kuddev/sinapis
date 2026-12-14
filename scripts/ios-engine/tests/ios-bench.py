@@ -413,6 +413,18 @@ class TouchDriver:
         return valid
 
 
+def launch(guest):
+    # A refusal can race a successful launch. Only a new report confirms a run.
+    try:
+        result = guest.rpc("apps.launch", bundle_id=BUNDLE)
+        if (type(result.get("pid")) is not int or result["pid"] < 0 or
+                type(result.get("frontmost_verified")) is not bool):
+            raise ValueError("invalid launch response")
+        print("launch pid", result["pid"], "frontmost_verified", result["frontmost_verified"], flush=True)
+    except (*NETWORK, LaunchUnconfirmed) as error:
+        print("launch unconfirmed, polling a new run only", error, file=sys.stderr)
+
+
 def collect(args, display=None, touch=None):
     if args.out.exists() or not args.out.parent.is_dir():
         raise ValueError("choose a new --out path for this run")
@@ -430,18 +442,24 @@ def collect(args, display=None, touch=None):
         previous = guest.read(path)
         if previous is not None:
             previous = validate(previous)["run_id"]
-        # A refusal can race a successful launch. Only a new report confirms a run.
-        try:
-            result = guest.rpc("apps.launch", bundle_id=BUNDLE)
-            if (type(result.get("pid")) is not int or result["pid"] < 0 or
-                    type(result.get("frontmost_verified")) is not bool):
-                raise ValueError("invalid launch response")
-            print("launch pid", result["pid"], "frontmost_verified", result["frontmost_verified"], flush=True)
-        except (*NETWORK, LaunchUnconfirmed) as error:
-            print("launch unconfirmed, polling a new run only", error, file=sys.stderr)
+        if args.host_samples:
+            # 客体确认前台前已开始写报告。独立连接轮询，避免错过首批场景，
+            # 同时隔离两个连接上的 RPC 序列号，不重复发送启动请求。
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                pending = worker.submit(launch, Guest(args.unix, args.tcp, guest.deadline))
+                doc = poll_reports(args, guest, path, previous, display, touch, pending)
+                pending.result()
+                return doc
+        launch(guest)
+    return poll_reports(args, guest, path, previous, display, touch)
 
+
+def poll_reports(args, guest, path, previous, display, touch, pending=None):
     last = None
     while time.monotonic() < guest.deadline:
+        if pending and pending.done():
+            pending.result()
+            pending = None
         sampled = time.monotonic()
         try:
             doc = guest.read(path)
@@ -509,11 +527,13 @@ def cpu_summary(log, pid, windows):
     windows = merged
     ends = [end for end, _, _ in windows]
     stats = {name: dict(pages=Counter(), cpu=Counter(), calls=0, ns=0, code=0,
-                        flush=0, invalid=0) for _, _, name in windows}
+                        flush=0, invalid=0, kinds=Counter()) for _, _, name in windows}
     previous = {}
     global_counts = {}
     # 引擎串口与诊断日志共用一个文件，只读取完整的采样行，不解析客体文本。
-    pattern = re.compile(rb"fqcpu (\d+) (\d+) (\d+) ([\da-f]+)" + rb" (\d+)" * 6 + rb"\r?\n")
+    pattern = re.compile(rb"fqcpu (\d+) (\d+) (\d+) ([\da-f]+)" + rb" (\d+)" * 6
+                         + rb"(?: (\d+) (\d+) (\d+))?\r?\n")
+    kinds = ("duplicates", "rebuilt", "temporary")
     with log.open("rb") as stream:
         for line in stream:
             match = pattern.fullmatch(line)
@@ -525,7 +545,8 @@ def cpu_summary(log, pid, windows):
                 continue
             row = stats[windows[i][2]]
             row["pages"][pc & ~0x3fff] += 1
-            cpu, calls, ns, code, flush, invalid = map(int, match.groups()[4:])
+            cpu, calls, ns, code, flush, invalid = map(int, match.groups()[4:10])
+            detail = tuple(map(int, match.groups()[10:])) if match[11] else None
             # 每个窗口单独差分，不跨过未标记区间。全局清空与失效计数只加一次。
             prev = previous.get(core)
             if prev and prev[0] == i:
@@ -535,7 +556,17 @@ def cpu_summary(log, pid, windows):
                 row["calls"] += calls - prev[2]
                 row["ns"] += ns - prev[3]
                 row["code"] += code - prev[4]
-            previous[core] = i, cpu, calls, ns, code
+                # 旧日志没有分类列，不把缺少的计数当成零次重复翻译。
+                if detail is None or prev[5] is None:
+                    row["kinds"] = None
+                elif row["kinds"] is not None:
+                    deltas = [n - old for n, old in zip(detail, prev[5])]
+                    new_keys = calls - prev[2] - sum(deltas)
+                    if new_keys < 0 or min(deltas) < 0:
+                        raise ValueError("inconsistent translation counts")
+                    row["kinds"].update(dict(zip(kinds, deltas)))
+                    row["kinds"]["new_in_epoch"] += new_keys
+            previous[core] = i, cpu, calls, ns, code, detail
             # 各核在全局锁外写日志，按采样时间而非文件行序取首末值。
             sample = stamp, flush, invalid
             first, last = global_counts.get(i, (sample, sample))
@@ -555,7 +586,8 @@ def cpu_summary(log, pid, windows):
         pages = row["pages"]
         print("vcpu", name, json.dumps(dict(
             samples=pages.total(), cpu_ms={k: v / 1000 for k, v in row["cpu"].items()},
-            translations=row["calls"], translation_wall_ms=round(row["ns"] / 1e6, 3),
+            translations=row["calls"], translation_kinds=row["kinds"],
+            translation_wall_ms=round(row["ns"] / 1e6, 3),
             code_bytes=row["code"], tb_flushes=row["flush"], tb_invalidations=row["invalid"],
             hot_16k_pages=[(hex(pc), count) for pc, count in pages.most_common(5)])))
     return valid

@@ -51,6 +51,10 @@ IPA 同步输出每秒工作量、应用 CPU 时间、回调延迟，以及触�
 `$env:FASTQVM_CPU_PROFILE='1'`。保留该进程的 `engine.log` 和同一次测量的宿主 JSONL。
 采集结束后按实际路径执行以下命令。
 
+实时采集时同时指定 `--host-samples` 和 `--launch` 或 `--restart`，脚本会在等待
+启动回执期间通过独立连接读取进度。仍只发送一次启动请求，只采纳新 `run_id` 的
+报告。客体如果串行处理所有请求，早期场景仍可能缺少宿主数据。
+
 ```powershell
 python ios-bench.py --report D:\Lab\auto.json --host-samples D:\Lab\host.jsonl --cpu-log D:\Lab\engine.log
 ```
@@ -62,6 +66,10 @@ python ios-bench.py --report D:\Lab\auto.json --host-samples D:\Lab\host.jsonl -
 
 - `translations` 统计完成的翻译调用，`code_bytes` 统计对应的宿主代码量。
   同一段客体代码被重复翻译会反复计入，不能当作缓存驻留量。
+- `translation_kinds` 区分并发重复插入 `duplicates`、本代内相同键局部失效后的重建
+  `rebuilt`、一次性翻译 `temporary` 和本代新增键 `new_in_epoch`。四者之和等于
+  `translations`。全量清空后重新开始匹配历史，不能用新增键数推断整个进程的唯一指令数。
+  旧版引擎没有分类计数时显示 `null`。
 - `translation_wall_ms` 是所有核翻译调用的墙钟耗时之和，包含等待时间。
   各核可以并行执行，不能直接除以场景时长当成 CPU 占比。
 - `hot_16k_pages` 按客体虚拟地址的 16 KiB 区间列出安全点样本数最多的五项。

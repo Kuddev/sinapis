@@ -236,6 +236,34 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(rpc.call_args_list, [mock.call(m, bundle_id=bench.BUNDLE)
                                              for m in ("apps.terminate", "apps.launch")])
 
+    def test_host_capture_records_early_scene_while_launch_waits_for_focus(self):
+        host = self.folder / "host.jsonl"
+        sample = dict(run_id="new", scene="scroll", pid=42, interval_ms=500, cpu_pct=80,
+                      rss_mib=256, private_mib=550, gpu={})
+        host.write_text(json.dumps(sample) + "\n", encoding="utf-8")
+        early = report(complete=False, active="scroll", measuring=True, scenes=[])
+        saved = threading.Event()
+        real_save = bench.save
+
+        def save(path, data):
+            real_save(path, data)
+            if data == early:
+                saved.set()
+
+        def launch(*args, **kwargs):
+            self.assertTrue(saved.wait(2))
+            return dict(pid=123, frontmost_verified=True)
+
+        with mock.patch.object(bench.Guest, "rpc", side_effect=launch) as rpc, \
+                mock.patch.object(bench.Guest, "read", side_effect=[report("old"), report("old"), early, report()]), \
+                mock.patch.object(bench, "save", side_effect=save):
+            rc, log = self.run_cli("--tcp", "127.0.0.1:1234", "--data-container", CONTAINER, "--launch",
+                                   "--host-samples", host, "--out", self.out, "--interval", .001)
+        rpc.assert_called_once_with("apps.launch", bundle_id=bench.BUNDLE)
+        self.assertEqual(rc, 0, log)
+        self.assertNotIn("run old", log)
+        self.assertIn("active scroll scenes 0", log)
+
     def test_interrupted_by_guest_stops_polling(self):
         interrupted = report(complete=False, active="", scenes=[scene(status="interrupted")])
         with mock.patch.object(bench.Guest, "read", return_value=interrupted) as read:
@@ -559,11 +587,23 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(stats["samples"], 6)
         self.assertEqual(stats["cpu_ms"], {"0": 13, "1": 8})
         self.assertEqual(stats["translations"], 7)
+        self.assertIsNone(stats["translation_kinds"])
         self.assertEqual(stats["translation_wall_ms"], .6)
         self.assertEqual(stats["code_bytes"], 320)
         self.assertEqual(stats["tb_flushes"], 1)
         self.assertEqual(stats["tb_invalidations"], 4)
         self.assertEqual(stats["hot_16k_pages"], [["0x4000", 4], ["0x8000", 2]])
+        engine.write_bytes(
+            b"fqcpu 1200000 42 0 4100 100 12 100000 50 1 5 1 2 1\n"
+            b"fqcpu 1300000 42 1 4200 100 30 200000 50 1 5 0 1 0\n"
+            b"fqcpu 1700000 42 1 4200 200 34 300000 60 2 7 0 3 0\n"
+            b"fqcpu 1800000 42 0 4100 300 17 400000 90 2 8 2 3 2\n")
+        rc, log = self.run_cli("--report", self.out, "--host-samples", host, "--cpu-log", engine)
+        self.assertEqual(rc, 0, log)
+        stats = json.loads(log.split("vcpu scroll ")[1].splitlines()[0])
+        self.assertEqual(stats["translations"], 9)
+        self.assertEqual(stats["translation_kinds"],
+                         dict(duplicates=1, rebuilt=3, temporary=1, new_in_epoch=4))
         engine.write_bytes(b"no profile\n")
         rc, log = self.run_cli("--report", self.out, "--host-samples", host, "--cpu-log", engine)
         self.assertEqual(rc, 1, log)
