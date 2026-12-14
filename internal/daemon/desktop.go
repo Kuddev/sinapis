@@ -77,6 +77,7 @@ func (s *displaySession) quiesce(ctx context.Context, restore bool) (func(), err
 	return func() {
 		if restore {
 			s.inputReady = false
+			s.touchProbe = nil
 			s.native.RefreshAfterRestore()
 		}
 		s.inputMu.Unlock()

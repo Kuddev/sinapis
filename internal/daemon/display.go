@@ -118,6 +118,9 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 		p.desktop = s
 	} else if p.channels != nil {
 		p.channels.phones[r.Display] = s
+		if p.record.GuestReady && p.record.State == "running" {
+			go s.primeTouchscreen(p.channels)
+		}
 	}
 	m.mu.Unlock()
 	if desktop {
@@ -160,11 +163,34 @@ type displaySession struct {
 	guestReady func() bool
 	inputMu    sync.Mutex
 	inputReady bool
+	touchProbe chan struct{}
 	desktop    bool
 	scale      int
 	rescan     chan struct{}
 	resolved   chan desktopResolution
 	generation atomic.Uint64
+}
+
+// 只提前读取枚举结果。后台探测不重连 USB，不持有输入锁，失败时保留
+// 首次按下的正常恢复流程。换快照后旧通道的回执不会污染新会话。
+func (s *displaySession) primeTouchscreen(channels *nativeChannels) {
+	if !s.touch || s.desktop || s.guest == nil || !s.inputMu.TryLock() {
+		return
+	}
+	if s.inputReady || s.touchProbe != nil || s.ctx.Err() != nil {
+		s.inputMu.Unlock()
+		return
+	}
+	ready := make(chan struct{})
+	s.touchProbe = ready
+	s.inputMu.Unlock()
+	client := iosProbeClient(channels.dialGuest)
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(s.ctx, uiapi.DisplayInputTimeout)
+	defer cancel()
+	if ok, err := client.NativeTouchscreenReady(ctx); err == nil && ok {
+		close(ready)
+	}
 }
 
 func (s *displaySession) Updates() <-chan uiapi.DisplayUpdate { return s.updates }
@@ -204,8 +230,12 @@ func (s *displaySession) Send(ctx context.Context, input uiapi.DisplayInput) err
 		if !begin || !s.guestReady() {
 			return s.native.SendInput(ctx, input.Events)
 		}
-		if err := prepareTouchscreen(ctx, s.guest.NativeTouchscreenReady, s.native.ReconnectTouchscreen); err != nil {
-			return err
+		select {
+		case <-s.touchProbe:
+		default:
+			if err := prepareTouchscreen(ctx, s.guest.NativeTouchscreenReady, s.native.ReconnectTouchscreen); err != nil {
+				return err
+			}
 		}
 		s.inputReady = true
 	}
