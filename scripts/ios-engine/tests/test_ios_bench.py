@@ -205,6 +205,60 @@ class BenchTests(unittest.TestCase):
             with mock.patch.object(guest, "request", return_value=reply), self.assertRaises(ValueError):
                 guest.read(REPORT)
 
+    def sample(self, docs, capture):
+        tool = self.folder / "capture"
+        tool.touch()
+        with mock.patch.object(bench.Guest, "read", side_effect=docs), \
+                mock.patch.object(bench.subprocess, "run", side_effect=capture) as call:
+            rc, log = self.run_cli("--tcp", "127.0.0.1:1234", "--data-container", CONTAINER,
+                                   "--out", self.out, "--interval", .001, "--timeout", 15,
+                                   "--capture", tool, "--qmp", "tcp://127.0.0.1:40091", "--bundle", self.folder)
+        return rc, log, call.call_count
+
+    @staticmethod
+    def capture(command, **options):
+        folder = Path(command[command.index("-output") + 1])
+        folder.mkdir()
+        (folder / "frame.png").write_bytes(b"private")
+        (folder / "capture.json").write_text(json.dumps({
+            "sampling": {"complete": True, "observed_seconds": 2,
+                         "observed_content_changes_per_second": 12.0,
+                         "content_intervals": {"p95_ms": 98}, "sequence_gaps": 1}
+        }))
+
+    def test_display_only_samples_measuring_phase_and_confirms_identical_report(self):
+        loading = report(complete=False, scenes=[], measuring=False)
+        active = dict(loading, measuring=True)
+        done = report(measuring=False, scenes=[scene("web")])
+        rc, log, calls = self.sample([loading, loading, active, active, active, done], self.capture)
+        self.assertEqual((rc, calls), (0, 1), log)
+        self.assertIn("F7 web rgb_changes_per_s 12.0 p95_ms 98 gaps 1", log)
+        self.assertEqual(json.loads(self.out.read_bytes()), done)
+        data = json.loads((self.folder / "result.json.f7.json").read_bytes())
+        self.assertEqual(data["run_id"], done["run_id"])
+        self.assertEqual(data["scenes"]["web"]["status"], "ok")
+        self.assertFalse(list(self.folder.rglob("*.png")))
+
+    def test_display_crossing_scene_boundary_is_not_attributed(self):
+        rc, log, calls = self.sample([report(complete=False, measuring=True, scenes=[]),
+                                      report(measuring=False, scenes=[scene("web")])], self.capture)
+        self.assertEqual((rc, calls), (1, 1))
+        self.assertIn("F7 web crossed_boundary", log)
+        self.assertNotIn("rgb_changes_per_s", log)
+
+    def test_display_failure_preserves_guest_report(self):
+        active = report(complete=False, scenes=[], measuring=True)
+        done = report(measuring=False, scenes=[scene("web")])
+        rc, log, calls = self.sample([active, active, done], OSError("display busy"))
+        self.assertEqual((rc, calls), (1, 1))
+        self.assertIn("F7 web capture_failed", log)
+        self.assertEqual(json.loads(self.out.read_bytes()), done)
+
+    def test_display_requires_ready_marker(self):
+        rc, log, calls = self.sample([report(complete=False)], self.capture)
+        self.assertEqual((rc, calls), (2, 0))
+        self.assertIn("requires SinapisBench 1.2", log)
+
     def test_offline_rank_and_deltas(self):
         base = self.folder / "base.json"
         older = scene(p95_ms=50, over_100ms=2, extra={"rss_peak_mib": 60})

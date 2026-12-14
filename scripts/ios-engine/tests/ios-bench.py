@@ -10,6 +10,7 @@ from pathlib import Path
 import plistlib
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -170,7 +171,84 @@ def save(path, report):
         Path(f.name).unlink(missing_ok=True)
 
 
-def collect(args):
+class DisplaySamples:
+    """Bracket each F7 sample with two reports from the same active scene."""
+
+    def __init__(self, args):
+        self.tool = args.capture.resolve()
+        self.bundle = args.bundle.resolve()
+        self.qmp = args.qmp
+        self.path = args.out.with_name(args.out.name + ".f7.json")
+        if self.path.exists() or not self.tool.is_file() or not self.bundle.is_dir():
+            raise ValueError("expected a capture executable, VM directory and new F7 report path")
+        self.rows = {}
+        self.pending = None
+
+    def observe(self, doc, deadline):
+        active = doc.get("active")
+        if self.pending is not None:
+            name, count = self.pending
+            row = self.rows[name]
+            confirmed = (active == name and doc.get("measuring") is True
+                         and len(doc["scenes"]) == count and not doc["complete"])
+            row["status"] = "ok" if confirmed else "crossed_boundary"
+            self.pending = None
+            self.save(doc)
+
+        if (doc["complete"] or doc.get("measuring") is not True or not isinstance(active, str)
+                or not active or active in self.rows
+                or deadline - time.monotonic() < 13):
+            return False
+        # The capture CLI holds the same exclusive display lock as the UI.
+        # Keep the screenshot private and persist only numeric sampling data.
+        row = self.rows[active] = {"status": "unconfirmed"}
+        self.save(doc)
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as tmp:
+            folder = Path(tmp) / "frames"
+            command = [str(self.tool), "-qmp", self.qmp, "-bundle", str(self.bundle),
+                       "-output", str(folder), "-timeout", "5s", "-sample-duration", "2s", "-fps", "60"]
+            try:
+                subprocess.run(command, check=True, timeout=12, stdout=subprocess.DEVNULL)
+                result = json.loads((folder / "capture.json").read_bytes())
+                sample = result.get("sampling") if isinstance(result, dict) else None
+                if (not isinstance(sample, dict) or sample.get("complete") is not True or
+                        not number(sample.get("observed_seconds")) or sample["observed_seconds"] <= 0 or
+                        not number(sample.get("observed_content_changes_per_second")) or
+                        not number(sample.get("sequence_gaps")) or
+                        ("content_intervals" in sample and not isinstance(sample["content_intervals"], dict))):
+                    raise ValueError("missing F7 sampling data")
+            except (OSError, subprocess.SubprocessError, ValueError) as err:
+                print("F7", active, "capture failed", err, file=sys.stderr)
+                row["status"] = "capture_failed"
+            else:
+                row["sampling"] = sample
+                self.pending = (active, len(doc["scenes"]))
+        self.save(doc)
+        return self.pending is not None
+
+    def save(self, doc):
+        save(self.path, dict(schema=1, run_id=doc["run_id"], scenes=self.rows))
+
+    def summarize(self, report):
+        valid = True
+        for scene in report["scenes"]:
+            name = scene["id"]
+            row = self.rows.setdefault(name, {"status": "missed"})
+            status = row["status"]
+            if status != "ok":
+                print("F7", name, status)
+                valid = False
+                continue
+            sample = row["sampling"]
+            spans = sample.get("content_intervals") or {}
+            print("F7", name, "rgb_changes_per_s", round(sample["observed_content_changes_per_second"], 2),
+                  "p95_ms", spans.get("p95_ms", "-"), "gaps", sample.get("sequence_gaps", "-"),
+                  "callback_p95_ms", scene.get("p95_ms", "-"))
+        self.save(report)
+        return valid
+
+
+def collect(args, display=None):
     if args.out.exists() or not args.out.parent.is_dir():
         raise ValueError("choose a new --out path for this run")
     guest = Guest(args.unix, args.tcp, time.monotonic() + args.timeout)
@@ -204,7 +282,8 @@ def collect(args):
         except NETWORK as error:
             print("read unavailable", error, file=sys.stderr)
             doc = None
-        if doc is not None and validate(doc)["run_id"] != previous and doc != last:
+        fresh = doc is not None and validate(doc)["run_id"] != previous
+        if fresh and doc != last:
             if last and doc["run_id"] != last["run_id"]:
                 raise ValueError("guest switched runs while polling")
             if last and len(doc["scenes"]) < len(last["scenes"]):
@@ -213,6 +292,12 @@ def collect(args):
             last = doc
             print("run", doc["run_id"], "active", doc.get("active"), "scenes", len(doc["scenes"]),
                   "updated_unix_ms", doc.get("updated_unix_ms"), flush=True)
+        if fresh:
+            if display and "measuring" not in doc:
+                raise ValueError("--capture requires SinapisBench 1.2 or later")
+            if display and display.observe(doc, guest.deadline):
+                # Confirm the scene immediately, before the next polling delay.
+                continue
             if doc["complete"] or any(s.get("status") == "interrupted" for s in doc["scenes"]):
                 return doc
         time.sleep(min(args.interval, max(0, guest.deadline - time.monotonic())))
@@ -311,19 +396,31 @@ def main(argv=None):
     action.add_argument("--restart", action="store_true", help="stop SinapisBench first, then launch a fresh run")
     parser.add_argument("--out", type=Path, help="new local report path for live collection")
     parser.add_argument("--timeout", default=900, type=float, help="overall seconds")
-    parser.add_argument("--interval", default=5, type=float, help="seconds between polls")
+    parser.add_argument("--interval", type=float, help="poll seconds (default 5, or 0.65 with --capture)")
     parser.add_argument("--baseline", type=Path, help="prior local JSON report for A/B comparison")
+    parser.add_argument("--capture", type=Path, help="sinapis-frame-capture for an F7 sample per scene")
+    parser.add_argument("--qmp", help="local engine QMP endpoint for --capture")
+    parser.add_argument("--bundle", type=Path, help="VM bundle directory for --capture")
     args = parser.parse_args(argv)
+    if args.capture or args.qmp or args.bundle:
+        if args.report or not (args.capture and args.qmp and args.bundle):
+            parser.error("--capture, --qmp and --bundle require each other and live collection")
     if args.report and (args.ipa or args.data_container or args.launch or args.restart or args.out):
         parser.error("--report cannot be combined with live collection options")
     if not args.report and not args.out:
         parser.error("live collection requires --out")
+    if args.interval is None:
+        args.interval = 0.65 if args.capture else 5
     if not all(number(n) and n > 0 for n in (args.timeout, args.interval)):
         parser.error("--timeout and --interval must be positive and finite")
     try:
         baseline = validate(json.loads(args.baseline.read_bytes())) if args.baseline else None
-        report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args)
-        return 0 if summarize(report, baseline) else 1
+        display = DisplaySamples(args) if args.capture else None
+        report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args, display)
+        valid = summarize(report, baseline)
+        if display:
+            valid = display.summarize(report) and valid
+        return 0 if valid else 1
     except (OSError, ValueError, http.client.HTTPException, zipfile.BadZipFile,
             plistlib.InvalidFileException, ExpatError) as error:
         print("ios-bench", error, file=sys.stderr)

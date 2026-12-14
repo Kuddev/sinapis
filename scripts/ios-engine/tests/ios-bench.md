@@ -22,6 +22,21 @@ python ios-bench.py --tcp 127.0.0.1:1339 --restart --out D:\Lab\after.json --bas
 - `--launch` 发送一次启动请求。复测用 `--restart` 先停止 SinapisBench。两者都先读取上次的 `run_id`，只采集新一轮结果。省略这两项可直接读取已有报告或继续观察当前进度。
 - 采集仅访问数据容器中的 `Documents/SinapisBench.json`。Unix 直连使用 HTTP GET，TCP 桥接使用 `files.read`。每次更新原子写入 `--out`，已有同名文件时拒绝覆盖。轮询间隔默认 5 秒，超时默认 900 秒，可用 `--interval` 和 `--timeout` 调整。中断或超时会保留已收到的报告。
 
+## 同步抽样 F7 画面
+
+SinapisBench 1.2 起可以对照应用回调和宿主收到的画面。在运行引擎的主机执行，选用同一台 VM 的 vphoned、QMP 和设备目录。关闭该设备的显示窗口，保持 VM 运行。采集器遵守显示锁，窗口已占用显示时会报告采集失败。
+
+```sh
+python3 ios-bench.py --tcp 127.0.0.1:1339 --restart --out /tmp/run.json \
+  --capture /opt/sinapis/sinapis-frame-capture --qmp tcp://127.0.0.1:4444 --bundle /tmp/lab/iPhone16
+```
+
+Windows 使用相同参数，将 `--capture` 指向 `sinapis-frame-capture.exe`。启用后默认每 0.65 秒读取一次进度。场景进入测量期时，工具按 60 Hz 上限抽样 2 秒，在采样前后核对轮次、已完成项数和测量状态。临时截图随采样结束清理。应用报告仍写入 `--out`，另存 `run.json.f7.json`。抽样会启用实际显示输出并增加宿主负载，比较两轮时应使用相同配置。
+
+- `rgb_changes_per_s` 统计采样期间整屏 RGB 发生变化的次数，包含计时文字和进度条。视频的新画面数不能直接从这个指标推算。
+- `p95_ms` 取自 F7 发布时钟，`callback_p95_ms` 是应用整段测量期的回调间隔。序列有缺帧时，工具跳过跨缺口的间隔，`gaps` 给出缺帧数。
+- 采样跨场景时标为 `crossed_boundary`。采集失败、未确认和错过场景分别为 `capture_failed`、`unconfirmed` 和 `missed`。这些结果不参与画面统计，进程返回 1 并保留应用报告。
+
 ## 离线诊断
 
 ```sh
