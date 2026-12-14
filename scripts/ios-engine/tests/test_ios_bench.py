@@ -532,6 +532,43 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(rc, 1, log)
         self.assertIn("no matching intervals", log)
 
+    def test_profile_aligns_per_core_and_global_counters_with_measured_intervals(self):
+        host = self.folder / "host.jsonl"
+        engine = self.folder / "engine.log"
+        row = dict(run_id="new", scene="scroll", pid=42, interval_ms=1000, cpu_pct=120,
+                   rss_mib=512, private_mib=900, gpu={})
+        rows = [dict(row, unix_ms=t) for t in (2000, 3000, 6000)]
+        rows.append(dict(row, unix_ms=7000, scene=None))
+        host.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        self.out.write_text(json.dumps(report()), encoding="utf-8")
+        # CPU 1 的较早记录晚于 CPU 0 写入，间隔内的全局失效只能统计一次。
+        engine.write_bytes(
+            b"guest boot\n"
+            b"fqcpu 1200000 42 0 4100 100 2 100000 50 1 5\r\n"
+            b"fqcpu 1400000 42 1 4200 1000 5 200000 80 1 5\n"
+            b"fqcpu 2100000 42 0 4300 10100 6 400000 250 2 9\n"
+            b"fqcpu 2000000 42 1 4500 9000 7 400000 180 1 7\n"
+            b"fqcpu 2300000 99 0 8000 70000 77 500000 300 2 9\n"
+            b"fqcpu 4500000 42 0 8000 70000 80 500000 300 2 9\n"
+            b"fqcpu 5200000 42 0 8000 90000 90 900000 600 3 15\n"
+            b"fqcpu 5400000 42 0 8000 93000 91 1000000 620 3 15\n"
+            b"fqcpu 5500000 42")
+        rc, log = self.run_cli("--report", self.out, "--host-samples", host, "--cpu-log", engine)
+        self.assertEqual(rc, 0, log)
+        stats = json.loads(log.split("vcpu scroll ")[1].splitlines()[0])
+        self.assertEqual(stats["samples"], 6)
+        self.assertEqual(stats["cpu_ms"], {"0": 13, "1": 8})
+        self.assertEqual(stats["translations"], 7)
+        self.assertEqual(stats["translation_wall_ms"], .6)
+        self.assertEqual(stats["code_bytes"], 320)
+        self.assertEqual(stats["tb_flushes"], 1)
+        self.assertEqual(stats["tb_invalidations"], 4)
+        self.assertEqual(stats["hot_16k_pages"], [["0x4000", 4], ["0x8000", 2]])
+        engine.write_bytes(b"no profile\n")
+        rc, log = self.run_cli("--report", self.out, "--host-samples", host, "--cpu-log", engine)
+        self.assertEqual(rc, 1, log)
+        self.assertIn("vcpu scroll no matching intervals", log)
+
     def test_failures_weak_samples_and_incomplete_runs(self):
         baseline = self.folder / "base.json"
         baseline.write_text(json.dumps(report("base")))

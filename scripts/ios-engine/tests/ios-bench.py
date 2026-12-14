@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Collect and compare SinapisBench CADisplayLink reports from vphoned."""
 import argparse
+from bisect import bisect_left
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 from io import BytesIO
@@ -496,10 +498,74 @@ def quality(scene):
     return "weak" if scene["intervals"] < 20 else "ok"
 
 
-def host_summary(report, path):
+def cpu_summary(log, pid, windows):
+    """Join FastQVM safe points to observed host intervals, never to the guest clock."""
+    # 相邻采样由毫秒时间戳和高精度时长换算，允许 1 ms 的取整误差。
+    merged = []
+    for end, start, name in sorted(windows):
+        if merged and merged[-1][2] == name and start <= merged[-1][0] + 1000:
+            start = merged.pop()[1]
+        merged.append((end, start, name))
+    windows = merged
+    ends = [end for end, _, _ in windows]
+    stats = {name: dict(pages=Counter(), cpu=Counter(), calls=0, ns=0, code=0,
+                        flush=0, invalid=0) for _, _, name in windows}
+    previous = {}
+    global_counts = {}
+    # 引擎串口与诊断日志共用一个文件，只读取完整的采样行，不解析客体文本。
+    pattern = re.compile(rb"fqcpu (\d+) (\d+) (\d+) ([\da-f]+)" + rb" (\d+)" * 6 + rb"\r?\n")
+    with log.open("rb") as stream:
+        for line in stream:
+            match = pattern.fullmatch(line)
+            if not match or int(match[2]) != pid:
+                continue
+            stamp, core, pc = int(match[1]), int(match[3]), int(match[4], 16)
+            i = bisect_left(ends, stamp)
+            if i == len(windows) or stamp < windows[i][1]:
+                continue
+            row = stats[windows[i][2]]
+            row["pages"][pc & ~0x3fff] += 1
+            cpu, calls, ns, code, flush, invalid = map(int, match.groups()[4:])
+            # 每个窗口单独差分，不跨过未标记区间。全局清空与失效计数只加一次。
+            prev = previous.get(core)
+            if prev and prev[0] == i:
+                if cpu < prev[1] or calls < prev[2] or ns < prev[3] or code < prev[4]:
+                    raise ValueError("vCPU profile counter regressed")
+                row["cpu"][core] += cpu - prev[1]
+                row["calls"] += calls - prev[2]
+                row["ns"] += ns - prev[3]
+                row["code"] += code - prev[4]
+            previous[core] = i, cpu, calls, ns, code
+            # 各核在全局锁外写日志，按采样时间而非文件行序取首末值。
+            sample = stamp, flush, invalid
+            first, last = global_counts.get(i, (sample, sample))
+            global_counts[i] = min(first, sample), max(last, sample)
+
+    for i, (first, last) in global_counts.items():
+        row = stats[windows[i][2]]
+        row["flush"] += (last[1] - first[1]) & 0xffffffff
+        row["invalid"] += (last[2] - first[2]) & 0xffffffff
+
+    valid = bool(stats)
+    for name, row in stats.items():
+        if not row["cpu"]:
+            print("vcpu", name, "no matching intervals")
+            valid = False
+            continue
+        pages = row["pages"]
+        print("vcpu", name, json.dumps(dict(
+            samples=pages.total(), cpu_ms={k: v / 1000 for k, v in row["cpu"].items()},
+            translations=row["calls"], translation_wall_ms=round(row["ns"] / 1e6, 3),
+            code_bytes=row["code"], tb_flushes=row["flush"], tb_invalidations=row["invalid"],
+            hot_16k_pages=[(hex(pc), count) for pc, count in pages.most_common(5)])))
+    return valid
+
+
+def host_summary(report, path, cpu_log=None):
     """Attach PID counters only to the IPA run and scene observed by the sampler."""
     durations = {s["id"]: s["duration_ms"] for s in report["scenes"] if quality(s) == "ok"}
     groups = {name: [] for name in durations}
+    windows = []
     pid = None
     last_scene = None
     with path.open(encoding="utf-8-sig") as source:
@@ -534,6 +600,12 @@ def host_summary(report, path):
             print("host", name, "unconfirmed end, discarded", round(elapsed), "ms")
             valid = False
             continue
+        if cpu_log:
+            for row in rows:
+                if not number(row.get("unix_ms")):
+                    raise ValueError("CPU profiles require host unix_ms timestamps")
+                end = round(row["unix_ms"] * 1000)
+                windows.append((end, end - round(row["interval_ms"] * 1000), name))
         cpu = sum(r["cpu_pct"] * r["interval_ms"] for r in rows) / elapsed
         print("host", name, "pid", pid, "samples", len(rows), "observed_ms", round(elapsed),
               "cpu_pct", round(cpu, 2), "peak_rss_mib", max(r["rss_mib"] for r in rows),
@@ -545,6 +617,8 @@ def host_summary(report, path):
             peaks = {k: max(item[k] for item in counters if number(item.get(k)))
                      for k in sorted({k for item in counters for k, v in item.items() if number(v)})}
             print("gpu_peak", name, adapter, json.dumps(peaks, sort_keys=True))
+    if cpu_log:
+        valid = cpu_summary(cpu_log, pid, windows) and valid
     return valid
 
 
@@ -660,10 +734,13 @@ def main(argv=None):
     parser.add_argument("--touch-qmp", help="control QMP socket path or 127.0.0.1:PORT for touch scenes")
     parser.add_argument("--baseline", type=Path, help="prior local JSON report for A/B comparison")
     parser.add_argument("--host-samples", type=Path, help="join Windows host JSONL by IPA run and scene")
+    parser.add_argument("--cpu-log", type=Path, help="FastQVM engine.log with FASTQVM_CPU_PROFILE=1")
     parser.add_argument("--capture", type=Path, help="sinapis-frame-capture for an F7 sample per scene")
     parser.add_argument("--qmp", help="local engine QMP endpoint for --capture")
     parser.add_argument("--bundle", type=Path, help="VM bundle directory for --capture")
     args = parser.parse_args(argv)
+    if args.cpu_log and not args.host_samples:
+        parser.error("--cpu-log requires --host-samples")
     if args.capture or args.qmp or args.bundle:
         if args.report or not (args.capture and args.qmp and args.bundle):
             parser.error("--capture, --qmp and --bundle require each other and live collection")
@@ -684,7 +761,7 @@ def main(argv=None):
         report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args, display, touch)
         valid = summarize(report, baseline)
         if args.host_samples:
-            valid = host_summary(report, args.host_samples) and valid
+            valid = host_summary(report, args.host_samples, args.cpu_log) and valid
         if display:
             valid = display.summarize(report) and valid
         if touch:
