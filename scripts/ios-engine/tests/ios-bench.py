@@ -174,7 +174,16 @@ def save(path, report):
     try:
         with f:
             json.dump(report, f, ensure_ascii=False, allow_nan=False, indent=2)
-        os.replace(f.name, path)
+        # Windows 读者未共享删除权限时会短暂拒绝替换。保留上一份完整报告，
+        # 只重试同一临时文件的原子替换，持续拒绝或其他错误仍交给调用方。
+        for delay in (0.02, 0.04, 0.08, 0.16, 0.32, None):
+            try:
+                os.replace(f.name, path)
+                break
+            except PermissionError as error:
+                if delay is None or getattr(error, "winerror", None) not in (5, 32):
+                    raise
+                time.sleep(delay)
     finally:
         Path(f.name).unlink(missing_ok=True)
 
@@ -352,7 +361,9 @@ class TouchDriver:
             return
         try:
             # Windows 上焦点查询可能超过两秒，不能在等待客体时占用控制端口。
+            probe_start = time.monotonic()
             front = guest.rpc("apps.foreground", timeout=10)
+            probe_ms = (time.monotonic() - probe_start) * 1000
             if front.get("bundle_id") != BUNDLE or front.get("verified") is not True:
                 raise ValueError("SinapisBench foreground not verified, touch cancelled")
             if time.monotonic() - sampled > 2:
@@ -377,9 +388,14 @@ class TouchDriver:
                 if time.monotonic() - sampled > 2 or guest.deadline - time.monotonic() <= duration:
                     print("touch", active, "stale scene, skipped", flush=True)
                     return
+                # Windows 的 perf_counter_ns 和引擎 touchrep 都来自 QPC，可逐次核对 USB 收取情况。
+                start_ns = time.perf_counter_ns()
+                first = tablet.sequence
                 tablet.swipe(active, index, duration)
+                end_ns = time.perf_counter_ns()
                 self.sent[active] += 1
-                print("touch", active, "sent", self.sent[active], flush=True)
+                print("touch", active, "sent", self.sent[active], "foreground_ms", round(probe_ms, 2),
+                      "qmp_events", tablet.sequence - first, "start_ns", start_ns, "end_ns", end_ns, flush=True)
 
     def summarize(self, report):
         rows = {s["id"]: s for s in report["scenes"]}
@@ -482,8 +498,10 @@ def quality(scene):
 
 def host_summary(report, path):
     """Attach PID counters only to the IPA run and scene observed by the sampler."""
-    groups = {s["id"]: [] for s in report["scenes"] if quality(s) == "ok"}
+    durations = {s["id"]: s["duration_ms"] for s in report["scenes"] if quality(s) == "ok"}
+    groups = {name: [] for name in durations}
     pid = None
+    last_scene = None
     with path.open(encoding="utf-8-sig") as source:
         for line in source:
             if not line.endswith("\n"):
@@ -491,6 +509,7 @@ def host_summary(report, path):
             row = json.loads(line)
             if not isinstance(row, dict):
                 raise ValueError("invalid host sample")
+            last_scene = row.get("scene") if row.get("run_id") == report["run_id"] else None
             if row.get("run_id") != report["run_id"] or row.get("scene") not in groups:
                 continue
             if (type(row.get("pid")) is not int or row["pid"] <= 0 or
@@ -509,6 +528,12 @@ def host_summary(report, path):
             valid = False
             continue
         elapsed = sum(r["interval_ms"] for r in rows)
+        # 报告写入中断时，独立采样器可能一直读到同一份旧报告。
+        # 仅在末段未见结束且超出整个客体测量期时排除，避免混入后续场景。
+        if name == last_scene and elapsed > durations[name]:
+            print("host", name, "unconfirmed end, discarded", round(elapsed), "ms")
+            valid = False
+            continue
         cpu = sum(r["cpu_pct"] * r["interval_ms"] for r in rows) / elapsed
         print("host", name, "pid", pid, "samples", len(rows), "observed_ms", round(elapsed),
               "cpu_pct", round(cpu, 2), "peak_rss_mib", max(r["rss_mib"] for r in rows),
@@ -521,6 +546,12 @@ def host_summary(report, path):
                      for k in sorted({k for item in counters for k, v in item.items() if number(v)})}
             print("gpu_peak", name, adapter, json.dumps(peaks, sort_keys=True))
     return valid
+
+
+def touch_metrics(scene):
+    extra = scene.get("extra")
+    touch = extra.get("touch") if isinstance(extra, dict) else None
+    return touch if isinstance(touch, dict) else {}
 
 
 def summarize(report, baseline=None):
@@ -564,6 +595,7 @@ def summarize(report, baseline=None):
             print(key, status, scene.get("detail", ""))
             continue
         extra = scene.get("extra") if isinstance(scene.get("extra"), dict) else {}
+        touch = touch_metrics(scene)
         line = [key, status, scene["intervals"], *[round(scene[k], 2) for k in ("p50_ms", "p95_ms", "max_ms")],
                 scene["over_33ms"], scene["over_100ms"], round(scene["duration_ms"], 2)]
         for value in (scene.get("work_p95_ms"), extra.get("rss_peak_mib"), extra.get("memory_warnings")):
@@ -572,6 +604,17 @@ def summarize(report, baseline=None):
         if baseline is not None:
             if comparable and status == "ok" and old and quality(old) == "ok":
                 line.append(f"p95_ms delta {scene['p95_ms'] - old['p95_ms']:+.2f}")
+                if number(old.get("work_p95_ms")) and number(scene.get("work_p95_ms")):
+                    line.append(f"work_p95_ms delta {scene['work_p95_ms'] - old['work_p95_ms']:+.4f}")
+                # 每轮时长可能因长帧而变化，按实际测量时长比较同单位吞吐。
+                # 触控轮次手势数不同，移动帧数会随输入量改变，不能算作提速。
+                if key in TOUCH_SCENES and (not touch.get("gestures") or
+                                            touch["gestures"] != touch_metrics(old).get("gestures")):
+                    line.append("unmatched gesture counts, no movement rate comparison")
+                elif (scene.get("unit") and scene["unit"] == old.get("unit")
+                        and number(scene.get("units")) and number(old.get("units")) and old["units"]):
+                    rate = (scene["units"] / scene["duration_ms"]) / (old["units"] / old["duration_ms"])
+                    line.append(f"{scene['unit']}/s delta {100 * (rate - 1):+.2f}%")
                 old_extra = old.get("extra")
                 if (isinstance(old_extra, dict) and number(old_extra.get("rss_peak_mib"))
                         and number(extra.get("rss_peak_mib"))):
@@ -587,10 +630,8 @@ def summarize(report, baseline=None):
             # 只比较相同场景的工作单位。显示回调频率不能代表最终呈现帧率。
             metrics = {k: round(extra[k], 2) for k in ("callback_lag_p95_ms", "main_cpu_ms", "process_cpu_ms")
                        if number(extra.get(k))}
-            touch = extra.get("touch")
-            if isinstance(touch, dict):
-                metrics.update({k: round(touch[k], 2) for k in ("event_lag_p95_ms", "gestures", "distance_pt")
-                                if number(touch.get(k))})
+            fields = ("event_lag_p95_ms", "gestures", "events", "distance_pt", "moving_frames", "first_move_ms")
+            metrics.update({k: round(touch[k], 2) for k in fields if number(touch.get(k))})
             if scene.get("unit") and number(scene.get("units")):
                 metrics["unit"] = scene["unit"]
                 metrics["units_per_s"] = round(1000 * scene["units"] / scene["duration_ms"], 2)

@@ -144,6 +144,31 @@ class BenchTests(unittest.TestCase):
         self.assertIn("retained partial", log)
         self.assertEqual(json.loads(self.out.read_bytes()), partial)
 
+    def test_replace_retries_windows_contention_without_truncating_report(self):
+        previous = report(complete=False)
+        bench.save(self.out, previous)
+        denied = PermissionError("sharing violation")
+        denied.winerror = 5
+        replace = bench.os.replace
+        attempts = []
+
+        def busy_once(source, dest):
+            self.assertEqual(json.loads(self.out.read_bytes()), previous)
+            attempts.append(source)
+            if len(attempts) == 1:
+                raise denied
+            replace(source, dest)
+
+        with mock.patch.object(bench.os, "replace", side_effect=busy_once):
+            bench.save(self.out, report())
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        with mock.patch.object(bench.os, "replace", side_effect=denied), mock.patch.object(bench.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                bench.save(self.out, report("other"))
+        self.assertEqual(json.loads(self.out.read_bytes()), report())
+        self.assertEqual(list(self.folder.iterdir()), [self.out])
+
     def test_ambiguous_launch_does_not_replay_or_accept_previous_run(self):
         with mock.patch.object(bench.Guest, "read", return_value=report("old")), \
                 mock.patch.object(bench.Guest, "rpc", side_effect=TimeoutError()) as rpc:
@@ -352,6 +377,8 @@ class BenchTests(unittest.TestCase):
                                    "--touch-qmp", addr)
         self.assertEqual(rc, 0, log)
         self.assertEqual(rpc.call_args_list, [mock.call("apps.foreground", timeout=10)] * 3)
+        self.assertEqual(log.count("foreground_ms"), 3)
+        self.assertEqual(log.count("qmp_events"), 3)
         buttons = [e[2]["data"]["down"] for e in events if len(e) == 3]
         self.assertEqual(buttons, [True, False] * 3)
         self.assertTrue(all(e[0]["data"]["axis"] == "x" and e[1]["data"]["axis"] == "y" for e in events))
@@ -451,9 +478,11 @@ class BenchTests(unittest.TestCase):
 
     def test_offline_rank_and_deltas(self):
         base = self.folder / "base.json"
-        older = scene(p95_ms=50, over_100ms=2, extra={"rss_peak_mib": 60})
+        older = scene(p95_ms=50, over_100ms=2, extra={"rss_peak_mib": 60},
+                      units=100, unit="updates", duration_ms=1000, work_p95_ms=12)
         base.write_text(json.dumps(report("base", scenes=[older, scene("io")])))
-        current = scene(extra={"rss_peak_mib": 50})
+        current = scene(extra={"rss_peak_mib": 50}, units=132, unit="updates",
+                        duration_ms=1100, work_p95_ms=10)
         self.out.write_text(json.dumps(report(scenes=[current, scene("io", p95_ms=90)])))
         rc, log = self.run_cli("--report", self.out, "--baseline", base)
         self.assertEqual(rc, 0, log)
@@ -461,19 +490,43 @@ class BenchTests(unittest.TestCase):
         self.assertIn("p95_ms delta -16.00", log)
         self.assertIn("over_100ms -2.50pp", log)
         self.assertIn("app_peak_MiB delta -10.00", log)
+        self.assertIn("updates/s delta +20.00%", log)
+        self.assertIn("work_p95_ms delta -2.00", log)
+        for change in ({"unit": "images"}, {"units": 0}):
+            other = dict(older, **change)
+            base.write_text(json.dumps(report("base", scenes=[other, scene("io")])), encoding="utf-8")
+            rc, log = self.run_cli("--report", self.out, "--baseline", base)
+            self.assertEqual(rc, 0, log)
+            self.assertNotIn("/s delta", log)
+
+    def test_more_gestures_are_not_reported_as_faster_motion(self):
+        base = self.folder / "touch-base.json"
+        before = scene("touch-drag", units=50, unit="moving_frames", extra={"touch": {"gestures": 1}})
+        after = dict(before, units=100, extra={"touch": {"gestures": 2}})
+        base.write_text(json.dumps(report("base", scenes=[before])), encoding="utf-8")
+        self.out.write_text(json.dumps(report(scenes=[after])), encoding="utf-8")
+        rc, log = self.run_cli("--report", self.out, "--baseline", base)
+        self.assertEqual(rc, 0, log)
+        self.assertIn("unmatched gesture counts", log)
+        self.assertNotIn("moving_frames/s delta", log)
 
     def test_host_summary_excludes_boot_other_runs_and_partial_rows(self):
         host = self.folder / "host.jsonl"
         sample = dict(run_id="new", scene="scroll", pid=123, interval_ms=1000, cpu_pct=100,
                       rss_mib=512, private_mib=900, gpu={"card": {"3d_pct": 12}})
         rows = [dict(sample, scene=None, private_mib=9999), dict(sample, run_id="other", rss_mib=9999),
-                sample, dict(sample, interval_ms=500, cpu_pct=70, gpu={})]
+                sample, dict(sample, interval_ms=500, cpu_pct=70, gpu={}), dict(sample, scene=None)]
         host.write_text("".join(json.dumps(row) + "\n" for row in rows) + '{"pid":', encoding="utf-8")
         self.out.write_text(json.dumps(report()), encoding="utf-8")
         rc, log = self.run_cli("--report", self.out, "--host-samples", host)
         self.assertEqual(rc, 0, log)
         self.assertIn("cpu_pct 90.0 peak_rss_mib 512 peak_private_mib 900", log)
         self.assertIn('gpu_peak scroll card {"3d_pct": 12}', log)
+        host.write_text("".join(json.dumps(row) + "\n" for row in rows[:-1]), encoding="utf-8")
+        rc, log = self.run_cli("--report", self.out, "--host-samples", host)
+        self.assertEqual(rc, 1, log)
+        self.assertIn("unconfirmed end, discarded", log)
+        self.assertNotIn("peak_private_mib", log)
         self.out.write_text(json.dumps(report("missing")), encoding="utf-8")
         rc, log = self.run_cli("--report", self.out, "--host-samples", host)
         self.assertEqual(rc, 1, log)
