@@ -16,6 +16,14 @@ const deviceReadTimeout = 20 * time.Second
 // no install facts beyond the OS version already supplied by /v1/health.
 const Vphoned2171SHA256 = "fa91a7b5ab4b6caa2b2f25bb83d234b54bf73b10527ed0d7638bdc84ae13278e"
 
+// 23G90 的首批 Windows 制备包用 rcodesign 重签了同一份 2.17.1。
+// 仅接受已核对完整清单和程序内容的两个文件摘要。
+const windowsVphoned2171SHA256 = "db73fee69d09d57406deaa4d7e726588645d7823a2d25aea8bef06bdbc7d7f44"
+
+func knownVphoned2171(hash string) bool {
+	return hash == Vphoned2171SHA256 || hash == windowsVphoned2171SHA256
+}
+
 // AppDeviceInfo returns only the inputs needed for compatibility checks on
 // known agents. Read a fresh report per operation: a loopback port, vsock CID
 // and even a restored agent instance can all be reused by a different guest.
@@ -51,7 +59,7 @@ func (c *Client) AppDeviceInfo(ctx context.Context) (json.RawMessage, error) {
 				}
 				return h.Device, nil
 			}
-			if h.Hash == Vphoned2171SHA256 && h.IOS != "" {
+			if knownVphoned2171(h.Hash) && h.IOS != "" {
 				return json.Marshal(struct {
 					Version string `json:"ios_version"`
 				}{h.IOS})

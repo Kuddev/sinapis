@@ -47,7 +47,7 @@ func (c *Client) agentRuntime(ctx context.Context) (AgentRuntime, error) {
 }
 
 func (h AgentRuntime) verify() error {
-	if h.Hash == Vphoned2171SHA256 {
+	if knownVphoned2171(h.Hash) {
 		return errors.New("客体仍在运行原版 vphoned 2.17.1，检查是否加载了升级前的快照")
 	}
 	if h.Hash != SinapisVphonedSHA256 {
@@ -84,7 +84,7 @@ func (c *Client) applyAgent(ctx context.Context, image []byte) (AgentRuntime, er
 	if err != nil {
 		return old, err
 	}
-	if old.Hash != Vphoned2171SHA256 {
+	if !knownVphoned2171(old.Hash) {
 		return old, old.verify()
 	}
 	if err := c.Upload(ctx, agentStagingPath, bytes.NewReader(image), int64(len(image))); err != nil {

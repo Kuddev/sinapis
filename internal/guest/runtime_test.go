@@ -20,7 +20,7 @@ func TestAgentUpdateViaBridge(t *testing.T) {
 		puts, applies int32
 		success       bool
 	}{
-		{"restart", 1, 1, true}, {"lost-reply", 1, 1, true},
+		{"restart", 1, 1, true}, {"windows-resigned", 1, 1, true}, {"lost-reply", 1, 1, true},
 		{"same-instance", 1, 1, false}, {"rollback", 1, 1, false},
 		{"changed", 1, 0, false}, {"unknown", 0, 0, false},
 		{"already", 0, 0, true}, {"missing-device", 0, 0, false},
@@ -33,6 +33,8 @@ func TestAgentUpdateViaBridge(t *testing.T) {
 				case "/v1/health":
 					hash, instance, version := Vphoned2171SHA256, "one", "26.6.2"
 					switch tc.name {
+					case "windows-resigned":
+						hash = windowsVphoned2171SHA256
 					case "wrong-ios":
 						version = "26.5"
 					case "unknown":
