@@ -32,6 +32,16 @@ class GuardTest(unittest.TestCase):
         (self.child / 'memory.current').write_text(str(4 * guard.MIB))
         self.assertEqual(guard.headroom(self.paths), (guard.MIB, self.child))
 
+    def test_bounded_cache_credit(self):
+        stat = self.parent / 'memory.stat'
+        stat.write_text('file 9000\nshmem 7000\ninactive_file 3000\n'
+                        'file_dirty 100\nfile_writeback 400\n')
+        self.assertEqual(guard.headroom(self.paths)[0], 2 * guard.MIB)
+        self.assertEqual(guard.headroom(self.paths, 500)[0], 2 * guard.MIB + 500)
+        self.assertEqual(guard.headroom(self.paths, 9000)[0], 2 * guard.MIB + 1500)
+        stat.write_text('file 9000\nshmem 7000\n')
+        self.assertEqual(guard.headroom(self.paths, 9000)[0], 2 * guard.MIB)
+
     def test_no_limit(self):
         (self.parent / 'memory.max').write_text('max')
         with self.assertRaises(RuntimeError):

@@ -27,13 +27,25 @@ def groups(membership=Path('/proc/self/cgroup'), root=Path('/sys/fs/cgroup')):
     raise RuntimeError('Cannot locate the current cgroup v2 hierarchy')
 
 
-def headroom(paths):
+def clean_cache(path):
+    try:
+        stats = dict(line.split() for line in (path / 'memory.stat').read_text().splitlines())
+        inactive = int(stats['inactive_file'])
+        pending = int(stats['file_dirty']) + int(stats['file_writeback'])
+        return max(0, min(inactive, int(stats['file']) - int(stats['shmem'])) - pending)
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def headroom(paths, credit=0):
     limits = []
     for path in paths:
         maximum = (path / 'memory.max').read_text().strip()
         if maximum != 'max':
-            # Include tmpfs and file cache, even when some pages are reclaimable.
-            limits.append((int(maximum) - int((path / 'memory.current').read_text()), path))
+            room = int(maximum) - int((path / 'memory.current').read_text())
+            if credit:
+                room += min(credit, clean_cache(path))
+            limits.append((room, path))
     if not limits:
         raise RuntimeError('No finite cgroup v2 memory limit visible')
     return min(limits)
@@ -50,12 +62,12 @@ def stop(child):
     child.wait()
 
 
-def run(command, reserve, paths):
+def run(command, reserve, paths, credit=0):
     child = None
     low = None
     try:
         while True:
-            room, path = headroom(paths)
+            room, path = headroom(paths, credit)
             low = room if low is None else min(low, room)
             if room <= reserve:
                 action = 'Stopping' if child else 'Skipping'
@@ -73,12 +85,15 @@ def run(command, reserve, paths):
         if child is not None and child.returncode is None:
             stop(child)
         if low is not None:
-            print(f'Lowest sampled cgroup headroom {low // MIB} MiB', file=sys.stderr)
+            kind = 'estimated' if credit else 'raw'
+            print(f'Lowest sampled {kind} cgroup headroom {low // MIB} MiB', file=sys.stderr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reserve-mib', type=int, default=1024)
+    parser.add_argument('--credit-clean-mib', type=int, default=0,
+                        help='Count up to this much clean inactive file cache as reclaimable')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.command[:1] == ['--']:
@@ -86,13 +101,16 @@ def main():
     if not args.command or args.reserve_mib < 1:
         parser.error('Provide a positive reserve and a command')
 
+    if not 0 <= args.credit_clean_mib <= args.reserve_mib // 2:
+        parser.error('Cache credit must be between zero and half the reserve')
+
     def interrupt(sig, frame):
         raise SystemExit(128 + sig)
 
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupt)
     try:
-        return run(args.command, args.reserve_mib * MIB, list(groups()))
+        return run(args.command, args.reserve_mib * MIB, list(groups()), args.credit_clean_mib * MIB)
     except (RuntimeError, OSError, ValueError) as error:
         parser.error(str(error))
 
