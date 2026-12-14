@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect and compare SinapisBench CADisplayLink reports from vphoned."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 from io import BytesIO
 import json
@@ -248,7 +249,136 @@ class DisplaySamples:
         return valid
 
 
-def collect(args, display=None):
+TOUCH_SCENES = ("touch-list", "touch-pages", "touch-drag")
+
+
+def touch_endpoint(value):
+    match = re.fullmatch(r"(?:tcp://)?(?:localhost|127\.0\.0\.1):([0-9]{1,5})", value)
+    if match and 0 < int(match[1]) < 65536:
+        return socket.AF_INET, ("127.0.0.1", int(match[1]))
+    path = value.removeprefix("unix:")
+    if not path or ":" in path or not hasattr(socket, "AF_UNIX"):
+        raise ValueError("expected a local QMP socket path or 127.0.0.1:PORT")
+    return socket.AF_UNIX, path
+
+
+class Tablet:
+    """One contact per QMP connection. Keep event syncs separate like NativeDisplay."""
+
+    def __init__(self, sock, stream):
+        self.sock, self.stream = sock, stream
+        self.sequence = 0
+        if not isinstance(self.reply().get("QMP"), dict):
+            raise ValueError("invalid QMP greeting")
+        self.command("qmp_capabilities")
+
+    def reply(self):
+        for _ in range(64):
+            msg = json.loads(self.stream.readline(65536))
+            if not isinstance(msg, dict):
+                raise ValueError("invalid QMP reply")
+            if "event" not in msg:
+                return msg
+        raise ValueError("missing QMP reply")
+
+    def command(self, name, **args):
+        self.sequence += 1
+        req = dict(execute=name, arguments=args, id=self.sequence)
+        self.sock.sendall(json.dumps(req).encode() + b"\n")
+        msg = self.reply()
+        if (type(msg.get("id")) is not int or msg["id"] != self.sequence or
+                "return" not in msg or "error" in msg):
+            raise ValueError("QMP command failed: " + name)
+
+    def point(self, xy, down):
+        events = [dict(type="abs", data=dict(axis=axis, value=round(pos * 32767)))
+                  for axis, pos in zip("xy", xy)]
+        if down is not None:
+            events.append(dict(type="btn", data=dict(button="left", down=down)))
+        self.command("input-send-event", events=events)
+
+    def swipe(self, scene, index, duration):
+        pos = position(scene, index, 0)
+        try:
+            self.point(pos, True)
+            start = time.monotonic()
+            # Skip missed samples under load instead of replaying a burst.
+            while True:
+                elapsed = time.monotonic() - start
+                tick = min((int(elapsed * 60) + 1) / 60, duration)
+                time.sleep(max(0, tick - elapsed))
+                t = min(1, (time.monotonic() - start) / duration)
+                pos = position(scene, index, t)
+                self.point(pos, None)
+                if t == 1:
+                    break
+        finally:
+            self.point(pos, False)
+
+
+def position(scene, index, t):
+    direction = 1 if index % 2 == 0 else -1
+    if scene == "touch-drag":
+        phase = math.tau * (t - math.sin(math.tau * t) / math.tau)
+        return .5 + direction * .28 * math.sin(phase), .5 + .17 * math.sin(2 * phase)
+    # Alternate deliberate pulls and quicker flicks with high release velocity.
+    progress = t*t if index % 4 >= 2 else t*t*(3 - 2*t)
+    offset = direction * (.5 - progress)
+    if scene == "touch-list":
+        return .5 + .025 * math.sin(math.pi*t), .515 + .39 * offset
+    return .5 + .61 * offset, .51 + .015 * math.sin(math.pi*t)
+
+
+class TouchDriver:
+    def __init__(self, endpoint):
+        self.family, self.address = touch_endpoint(endpoint)
+        self.sent = dict.fromkeys(TOUCH_SCENES, 0)
+
+    def observe(self, doc, guest, sampled):
+        active = doc.get("active")
+        if (doc["complete"] or doc.get("measuring") is not True or active not in TOUCH_SCENES
+                or any(s["id"] == active or s.get("status") == "interrupted" for s in doc["scenes"])):
+            return
+        index = self.sent[active]
+        duration = 1.35 if active == "touch-drag" else (.61 if index % 4 < 2 else .26)
+        if guest.deadline - time.monotonic() < duration + 1:
+            return
+        with socket.socket(self.family) as sock:
+            sock.settimeout(1)
+            sock.connect(self.address)
+            if self.family == socket.AF_INET:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with sock.makefile("rb") as stream:
+                tablet = Tablet(sock, stream)
+                try:
+                    front = guest.rpc("apps.foreground", timeout=2)
+                except NETWORK as error:
+                    print("touch", active, "foreground unavailable, skipped", error, file=sys.stderr)
+                    return
+                if front.get("bundle_id") != BUNDLE or front.get("verified") is not True:
+                    raise ValueError("SinapisBench foreground not verified, touch cancelled")
+                if time.monotonic() - sampled > 2 or guest.deadline - time.monotonic() <= duration:
+                    print("touch", active, "stale scene, skipped", flush=True)
+                    return
+                tablet.swipe(active, index, duration)
+                self.sent[active] += 1
+                print("touch", active, "sent", self.sent[active], flush=True)
+
+    def summarize(self, report):
+        rows = {s["id"]: s for s in report["scenes"]}
+        valid = True
+        for name, count in self.sent.items():
+            extra = rows.get(name, {}).get("extra")
+            metrics = extra.get("touch") if isinstance(extra, dict) else None
+            if not isinstance(metrics, dict):
+                metrics = {}
+            print(name, "sent", count, "guest", metrics)
+            if not count or not number(metrics.get("distance_pt")) or metrics["distance_pt"] == 0:
+                valid = False
+        return valid
+
+
+def collect(args, display=None, touch=None):
     if args.out.exists() or not args.out.parent.is_dir():
         raise ValueError("choose a new --out path for this run")
     guest = Guest(args.unix, args.tcp, time.monotonic() + args.timeout)
@@ -277,6 +407,7 @@ def collect(args, display=None):
 
     last = None
     while time.monotonic() < guest.deadline:
+        sampled = time.monotonic()
         try:
             doc = guest.read(path)
         except NETWORK as error:
@@ -295,9 +426,21 @@ def collect(args, display=None):
         if fresh:
             if display and "measuring" not in doc:
                 raise ValueError("--capture requires SinapisBench 1.2 or later")
-            if display and display.observe(doc, guest.deadline):
-                # Confirm the scene immediately, before the next polling delay.
-                continue
+            active = doc.get("active")
+            if (display and touch and active in TOUCH_SCENES and doc.get("measuring") is True
+                    and active not in display.rows):
+                # Separate F7 and control sockets allow the capture to include the drag.
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    sample = worker.submit(display.observe, doc, guest.deadline)
+                    touch.observe(doc, guest, sampled)
+                    if sample.result():
+                        continue
+            else:
+                if display and display.observe(doc, guest.deadline):
+                    # Confirm the scene immediately, before the next polling delay.
+                    continue
+                if touch:
+                    touch.observe(doc, guest, sampled)
             if doc["complete"] or any(s.get("status") == "interrupted" for s in doc["scenes"]):
                 return doc
         time.sleep(min(args.interval, max(0, guest.deadline - time.monotonic())))
@@ -396,7 +539,8 @@ def main(argv=None):
     action.add_argument("--restart", action="store_true", help="stop SinapisBench first, then launch a fresh run")
     parser.add_argument("--out", type=Path, help="new local report path for live collection")
     parser.add_argument("--timeout", default=900, type=float, help="overall seconds")
-    parser.add_argument("--interval", type=float, help="poll seconds (default 5, or 0.65 with --capture)")
+    parser.add_argument("--interval", type=float, help="poll seconds (5, 0.65 with --capture, 0.35 with --touch-qmp)")
+    parser.add_argument("--touch-qmp", help="control QMP socket path or 127.0.0.1:PORT for touch scenes")
     parser.add_argument("--baseline", type=Path, help="prior local JSON report for A/B comparison")
     parser.add_argument("--capture", type=Path, help="sinapis-frame-capture for an F7 sample per scene")
     parser.add_argument("--qmp", help="local engine QMP endpoint for --capture")
@@ -405,21 +549,26 @@ def main(argv=None):
     if args.capture or args.qmp or args.bundle:
         if args.report or not (args.capture and args.qmp and args.bundle):
             parser.error("--capture, --qmp and --bundle require each other and live collection")
-    if args.report and (args.ipa or args.data_container or args.launch or args.restart or args.out):
+    if args.report and (args.ipa or args.data_container or args.launch or args.restart or args.out or args.touch_qmp):
         parser.error("--report cannot be combined with live collection options")
     if not args.report and not args.out:
         parser.error("live collection requires --out")
     if args.interval is None:
-        args.interval = 0.65 if args.capture else 5
+        args.interval = 0.35 if args.touch_qmp else (0.65 if args.capture else 5)
     if not all(number(n) and n > 0 for n in (args.timeout, args.interval)):
         parser.error("--timeout and --interval must be positive and finite")
     try:
         baseline = validate(json.loads(args.baseline.read_bytes())) if args.baseline else None
         display = DisplaySamples(args) if args.capture else None
-        report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args, display)
+        touch = TouchDriver(args.touch_qmp) if args.touch_qmp else None
+        if display and touch and touch_endpoint(args.qmp) == (touch.family, touch.address):
+            raise ValueError("use separate capture and touch QMP sockets")
+        report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args, display, touch)
         valid = summarize(report, baseline)
         if display:
             valid = display.summarize(report) and valid
+        if touch:
+            valid = touch.summarize(report) and valid
         return 0 if valid else 1
     except (OSError, ValueError, http.client.HTTPException, zipfile.BadZipFile,
             plistlib.InvalidFileException, ExpatError) as error:

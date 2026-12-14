@@ -10,6 +10,7 @@ import plistlib
 import socketserver
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
@@ -258,6 +259,133 @@ class BenchTests(unittest.TestCase):
         rc, log, calls = self.sample([report(complete=False)], self.capture)
         self.assertEqual((rc, calls), (2, 0))
         self.assertIn("requires SinapisBench 1.2", log)
+
+    def serve_qmp(self, unix=False):
+        events = []
+
+        class QMP(socketserver.StreamRequestHandler):
+            def handle(self):
+                self.wfile.write(b'{"QMP":{}}\n')
+                for line in self.rfile:
+                    req = json.loads(line)
+                    if req["execute"] == "input-send-event":
+                        events.append(req["arguments"]["events"])
+                    elif req["execute"] != "qmp_capabilities":
+                        raise ValueError(req)
+                    reply = {"id": req["id"], "return": {}}
+                    self.wfile.write(b'{"event":"RESUME"}\n' + json.dumps(reply).encode() + b"\n")
+
+        if unix:
+            addr = str(self.folder / "ctl")
+            server = socketserver.UnixStreamServer(addr, QMP)
+        else:
+            server = socketserver.TCPServer(("127.0.0.1", 0), QMP)
+            addr = "127.0.0.1:" + str(server.server_address[1])
+        thread = threading.Thread(target=server.serve_forever, args=(.01,), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 1)
+        self.addCleanup(server.shutdown)
+        return addr, events
+
+    def test_touch_loopback_drives_only_measured_scenes(self):
+        addr, events = self.serve_qmp()
+        docs, rows = [], []
+        for name in bench.TOUCH_SCENES:
+            doc = report(complete=False, active=name, measuring=True, scenes=rows[:])
+            docs.extend([dict(doc, measuring=False), doc])
+            rows.append(scene(name, extra={"touch": {"distance_pt": 110}}))
+        docs.append(report(scenes=rows, measuring=False))
+        with mock.patch.object(bench.Guest, "read", side_effect=docs), \
+                mock.patch.object(bench.Guest, "rpc", return_value={"bundle_id": bench.BUNDLE, "verified": True}) as rpc:
+            rc, log = self.run_cli("--tcp", "127.0.0.1:1234", "--data-container", CONTAINER,
+                                   "--out", self.out, "--interval", .001, "--timeout", 10,
+                                   "--touch-qmp", addr)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(rpc.call_args_list, [mock.call("apps.foreground", timeout=2)] * 3)
+        buttons = [e[2]["data"]["down"] for e in events if len(e) == 3]
+        self.assertEqual(buttons, [True, False] * 3)
+        self.assertTrue(all(e[0]["data"]["axis"] == "x" and e[1]["data"]["axis"] == "y" for e in events))
+
+    @unittest.skipUnless(hasattr(socketserver, "UnixStreamServer"), "requires Unix sockets")
+    def test_no_touch_if_stale_or_unverified_or_other_app(self):
+        addr, events = self.serve_qmp(unix=True)
+        touch = bench.TouchDriver(addr)
+        guest = mock.Mock(deadline=time.monotonic() + 10)
+        doc = report(complete=False, measuring=True, active="touch-drag")
+        for front in [{"bundle_id": "other", "verified": True}, {"bundle_id": bench.BUNDLE, "verified": False}]:
+            guest.rpc.return_value = front
+            with self.assertRaisesRegex(ValueError, "foreground"):
+                touch.observe(doc, guest, time.monotonic())
+        guest.rpc.return_value = {"bundle_id": bench.BUNDLE, "verified": True}
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            touch.observe(doc, guest, time.monotonic() - 4)
+            guest.rpc.side_effect = TimeoutError()
+            touch.observe(doc, guest, time.monotonic())
+        self.assertEqual(events, [])
+
+    def test_simultaneous_f7_uses_separate_socket_and_brackets_motion(self):
+        tool = self.folder / "capture"
+        tool.touch()
+        docs, rows = [], []
+        for name in bench.TOUCH_SCENES:
+            doc = report(complete=False, active=name, measuring=True, scenes=rows[:])
+            docs.extend([doc, doc])
+            rows.append(scene(name, extra={"touch": {"distance_pt": 110}}))
+        docs.append(report(scenes=rows, measuring=False))
+        started = threading.Event()
+        moved = threading.Event()
+
+        def capture(command, **options):
+            started.set()
+            self.assertTrue(moved.wait(1))
+            self.capture(command)
+
+        def swipe(tablet, scene, index, duration):
+            self.assertTrue(started.wait(1))
+            moved.set()
+
+        addr, _ = self.serve_qmp()
+        with mock.patch.object(bench.Guest, "read", side_effect=docs), \
+                mock.patch.object(bench.Guest, "rpc", return_value={"bundle_id": bench.BUNDLE, "verified": True}), \
+                mock.patch.object(bench.Tablet, "swipe", swipe), \
+                mock.patch.object(bench.subprocess, "run", side_effect=capture):
+            rc, log = self.run_cli("--tcp", "127.0.0.1:1234", "--data-container", CONTAINER,
+                                   "--out", self.out, "--interval", .001, "--timeout", 20,
+                                   "--touch-qmp", addr, "--capture", tool, "--qmp", "localhost:40091",
+                                   "--bundle", self.folder)
+        self.assertEqual(rc, 0, log)
+        self.assertIn("F7 touch-drag rgb_changes_per_s", log)
+
+    def test_missing_motion_rejects_touch_result(self):
+        touch = bench.TouchDriver("127.0.0.1:4444")
+        touch.sent = dict.fromkeys(bench.TOUCH_SCENES, 2)
+        rows = [scene(name, extra={"touch": {"distance_pt": 110}}) for name in bench.TOUCH_SCENES]
+        rows[-1]["extra"]["touch"]["distance_pt"] = 0
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(touch.summarize(report(scenes=rows)))
+
+    def test_touch_release_after_interrupted_move(self):
+        tablet = object.__new__(bench.Tablet)
+        tablet.point = mock.Mock(side_effect=[None, KeyboardInterrupt(), None])
+        with self.assertRaises(KeyboardInterrupt):
+            tablet.swipe("touch-pages", 0, .001)
+        self.assertEqual([call.args[1] for call in tablet.point.call_args_list], [True, None, False])
+
+    def test_touch_direction_bounds_and_loopback_only(self):
+        for name in bench.TOUCH_SCENES:
+            for index in range(4):
+                points = [bench.position(name, index, i/100) for i in range(101)]
+                self.assertTrue(all(.18 <= x <= .82 and .31 <= y <= .72 for x, y in points))
+                if name == "touch-drag":
+                    self.assertEqual(points[0], (.5, .5))
+                    self.assertGreater(max(y for _, y in points), .65)
+                else:
+                    axis = int(name == "touch-list")
+                    self.assertEqual(points[0][axis] > points[-1][axis], index % 2 == 0)
+        for value in ("tcp://192.0.2.1:4444", "host:34", "127.0.0.1:65536", "localhost:0", "unix:"):
+            with self.assertRaises(ValueError):
+                bench.touch_endpoint(value)
 
     def test_offline_rank_and_deltas(self):
         base = self.folder / "base.json"

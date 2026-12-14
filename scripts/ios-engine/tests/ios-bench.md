@@ -22,6 +22,26 @@ python ios-bench.py --tcp 127.0.0.1:1339 --restart --out D:\Lab\after.json --bas
 - `--launch` 发送一次启动请求。复测用 `--restart` 先停止 SinapisBench。两者都先读取上次的 `run_id`，只采集新一轮结果。省略这两项可直接读取已有报告或继续观察当前进度。
 - 采集仅访问数据容器中的 `Documents/SinapisBench.json`。Unix 直连使用 HTTP GET，TCP 桥接使用 `files.read`。每次更新原子写入 `--out`，已有同名文件时拒绝覆盖。轮询间隔默认 5 秒，超时默认 900 秒，可用 `--interval` 和 `--timeout` 调整。中断或超时会保留已收到的报告。
 
+## 原生手势压力测试
+
+使用 SinapisBench 1.4 的 `--touch` 构建。将 `--touch-qmp` 指向同一台 VM 的控制套接字，保持设备解锁，测试期间不要手动操作。
+
+```sh
+python3 ../../../samples/bench/build.py --touch --out /tmp/bench-touch
+python3 ios-bench.py --unix /tmp/lab/guest --touch-qmp /tmp/lab/ctl \
+  --ipa /tmp/bench-touch/SinapisBench.ipa --launch --out /tmp/touch.json
+```
+
+Windows 可用本机 TCP 端口。复测已安装的手势版时执行以下命令。
+
+```powershell
+python ios-bench.py --tcp 127.0.0.1:1339 --touch-qmp 127.0.0.1:4445 --restart --out D:\Lab\touch.json
+```
+
+每项测量 12 秒。列表先上滑，分页先左滑，随后交替反向，慢拖与快速甩动轮换。卡片沿双环路径拖动。脚本在手势之间默认等待 0.35 秒，每次按下前重新检查报告的当前场景、测量状态与 `apps.foreground` 确认的前台应用。中断时尝试在当前位置抬手。启用下方的 F7 同步抽样时，`--qmp` 和 `--touch-qmp` 使用各自独立的 QMP 端口。
+
+`sent` 统计 QMP 完成的手势。应用端的 `extra.touch` 记录实际识别的手势数、移动距离、移动与惯性帧数、反向次数和触控事件延迟。任一项缺少输入或实际位移，本轮返回 1。首移动时间 `first_move_ms` 从场景开始计时，包含宿主轮询和确认前台所用时间。
+
 ## 同步抽样 F7 画面
 
 SinapisBench 1.2 起可以对照应用回调和宿主收到的画面。在运行引擎的主机执行，选用同一台 VM 的 vphoned、QMP 和设备目录。关闭该设备的显示窗口，保持 VM 运行。采集器遵守显示锁，窗口已占用显示时会报告采集失败。
