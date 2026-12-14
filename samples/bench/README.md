@@ -26,3 +26,5 @@ python3 -B samples/bench/check.py "$out/SinapisBench.ipa"
 1.1 的 `extra` 增加场景采集期间的客体主线程和进程 CPU 毫秒数（`main_cpu_ms`、`process_cpu_ms`）。进程包含后台线程，合计可超过墙钟时间。用 `callback_lag_p95_ms` 查看显示时间戳到回调入口的延迟。客体 CPU 计时与宿主线程调度统计分别采样。
 
 视频项的 `extra.player` 记录从准备开始到首次观察到资源就绪、图层可显示及播放时钟前进的时间（`item_ready_ms`、`display_ready_ms`、`clock_start_ms`），以及结束时的播放器状态和等待原因。未取得的 CPU 时间和就绪时间记为 -1。90 秒超时仍判为失败。
+
+1.2 在场景资源就绪后将 `measuring` 设为 `true`，在准备下一场景、停止或结束时设为 `false`。就绪报告写入后才开始统计 CPU、视频时钟和回调间隔。宿主采集器可用这个标记在同一场景内抽样 F7 画面。

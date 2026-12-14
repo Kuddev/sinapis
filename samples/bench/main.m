@@ -144,7 +144,8 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         @"schema":@1, @"run_id":_runID, @"complete":@(done),
         @"started_unix_ms":@(_runStart), @"updated_unix_ms":@(wallMS()),
         @"active":_running && _scene < SceneCount ? tests[_scene].key : @"",
-        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.1"
+        @"measuring":@((BOOL)(_running && !_waiting && _scene < SceneCount)),
+        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.2"
     };
     _json = [NSJSONSerialization dataWithJSONObject:report options:0 error:0];
     if (![_json writeToFile:_path atomically:YES]) {
@@ -504,7 +505,11 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
             (_web && (!_loaded || _scroll.contentSize.height <= _height)) ||
             (_player && (!_screen.readyForDisplay || _videoEnd <= 0))) return;
         _waiting = NO;
+        // Publish readiness before taking the timed CPU and media baselines.
+        [self save:NO];
+        if (_player) _videoEnd = [self mediaPosition];
         _videoStart = _videoEnd;
+        now = CACurrentMediaTime();
         _started = now;
         _mainCPU = clock_gettime_nsec_np(ThreadCPUClock);
         _processCPU = clock_gettime_nsec_np(ProcessCPUClock);
