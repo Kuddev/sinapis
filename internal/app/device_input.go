@@ -176,20 +176,13 @@ func (i *deviceInput) scroll(e gfx.ScrollEvent, screen gfx.Rect, width, height i
 	return true
 }
 
-// tick is called only while a wheel gesture is active, at the 120 Hz input
-// cadence. Ending after the last move lets the guest calculate inertia.
+// 只在滚动期间按窗口绘制时钟插值。发送队列已经按客体刷新率合并
+// MOVE，再按上次绘制时间限速会把略早到达的整帧丢掉。
 func (i *deviceInput) tick(now time.Duration) bool {
-	return i.tickWithInterval(now, design.DeviceInputInterval)
-}
-
-func (i *deviceInput) tickWithInterval(now, interval time.Duration) bool {
 	if !i.wheel {
 		return false
 	}
-	if interval <= 0 {
-		interval = design.DeviceInputInterval
-	}
-	if now-i.wheelStep >= interval || now-i.wheelAt >= design.DeviceWheelEnd {
+	if now > i.wheelStep {
 		remaining := i.wheelAt + design.DeviceWheelEnd - i.wheelStep
 		fraction := design.One
 		if remaining > 0 {

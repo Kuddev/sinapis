@@ -149,6 +149,23 @@ func TestDeviceWheelUsesGuestPointsAndEndsWithoutIdleTimer(t *testing.T) {
 	}
 }
 
+func TestDeviceWheelFollowsEarlyDisplayFrames(t *testing.T) {
+	i, events := inputRecorder(t)
+	i.scroll(gfx.ScrollEvent{X: 100, Y: 200, DeltaY: 48}, gfx.Rect{Width: 200, Height: 400}, 400, 800, 2, 0)
+	// 60 Hz 窗口回调会略早于 16.67 ms，同一时间的二次绘制不能重复发送。
+	for n, ms := range []time.Duration{16, 33, 49} {
+		now := ms * time.Millisecond
+		i.tick(now)
+		i.tick(now)
+		if len(*events) != n+2 || (*events)[n+1].GetTouch().Y >= (*events)[n].GetTouch().Y {
+			t.Fatalf("wheel did not advance once at %v: %v", now, *events)
+		}
+	}
+	if i.tick(66*time.Millisecond) || len(*events) != 6 || (*events)[5].GetTouch().Phase != agentv1.Touch_END {
+		t.Fatalf("wheel did not finish: %v", *events)
+	}
+}
+
 func TestDeviceHIDModifiersRepeatAndFocusRelease(t *testing.T) {
 	i, events := inputRecorder(t)
 	i.key(gfx.KeyEvent{Key: gfx.KeyShiftRight, Modifiers: gfx.ModifierShift})

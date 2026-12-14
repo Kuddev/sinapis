@@ -251,8 +251,9 @@ func (m *Model) devicePage(c ui.C) {
 	if v.healthKnown && !v.healthy && v.frame != nil && m.now-v.lastFrame < design.DeviceUnresponsive {
 		c.Canvas().RequestFrameIn(design.DeviceUnresponsive - (m.now - v.lastFrame))
 	}
-	if v.input.tickWithInterval(m.now, v.inputInterval()) {
-		c.Canvas().RequestFrameIn(min(v.inputInterval(), v.input.wheelAt+design.DeviceWheelEnd-m.now))
+	if v.input.tick(m.now) {
+		// 直接等下一次呈现，避免在 Present 返回后再等一个刷新周期。
+		c.Canvas().RequestFrame()
 	}
 	width, height := 0, 0
 	if v.frame != nil {
@@ -473,16 +474,6 @@ func clampFloat32(v, lo, hi float32) float32 {
 		return hi
 	}
 	return v
-}
-
-func (v *deviceView) inputInterval() time.Duration {
-	if v.stream != nil && v.stream.fps > 0 {
-		return deviceInputInterval(v.stream.fps)
-	}
-	if d := v.model.currentDevice(); d != nil && d.DisplayHz > 0 {
-		return deviceInputInterval(uint32(d.DisplayHz))
-	}
-	return deviceInputInterval(0)
 }
 
 // The bitmap API clips rectangles. Opaque inverse corner paths keep BGRA pixels

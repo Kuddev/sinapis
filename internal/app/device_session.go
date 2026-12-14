@@ -117,7 +117,14 @@ func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySes
 			return ctx.Err()
 		}
 		if input.move {
-			moveAt = time.Now().Add(interval)
+			// 小幅唤醒延迟不累积到后续移动。长时间阻塞后重新起算，避免连发。
+			now := time.Now()
+			if moveAt.IsZero() || now.Before(moveAt) || now.Sub(moveAt) >= interval/2 {
+				moveAt = now
+			}
+			moveAt = moveAt.Add(interval)
+		} else {
+			moveAt = time.Time{}
 		}
 		inputCtx, cancel := context.WithTimeout(ctx, timeout)
 		err := session.Send(inputCtx, input.DisplayInput)
