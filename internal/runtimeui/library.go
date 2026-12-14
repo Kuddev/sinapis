@@ -255,11 +255,16 @@ func projectDevice(record vm.Record, confirmed bool, capabilities map[string]uia
 		d.DisplayHz = engine.DisplayHz(record.DisplayHz)
 		if record.NativeGuestID() == vm.IOSARM64 {
 			d.Display, d.DisplayScale = nativeDisplaySummary(record.Directory, d.DisplayHz)
+			// A native bridge is bound by the owning daemon for one process.
+			// Never substitute a host default or a previous guest's port.
+			if state != "starting" && state != "running" && state != "paused" {
+				d.Endpoint = ""
+			}
 		} else {
-			// Endpoint is a legacy vphoned URL. Native v1 stays inside the daemon.
+			// Native v1 stays inside the daemon.
 			d.Endpoint = ""
-			return d
 		}
+		return d
 	}
 	if d.Endpoint == "" && runtime.GOOS == "linux" && record.Engine == "vphone-linux" {
 		d.Endpoint = fmt.Sprintf("vsock://%d:1339", record.CID)

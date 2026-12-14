@@ -101,10 +101,16 @@ func (m *Manager) listStates() ([]vm.Record, error) {
 	for _, spec := range specs {
 		dir, _ := m.library.Directory(spec.ID)
 		r := vm.Record{Spec: spec, State: "stopped", Log: filepath.Join(dir, "logs", "engine.log")}
-		if p, ok := m.active[spec.ID]; ok {
+		if p := m.active[spec.ID]; p != nil {
 			r = p.record
-		} else {
-			// Check disk ownership on each explicit refresh, never by polling.
+		}
+		if r.State == "stopped" || r.State == "failed" {
+			// A cached exit belongs to the previous process. Another library
+			// may now own the bundle, and the package may have been updated.
+			r.Spec = spec
+			if spec.NativeGuestID() != "" {
+				r.Endpoint = ""
+			}
 			lock, err := filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
 			if err == nil {
 				lock.Close()
@@ -169,6 +175,10 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	pending := &process{
 		record:      vm.Record{Spec: spec, State: "starting", Log: filepath.Join(dir, "logs", "engine.log"), Detail: "正在准备启动引擎"},
 		cancelStart: cancel, done: make(chan struct{}),
+	}
+	if spec.NativeGuestID() != "" {
+		// Only bindIOS can publish a bridge for this generation.
+		pending.record.Endpoint = ""
 	}
 	m.active[id] = pending
 	start := preparedStart{threads: m.translationThreads, admission: m.Admission}
@@ -303,6 +313,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		p.stopIdleTrim()
 		p.record.State = "stopped"
 		p.record.GuestReady = false
+		if channels != nil {
+			p.record.Endpoint = ""
+		}
 		p.record.Accelerator = ""
 		p.record.MemoryBudget = vm.MemoryBudget{}
 		p.record.Detail = "引擎进程已退出"
@@ -617,21 +630,35 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 	m.mu.Lock()
 	if p.record.State == "starting" || p.record.State == "running" {
 		p.record.State = "stopping"
-		p.record.Detail = "已请求客体正常关机"
+		p.record.GuestReady = false
+		if p.channels != nil {
+			p.record.Endpoint = ""
+		}
+		p.record.Detail = "已请求客体正常关机，正在等待引擎退出"
 		if check := p.readiness; check != nil && check.cancel != nil {
 			check.cancel()
+		}
+		if m.OnState != nil {
+			m.OnState(p.record)
 		}
 	}
 	m.mu.Unlock()
 	select {
 	case <-done:
-		m.mu.Lock()
-		r := p.record
-		m.mu.Unlock()
-		return r, nil
 	case <-ctx.Done():
-		return vm.Record{}, fmt.Errorf("关机尚未完成；没有强制结束进程：%w", ctx.Err())
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p.record.State == "stopped" || p.record.State == "failed" {
+		return p.record, nil
+	}
+	if m.active[id] == p && p.record.State == "stopping" {
+		p.record.Detail = "等待关机已中断，引擎尚未确认退出。请勿启动共享此磁盘的设备。"
+		if m.OnState != nil {
+			m.OnState(p.record)
+		}
+	}
+	return p.record, fmt.Errorf("关机尚未完成，未强制结束进程：%w", ctx.Err())
 }
 
 func (m *Manager) Log(id string) ([]byte, error) {
