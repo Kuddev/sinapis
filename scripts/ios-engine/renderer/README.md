@@ -13,6 +13,13 @@ The preparer checks both upstream revisions, applies the ordered patch series
 and copies the platform overlays. Reusing a tree with a matching patch prefix
 is supported. For a conflicting tree, use an empty build directory.
 
+A new development tree leaves 1.41 GiB of upstream validation observations
+in Git instead of writing them to the working directory. The renderer build,
+fixtures and authored cases remain available. Use `--full-source` in a fresh
+directory for upstream validation or source packaging. To expand an existing
+development tree, run `git -C WORK/metal2vulkan sparse-checkout disable`
+with enough space for the observations.
+
 Build both the runtime and corresponding source archives with
 `.github/workflows/ios-renderer.yml`. The Windows engine consumes the artifact
 and hashes in `../windows-graphics.json`. Changing the patches alone does not

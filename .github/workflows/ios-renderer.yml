@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Stage pinned renderer sources
         run: |
-          python3 scripts/ios-engine/renderer/prepare.py "$RUNNER_TEMP/renderer"
+          python3 scripts/ios-engine/renderer/prepare.py --full-source "$RUNNER_TEMP/renderer"
           rustup toolchain install nightly-2026-11-03 --profile minimal
       - name: Test Linux graphics transport
         working-directory: ${{ runner.temp }}/renderer/reims-vgpu
@@ -83,7 +83,7 @@ jobs:
       - name: Stage pinned renderer sources
         shell: pwsh
         run: |
-          python scripts/ios-engine/renderer/prepare.py "$env:RUNNER_TEMP/renderer"
+          python scripts/ios-engine/renderer/prepare.py --full-source "$env:RUNNER_TEMP/renderer"
           rustup toolchain install nightly-2026-11-03 --profile minimal
       - name: Test Windows graphics transport
         shell: pwsh
