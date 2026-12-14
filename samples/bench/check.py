@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from build import APP, HERE, ID
+from build import APP, HERE, ID, endpoint
 
 
 def probe(data):
@@ -35,7 +35,16 @@ def check(ipa):
         root = f"Payload/{APP}.app/"
         info = plistlib.loads(z.read(root + "Info.plist"))
         assert info["CFBundleIdentifier"] == ID and info["CFBundleExecutable"] == APP
+        assert info.get("NSCameraUsageDescription")
+        for key in ("BenchProbeURL", "BenchWebURL"):
+            assert endpoint(info[key]) == info[key]
+        assert not info.get("NSAppTransportSecurity", {}).get("NSAllowsArbitraryLoads")
         assert z.getinfo(root + APP).external_attr >> 16 & 0o111
+        binary = z.read(root + APP)
+        for selector in (b"requestAccessForMediaType:completionHandler:",
+                         b"captureOutput:didOutputSampleBuffer:fromConnection:",
+                         b"dataTaskWithRequest:completionHandler:", b"loadRequest:"):
+            assert selector in binary, selector
         magic, cpu, _, kind = struct.unpack_from("<IIII", z.read(root + APP))
         assert (magic, cpu, kind) == (0xfeedfacf, 0x100000c, 2)
         video = probe(z.read(root + "motion.mp4"))

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 APP = "SinapisBench"
@@ -21,17 +22,19 @@ IMPORTS = {
               "UIView UIViewController UIWindow"),
     "Foundation": ("_NSHomeDirectory _NSLog _NSRunLoopCommonModes _NSStringFromClass _NSTemporaryDirectory",
                    "NSArray NSBundle NSData NSDate NSDictionary NSFileManager NSJSONSerialization "
-                   "NSMutableArray NSNumber NSRunLoop NSString NSURL NSUUID"),
+                   "NSMutableArray NSNumber NSRunLoop NSString NSURL NSUUID NSOperationQueue NSURLRequest NSURLSession NSURLSessionConfiguration"),
     "CoreFoundation": ("___CFConstantStringClassReference", ""),
     "WebKit": ("", "WKWebView WKWebViewConfiguration"),
     "QuartzCore": ("_CACurrentMediaTime", "CADisplayLink"),
-    "AVFoundation": ("", "AVPlayer AVPlayerLayer"),
-    "/usr/lib/libSystem.B.dylib": ("dyld_stub_binder _bzero _cos _free _mach_task_self_ _malloc "
+    "AVFoundation": ("_AVMediaTypeVideo _AVCaptureDeviceTypeBuiltInWideAngleCamera",
+                     "AVPlayer AVPlayerLayer AVCaptureDevice AVCaptureDeviceInput AVCaptureSession "
+                     "AVCaptureVideoDataOutput"),
+    "/usr/lib/libSystem.B.dylib": ("dyld_stub_binder __NSConcreteStackBlock __NSConcreteGlobalBlock __dispatch_main_q _bzero _cos _free _mach_task_self_ _malloc "
                                    "_clock_gettime_nsec_np _memcmp _memcpy _qsort _sin _task_info", ""),
     "/usr/lib/libobjc.A.dylib": ("__objc_empty_cache _objc_alloc _objc_alloc_init _objc_autoreleasePoolPop "
                                  "_objc_autoreleasePoolPush _objc_autoreleaseReturnValue _objc_getProperty "
                                  "_objc_msgSend _objc_msgSendSuper2 _objc_release _objc_retain "
-                                 "_objc_retainAutoreleasedReturnValue _objc_setProperty_atomic _objc_storeStrong",
+                                 "_objc_retainBlock _objc_retainAutoreleasedReturnValue _objc_setProperty_atomic _objc_storeStrong",
                                  "NSObject"),
 }
 
@@ -73,6 +76,15 @@ img{width:32%;height:auto;border-radius:9px}p,small{color:#507080;font-size:12px
 </style><body>""" + cards + "</body></html>", encoding="utf-8")
 
 
+def endpoint(value):
+    url = urlsplit(value)
+    if (not url.hostname or url.username is not None or url.password is not None or
+            url.query or url.fragment or any(c.isspace() for c in value) or
+            (url.scheme != "https" and not (url.scheme == "http" and url.hostname == "10.0.2.100"))):
+        raise argparse.ArgumentTypeError("use an HTTPS URL or http://10.0.2.100 without credentials or query")
+    return value
+
+
 def build(args):
     out = args.out.expanduser().resolve()
     if out.is_relative_to(HERE.parents[1]):
@@ -83,7 +95,7 @@ def build(args):
         app = folder / "Payload" / (APP + ".app")
         app.mkdir(parents=True)
         obj = folder / "Bench.o"
-        subprocess.run([args.clang, "-target", "arm64-apple-ios15.0", "-fobjc-arc",
+        subprocess.run([args.clang, "-target", "arm64-apple-ios15.0", "-fobjc-arc", "-fblocks",
                         "-fobjc-runtime=ios-15.0", "-ffreestanding", "-fno-stack-protector",
                         "-O2", "-Wall", "-Wextra", "-Werror", "-c", "main.m", "-o", obj],
                        cwd=HERE, check=True)
@@ -94,13 +106,18 @@ def build(args):
             "CFBundleDevelopmentRegion": "zh_CN", "CFBundleDisplayName": "芥子性能测试",
             "CFBundleExecutable": APP, "CFBundleIdentifier": ID, "CFBundleName": APP,
             "CFBundleInfoDictionaryVersion": "6.0", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.2", "CFBundleVersion": "3",
+            "CFBundleShortVersionString": "1.3", "CFBundleVersion": "4",
+            "NSCameraUsageDescription": "测试前后摄像头的启动和送帧速度。仅统计时间和帧数，不保存或上传画面。",
+            "BenchWebURL": args.web_url, "BenchProbeURL": args.probe_url,
             "CFBundleSupportedPlatforms": ["iPhoneOS"], "DTPlatformName": "iphoneos",
             "LSRequiresIPhoneOS": True, "MinimumOSVersion": "15.0", "UIDeviceFamily": [1],
             "UIRequiredDeviceCapabilities": ["arm64"], "UILaunchScreen": {},
             "UIFileSharingEnabled": True, "LSSupportsOpeningDocumentsInPlace": True,
             "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
         }
+        if any(url.startswith("http://") for url in (args.web_url, args.probe_url)):
+            info["NSLocalNetworkUsageDescription"] = "访问测试虚拟机内的网络基准页面。"
+            info["NSAppTransportSecurity"] = {"NSAllowsLocalNetworking": True}
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         (app / "PkgInfo").write_bytes(b"APPL????")
         shutil.copyfile(HERE.parent / "hello" / "LICENSE", app / "LICENSE")
@@ -127,4 +144,6 @@ if __name__ == "__main__":
     parser.add_argument("--clang", default=os.getenv("CLANG", "clang"))
     parser.add_argument("--linker", default=os.getenv("LD64_LLD", shutil.which("ld64.lld")
                                                       or "/usr/lib/llvm-18/bin/ld64.lld"))
+    parser.add_argument("--web-url", type=endpoint, default="https://www.w3.org/TR/css-color-3/")
+    parser.add_argument("--probe-url", type=endpoint, default="https://example.com/")
     build(parser.parse_args())

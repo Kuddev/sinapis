@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#import "BenchABI.h"
+#import "DeviceABI.h"
 #include "Metrics.h"
 
 typedef enum {
     Baseline, Settings, Pages, Photos, Decode, Layers, Web, Video, Mixed,
-    Compute, Pointer, Copy, Disk, SceneCount
+    Compute, Pointer, Copy, Disk, Online, Network, Parallel, Rear, Front, SceneCount
 } Scene;
 
 typedef struct {
@@ -18,13 +18,18 @@ static const Scenario tests[] = {
     {@"photos", @"相册滚动", @"updates"},
     {@"decode", @"图像解码与绘制", @"images"},
     {@"layers", @"半透明图层合成", @"updates"},
-    {@"web", @"网页加载与滚动", @"updates"},
+    {@"web", @"离线网页滚动", @"updates"},
     {@"video", @"本地高清视频", @"media_ms"},
     {@"mixed", @"视频与信息流", @"updates"},
     {@"compute", @"整数运算", @"iterations"},
     {@"pointer", @"跨页依赖读取", @"loads"},
     {@"copy", @"内存复制", @"bytes"},
     {@"disk", @"文件写入与读回", @"bytes"},
+    {@"online", @"联网网页加载与滚动", @"updates"},
+    {@"network", @"网络串行请求", @"bytes"},
+    {@"parallel", @"网络并发请求", @"bytes"},
+    {@"rear", @"后置摄像头", @"samples"},
+    {@"front", @"前置摄像头", @"samples"},
 };
 _Static_assert(sizeof(tests) / sizeof(tests[0]) == SceneCount, "missing scene");
 enum { Nodes = 1 << 20, CopyBytes = 1 << 20, FileBytes = 64 << 10 };
@@ -107,10 +112,22 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     uint32_t *_nodes, _cursor, _hash;
     unsigned char *_dst;
     NSData *_block;
+    NSURLSession *_session;
+    NSMutableArray *_requests;
+    unsigned _epoch, _sent, _received, _failed, _dropped;
+    NSInteger _httpCode, _permission;
+    double _loadMS, _transferMS, _cameraStart, _firstCameraMS, _prevCamera;
+    BOOL _cameraFound;
+    AVCaptureSession *_camera;
+    AVCaptureVideoDataOutput *_cameraOutput;
+    NSOperationQueue *_cameraQueue;
+    Series _cameraDeltas;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    _cameraQueue = [[NSOperationQueue alloc] init];
+    _cameraQueue.maxConcurrentOperationCount = 1;
     self.view.backgroundColor = color(0x0a151e);
     _path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/SinapisBench.json"];
 }
@@ -145,7 +162,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         @"started_unix_ms":@(_runStart), @"updated_unix_ms":@(wallMS()),
         @"active":_running && _scene < SceneCount ? tests[_scene].key : @"",
         @"measuring":@((BOOL)(_running && !_waiting && _scene < SceneCount)),
-        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.2"
+        @"target_hz":@60, @"scenes":_results, @"bench_version":@"1.3"
     };
     _json = [NSJSONSerialization dataWithJSONObject:report options:0 error:0];
     if (![_json writeToFile:_path atomically:YES]) {
@@ -179,6 +196,17 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
 }
 
 - (void)clear {
+    _epoch++;
+    [_session invalidateAndCancel];
+    _session = nil;
+    _requests = nil;
+    if (_camera) {
+        AVCaptureSession *old = _camera;
+        [_cameraOutput setSampleBufferDelegate:nil queue:0];
+        _cameraOutput = nil;
+        _camera = nil;
+        [_cameraQueue addOperationWithBlock:^{ [old stopRunning]; }];
+    }
     [_player pause];
     [_screen removeFromSuperlayer];
     _screen = nil;
@@ -292,7 +320,10 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
 
 - (void)webView:(WKWebView *)view didFinishNavigation:(id)navigation {
     (void)navigation;
-    if (_web == view) _loaded = YES;
+    if (_web == view) {
+        _loadMS = (CACurrentMediaTime()-_setup)*1000;
+        _loaded = YES;
+    }
 }
 - (void)webView:(WKWebView *)view didFailNavigation:(id)nav withError:(id)error {
     (void)nav;
@@ -306,10 +337,120 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     if (_web == view) _error = @"网页内容进程退出";
 }
 
+- (void)webView:(WKWebView *)view decidePolicyForNavigationResponse:(WKNavigationResponse *)response
+        decisionHandler:(void (^)(NSInteger))reply {
+    if (view == _web && _scene == Online && response.forMainFrame) {
+        _httpCode = response.response.statusCode;
+        if (_httpCode < 200 || _httpCode >= 300) {
+            _error = [NSString stringWithFormat:@"远程网页 HTTP %ld",_httpCode];
+            reply(0);
+            return;
+        }
+    }
+    reply(1);
+}
+
+- (void)requestSample {
+    unsigned epoch = _epoch;
+    NSString *address = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"BenchProbeURL"];
+    NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:address]
+                                            cachePolicy:1 timeoutInterval:10];
+    double start = CACurrentMediaTime();
+    _sent++;
+    [[_session dataTaskWithRequest:request completionHandler:^(NSData *body, NSHTTPURLResponse *response,
+                                                               NSError *error) {
+        if (epoch != self->_epoch || !self->_running) return;
+        self->_received++;
+        NSInteger code = response.statusCode;
+        double now = CACurrentMediaTime();
+        [self->_requests addObject:@{@"http":@(code), @"error":@(error.code),
+             @"bytes":@(body.length), @"elapsed_ms":@((now-start)*1000)}];
+        if (error || !body.length || code < 200 || code >= 300) {
+            self->_failed++;
+        } else {
+            self->_units += body.length;
+        }
+        self->_transferMS = (now-self->_started)*1000;
+        if (self->_scene == Network && self->_sent < 4) [self requestSample];
+    }] resume];
+}
+
+- (void)startCamera:(AVCaptureDevice *)device {
+    NSError *failure = nil;
+    AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&failure];
+    if (!input) {
+        _error = [NSString stringWithFormat:@"摄像头输入失败 %ld",failure.code];
+        return;
+    }
+    AVCaptureSession *session = [[AVCaptureSession alloc] init];
+    AVCaptureVideoDataOutput *output = [[AVCaptureVideoDataOutput alloc] init];
+    if (![session canAddInput:input]) { _error = @"摄像头输入不受支持"; return; }
+    [session addInput:input];
+    if (![session canAddOutput:output]) { _error = @"摄像头视频输出不可用"; return; }
+    output.alwaysDiscardsLateVideoFrames = YES;
+    [output setSampleBufferDelegate:self queue:&_dispatch_main_q];
+    [session addOutput:output];
+    _cameraOutput = output;
+    _camera = session;
+    _cameraStart = CACurrentMediaTime();
+    [_cameraQueue addOperationWithBlock:^{
+        [session startRunning];
+        if (!session.running) {
+            [[NSOperationQueue mainQueue] addOperationWithBlock:^{
+                if (self->_camera == session) self->_error = @"无法启动摄像头";
+            }];
+        }
+    }];
+}
+
+- (void)openCamera {
+    NSInteger position = _scene == Rear ? 1 : 2;
+    _permission = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithDeviceType:AVCaptureDeviceTypeBuiltInWideAngleCamera
+                                                               mediaType:AVMediaTypeVideo position:position];
+    if (!device) { _error = @"未找到对应广角摄像头"; return; }
+    _cameraFound = YES;
+    if (_permission == 3) { [self startCamera:device]; return; }
+    if (_permission != 0) { _error = _permission == 1 ? @"系统限制相机访问" : @"相机访问被拒绝"; return; }
+    unsigned epoch = _epoch;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL allowed) {
+        [[NSOperationQueue mainQueue] addOperationWithBlock:^{
+            if (epoch != self->_epoch || !self->_running) return;
+            self->_permission = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+            if (allowed) [self startCamera:device];
+            else self->_error = @"相机访问被拒绝";
+        }];
+    }];
+}
+
+- (void)captureOutput:(AVCaptureVideoDataOutput *)output didOutputSampleBuffer:(void *)sample
+       fromConnection:(id)connection {
+    (void)connection;
+    if (_cameraOutput != output || !sample) return;
+    double now = CACurrentMediaTime();
+    if (_firstCameraMS < 0) _firstCameraMS = (now-_cameraStart)*1000;
+    if (_waiting) return;
+    if (_prevCamera) record(&_cameraDeltas,1000*(now-_prevCamera));
+    _prevCamera = now;
+    _units++;
+}
+- (void)captureOutput:(AVCaptureVideoDataOutput *)output didDropSampleBuffer:(void *)sample
+       fromConnection:(id)connection {
+    (void)sample;
+    (void)connection;
+    if (output == _cameraOutput && !_waiting) _dropped++;
+}
+
 - (void)prepare {
     [self clear];
     _error = nil;
     _loaded = NO;
+    _httpCode = _sent = _received = _failed = _dropped = 0;
+    _permission = -1;
+    _firstCameraMS = _transferMS = _loadMS = -1;
+    _cameraFound = NO;
+    _prevCamera = 0;
+    _cameraDeltas = (Series){0};
     _waiting = YES;
     _pass = _frames = _warnings = _units = _cursor = 0;
     _started = _lastUI = _previous = _videoStart = _videoEnd = 0;
@@ -353,12 +494,36 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
             [_items addObject:v];
         }
         break;
+    case Rear:
+    case Front:
+        label(_canvas,rect(16,24,_width-32,48),15,0xc3d7e6,@"只统计送帧时间，不存储画面");
+        [self openCamera];
+        break;
+    case Network:
+    case Parallel: {
+        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        config.timeoutIntervalForResource = 12;
+        _session = [NSURLSession sessionWithConfiguration:config delegate:nil
+                                          delegateQueue:[NSOperationQueue mainQueue]];
+        _requests = [NSMutableArray array];
+        label(_canvas,rect(16,24,_width-32,48),15,0xc3d7e6,@"4 次请求    ·    跳过本地缓存");
+        _marker = panel(_canvas,rect(0,0,80,80),0x6aeace,24);
+        break;
+    }
+    case Online:
     case Web: {
         _web = [[WKWebView alloc] initWithFrame:_canvas.bounds
                          configuration:[[WKWebViewConfiguration alloc] init]];
         _web.navigationDelegate = self;
         _scroll = _web.scrollView;
         [_canvas addSubview:_web];
+        if (_scene == Online) {
+            NSString *url = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"BenchWebURL"];
+            NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:url]
+                                                     cachePolicy:1 timeoutInterval:18];
+            if (![_web loadRequest:request]) _error = @"无法发起网页请求";
+            break;
+        }
         NSString *path = resource(@"page",@"html");
         if (!path || ![_web loadFileURL:[NSURL fileURLWithPath:path]
                  allowingReadAccessToURL:[NSBundle mainBundle].resourceURL]) {
@@ -469,7 +634,11 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         _units += FileBytes*2;
         return;
     }
-    case Video: return;
+    case Video:
+    case Network:
+    case Parallel:
+    case Rear:
+    case Front: return;
     default: break;
     }
     _units++;
@@ -491,6 +660,16 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     }
     if (_error) { [self finish:@"failed" reason:_error]; return; }
     if (_waiting) {
+        if ((_scene == Rear || _scene == Front) && _firstCameraMS < 0) {
+            if (now-_setup > 30) {
+                [self finish:@"failed" reason:_permission == 0 ? @"等待相机授权超时" : @"相机未送出首帧"];
+            }
+            return;
+        }
+        if (_scene == Online && now-_setup > 30) {
+            [self finish:@"failed" reason:_loaded ? @"网页内容不足一屏" : @"远程网页加载超时"];
+            return;
+        }
         if (now-_setup > 90) {
             NSString *reason = @"场景就绪超时";
             if (_player) {
@@ -511,6 +690,9 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
         _videoStart = _videoEnd;
         now = CACurrentMediaTime();
         _started = now;
+        if (_session) {
+            for (int i = 0; i < (_scene == Parallel ? 4 : 1); i++) [self requestSample];
+        }
         _mainCPU = clock_gettime_nsec_np(ThreadCPUClock);
         _processCPU = clock_gettime_nsec_np(ProcessCPUClock);
         _caption.text = [NSString stringWithFormat:@"第 %d / %d 项     ·     采集中",_scene+1,SceneCount];
@@ -522,9 +704,15 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     }
     _previous = now;
     _frames++;
-    if ((elapsed >= 6 && _deltas.count >= 32) || elapsed >= 18 ||
+    if ((elapsed >= 6 && _deltas.count >= 32 && (!_session || _received == 4)) || elapsed >= 18 ||
         _deltas.count == MaxSamples) {
-        if (_player && (_videoEnd-_videoStart < elapsed*.75 || !_screen.readyForDisplay)) {
+        if (_session && (_received != 4 || _failed)) {
+            [self finish:@"failed" reason:_received < 4 ? @"网络请求超时" : @"网络错误或响应无效"];
+        } else if (_camera && (_units < 2 || now-_prevCamera > 1)) {
+            [self finish:@"failed" reason:@"摄像头送帧停滞"];
+        } else if (_scene == Online && !_httpCode) {
+            [self finish:@"failed" reason:@"未确认网页 HTTP 响应"];
+        } else if (_player && (_videoEnd-_videoStart < elapsed*.75 || !_screen.readyForDisplay)) {
             [self finish:@"failed" reason:@"视频时钟停滞或画面未就绪"];
         } else if (_deltas.count < 20) {
             [self finish:@"insufficient" reason:@"有效间隔不足 20 个"];
@@ -558,6 +746,7 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
     summarize(&_deltas);
     summarize(&_work);
     summarize(&_lag);
+    summarize(&_cameraDeltas);
     double p95 = rankMS(&_deltas,95);
     double work95 = rankMS(&_work,95);
     BOOL ok = [status isEqualToString:@"ok"];
@@ -585,6 +774,12 @@ static UIButton *button(UIView *parent, CGRect frame, NSString *name, id target,
                    @"main_cpu_ms":@(cpuMS(_mainCPU,mainEnd)),
                    @"process_cpu_ms":@(cpuMS(_processCPU,processEnd)),
                    @"media_ms":@((_videoEnd-_videoStart)*1000),
+                   @"network":@{@"sent":@(_sent), @"received":@(_received), @"failed":@(_failed),
+                      @"elapsed_ms":@(_transferMS), @"requests":_requests ?: [[NSArray alloc] init],
+                      @"web_http":@(_httpCode), @"web_load_ms":@(_loadMS)},
+                   @"camera":@{@"device_found":@(_cameraFound), @"authorization":@(_permission),
+                      @"first_sample_ms":@(_firstCameraMS), @"dropped":@(_dropped),
+                      @"interval_p95_ms":@(rankMS(&_cameraDeltas,95))},
                    @"player":_player ? @{
                        @"item_ready_ms":@(_itemMS), @"display_ready_ms":@(_displayMS),
                        @"clock_start_ms":@(_clockMS), @"item_status":@(_player.currentItem.status),

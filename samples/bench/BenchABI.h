@@ -37,6 +37,7 @@ extern double sin(double), cos(double);
 - (id)objectForKeyedSubscript:(id)key;
 @end
 @interface NSNumber : NSObject
++ (instancetype)numberWithUnsignedInteger:(NSUInteger)n;
 + (instancetype)numberWithInt:(int)n;
 + (instancetype)numberWithUnsignedInt:(unsigned)n;
 + (instancetype)numberWithLong:(long)n;
