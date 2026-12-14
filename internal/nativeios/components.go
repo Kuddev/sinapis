@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
 	"github.com/Kuddev/sinapis/internal/nativecomponents"
 	"github.com/Kuddev/sinapis/internal/store"
@@ -38,6 +39,20 @@ func (d Driver) installForPlatform(ctx context.Context, work string, p Inputs, g
 	}
 	install := d.InstallComponents
 	if install == nil {
+		if err := ctx.Err(); err != nil {
+			return p, err
+		}
+		// 已固定的旧组件只包含 QEMU。不能下载后覆盖现有 FastQVM，或把旧程序改名使用。
+		var localRuntime string
+		for _, pkg := range packages {
+			if pkg.ID == "ios-engine" && (slices.Contains(pkg.Required, "qemu-system-aarch64.exe") ||
+				slices.Contains(pkg.Required, "qemu-system-aarch64")) {
+				if err := checkEngine(p.Runtime); err != nil {
+					return p, waiting("当前下载包不包含 FastQVM，请将完整引擎放入 %s 后重试（%v）", p.Runtime, err)
+				}
+				localRuntime = p.Runtime
+			}
+		}
 		cache, err := d.downloadCache()
 		if err != nil {
 			return p, err
@@ -45,7 +60,7 @@ func (d Driver) installForPlatform(ctx context.Context, work string, p Inputs, g
 		defer cache.Close()
 		installer := nativecomponents.Installer{Root: filepath.Join(d.Root, "engines", "components"), Cache: cache}
 		install = func(ctx context.Context, emit func(store.Progress)) (nativecomponents.Base, error) {
-			return installer.EnsureBase(ctx, goos+"-"+arch, packages, emit)
+			return installer.EnsureBase(ctx, goos+"-"+arch, localRuntime, packages, emit)
 		}
 	}
 	paths, err := install(ctx, func(update store.Progress) {

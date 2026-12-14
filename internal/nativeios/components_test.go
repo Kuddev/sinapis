@@ -129,4 +129,18 @@ func TestLinuxComponentsPinBeforeDownloadAndReuseVerifiedCache(t *testing.T) {
 	if _, err := d.installForPlatform(context.Background(), work, p, "windows", "amd64", emit); err == nil {
 		t.Fatal("accepted a Linux plan as Windows components")
 	}
+	// 旧计划仍可复用引导 ROM，但不能再取回旧引擎覆盖本机的 FastQVM。
+	packages[0] = nativecomponents.LinuxPackages()[0]
+	if err := writeJSON(plan, packages); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.installForPlatform(context.Background(), work, p, "linux", "amd64", emit); err == nil {
+		t.Fatal("accepted legacy engine without a local FastQVM")
+	}
+	write(t, filepath.Join(p.Runtime, "manifest.json"), []byte(`{"schema":1}`))
+	write(t, engine.NativeExecutable(p.Runtime), []byte("portable"))
+	got, err := d.installForPlatform(context.Background(), work, p, "linux", "amd64", emit)
+	if err != nil || got.Runtime != p.Runtime || got.OpenAVB != installed.OpenAVB || got.OpenSEP != installed.OpenSEP {
+		t.Fatalf("lost portable FastQVM or verified ROMs: %+v %v", got, err)
+	}
 }

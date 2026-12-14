@@ -17,7 +17,7 @@ type Base struct {
 	OpenSEP       string
 }
 
-func (i Installer) EnsureBase(ctx context.Context, platform string, packages []Package, emit func(store.Progress)) (Base, error) {
+func (i Installer) EnsureBase(ctx context.Context, platform, localRuntime string, packages []Package, emit func(store.Progress)) (Base, error) {
 	var result Base
 	needed := map[string]bool{"ios-engine": true, "ios-boot-roms": true}
 	switch platform {
@@ -40,6 +40,11 @@ func (i Installer) EnsureBase(ctx context.Context, platform string, packages []P
 		}
 	}
 	for _, p := range packages {
+		// 使用随包提供的 FastQVM 时仍需独立校验和安装恢复工具与引导 ROM。
+		if p.ID == "ios-engine" && localRuntime != "" {
+			result.Runtime = localRuntime
+			continue
+		}
 		installed, err := i.Ensure(ctx, p, emit)
 		if err != nil {
 			return Base{}, err

@@ -120,7 +120,7 @@ func pipelineCacheEnv(spec vm.Spec) string {
 	return key + root
 }
 
-// NativeExecutable prefers standalone builds and supports pinned older packages.
+// NativeExecutable 只接受 FastQVM，防止旧安装目录悄悄切回其他引擎。
 func NativeExecutable(directory string) string {
 	return nativeExecutableForOS(directory, runtime.GOOS)
 }
@@ -130,15 +130,7 @@ func nativeExecutableForOS(directory, goos string) string {
 	if goos == "windows" {
 		suffix = ".exe"
 	}
-	current := filepath.Join(directory, "sinapis-engine"+suffix)
-	// Keep validation errors visible, including a dangling link at the new path.
-	if _, err := os.Lstat(current); errors.Is(err, os.ErrNotExist) {
-		legacy := filepath.Join(directory, "qemu-system-aarch64"+suffix)
-		if regular(legacy) == nil {
-			return legacy
-		}
-	}
-	return current
+	return filepath.Join(directory, "fastqvm"+suffix)
 }
 
 func localChardev(id, address string, server bool) (string, error) {

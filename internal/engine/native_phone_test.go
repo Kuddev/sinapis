@@ -28,41 +28,19 @@ func nativeFixture(t *testing.T) vm.Spec {
 	return spec
 }
 
-func TestNativeExecutablePrefersStandaloneAndKeepsLegacyPackages(t *testing.T) {
+func TestNativeExecutableRequiresFastQVM(t *testing.T) {
 	for _, platform := range []struct{ goos, suffix string }{{"linux", ""}, {"windows", ".exe"}} {
 		t.Run(platform.goos, func(t *testing.T) {
 			dir := t.TempDir()
-			current := filepath.Join(dir, "sinapis-engine"+platform.suffix)
-			legacy := filepath.Join(dir, "qemu-system-aarch64"+platform.suffix)
-			check := func(want string) {
-				t.Helper()
-				if got := nativeExecutableForOS(dir, platform.goos); got != want {
-					t.Fatalf("selected %q, want %q", got, want)
+			for _, name := range []string{"qemu-system-aarch64", "sinapis-engine"} {
+				if err := os.WriteFile(filepath.Join(dir, name+platform.suffix), []byte("legacy"), 0700); err != nil {
+					t.Fatal(err)
 				}
 			}
-			check(current)
-			if err := os.Mkdir(legacy, 0700); err != nil {
-				t.Fatal(err)
+			want := filepath.Join(dir, "fastqvm"+platform.suffix)
+			if got := nativeExecutableForOS(dir, platform.goos); got != want {
+				t.Fatalf("selected %q, want %q", got, want)
 			}
-			check(current)
-			if err := os.Remove(legacy); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(legacy, []byte("legacy"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			check(legacy)
-			if err := os.WriteFile(current, []byte("standalone"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			check(current)
-			if err := os.Remove(current); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Mkdir(current, 0700); err != nil {
-				t.Fatal(err)
-			}
-			check(current)
 		})
 	}
 }

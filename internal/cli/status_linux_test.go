@@ -39,7 +39,7 @@ func TestNativeBudgetThroughDaemonAndCLI(t *testing.T) {
 			}
 			write(dir, "gfx-res", "393x852")
 			write(engine, "manifest.json", `{"capabilities":{"graphics":true}}`)
-			write(engine, "qemu-system-aarch64", `#!/bin/sh
+			write(engine, "fastqvm", `#!/bin/sh
 i=0
 while test -f ecid && test ! -f exit && test "$i" -lt 200; do
   sleep 0.05

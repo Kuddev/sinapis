@@ -53,6 +53,7 @@ Windows 从原始 IPSW 到首次启动的完整恢复流程仍待闭环，见 [�
 ## Windows 原生启动
 
 将 Windows 启动器解压到可写目录，将原生引擎解压到其中的 `engine` 子目录，保留 DLL 和清单。
+原生 iOS 设备需要 FastQVM（`fastqvm.exe`）。旧版 QEMU 包需要更新引擎后才能启动。
 在启动器目录打开 PowerShell。以下示例登记已置备的 32 GiB 设备，路径和容量按实际配置填写。
 将 `VM_ID` 换成登记返回的标识，已登记的设备跳过 `vm create`。
 

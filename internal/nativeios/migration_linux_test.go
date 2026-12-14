@@ -36,7 +36,7 @@ func TestMigrationChildExit(t *testing.T) {
 	for name, body := range map[string]string{
 		"OpenAVB.bin": "", "OpenSEP.bin": "", "Disk.img": "", "nvram.bin": "", "ecid": "0x42", "gfx-res": "393x852",
 		"manifest.json": `{"schema":1,"capabilities":{"graphics":true}}`,
-		"qemu-system-aarch64": `#!/bin/sh
+		"fastqvm": `#!/bin/sh
 set -eu
 for cache in "$MESA_SHADER_CACHE_DIR" "$SINAPIS_PIPELINE_CACHE_DIR"; do
  test -d "$cache"

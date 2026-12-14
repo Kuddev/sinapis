@@ -62,6 +62,7 @@ See [the repair and validation record](docs/windows-creation-fixes.md).
 ## Native Windows startup
 
 Extract the launcher to a writable directory and the native engine to its `engine` subdirectory.
+Native iOS devices require FastQVM (`fastqvm.exe`). Upgrade the engine before starting a device with an older QEMU package.
 Keep the DLLs and manifests together. Open PowerShell in the launcher directory. This example
 registers a prepared 32 GiB device. Adjust the paths and capacity, then replace `VM_ID` with
 the returned identifier. Skip `vm create` for an existing registration.
