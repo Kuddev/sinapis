@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Kuddev/sinapis/internal/nativevsock"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -193,7 +194,25 @@ func (check *readyCheck) probe(ctx context.Context, p *process, resume vm.GuestP
 func (m *Manager) awaitNativeReady(p *process) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
-	_, _ = m.checkProcessReady(ctx, p, true)
+	_, err := m.checkProcessReady(ctx, p, true)
+	if err == nil || ctx.Err() != context.DeadlineExceeded {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.canProbe(p) || p.record.State != "starting" || p.record.GuestReady || p.readiness != nil {
+		return
+	}
+	// The engine still owns its disks. Keep stop and explicit health checks
+	// available, and never forward guest-provided error bodies to the UI.
+	detail := "等待客体就绪超时，已停止后台探测。"
+	if errors.Is(err, nativevsock.ErrGuestReset) {
+		detail += "客体重置了 vsock 连接。"
+	}
+	p.record.Detail = detail + "引擎仍持有磁盘，可重新检查客体健康状态或请求正常关机。"
+	if m.OnState != nil {
+		m.OnState(p.record)
+	}
 }
 
 func (m *Manager) confirmNativeReady(p *process) {

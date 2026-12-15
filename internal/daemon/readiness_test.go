@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/guest"
+	"github.com/Kuddev/sinapis/internal/nativevsock"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -176,6 +178,80 @@ func TestReadinessDoesNotReviveExitedOrReplacedProcess(t *testing.T) {
 	m.confirmNativeReady(p)
 	if p.record.GuestReady {
 		t.Fatal("late health accepted for replaced process")
+	}
+}
+
+func TestBackgroundReadinessDeadlineAndLateHealth(t *testing.T) {
+	m := NewManager(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		ready := make(chan struct{})
+		close(ready)
+		ok := false
+		probe := warmHealthProbe{health: func(ctx context.Context) error {
+			if ok {
+				return nil
+			}
+			return errors.New("private diagnostic")
+		}}
+		p := &process{record: vm.Record{Spec: vm.Spec{ID: "phone", Engine: "sinapis-ios"}, State: "starting"},
+			done: make(chan struct{}), channels: &nativeChannels{ready: ready, probe: probe}}
+		m.active["phone"] = p
+		var events []vm.Record
+		m.OnState = func(r vm.Record) { events = append(events, r) }
+		start := time.Now()
+		m.awaitNativeReady(p)
+		if time.Since(start) != 45*time.Minute || len(events) != 1 || !strings.Contains(p.record.Detail, "超时") || strings.Contains(p.record.Detail, "private") {
+			t.Fatal("missing or unsafe timeout event", p.record.Detail, len(events))
+		}
+		if p.record.State != "starting" || p.record.GuestReady || p.readiness != nil || m.active["phone"] != p {
+			t.Fatal("timeout lost ownership or reported success", p.record)
+		}
+		ok = true
+		r, err := m.WaitReady(t.Context(), "phone")
+		if err != nil || !r.GuestReady || r.State != "running" || len(events) != 2 || strings.Contains(r.Detail, "超时") {
+			t.Fatal("late health failed to replace the timeout", r, err, events)
+		}
+	})
+}
+
+func TestBackgroundTimeoutOnlyUpdatesCurrentStartup(t *testing.T) {
+	for _, state := range []string{"starting", "paused", "stopping", "replaced", "ready"} {
+		t.Run(state, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			synctest.Test(t, func(t *testing.T) {
+				ready := make(chan struct{})
+				close(ready)
+				probe := warmHealthProbe{health: func(context.Context) error {
+					return &net.OpError{Op: "dial", Net: "vsock", Err: nativevsock.ErrGuestReset}
+				}}
+				p := &process{record: vm.Record{Spec: vm.Spec{ID: "vm"}, State: "starting", Detail: "original"},
+					done: make(chan struct{}), channels: &nativeChannels{ready: ready, probe: probe}}
+				m.active["vm"] = p
+				events := 0
+				m.OnState = func(vm.Record) { events++ }
+				finished := make(chan struct{})
+				go func() { m.awaitNativeReady(p); close(finished) }()
+				synctest.Wait()
+				m.mu.Lock()
+				switch state {
+				case "replaced":
+					m.active["vm"] = &process{}
+				case "ready":
+					p.record.State, p.record.GuestReady = "running", true
+				default:
+					p.record.State = state
+				}
+				m.mu.Unlock()
+				<-finished
+				if state == "starting" {
+					if events != 1 || !strings.Contains(p.record.Detail, "vsock") {
+						t.Fatal("reset not reported", events, p.record)
+					}
+				} else if events != 0 || p.record.Detail != "original" {
+					t.Fatal("stale timeout overwrote current status", events, p.record)
+				}
+			})
+		})
 	}
 }
 

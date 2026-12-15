@@ -55,6 +55,34 @@ func testPair(t *testing.T, allocation uint32) (*Mux, net.Conn, net.Conn, packet
 	return nil, nil, nil, packet{}
 }
 
+func TestGuestResetReachesDialer(t *testing.T) {
+	host, peer := net.Pipe()
+	defer peer.Close()
+	m, err := New(host, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.DialContext(ctx, 1339)
+		done <- err
+	}()
+	peer.SetDeadline(time.Now().Add(2 * time.Second))
+	p, err := readPacket(peer)
+	if err != nil || p.op != request {
+		t.Fatal(p, err)
+	}
+	if err := writePacket(peer, packet{src: p.dst, dst: p.src, sport: p.dport, dport: p.sport, op: reset}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrGuestReset) {
+		t.Fatal("missing peer reset", err)
+	}
+}
+
 func TestStreamCreditsAndGuestEOF(t *testing.T) {
 	_, peer, c, p := testPair(t, 4)
 	writeDone := make(chan error, 1)

@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// ErrGuestReset indicates that the peer returned a reset for this stream.
+var ErrGuestReset = errors.New("guest reset vsock connection")
+
 // Mux owns one private engine chardev. Queues and receive windows are bounded.
 // Guest-initiated connections are refused: the guest cannot dial host services.
 type Mux struct {
@@ -170,7 +173,7 @@ func (m *Mux) receive(p packet) error {
 				s.connected = true
 			}
 		case reset:
-			s.err = errors.New("guest reset vsock connection")
+			s.err = ErrGuestReset
 		case shutdown:
 			if p.flags&^uint32(3) != 0 {
 				s.err = errors.New("invalid vsock shutdown flags")
