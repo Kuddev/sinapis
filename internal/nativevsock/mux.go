@@ -22,6 +22,7 @@ type Mux struct {
 	mu        sync.Mutex
 	streams   map[uint32]*Conn
 	next      uint32
+	received  bool // 包括已释放流的迟到回包
 	err       error
 	done      chan struct{}
 	out       chan packet
@@ -43,12 +44,39 @@ func (m *Mux) Close() error { m.fail(net.ErrClosed); m.wg.Wait(); return nil }
 
 func (m *Mux) Done() <-chan struct{} { return m.done }
 
+// SilentIdle 用于跳过无须查询引擎的情况。回收时必须在锁内重新确认。
+func (m *Mux) SilentIdle() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.silentIdleLocked()
+}
+
+func (m *Mux) silentIdleLocked() bool {
+	return m.err == nil && !m.received && len(m.streams) == 0
+}
+
+// RetireIfSilent 仅回收从未收到客体包且当前没有任何流的连接。
+// 检查和禁止后续拨号共用同一把锁，调用方另行确认冷启动恢复条件。
+func (m *Mux) RetireIfSilent() bool {
+	m.mu.Lock()
+	if !m.silentIdleLocked() {
+		m.mu.Unlock()
+		return false
+	}
+	m.failAndUnlock(net.ErrClosed)
+	return true
+}
+
 func (m *Mux) fail(err error) {
 	m.mu.Lock()
 	if m.err != nil {
 		m.mu.Unlock()
 		return
 	}
+	m.failAndUnlock(err)
+}
+
+func (m *Mux) failAndUnlock(err error) {
 	m.err = err
 	close(m.done)
 	for _, s := range m.streams {
@@ -146,6 +174,7 @@ func (m *Mux) receive(p packet) error {
 		return errors.New("vsock peer CID mismatch")
 	}
 	m.mu.Lock()
+	m.received = true
 	s := m.streams[p.dport]
 	if s == nil || s.remote != p.sport {
 		m.mu.Unlock()

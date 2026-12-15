@@ -81,6 +81,9 @@ func TestGuestResetReachesDialer(t *testing.T) {
 	if err := <-done; !errors.Is(err, ErrGuestReset) {
 		t.Fatal("missing peer reset", err)
 	}
+	if m.SilentIdle() || m.RetireIfSilent() {
+		t.Fatal("retired a mux after a guest reset")
+	}
 }
 
 func TestSilentHandshakeReleasesOnlyItsStream(t *testing.T) {
@@ -116,11 +119,53 @@ func TestSilentHandshakeReleasesOnlyItsStream(t *testing.T) {
 			}
 		}
 		t.Log("six unanswered requests, six resets, no streams, transport open after", time.Since(start))
+		if !m.SilentIdle() {
+			t.Fatal("silent transport still busy")
+		}
+		// 已超时的流也可能收到迟到的 reset，不能再按静默连接处理。
+		if err := writePacket(peer, packet{src: 3, dst: 2, sport: 1339, dport: prev, op: reset}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if m.SilentIdle() || m.RetireIfSilent() {
+			t.Fatal("ignored late reply")
+		}
 	})
 }
 
+func TestRetireSilentTransportRejectsConcurrentDial(t *testing.T) {
+	host, peer := net.Pipe()
+	defer peer.Close()
+	m, err := New(host, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	peer.SetDeadline(time.Now().Add(2 * time.Second))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := m.DialContext(ctx, 1339); done <- err }()
+	if p, err := readPacket(peer); err != nil || p.op != request || m.RetireIfSilent() {
+		t.Fatal("unprotected concurrent dial", p, err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if !m.RetireIfSilent() || m.RetireIfSilent() {
+		t.Fatal("expected exactly one retirement")
+	}
+	if _, err := m.DialContext(t.Context(), 1339); !errors.Is(err, net.ErrClosed) {
+		t.Fatal(err)
+	}
+}
+
 func TestStreamCreditsAndGuestEOF(t *testing.T) {
-	_, peer, c, p := testPair(t, 4)
+	mux, peer, c, p := testPair(t, 4)
+	if mux.RetireIfSilent() {
+		t.Fatal("retired connected stream")
+	}
 	writeDone := make(chan error, 1)
 	go func() {
 		n, err := c.Write([]byte("abcdefgh"))
