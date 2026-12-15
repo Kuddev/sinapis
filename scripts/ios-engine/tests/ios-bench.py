@@ -315,16 +315,18 @@ class Tablet:
             events.append(dict(type="btn", data=dict(button="left", down=down)))
         self.command("input-send-event", events=events)
 
-    def type_search(self):
+    def type_search(self, burst=False):
         # 只发送 IPA 预设的序列，每次按下都在独立的 QMP 事件中释放。
         for code in (*"fastx", "backspace", *"qvm", "ret"):
             key = dict(type="qcode", data=code)
             try:
                 self.command("input-send-event", events=[dict(type="key", data=dict(key=key, down=True))])
-                time.sleep(.035)
+                if not burst:
+                    time.sleep(.035)
             finally:
                 self.command("input-send-event", events=[dict(type="key", data=dict(key=key, down=False))])
-            time.sleep(.115)
+            if not burst:
+                time.sleep(.115)
 
     def swipe(self, scene, index, duration):
         pos = position(scene, index, 0)
@@ -359,7 +361,8 @@ def position(scene, index, t):
 
 
 class TouchDriver:
-    def __init__(self, endpoint, typing=False):
+    def __init__(self, endpoint, typing=False, burst=False):
+        self.burst = burst
         self.family, self.address = touch_endpoint(endpoint)
         self.sent = dict.fromkeys(("typing",) if typing else TOUCH_SCENES, 0)
 
@@ -409,7 +412,8 @@ class TouchDriver:
                 start_ns = time.perf_counter_ns()
                 first = tablet.sequence
                 if active == "typing":
-                    tablet.type_search()
+                    print("typing mode", "burst" if self.burst else "paced", flush=True)
+                    tablet.type_search(burst=self.burst)
                 else:
                     tablet.swipe(active, index, duration)
                 end_ns = time.perf_counter_ns()
@@ -788,6 +792,8 @@ def main(argv=None):
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--touch-qmp", help="control QMP socket path or 127.0.0.1:PORT for touch scenes")
     inputs.add_argument("--typing-qmp", help="local control QMP for the native typing suite only")
+    parser.add_argument("--typing-burst", action="store_true",
+                        help="send the fixed typing sequence without added delays, still awaiting each QMP reply")
     parser.add_argument("--baseline", type=Path, help="prior local JSON report for A/B comparison")
     parser.add_argument("--host-samples", type=Path, help="join Windows host JSONL by IPA run and scene")
     parser.add_argument("--cpu-log", type=Path, help="FastQVM engine.log with FASTQVM_CPU_PROFILE=1")
@@ -800,6 +806,8 @@ def main(argv=None):
     if args.capture or args.qmp or args.bundle:
         if args.report or not (args.capture and args.qmp and args.bundle):
             parser.error("--capture, --qmp and --bundle require each other and live collection")
+    if args.typing_burst and not args.typing_qmp:
+        parser.error("--typing-burst requires --typing-qmp")
     input_qmp = args.touch_qmp or args.typing_qmp
     if args.report and (args.ipa or args.data_container or args.launch or args.restart or args.out or input_qmp):
         parser.error("--report cannot be combined with live collection options")
@@ -812,7 +820,7 @@ def main(argv=None):
     try:
         baseline = validate(json.loads(args.baseline.read_bytes())) if args.baseline else None
         display = DisplaySamples(args) if args.capture else None
-        touch = TouchDriver(input_qmp, typing=bool(args.typing_qmp)) if input_qmp else None
+        touch = TouchDriver(input_qmp, typing=bool(args.typing_qmp), burst=args.typing_burst) if input_qmp else None
         if display and touch and touch_endpoint(args.qmp) == (touch.family, touch.address):
             raise ValueError("use separate capture and touch QMP sockets")
         report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args, display, touch)

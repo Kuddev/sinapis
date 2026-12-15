@@ -77,6 +77,22 @@ python ios-bench.py --report D:\Lab\auto.json --host-samples D:\Lab\host.jsonl -
 
 诊断日志含客体地址，保存在仓库外。采样会增加退出次数，正式性能对比请关闭开关。
 
+## 连续键入与退格
+
+使用 `samples/bench/build.py --typing` 构建专用包。第一轮用 `--typing-qmp` 正常键入，
+第二轮对同一台已解锁的测试机加 `--typing-burst`。两轮使用不同的报告文件。
+
+```sh
+python3 ios-bench.py --tcp "$GUEST" --typing-qmp "$QMP" --ipa "$IPA" --launch --out paced.json
+python3 ios-bench.py --tcp "$GUEST" --typing-qmp "$QMP" --typing-burst --restart --out burst.json
+```
+
+正常键入在按下后等待 35 毫秒，释放后等待 115 毫秒。突发模式去掉这两段等待，
+仍逐个等待 QMP 回执。两轮均须确认应用在前台且文本框进入测量阶段，按固定顺序输入
+`fastx`、退格、`qvm` 和回车，每轮只发送一次。核对日志中的发送耗时、20 个 QMP 回执
+和应用报告的 `extra.typing`，其中应有 9 次编辑、0 次顺序错误并成功提交。
+这项测试覆盖 UIKit 文本框。Safari 网页和地址栏需分别验证。
+
 ## 原生手势压力测试
 
 使用 SinapisBench 1.4 的 `--touch` 构建。将 `--touch-qmp` 指向同一台 VM 的控制套接字，保持设备解锁，测试期间不要手动操作。

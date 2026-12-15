@@ -421,9 +421,10 @@ class BenchTests(unittest.TestCase):
             driver.observe(doc, guest, time.monotonic())
         self.assertEqual(events, [])
         guest.rpc.return_value = {"bundle_id": bench.BUNDLE, "verified": True}
-        with mock.patch.object(bench.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(bench.time, "sleep") as pause, contextlib.redirect_stdout(io.StringIO()):
             for _ in range(2):
                 driver.observe(doc, guest, time.monotonic())
+        self.assertEqual(pause.call_args_list, [mock.call(.035), mock.call(.115)] * 10)
         actual = [(e[0]["data"]["key"]["data"], e[0]["data"]["down"]) for e in events]
         codes = (*"fastx", "backspace", *"qvm", "ret")
         self.assertEqual(actual, [(code, down) for code in codes for down in (True, False)])
@@ -432,6 +433,28 @@ class BenchTests(unittest.TestCase):
         self.assertTrue(driver.summarize(result))
         row["mismatches"] = 1
         self.assertFalse(driver.summarize(result))
+
+    def test_typing_burst_keeps_all_key_transitions_and_only_sends_once(self):
+        addr, events = self.serve_qmp()
+        driver = bench.TouchDriver(addr, typing=True, burst=True)
+        doc = report(complete=False, active="typing", measuring=True, scenes=[])
+        guest = mock.Mock(deadline=time.monotonic()+10)
+        guest.rpc.return_value = {"bundle_id": bench.BUNDLE, "verified": True}
+        with mock.patch.object(bench.time, "sleep") as pause, contextlib.redirect_stdout(io.StringIO()):
+            driver.observe(dict(doc, measuring=False), guest, time.monotonic())
+            self.assertEqual(events, [])
+            for _ in range(2):
+                driver.observe(doc, guest, time.monotonic())
+            pause.assert_not_called()
+        guest.rpc.assert_called_once_with("apps.foreground", timeout=10)
+        self.assertEqual([(e[0]["data"]["key"]["data"], e[0]["data"]["down"]) for e in events],
+                         [(key, down) for key in (*"fastx", "backspace", *"qvm", "ret") for down in (True, False)])
+
+    def test_typing_burst_requires_typing_qmp(self):
+        with self.assertRaises(SystemExit) as err:
+            self.run_cli("--tcp", "localhost:1234", "--out", self.out, "--typing-burst")
+        self.assertEqual(err.exception.code, 2)
+        self.assertFalse(self.out.exists())
 
     def test_slow_foreground_rechecks_the_same_live_touch_scene(self):
         addr, _ = self.serve_qmp()
