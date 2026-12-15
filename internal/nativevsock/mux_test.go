@@ -83,6 +83,42 @@ func TestGuestResetReachesDialer(t *testing.T) {
 	}
 }
 
+func TestSilentHandshakeReleasesOnlyItsStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host, peer := net.Pipe()
+		defer peer.Close()
+		m, err := New(host, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		start := time.Now()
+		var prev uint32
+		for i := range 6 {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			done := make(chan error, 1)
+			go func() { _, err := m.DialContext(ctx, 1339); done <- err }()
+			p, err := readPacket(peer)
+			if err != nil || p.op != request || p.sport == prev {
+				t.Fatal(i, p, err)
+			}
+			prev = p.sport
+			r, err := readPacket(peer)
+			cancel()
+			if err != nil || r.op != reset || r.sport != p.sport || !errors.Is(<-done, context.DeadlineExceeded) {
+				t.Fatal(i, r, err)
+			}
+			m.mu.Lock()
+			live, streams := m.err == nil, len(m.streams)
+			m.mu.Unlock()
+			if !live || streams != 0 || time.Since(start) != time.Duration(i+1)*10*time.Second {
+				t.Fatal(i, live, streams, time.Since(start))
+			}
+		}
+		t.Log("six unanswered requests, six resets, no streams, transport open after", time.Since(start))
+	})
+}
+
 func TestStreamCreditsAndGuestEOF(t *testing.T) {
 	_, peer, c, p := testPair(t, 4)
 	writeDone := make(chan error, 1)
