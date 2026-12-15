@@ -72,9 +72,11 @@ func (m *Manager) checkProcessReady(ctx context.Context, p *process, background 
 			var resume vm.GuestProfileID
 			if p.warmStart && p.record.State == "starting" {
 				resume = p.record.NativeGuestID()
+			} else if p.channels.canResetVSock != nil && !p.warmStart && p.record.State == "starting" && !p.record.GuestReady {
+				probeCtx = context.WithValue(probeCtx, coldProbeDial{}, true)
 			}
 			m.mu.Unlock()
-			err := check.probe(probeCtx, p, resume)
+			err := m.probeReady(probeCtx, check, p, resume)
 			cancel()
 			if err == nil {
 				m.confirmNativeReady(p)
@@ -115,7 +117,52 @@ func (m *Manager) checkProcessReady(ctx context.Context, p *process, background 
 	}
 }
 
-func (check *readyCheck) probe(ctx context.Context, p *process, resume vm.GuestProfileID) error {
+// 仅在冷启动探测收到连续三轮完整握手超时后调用。查询期间不持有
+// Manager.mu，返回后再次确认进程、绑定和流都没有被替换或启用。
+func (m *Manager) retrySilentVSock(ctx context.Context, check *readyCheck, p *process, mux *nativevsock.Mux) {
+	s := p.channels
+	if s.canResetVSock == nil || !mux.SilentIdle() {
+		return
+	}
+	eligible := func() bool {
+		return m.canProbe(p) && p.readiness == check && p.record.State == "starting" &&
+			!p.record.GuestReady && !p.warmStart && !p.recovering && p.bootLog == nil &&
+			p.record.NativeGuestID() == vm.IOSARM64 && !s.resetAttempted && ctx.Err() == nil
+	}
+	m.mu.Lock()
+	if !eligible() || !p.control.TryLock() {
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Unlock()
+	defer p.control.Unlock()
+	query, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if !s.canResetVSock(query) || query.Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !eligible() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-p.done:
+		return
+	case <-s.closed:
+		return
+	default:
+	}
+	if s.mux == mux && mux.RetireIfSilent() {
+		s.resetAttempted = true
+		s.mux = nil
+		s.ready = make(chan struct{})
+	}
+}
+
+func (m *Manager) probeReady(ctx context.Context, check *readyCheck, p *process, resume vm.GuestProfileID) error {
 	go func() {
 		select {
 		case <-p.done:
@@ -144,6 +191,8 @@ func (check *readyCheck) probe(ctx context.Context, p *process, resume vm.GuestP
 		delay, ceiling, window = 25*time.Millisecond, 250*time.Millisecond, 10*time.Second
 	}
 	until := time.Now().Add(window)
+	var silent *nativevsock.Mux
+	var consecutive int
 	var timer *time.Timer
 	for {
 		if err := ctx.Err(); err != nil {
@@ -165,6 +214,19 @@ func (check *readyCheck) probe(ctx context.Context, p *process, resume vm.GuestP
 		stop()
 		if last == nil {
 			return ctx.Err()
+		}
+		var timeoutErr *handshakeTimeout
+		if errors.As(last, &timeoutErr) {
+			if silent != timeoutErr.mux {
+				silent, consecutive = timeoutErr.mux, 0
+			}
+			consecutive++
+			if consecutive == 3 {
+				m.retrySilentVSock(ctx, check, p, silent)
+				consecutive = 0
+			}
+		} else {
+			silent, consecutive = nil, 0
 		}
 		// Back off between attempt starts. A slow failure already paid the delay.
 		wait := delay - time.Since(start)

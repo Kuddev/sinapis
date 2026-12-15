@@ -33,6 +33,9 @@ type nativeChannels struct {
 	closed      chan struct{}
 	once        sync.Once
 	wg          sync.WaitGroup
+
+	canResetVSock  func(context.Context) bool
+	resetAttempted bool // 由 Manager.mu 保护，与引擎进程同寿命
 }
 
 func prepareNative(spec *vm.Spec, qmp string, translationThreads int) (*exec.Cmd, *nativeChannels, error) {
@@ -80,6 +83,9 @@ func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first 
 		// The first ExtraFile becomes fd 3. Ownership locks are appended later.
 		cmd.ExtraFiles = append(cmd.ExtraFiles, ram)
 	}
+	if !first && spec.NativeGuestID() == vm.IOSARM64 && qmp != "" {
+		s.canResetVSock = func(ctx context.Context) bool { return engine.CanResetVSock(ctx, qmp) }
+	}
 	s.probe, err = bind(s, spec)
 	if err != nil {
 		s.Close()
@@ -90,21 +96,41 @@ func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first 
 	return cmd, s, nil
 }
 
+// 通过本轮 HTTP 错误链携带代次，避免已取消请求遗留的异步拨号参与恢复。
+type coldProbeDial struct{}
+type handshakeTimeout struct{ mux *nativevsock.Mux }
+
+func (*handshakeTimeout) Error() string { return context.DeadlineExceeded.Error() }
+func (*handshakeTimeout) Unwrap() error { return context.DeadlineExceeded }
+
 func (s *nativeChannels) dialGuest(ctx context.Context, port uint32) (net.Conn, error) {
+	s.mu.Lock()
+	mux, ready := s.mux, s.ready
+	s.mu.Unlock()
+	bound := mux != nil
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-s.closed:
 		return nil, net.ErrClosed
-	case <-s.bindingReady():
+	case <-ready:
 	}
-	s.mu.Lock()
-	mux := s.mux
-	s.mu.Unlock()
-	if mux == nil {
-		return nil, errors.New("引擎客体通道尚未就绪")
+	if !bound {
+		s.mu.Lock()
+		mux = s.mux
+		s.mu.Unlock()
+		if mux == nil {
+			return nil, errors.New("引擎客体通道尚未就绪")
+		}
 	}
-	return mux.DialContext(ctx, port)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := mux.DialContext(ctx, port)
+	if bound && err == context.DeadlineExceeded && ctx.Err() == context.DeadlineExceeded && ctx.Value(coldProbeDial{}) == true {
+		return nil, &handshakeTimeout{mux}
+	}
+	return conn, err
 }
 
 // Each disconnected interval has its own signal. A first-boot notification
