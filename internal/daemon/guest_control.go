@@ -16,6 +16,34 @@ import (
 
 const guestFileLimit = 8 << 30
 
+// ResumeUnlockPhase identifies the four explicit stages of resume-and-unlock (E04).
+type ResumeUnlockPhase string
+
+const (
+	ResumePhaseResumed         ResumeUnlockPhase = "resumed"
+	ResumePhaseUnlockRequested ResumeUnlockPhase = "unlock_requested"
+	ResumePhaseUnlockConfirmed ResumeUnlockPhase = "unlock_confirmed"
+	ResumePhaseUnlockFailed    ResumeUnlockPhase = "unlock_failed"
+)
+
+// ResumeUnlockStatus reports the structured 4-phase progression and explicit
+// failure classification for vm.guest.resume_unlock (E04).
+type ResumeUnlockStatus struct {
+	ID              string                  `json:"id"`
+	State           string                  `json:"state"`
+	Phase           ResumeUnlockPhase       `json:"phase"`
+	Phases          []ResumeUnlockPhase     `json:"phases"`
+	Resumed         bool                    `json:"resumed"`
+	UnlockRequested bool                    `json:"unlock_requested"`
+	UnlockConfirmed bool                    `json:"unlock_confirmed"`
+	GuestReady      bool                    `json:"guest_ready"`
+	FailureKind     guest.UnlockFailureKind `json:"failure_kind,omitempty"`
+	FailureReason   string                  `json:"failure_reason,omitempty"`
+	Awake           guest.TriState          `json:"awake,omitempty"`
+	AwakeConfirmed  bool                    `json:"awake_confirmed"`
+	LegacyReply     bool                    `json:"legacy_reply,omitempty"`
+}
+
 // An active process holds the validated spec and package lock. Only legacy
 // aliases need a disk lookup. Callers must still check the live generation.
 func (m *Manager) activeID(id string) (string, error) {
@@ -37,16 +65,30 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	if r.Action == "vm.guest.resume_unlock" {
-		record, err := m.setPaused(ctx, r.ID, false, true)
+		record, status, err := m.setPausedWithUnlock(ctx, r.ID, false, true)
 		if record.State != "starting" && record.State != "running" {
 			return uiapi.Event{}, err
 		}
-		event, encodeErr := guestResult(map[string]any{
-			"id": record.ID, "state": record.State, "resumed": true,
-			"unlock_confirmed": err == nil, "guest_ready": record.GuestReady,
-		})
+		status.ID = record.ID
+		status.State = record.State
+		status.Resumed = true
+		status.GuestReady = record.GuestReady
+		if err == nil {
+			status.UnlockConfirmed = true
+			if status.Phase == "" {
+				status.Phase = ResumePhaseUnlockConfirmed
+			}
+		} else {
+			status.UnlockConfirmed = false
+			status.Phase = ResumePhaseUnlockFailed
+			if status.FailureReason == "" {
+				status.FailureReason = err.Error()
+			}
+		}
+		event, encodeErr := guestResult(status)
 		if err != nil {
 			event.Stage = "设备已恢复，解锁未确认"
+			event.Detail = status.FailureReason
 		} else {
 			event.Stage = "设备已恢复并解锁"
 		}
@@ -55,12 +97,23 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 	if r.Action == "vm.guest.shutdown" {
 		record, err := m.Stop(ctx, r.ID)
 		if err != nil {
+			var stopErr *StopError
+			if errors.As(err, &stopErr) {
+				event, encodeErr := guestResult(stopErr.Outcome)
+				event.Stage = stopErr.Outcome.Stage
+				event.Detail = stopErr.Outcome.Detail
+				return event, errors.Join(err, encodeErr)
+			}
 			return uiapi.Event{}, err
 		}
 		if record.State != "stopped" {
-			return uiapi.Event{}, errors.New("引擎未正常退出")
+			outcome := BuildStopOutcome(StopStateStillStopping, record.ID, record.State, record.Detail, true, true, hasRunMarker(record.Directory))
+			event, encodeErr := guestResult(outcome)
+			event.Stage = outcome.Stage
+			return event, errors.Join(errors.New("引擎未正常退出"), encodeErr)
 		}
-		return guestResult(map[string]string{"state": record.State})
+		outcome := BuildStopOutcome(StopStateExitedNormally, record.ID, record.State, "", false, false, false)
+		return guestResult(outcome)
 	}
 	id, err := m.activeID(r.ID)
 	if err != nil {
@@ -74,7 +127,7 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 	}
 	m.mu.Lock()
 	p := m.active[id]
-	if p == nil || p.channels == nil || p.channels.probe == nil || p.restoring || !p.record.GuestReady || p.record.State != "running" {
+	if p == nil || !m.evaluateGatesLocked(p).GuestService.Allowed {
 		m.mu.Unlock()
 		return uiapi.Event{}, errors.New("设备未运行或客体尚未就绪")
 	}
@@ -82,6 +135,7 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 		m.mu.Unlock()
 		return uiapi.Event{}, errors.New("设备正在处理另一项控制操作")
 	}
+	gen := p.generation
 	m.mu.Unlock()
 	defer p.control.Unlock()
 	go func() {
@@ -94,7 +148,7 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 	current := func() error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if m.active[id] != p || p.record.State != "running" || !p.record.GuestReady {
+		if m.active[id] != p || p.generation != gen || !m.evaluateGatesLocked(p).GuestService.Allowed {
 			return errors.New("操作期间客体已退出或重启")
 		}
 		return ctx.Err()
@@ -111,6 +165,11 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 	if err := current(); err != nil {
 		return uiapi.Event{}, err
 	}
+	m.mu.Lock()
+	if m.active[id] == p && p.bootTiming != nil {
+		p.bootTiming.markFirstEffectiveOp(r.Action)
+	}
+	m.mu.Unlock()
 	event, err := guestResult(result)
 	event.Launched = r.Action == "vm.guest.launch"
 	return event, err
@@ -119,22 +178,56 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 // Called with p.control held. Health and display must be able to progress
 // independently while SpringBoard handles this one explicit request.
 func (m *Manager) unlockResumedPhone(ctx context.Context, p *process) (vm.Record, error) {
+	record, _, err := m.unlockResumedPhoneWithStatus(ctx, p)
+	return record, err
+}
+
+func (m *Manager) unlockResumedPhoneWithStatus(ctx context.Context, p *process) (vm.Record, ResumeUnlockStatus, error) {
+	status := ResumeUnlockStatus{
+		Phase:           ResumePhaseUnlockRequested,
+		Phases:          []ResumeUnlockPhase{ResumePhaseResumed, ResumePhaseUnlockRequested},
+		Resumed:         true,
+		UnlockRequested: true,
+		Awake:           guest.TriUnknown,
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	ctx = context.WithValue(ctx, warmDialDeadline{}, deadline)
 	client := iosProbeClient(p.channels.dialGuest)
 	defer client.Close()
-	err := client.UnlockScreenOnce(ctx)
+	result, err := client.UnlockScreenOnceWithResult(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.canProbe(p) || p.record.State == "paused" {
-		return vm.Record{}, errors.New("设备进程已退出或切换，解锁结果已失效")
+		status.Phase = ResumePhaseUnlockFailed
+		status.Phases = append(status.Phases, ResumePhaseUnlockFailed)
+		status.FailureReason = "设备进程已退出或切换，解锁结果已失效"
+		return vm.Record{}, status, errors.New(status.FailureReason)
+	}
+	status.ID = p.record.ID
+	status.State = p.record.State
+	status.GuestReady = p.record.GuestReady
+	status.Awake = result.Awake
+	status.AwakeConfirmed = result.AwakeConfirmed
+	status.LegacyReply = result.LegacyReply
+	if result.AwakeConfirmed {
+		p.bootTiming.markScreenAwake("resume_unlock")
 	}
 	if err != nil {
-		return p.record, errors.Join(errors.New("引擎已恢复，客体未确认解锁"), err)
+		status.Phase = ResumePhaseUnlockFailed
+		status.Phases = append(status.Phases, ResumePhaseUnlockFailed)
+		status.FailureKind = guest.ClassifyUnlockError(err)
+		status.FailureReason = err.Error()
+		return p.record, status, errors.Join(errors.New("引擎已恢复，客体未确认解锁"), err)
 	}
-	return p.record, nil
+	// The single-shot RPC only succeeds after confirming both awake and unlocked.
+	p.bootTiming.markUnlock("resume_unlock")
+	p.bootTiming.markFirstEffectiveOp("vm.guest.resume_unlock")
+	status.Phase = ResumePhaseUnlockConfirmed
+	status.Phases = append(status.Phases, ResumePhaseUnlockConfirmed)
+	status.UnlockConfirmed = true
+	return p.record, status, nil
 }
 
 func guestResult(result any) (uiapi.Event, error) {

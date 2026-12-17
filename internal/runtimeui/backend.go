@@ -218,6 +218,22 @@ func (b *Backend) Run(ctx context.Context, request uiapi.Request, emit func(uiap
 			}
 			event, err = b.snapshotEvent(ctx, stage)
 			event.Detail = record.Detail
+		} else if request.Action == "stop" {
+			var outcomeErr interface {
+				StopOutcomeJSON() ([]byte, string, string)
+			}
+			if errors.As(err, &outcomeErr) {
+				raw, stage, detail := outcomeErr.StopOutcomeJSON()
+				if len(raw) > 0 {
+					event.ResultJSON = raw
+				}
+				if stage != "" {
+					event.Stage = stage
+				}
+				if detail != "" {
+					event.Detail = detail
+				}
+			}
 		}
 	case "logs":
 		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)

@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/Kuddev/sinapis/internal/apiv1"
 	"github.com/Kuddev/sinapis/internal/guest"
@@ -131,7 +133,10 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if *force || *endpoint != "" || *cid != 3 {
 			return errors.New("继续并解锁只能使用已登记的设备 ID")
 		}
-		return apiClientRun(ctx, client, uiapi.Request{Action: "vm.guest.resume_unlock", ID: request.ID}, out, errOut)
+		if wantsJSON(ctx) {
+			return apiClientRun(ctx, client, uiapi.Request{Action: "vm.guest.resume_unlock", ID: request.ID}, out, errOut)
+		}
+		return runResumeUnlock(ctx, client, request.ID, out, errOut)
 	}
 	if command == "status" && wantsJSON(ctx) {
 		result, err := client.Execute(ctx, apiv1.Operation(request), nil)
@@ -156,6 +161,9 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	result, err := client.Run(ctx, request, nil)
 	if err != nil {
+		if command == "stop" && len(result.ResultJSON) > 0 {
+			writeStopRecoveryGuidance(errOut, result.ResultJSON)
+		}
 		return err
 	}
 	if command == "list" {
@@ -314,4 +322,63 @@ func vmRecord(d uiapi.Device) vmStatus {
 		State:        d.State, Detail: d.Detail, Log: d.LogPath,
 	}
 	return vmStatus{Record: r, AutoCompact: d.AutoCompact, LastIPASigningFallback: d.LastIPASigningFallback}
+}
+
+func runResumeUnlock(ctx context.Context, client *apiv1.Client, id string, out, errOut io.Writer) error {
+	event, err := client.Run(ctx, uiapi.Request{Action: "vm.guest.resume_unlock", ID: id}, nil)
+	if len(event.ResultJSON) > 0 {
+		writeResumeUnlockSummary(errOut, event.ResultJSON)
+		if writeErr := encode(out, json.RawMessage(event.ResultJSON)); writeErr != nil {
+			return writeErr
+		}
+	}
+	return err
+}
+
+func writeResumeUnlockSummary(w io.Writer, raw []byte) {
+	if w == nil || len(raw) == 0 {
+		return
+	}
+	var status struct {
+		Phase           string   `json:"phase"`
+		Phases          []string `json:"phases"`
+		FailureKind     string   `json:"failure_kind"`
+		FailureReason   string   `json:"failure_reason"`
+		UnlockConfirmed bool     `json:"unlock_confirmed"`
+	}
+	if json.Unmarshal(raw, &status) != nil || status.Phase == "" {
+		return
+	}
+	if len(status.Phases) > 0 {
+		fmt.Fprintf(w, "恢复解锁阶段：%s（当前：%s）\n", strings.Join(status.Phases, " -> "), status.Phase)
+	} else {
+		fmt.Fprintf(w, "恢复解锁当前阶段：%s\n", status.Phase)
+	}
+	if !status.UnlockConfirmed && (status.FailureKind != "" || status.FailureReason != "") {
+		if status.FailureKind != "" && status.FailureReason != "" {
+			fmt.Fprintf(w, "未确认解锁原因 [%s]：%s\n", status.FailureKind, status.FailureReason)
+		} else if status.FailureKind != "" {
+			fmt.Fprintf(w, "未确认解锁原因：%s\n", status.FailureKind)
+		} else {
+			fmt.Fprintf(w, "未确认解锁原因：%s\n", status.FailureReason)
+		}
+	}
+}
+
+func writeStopRecoveryGuidance(w io.Writer, raw []byte) {
+	if w == nil || len(raw) == 0 {
+		return
+	}
+	var outcome struct {
+		StopState     string   `json:"stop_state"`
+		Stage         string   `json:"stage"`
+		RecoverySteps []string `json:"recovery_steps"`
+	}
+	if json.Unmarshal(raw, &outcome) != nil || outcome.StopState == "" {
+		return
+	}
+	fmt.Fprintf(w, "停机状态 [%s]：%s\n", outcome.StopState, outcome.Stage)
+	for i, step := range outcome.RecoverySteps {
+		fmt.Fprintf(w, "  %d. %s\n", i+1, step)
+	}
 }

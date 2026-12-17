@@ -161,3 +161,21 @@ func (o Options) Log(ctx context.Context, id string) (string, error) {
 	data, err := o.wsl(ctx, "log", vm.Spec{}, id)
 	return string(data), err
 }
+
+// ResumeUnlock explicitly resumes a paused iOS VM and performs one unlock
+// attempt, returning the 4-phase status without altering ordinary Action("resume")
+// behavior (E04).
+func (o Options) ResumeUnlock(ctx context.Context, id string) (vm.Record, daemon.ResumeUnlockStatus, error) {
+	if o.useWSL() {
+		return vm.Record{}, daemon.ResumeUnlockStatus{}, errors.New("WSL 兼容路由暂不支持继续并解锁，请使用原生 daemon")
+	}
+	c, err := daemon.NewClient(o.DataDir)
+	if err != nil {
+		return vm.Record{}, daemon.ResumeUnlockStatus{}, err
+	}
+	defer c.Close()
+	if err := c.Ensure(ctx); err != nil {
+		return vm.Record{}, daemon.ResumeUnlockStatus{}, err
+	}
+	return c.ResumeUnlock(ctx, id)
+}

@@ -30,7 +30,7 @@ func TestResumeUnlockNeedsHealthFromImmediatelyPreviousRun(t *testing.T) {
 }
 
 func TestResumeUnlockBeforeHealth(t *testing.T) {
-	for _, mode := range []string{"ordinary", "confirmed", "locked", "replaced", "replacedOnResume", "unready"} {
+	for _, mode := range []string{"ordinary", "confirmed", "locked", "legacy", "screenOff", "replaced", "replacedOnResume", "unready"} {
 		t.Run(mode, func(t *testing.T) {
 			m := NewManager(t.TempDir())
 			spec, err := m.library.Create(vm.Spec{Name: "phone", Engine: uiapi.NativeIOSEngine, System: "ios", Directory: t.TempDir(), Runtime: t.TempDir()})
@@ -98,7 +98,12 @@ func TestResumeUnlockBeforeHealth(t *testing.T) {
 					m.active[spec.ID] = &process{}
 					m.mu.Unlock()
 				}
-				if mode == "locked" {
+				switch mode {
+				case "legacy":
+					return `{"id":1,"result":{"locked":false}}`
+				case "screenOff":
+					return `{"id":1,"result":{"locked":false,"screen_off":true}}`
+				case "locked":
 					return `{"id":1,"result":{"locked":true,"screen_off":false}}`
 				}
 				return `{"id":1,"result":{"locked":false,"screen_off":false}}`
@@ -108,6 +113,7 @@ func TestResumeUnlockBeforeHealth(t *testing.T) {
 			channels.probe = warmHealthProbe{health: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 			p := &process{record: vm.Record{Spec: spec, State: "paused", GuestReady: mode != "unready"}, done: make(chan struct{}), channels: channels, qmp: "tcp://" + listener.Addr().String()}
 			defer close(p.done)
+			p.bootTiming = newPhoneBootTiming(nil, time.Now(), 1)
 			m.active[spec.ID] = p
 			p.pausePhoneHealth()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -120,6 +126,16 @@ func TestResumeUnlockBeforeHealth(t *testing.T) {
 				return
 			}
 			event, err := m.GuestControl(ctx, uiapi.Request{ID: spec.ID, Action: "vm.guest.resume_unlock"})
+			wantTiming := map[BootTimingStage]bool{
+				BootStageScreenAwake:      mode == "confirmed" || mode == "locked",
+				BootStageUnlock:           mode == "confirmed",
+				BootStageFirstEffectiveOp: mode == "confirmed",
+			}
+			for _, pt := range p.bootTiming.snapshot().Points {
+				if reached, ok := wantTiming[pt.Stage]; ok && pt.Reached != reached {
+					t.Fatalf("%s reached=%v, want %v", pt.Stage, pt.Reached, reached)
+				}
+			}
 			if mode == "unready" {
 				if err == nil || resumed.Load() != 0 || unlocks.Load() != 0 {
 					t.Fatal("unready phone was resumed")
@@ -142,13 +158,30 @@ func TestResumeUnlockBeforeHealth(t *testing.T) {
 				return
 			}
 			var reply struct {
-				ID        string `json:"id"`
-				Resumed   bool   `json:"resumed"`
-				Confirmed bool   `json:"unlock_confirmed"`
-				Ready     bool   `json:"guest_ready"`
+				ID              string              `json:"id"`
+				Phase           ResumeUnlockPhase   `json:"phase"`
+				Phases          []ResumeUnlockPhase `json:"phases"`
+				Resumed         bool                `json:"resumed"`
+				UnlockRequested bool                `json:"unlock_requested"`
+				Confirmed       bool                `json:"unlock_confirmed"`
+				Ready           bool                `json:"guest_ready"`
+				FailureKind     string              `json:"failure_kind"`
+				FailureReason   string              `json:"failure_reason"`
 			}
-			if json.Unmarshal(event.ResultJSON, &reply) != nil || reply.ID != spec.ID || !reply.Resumed || reply.Ready || reply.Confirmed != (mode == "confirmed") || (err == nil) != reply.Confirmed {
+			if json.Unmarshal(event.ResultJSON, &reply) != nil || reply.ID != spec.ID || !reply.Resumed || !reply.UnlockRequested || reply.Ready || reply.Confirmed != (mode == "confirmed") || (err == nil) != reply.Confirmed {
 				t.Fatal(string(event.ResultJSON), err)
+			}
+			if mode == "legacy" && reply.FailureKind != "fields_missing" || mode == "screenOff" && reply.FailureKind != "screen_off" {
+				t.Fatalf("incorrect failure for %s: %+v", mode, reply)
+			}
+			if mode == "confirmed" && reply.Phase != ResumePhaseUnlockConfirmed {
+				t.Fatalf("expected %s, got %+v", ResumePhaseUnlockConfirmed, reply)
+			}
+			if mode == "locked" && (reply.Phase != ResumePhaseUnlockFailed || reply.FailureKind != "still_locked" || reply.FailureReason == "") {
+				t.Fatalf("expected structured still_locked failure, got %+v", reply)
+			}
+			if len(reply.Phases) != 3 || reply.Phases[0] != ResumePhaseResumed || reply.Phases[1] != ResumePhaseUnlockRequested {
+				t.Fatalf("expected explicit 4-phase trace, got %+v", reply.Phases)
 			}
 		})
 	}

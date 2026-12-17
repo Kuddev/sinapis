@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -165,6 +166,7 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	if err := ctx.Err(); err != nil {
 		return vm.Record{}, err
 	}
+	requestStart := time.Now()
 	spec, err := m.library.Read(id)
 	if err != nil {
 		return vm.Record{}, err
@@ -292,26 +294,25 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		log.Close()
 		return vm.Record{}, err
 	}
-	var timingStart time.Time
-	if !first && effectiveWarm == "" && channels != nil && spec.NativeGuestID() == vm.IOSARM64 && os.Getenv("SINAPIS_BOOT_TIMING") == "1" {
-		timingStart = time.Now()
-	}
+	bootTimingEnabled := !first && channels != nil && spec.NativeGuestID() == vm.IOSARM64 && os.Getenv("SINAPIS_BOOT_TIMING") == "1"
 	if err := startOwned(cmd, lock, packageLock); err != nil {
 		log.Close()
 		return vm.Record{}, err
 	}
+	engineCreated := time.Now()
+	child := cmd.Process
 	// Even if job binding fails, the child can already have written data.
 	undoMarker = false
 	releaseOwner, err := bindProcessOwner(cmd)
 	if err != nil {
-		cmd.Process.Kill()
+		child.Kill()
 		cmd.Wait()
+		releaseOwnedEnginePolicy(child)
 		log.Close()
 		return vm.Record{}, err
 	}
 	if channels != nil && spec.Engine == "sinapis-ios" && spec.NativeGuestID() == vm.IOSARM64 && spec.CPUs == 4 && !first &&
 		len(cmd.Args) >= 3 && cmd.Args[1] == "-accel" && strings.HasPrefix(cmd.Args[2], "tcg,") {
-		child := cmd.Process
 		channels.interactive = sync.OnceFunc(func() { setIOSLocality(child) })
 	}
 	detail := "引擎进程已创建；客体就绪须另行检查"
@@ -323,15 +324,22 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		detail = "正在从预热快照恢复；客体就绪须另行检查"
 	}
 	p := &process{record: vm.Record{Spec: spec, State: "starting", Log: log.Name(), Detail: detail}, command: cmd, done: make(chan struct{}), qmp: qmp, channels: channels}
+	p.ensureGenerationLocked()
 	if spec.Engine == "sinapis-ios" && len(cmd.Args) >= 3 && cmd.Args[1] == "-accel" && cmd.Args[2] == "whpx" {
 		p.record.Accelerator = "whpx"
 	}
 	p.bootLog, p.bootStart, p.bootCaches = bootLog, bootStart, caches
-	if !timingStart.IsZero() {
-		p.bootTiming = newPhoneBootTiming(os.Stderr, timingStart, cmd.Process.Pid)
+	if bootTimingEnabled {
+		p.bootTiming = newPhoneBootTimingWithOrigin(os.Stderr, requestStart, engineCreated, child.Pid, true)
+		if effectiveWarm != "" {
+			p.bootTiming.setMissingReason(BootStageRX, "warm_start_no_cold_rx")
+		}
 	}
 	p.warmStart = effectiveWarm != ""
 	p.record.CaptureMemoryBudget(cmd)
+	if prior != nil {
+		prior.cancelGenerationLocked()
+	}
 	m.active[id] = p
 	m.syncDaemonPowerPolicyLocked()
 	launched = true
@@ -354,6 +362,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		p.stopIdleTrim()
+		p.cancelGenerationLocked()
+		p.background = false
+		p.highLoad = false
 		p.record.State = "stopped"
 		p.record.GuestReady = false
 		if channels != nil {
@@ -369,9 +380,17 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 				p.record.Detail += "。未确认正常退出，下次启动将先检查磁盘。"
 			}
 		}
+		if p.bootTiming != nil {
+			for _, stage := range canonicalBootTimingStages {
+				p.bootTiming.setMissingReason(stage, "process_exited_before_stage")
+			}
+		}
 		if p.migrationPlugin != "" {
 			p.markMigrationFailure()
 		}
+		// Ensure policy controller & process handle are released by original
+		// *os.Process identity on both normal and abnormal exit before signaling done.
+		releaseOwnedEnginePolicy(child)
 		m.syncDaemonPowerPolicyLocked()
 		if m.OnState != nil {
 			m.OnState(p.record)
@@ -548,36 +567,324 @@ func startMonitor(engineName, dir string) (string, error) {
 	return qmp, nil
 }
 
+// StopState identifies the shutdown result and safe recovery options.
+type StopState string
+
+const (
+	StopStateExitedNormally StopState = "exited_normally"
+	StopStateExitFailed     StopState = "exit_failed"
+	StopStateUnconfirmed    StopState = "shutdown_unconfirmed"
+	StopStateStillStopping  StopState = "still_stopping"
+	StopStateGuestTimeout   StopState = "guest_timeout"
+	StopStateLockHeld       StopState = "lock_held"
+	StopStateStaleMarker    StopState = "stale_marker"
+)
+
+// StopOutcome provides structured shutdown status and explicit non-destructive
+// recovery instructions for each stop state.
+type StopOutcome struct {
+	ID              string    `json:"id,omitempty"`
+	State           string    `json:"state,omitempty"`
+	StopState       StopState `json:"stop_state"`
+	Stage           string    `json:"stage"`
+	Detail          string    `json:"detail,omitempty"`
+	LockRetained    bool      `json:"lock_retained"`
+	ProcessRetained bool      `json:"process_retained"`
+	MarkerPresent   bool      `json:"marker_present"`
+	RecoverySteps   []string  `json:"recovery_steps"`
+}
+
+// StopError wraps a shutdown failure/timeout with its structured StopOutcome
+// while preserving the underlying error (such as context.DeadlineExceeded).
+type StopError struct {
+	Outcome StopOutcome
+	Message string
+	Err     error
+}
+
+func (e *StopError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Outcome.Stage
+}
+
+func (e *StopError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// StopOutcomeJSON encodes the structured stop outcome for service/CLI layers
+// without creating package import cycles.
+func (e *StopError) StopOutcomeJSON() ([]byte, string, string) {
+	if e == nil {
+		return nil, "", ""
+	}
+	raw, err := json.Marshal(e.Outcome)
+	if err != nil {
+		return nil, e.Outcome.Stage, e.Outcome.Detail
+	}
+	return raw, e.Outcome.Stage, e.Outcome.Detail
+}
+
+// BuildStopOutcome constructs a structured StopOutcome with state-specific
+// non-destructive recovery steps.
+func BuildStopOutcome(stopState StopState, id, vmState, detail string, lockRetained, processRetained, markerPresent bool) StopOutcome {
+	outcome := StopOutcome{
+		ID:              id,
+		State:           vmState,
+		StopState:       stopState,
+		Detail:          detail,
+		LockRetained:    lockRetained,
+		ProcessRetained: processRetained,
+		MarkerPresent:   markerPresent,
+	}
+	switch stopState {
+	case StopStateExitedNormally:
+		outcome.Stage = "引擎已正常退出并释放写锁"
+		outcome.RecoverySteps = []string{
+			"引擎已正常退出且写锁已释放，无需恢复操作。",
+			"可安全执行下次启动或冷快照操作。",
+		}
+	case StopStateExitFailed:
+		outcome.Stage = "引擎异常退出"
+		outcome.RecoverySteps = []string{"查看引擎日志与磁盘检查结果，确认写锁已释放后再冷启动。"}
+	case StopStateUnconfirmed:
+		outcome.Stage = "尚未确认关机请求已送达"
+		outcome.RecoverySteps = []string{"通过 vm status 核对当前状态。引擎仍在运行时可重试 vm stop，请保留进程和写锁。"}
+	case StopStateStillStopping:
+		outcome.Stage = "关机请求已发出，引擎仍在停止"
+		outcome.RecoverySteps = []string{
+			"原引擎进程与磁盘写锁已安全保留，禁止强杀进程、禁止删除锁文件、禁止复制热盘。",
+			"等待客体完成磁盘落盘后，通过 vm list 或 vm status 确认状态变为 stopped。",
+			"在确认退出并释放写锁前，勿启动共享同一磁盘或写层的其他实例。",
+		}
+	case StopStateGuestTimeout:
+		outcome.Stage = "客体关机响应超时，已保留原进程与写锁"
+		outcome.RecoverySteps = []string{
+			"客体代理未在时限内确认关机；原进程与写锁均已保留，禁止强杀进程、禁止删除锁文件、禁止复制热盘。",
+			"检查 engine.log 与客体服务状态（vm guest health），确认客体是否仍在落盘或阻塞。",
+			"稍后重试正常停机（vm stop），在状态确认为 stopped 前勿操作底层磁盘或锁文件。",
+		}
+	case StopStateLockHeld:
+		outcome.Stage = "磁盘写锁仍被占用，未发送关机信号"
+		outcome.RecoverySteps = []string{
+			"当前 daemon 未接管活动引擎，但磁盘写锁（.sinapis-owner.lock）仍处于持有状态。",
+			"禁止手动删除锁文件、强杀未知进程或复制正在写入的磁盘。",
+			"核对当前持锁的引擎进程并等待其正常退出，再通过 vm list 复核状态。",
+		}
+	case StopStateStaleMarker:
+		outcome.Stage = "写锁已释放，但检测到上次运行残留标记"
+		outcome.RecoverySteps = []string{
+			"未检测到活动引擎且写锁已释放，但存在上次运行的残留标记（.sinapis-run.json）。",
+			"禁止手动删除标记文件或复制热盘；请执行冷启动（vm start --cold）触发只读磁盘核验，随后正常关机以清理标记。",
+			"若只读磁盘检查未通过，请保留原盘与写层并恢复已知完好的冷快照。",
+		}
+	default:
+		outcome.Stage = "停机状态待核查"
+		outcome.RecoverySteps = []string{
+			"禁止强杀进程、删除锁文件或复制热盘；请通过 vm list 与 engine.log 核对当前状态。",
+		}
+	}
+	return outcome
+}
+
+func hasRunMarker(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(dir, ".sinapis-run.json"))
+	return err == nil
+}
+
+func isOwnerLockHeld(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	lock, err := filelock.Acquire(filepath.Join(dir, ".sinapis-owner.lock"))
+	if err != nil {
+		return true
+	}
+	_ = lock.Close()
+	return false
+}
+
+// InspectStopState inspects the current shutdown, ownership lock, and run
+// marker state for id without mutating locks, markers, or live processes (E08).
+func (m *Manager) InspectStopState(id string) (StopOutcome, error) {
+	resolved, err := m.library.Read(id)
+	if err != nil {
+		return StopOutcome{}, err
+	}
+	id = resolved.ID
+	m.mu.Lock()
+	p := m.active[id]
+	var state, detail string
+	active := false
+	if p != nil {
+		state = p.record.State
+		detail = p.record.Detail
+		active = state != "stopped" && state != "failed"
+	}
+	m.mu.Unlock()
+	if active {
+		stage := StopStateUnconfirmed
+		if state == "stopping" {
+			stage = StopStateStillStopping
+		}
+		return BuildStopOutcome(stage, id, state, detail, true, true, hasRunMarker(resolved.Directory)), nil
+	}
+	return inspectInactiveStopOutcome(resolved, state, detail), nil
+}
+
+func inspectInactiveStopOutcome(spec vm.Spec, vmState, detail string) StopOutcome {
+	if vmState == "" {
+		vmState = "stopped"
+	}
+	lockHeld := isOwnerLockHeld(spec.Directory)
+	marker := hasRunMarker(spec.Directory)
+	switch {
+	case lockHeld:
+		return BuildStopOutcome(StopStateLockHeld, spec.ID, "needs_attention", detail, true, true, marker)
+	case marker:
+		return BuildStopOutcome(StopStateStaleMarker, spec.ID, vmState, detail, false, false, true)
+	case vmState == "failed":
+		return BuildStopOutcome(StopStateExitFailed, spec.ID, vmState, detail, false, false, false)
+	default:
+		return BuildStopOutcome(StopStateExitedNormally, spec.ID, vmState, detail, false, false, false)
+	}
+}
+
+// BootTiming returns the structured 10-milestone boot timeline snapshot for id
+// when SINAPIS_BOOT_TIMING was active for the process (E01).
+func (m *Manager) BootTiming(id string) (BootTimingSnapshot, bool) {
+	resolved, err := m.activeID(id)
+	if err != nil {
+		return BootTimingSnapshot{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.active[resolved]
+	if p == nil || p.bootTiming == nil {
+		return BootTimingSnapshot{}, false
+	}
+	return p.bootTiming.snapshot(), true
+}
+
+// SetEngineBackground applies or clears the D09 background scheduling policy on
+// the active engine process by original *os.Process identity.
+func (m *Manager) SetEngineBackground(id string, background bool) (EnginePolicyDecision, error) {
+	resolved, err := m.activeID(id)
+	if err != nil {
+		return EnginePolicyDecision{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.active[resolved]
+	if p == nil || p.command == nil || p.command.Process == nil || !m.canProbe(p) {
+		return EnginePolicyDecision{}, errors.New("没有可调整后台调度策略的活动引擎")
+	}
+	if p.record.State == "paused" {
+		return EnginePolicyDecision{}, errors.New("设备已暂停，暂停态调度策略优先于后台策略")
+	}
+	p.background = background
+	return setEngineBackgroundPolicy(p.command.Process, background), nil
+}
+
+// SetEngineHighLoad applies or clears the D09 high-load scheduling policy on
+// the active engine process by original *os.Process identity.
+func (m *Manager) SetEngineHighLoad(id string, highLoad bool) (EnginePolicyDecision, error) {
+	resolved, err := m.activeID(id)
+	if err != nil {
+		return EnginePolicyDecision{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.active[resolved]
+	if p == nil || p.command == nil || p.command.Process == nil || !m.canProbe(p) {
+		return EnginePolicyDecision{}, errors.New("没有可调整高负载调度策略的活动引擎")
+	}
+	if p.record.State == "paused" {
+		return EnginePolicyDecision{}, errors.New("设备已暂停，暂不应用高负载策略")
+	}
+	p.highLoad = highLoad
+	return setEngineHighLoadPolicy(p.command.Process, highLoad), nil
+}
+
+// SetEngineLifecyclePolicy applies an explicit lifecycle state transition bound
+// to the live process generation and original *os.Process identity (D09).
+func (m *Manager) SetEngineLifecyclePolicy(id string, state EngineLifecycleState) (EnginePolicyDecision, error) {
+	resolved, err := m.activeID(id)
+	if err != nil {
+		return EnginePolicyDecision{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.active[resolved]
+	if p == nil || p.command == nil || p.command.Process == nil || !m.canProbe(p) {
+		return EnginePolicyDecision{}, errors.New("没有可应用生命周期策略的活动引擎")
+	}
+	if (state == EngineStateBackground || state == EngineStateHighLoad) && p.record.State == "paused" {
+		return EnginePolicyDecision{}, errors.New("设备已暂停，暂不覆盖暂停态调度策略")
+	}
+	gen, _ := p.ensureGenerationLocked()
+	switch state {
+	case EngineStateBackground:
+		p.background = true
+	case EngineStateHighLoad:
+		p.highLoad = true
+	case EngineStateResumed, EngineStateInteractive, EngineStateRunning:
+		p.background = false
+		if state != EngineStateHighLoad {
+			p.highLoad = false
+		}
+	}
+	return applyEngineLifecyclePolicy(p.command.Process, EngineTransitionKey{State: state, Generation: gen}), nil
+}
+
 func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Record, error) {
 	return m.setPaused(ctx, id, paused, false)
 }
 
+func (m *Manager) setPaused(ctx context.Context, id string, paused, unlock bool) (vm.Record, error) {
+	record, _, err := m.setPausedWithUnlock(ctx, id, paused, unlock)
+	return record, err
+}
+
 // The optional unlock stays under the same process control lock as resume.
 // The daemon owns the transport; no saved endpoint or caller-selected port is used.
-func (m *Manager) setPaused(ctx context.Context, id string, paused, unlock bool) (vm.Record, error) {
+func (m *Manager) setPausedWithUnlock(ctx context.Context, id string, paused, unlock bool) (vm.Record, ResumeUnlockStatus, error) {
 	spec, readErr := m.library.Read(id)
 	if readErr != nil {
-		return vm.Record{}, readErr
+		return vm.Record{}, ResumeUnlockStatus{}, readErr
 	}
 	id = spec.ID
 	m.mu.Lock()
 	p, ok := m.active[id]
 	if !ok || p.qmp == "" || (p.record.State != "starting" && p.record.State != "running" && p.record.State != "paused") {
 		m.mu.Unlock()
-		return vm.Record{}, errors.New("没有可暂停或继续的活动设备")
+		return vm.Record{}, ResumeUnlockStatus{}, errors.New("没有可暂停或继续的活动设备")
 	}
 	if unlock && (paused || p.record.State != "paused" || !p.resumePending || p.record.NativeGuestID() != vm.IOSARM64 ||
 		p.channels == nil || p.channels.client == nil || !m.canProbe(p)) {
 		m.mu.Unlock()
-		return vm.Record{}, errors.New("仅支持继续并解锁暂停前已就绪的原生 iOS 设备")
+		return vm.Record{}, ResumeUnlockStatus{}, errors.New("仅支持继续并解锁暂停前已就绪的原生 iOS 设备")
 	}
 	if p.record.Engine == "vphone-cli" {
 		m.mu.Unlock()
-		return vm.Record{}, errors.New("此引擎尚未提供暂停接口")
+		return vm.Record{}, ResumeUnlockStatus{}, errors.New("此引擎尚未提供暂停接口")
 	}
 	if !p.control.TryLock() {
 		m.mu.Unlock()
-		return vm.Record{}, errors.New("设备正在处理另一项控制操作")
+		return vm.Record{}, ResumeUnlockStatus{}, errors.New("设备正在处理另一项控制操作")
 	}
 	defer p.control.Unlock()
 	if !paused {
@@ -588,7 +895,7 @@ func (m *Manager) setPaused(ctx context.Context, id string, paused, unlock bool)
 	if desktop != nil {
 		end, err := desktop.quiesce(ctx, false)
 		if err != nil {
-			return vm.Record{}, err
+			return vm.Record{}, ResumeUnlockStatus{}, err
 		}
 		defer end()
 	}
@@ -600,24 +907,27 @@ func (m *Manager) setPaused(ctx context.Context, id string, paused, unlock bool)
 		state, err = engine.Resume(ctx, qmp)
 	}
 	if err != nil {
-		return vm.Record{}, err
+		return vm.Record{}, ResumeUnlockStatus{}, err
 	}
 	m.mu.Lock()
 	if m.active[id] != p || p.record.State == "stopped" || p.record.State == "failed" {
 		record := p.record
 		m.mu.Unlock()
 		if unlock {
-			return vm.Record{}, errors.New("设备进程已退出或切换，未发送解锁请求")
+			return vm.Record{}, ResumeUnlockStatus{}, errors.New("设备进程已退出或切换，未发送解锁请求")
 		}
-		return record, errors.New("设备进程在操作期间退出")
+		return record, ResumeUnlockStatus{}, errors.New("设备进程在操作期间退出")
 	}
 	if state.Status == "paused" && !state.Running {
 		p.pausePhoneHealth()
+		p.background = false
+		p.highLoad = false
 		if p.command != nil {
 			setEnginePowerPolicy(p.command.Process, false)
 		}
 		m.scheduleIdleTrim(p, engine.QueryState, trimWorkingSet)
 	} else if state.Running && p.command != nil {
+		p.background = false
 		setEnginePowerPolicy(p.command.Process, true)
 	}
 	p.record.State = state.Status
@@ -644,9 +954,18 @@ func (m *Manager) setPaused(ctx context.Context, id string, paused, unlock bool)
 	m.mu.Unlock()
 	if unlock {
 		if !state.Running {
-			return record, errors.New("引擎未确认恢复，未发送解锁请求")
+			return record, ResumeUnlockStatus{}, errors.New("引擎未确认恢复，未发送解锁请求")
 		}
-		return m.unlockResumedPhone(ctx, p)
+		return m.unlockResumedPhoneWithStatus(ctx, p)
+	}
+	return record, ResumeUnlockStatus{}, nil
+}
+
+// Called with a snapshot of the original process after its exit handler ran.
+func stoppedRecord(record vm.Record) (vm.Record, error) {
+	if record.State == "failed" {
+		outcome := inspectInactiveStopOutcome(record.Spec, record.State, record.Detail)
+		return record, &StopError{Outcome: outcome, Message: "引擎异常退出：" + record.Detail}
 	}
 	return record, nil
 }
@@ -660,8 +979,16 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 	m.mu.Lock()
 	p, ok := m.active[id]
 	if !ok || p.record.State == "stopped" || p.record.State == "failed" {
+		var lastState, lastDetail string
+		if ok {
+			lastState, lastDetail = p.record.State, p.record.Detail
+		}
 		m.mu.Unlock()
-		return vm.Record{}, errors.New("没有由当前 daemon 管理的活动引擎；未发送信号")
+		outcome := inspectInactiveStopOutcome(resolved, lastState, lastDetail)
+		return vm.Record{}, &StopError{
+			Outcome: outcome,
+			Message: "没有由当前 daemon 管理的活动引擎；未发送信号",
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		m.mu.Unlock()
@@ -674,7 +1001,30 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 		case <-p.done:
 			return vm.Record{Spec: resolved, State: "stopped", Detail: "已取消引擎启动"}, nil
 		case <-ctx.Done():
-			return vm.Record{}, ctx.Err()
+			outcome := BuildStopOutcome(StopStateStillStopping, id, "starting", "取消启动等待超时，原准备流程仍在收尾", true, true, hasRunMarker(resolved.Directory))
+			return vm.Record{}, &StopError{Outcome: outcome, Message: fmt.Sprintf("关机尚未完成，未强制结束进程：%v", ctx.Err()), Err: ctx.Err()}
+		}
+	}
+	if p.record.State == "stopping" {
+		// Repeated stop while already stopping: wait without re-sending signals,
+		// force-killing, deleting locks, or copying live disks.
+		done := p.done
+		m.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		m.mu.Lock()
+		record := p.record
+		m.mu.Unlock()
+		if record.State == "stopped" || record.State == "failed" {
+			return stoppedRecord(record)
+		}
+		outcome := BuildStopOutcome(StopStateStillStopping, id, record.State, record.Detail, true, true, hasRunMarker(resolved.Directory))
+		return record, &StopError{
+			Outcome: outcome,
+			Message: fmt.Sprintf("关机尚未完成，未强制结束进程：%v", ctx.Err()),
+			Err:     ctx.Err(),
 		}
 	}
 	if !p.control.TryLock() {
@@ -698,6 +1048,7 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 	} else {
 		err = engine.Shutdown(grace, spec)
 	}
+	guestTimedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(grace.Err(), context.DeadlineExceeded)
 	cancel()
 	if err != nil && (spec.Engine == "vphone-linux" || p.channels != nil) {
 		target := qmp
@@ -710,11 +1061,28 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 		}
 	}
 	if err != nil {
-		return vm.Record{}, fmt.Errorf("无法请求正常关机；设备仍可能运行：%w", err)
+		// The engine may have exited while its shutdown reply was in flight.
+		m.mu.Lock()
+		record := p.record
+		m.mu.Unlock()
+		if record.State == "stopped" || record.State == "failed" {
+			return stoppedRecord(record)
+		}
+		stopState := StopStateUnconfirmed
+		if guestTimedOut || errors.Is(err, context.DeadlineExceeded) {
+			stopState = StopStateGuestTimeout
+		}
+		outcome := BuildStopOutcome(stopState, id, record.State, err.Error(), true, true, hasRunMarker(spec.Directory))
+		return vm.Record{}, &StopError{
+			Outcome: outcome,
+			Message: fmt.Sprintf("无法请求正常关机；设备仍可能运行：%v", err),
+			Err:     err,
+		}
 	}
 	m.mu.Lock()
 	if p.record.State == "starting" || p.record.State == "running" || p.record.State == "paused" {
 		p.record.State = "stopping"
+		p.cancelGenerationLocked()
 		p.wakeResumeWaiters()
 		p.record.GuestReady = false
 		if p.channels != nil {
@@ -734,9 +1102,10 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 	case <-ctx.Done():
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if p.record.State == "stopped" || p.record.State == "failed" {
-		return p.record, nil
+		record := p.record
+		m.mu.Unlock()
+		return stoppedRecord(record)
 	}
 	if m.active[id] == p && p.record.State == "stopping" {
 		p.record.Detail = "等待关机已中断，引擎尚未确认退出。请勿启动共享此磁盘的设备。"
@@ -744,7 +1113,18 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 			m.OnState(p.record)
 		}
 	}
-	return p.record, fmt.Errorf("关机尚未完成，未强制结束进程：%w", ctx.Err())
+	record := p.record
+	m.mu.Unlock()
+	stopState := StopStateStillStopping
+	if guestTimedOut {
+		stopState = StopStateGuestTimeout
+	}
+	outcome := BuildStopOutcome(stopState, id, record.State, record.Detail, true, true, hasRunMarker(spec.Directory))
+	return record, &StopError{
+		Outcome: outcome,
+		Message: fmt.Sprintf("关机尚未完成，未强制结束进程：%v", ctx.Err()),
+		Err:     ctx.Err(),
+	}
 }
 
 func (m *Manager) Log(id string) ([]byte, error) {

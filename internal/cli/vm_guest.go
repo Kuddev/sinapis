@@ -73,6 +73,9 @@ func runVMGuest(ctx context.Context, args []string, out, errOut io.Writer) error
 	defer client.Close()
 	event, err := client.Run(ctx, r, nil)
 	if err != nil {
+		if cmd == "shutdown" && len(event.ResultJSON) > 0 {
+			writeStopRecoveryGuidance(errOut, event.ResultJSON)
+		}
 		return err
 	}
 	if !json.Valid(event.ResultJSON) {

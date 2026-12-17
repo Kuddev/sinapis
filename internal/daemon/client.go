@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Kuddev/sinapis/internal/filelock"
@@ -108,6 +110,43 @@ func (c *Client) SetPaused(ctx context.Context, id string, paused bool) (vm.Reco
 	}
 	err := c.request(ctx, "POST", "/v1/vms/"+id+"/"+action, nil, &record)
 	return record, err
+}
+
+// ResumeUnlock explicitly requests the 4-phase resume+unlock flow without
+// modifying ordinary SetPaused(ctx, id, false) semantics (E04).
+func (c *Client) ResumeUnlock(ctx context.Context, id string) (vm.Record, ResumeUnlockStatus, error) {
+	if _, err := (vm.Library{}).Directory(id); err != nil {
+		return vm.Record{}, ResumeUnlockStatus{}, err
+	}
+	var reply struct {
+		Record vm.Record          `json:"record"`
+		Status ResumeUnlockStatus `json:"status"`
+		Error  string             `json:"error"`
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://sinapis/v1/vms/"+id+"/resume-unlock", nil)
+	if err != nil {
+		return vm.Record{}, ResumeUnlockStatus{}, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return vm.Record{}, ResumeUnlockStatus{}, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
+	if err != nil {
+		return vm.Record{}, ResumeUnlockStatus{}, err
+	}
+	if len(data) > 4<<20 {
+		return vm.Record{}, ResumeUnlockStatus{}, errors.New("daemon 响应超过上限")
+	}
+	_ = json.Unmarshal(data, &reply)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if reply.Error != "" {
+			return reply.Record, reply.Status, errors.New(reply.Error)
+		}
+		return reply.Record, reply.Status, fmt.Errorf("daemon HTTP %d：%s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return reply.Record, reply.Status, nil
 }
 func (c *Client) Log(ctx context.Context, id string) (string, error) {
 	if _, err := (vm.Library{}).Directory(id); err != nil {

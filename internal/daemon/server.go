@@ -96,6 +96,27 @@ func Handler(manager *Manager) http.Handler {
 			write(w, record)
 		})
 	}
+	mux.HandleFunc("POST /v1/vms/{id}/resume-unlock", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		record, status, err := manager.setPausedWithUnlock(ctx, r.PathValue("id"), false, true)
+		if record.State != "starting" && record.State != "running" {
+			fail(w, err)
+			return
+		}
+		reply := map[string]any{
+			"record": record,
+			"status": status,
+		}
+		if err != nil {
+			reply["error"] = err.Error()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(reply)
+			return
+		}
+		write(w, reply)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != "" || r.Host != "sinapis" {
 			http.Error(w, "local IPC only", http.StatusForbidden)

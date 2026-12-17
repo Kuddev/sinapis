@@ -31,6 +31,9 @@ func (m *Model) acceptInstall(event uiapi.Event) {
 	i.installed = i.installed || event.Installed
 	i.launched = i.launched || event.Launched
 	i.frontmost = i.frontmost || event.Frontmost
+	if (event.Frontmost || event.Launched) && i.bundleID != "" && i.deviceID == m.selected {
+		m.deviceView.setForegroundApp(i.bundleID)
+	}
 	if !event.Finished {
 		return
 	}

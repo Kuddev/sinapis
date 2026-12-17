@@ -146,6 +146,53 @@ func TestColdIOSBootTiming(t *testing.T) {
 	})
 }
 
+func TestBootTimingTenMilestonesAndMissingReasons(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		origin := time.Now()
+		time.Sleep(50 * time.Millisecond)
+		engineCreated := time.Now()
+		bt := newPhoneBootTimingWithOrigin(&log, origin, engineCreated, 42, true)
+		bt.setMissingReason(BootStageRX, "engine_check_rx_unsupported")
+		time.Sleep(100 * time.Millisecond)
+		bt.markScreenAwake("resume_unlock")
+		time.Sleep(80 * time.Millisecond)
+		bt.markUnlock("resume_unlock")
+		time.Sleep(20 * time.Millisecond)
+		bt.markFirstEffectiveOp("vm.guest.launch")
+
+		snap := bt.snapshot()
+		if len(snap.Points) != 10 {
+			t.Fatalf("expected 10 milestones, got %d", len(snap.Points))
+		}
+		byStage := make(map[BootTimingStage]BootTimingPoint, len(snap.Points))
+		for _, pt := range snap.Points {
+			byStage[pt.Stage] = pt
+		}
+		if pt := byStage[BootStageStartRequest]; !pt.Reached || pt.ElapsedMS == nil || *pt.ElapsedMS != 0 {
+			t.Fatalf("start_request=%+v", pt)
+		}
+		if pt := byStage[BootStageEngineCreate]; !pt.Reached || pt.ElapsedMS == nil || *pt.ElapsedMS != 50 {
+			t.Fatalf("engine_create=%+v", pt)
+		}
+		if pt := byStage[BootStageRX]; pt.Reached || pt.ElapsedMS != nil || pt.MissingReason != "engine_check_rx_unsupported" {
+			t.Fatalf("rx should be unreached with explicit missing reason, got %+v", pt)
+		}
+		if pt := byStage[BootStageHealth]; pt.Reached || pt.ElapsedMS != nil || pt.MissingReason == "" {
+			t.Fatalf("unreached health must not be fabricated as 0ms: %+v", pt)
+		}
+		if pt := byStage[BootStageScreenAwake]; !pt.Reached || pt.ElapsedMS == nil || *pt.ElapsedMS != 150 || pt.Source != "resume_unlock" {
+			t.Fatalf("screen_awake=%+v", pt)
+		}
+		if pt := byStage[BootStageUnlock]; !pt.Reached || pt.ElapsedMS == nil || *pt.ElapsedMS != 230 {
+			t.Fatalf("unlock=%+v", pt)
+		}
+		if pt := byStage[BootStageFirstEffectiveOp]; !pt.Reached || pt.ElapsedMS == nil || *pt.ElapsedMS != 250 || pt.Source != "vm.guest.launch" {
+			t.Fatalf("first_effective_op=%+v", pt)
+		}
+	})
+}
+
 func TestColdIOSFirstReceiveBuffer(t *testing.T) {
 	for _, mode := range []string{"delayed", "old engine", "timeout", "rebound", "control busy", "query failed after support", "cancel", "channel closed"} {
 		t.Run(mode, func(t *testing.T) {

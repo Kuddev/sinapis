@@ -178,6 +178,21 @@ func finished(event uiapi.Event, err error) (uiapi.Event, error) {
 	}
 	if err != nil {
 		event.Err = err
+		var outcomeErr interface {
+			StopOutcomeJSON() ([]byte, string, string)
+		}
+		if errors.As(err, &outcomeErr) {
+			raw, stage, detail := outcomeErr.StopOutcomeJSON()
+			if len(event.ResultJSON) == 0 && len(raw) > 0 {
+				event.ResultJSON = raw
+			}
+			if event.Stage == "" && stage != "" {
+				event.Stage = stage
+			}
+			if event.Detail == "" && detail != "" {
+				event.Detail = detail
+			}
+		}
 		if event.Stage == "" {
 			event.Stage = "操作未完成"
 		}
