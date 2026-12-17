@@ -26,7 +26,8 @@ const Help = `Sinapis / 芥子 v0.1 开发预览
   sinapis vm provision --template TEMPLATE --runtime ENGINE --directory NEW_BUNDLE --version VERSION --cid CID
   sinapis vm provision --system macos-arm64 [--dry-run] (--ipsw FILE | --inputs BUNDLE.json) --runtime DIR --directory BUNDLE --version VERSION [--model VirtualMac2,1] [--wait 1m]
   sinapis vm list [--data-dir DIR]
-  sinapis vm status|start|stop|log [--data-dir DIR] VM_ID
+  sinapis vm status|start|stop|pause|log [--data-dir DIR] VM_ID
+  sinapis vm resume [--unlock] [--data-dir DIR] [--no-start] VM_ID
   sinapis vm guest health|version|resolution|shutdown [--data-dir DIR] [--timeout 2m] VM_ID
   sinapis vm guest launch VM_ID APP_ID
   sinapis vm guest screenshot [--max-dimension 4096] VM_ID NEW_FILE

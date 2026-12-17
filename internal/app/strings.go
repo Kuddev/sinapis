@@ -91,6 +91,7 @@ var english = map[string]string{
 	"设备已停止":               "Device stopped",
 	"设备意外停止":              "Device stopped unexpectedly",
 	"设备没有响应":              "Device is not responding",
+	"未确认文本输入，请检查后重试。":     "Text input was not confirmed. Check before retrying.",
 	"画面连接已断开":             "Display disconnected",
 	"正在连接画面":              "Connecting to display",
 	"重新连接":                "Reconnect",

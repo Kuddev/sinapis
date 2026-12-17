@@ -60,6 +60,10 @@ python ios-bench.py --report D:\Lab\auto.json --host-samples D:\Lab\host.jsonl -
 ```
 
 汇总先根据 IPA 的轮次和场景选择宿主时间段，再按宿主进程号和时间戳匹配 `fqcpu`。
+`tlb_flushes` 按虚拟核分别对相邻样本求差，再在同一场景内求和。`full` 表示全量清理次数，
+`partial` 表示局部清理涉及的 MMU 索引数，`elided` 表示无需清理而跳过的索引数。
+旧日志缺少这些列时返回 `null`。这些计数与全局翻译块清空次数 `tb_flushes` 分开统计。
+只有启用引擎的 CPU 采样才会记录这些字段。
 只在同一连续窗口内求差值，忽略其他进程、时间段之间的空档及不完整行。
 对每个核分别计算线程 CPU 毫秒数和翻译增量，全局清空与失效只计一次。
 首末样本之外的活动不会进入差值，短场景尤其需要核对样本量。
@@ -76,6 +80,22 @@ python ios-bench.py --report D:\Lab\auto.json --host-samples D:\Lab\host.jsonl -
   这些样本覆盖整台客体，不能单独确定函数名、应用归属或每条指令的执行耗时。
 
 诊断日志含客体地址，保存在仓库外。采样会增加退出次数，正式性能对比请关闭开关。
+
+## 连续键入与退格
+
+使用 `samples/bench/build.py --typing` 构建专用包。第一轮用 `--typing-qmp` 正常键入，
+第二轮对同一台已解锁的测试机加 `--typing-burst`。两轮使用不同的报告文件。
+
+```sh
+python3 ios-bench.py --tcp "$GUEST" --typing-qmp "$QMP" --ipa "$IPA" --launch --out paced.json
+python3 ios-bench.py --tcp "$GUEST" --typing-qmp "$QMP" --typing-burst --restart --out burst.json
+```
+
+正常键入在按下后等待 35 毫秒，释放后等待 115 毫秒。突发模式去掉这两段等待，
+仍逐个等待 QMP 回执。两轮均须确认应用在前台且文本框进入测量阶段，按固定顺序输入
+`fastx`、退格、`qvm` 和回车，每轮只发送一次。核对日志中的发送耗时、20 个 QMP 回执
+和应用报告的 `extra.typing`，其中应有 9 次编辑、0 次顺序错误并成功提交。
+这项测试覆盖 UIKit 文本框。Safari 网页和地址栏需分别验证。
 
 ## 原生手势压力测试
 
@@ -126,6 +146,22 @@ Windows 使用相同参数，将 `--capture` 指向 `sinapis-frame-capture.exe`�
 - `rgb_changes_per_s` 统计采样期间整屏 RGB 发生变化的次数，包含计时文字和进度条。视频的新画面数不能直接从这个指标推算。
 - `p95_ms` 取自 F7 发布时钟，`callback_p95_ms` 是应用整段测量期的回调间隔。序列有缺帧时，工具跳过跨缺口的间隔，`gaps` 给出缺帧数。
 - 采样跨场景时标为 `crossed_boundary`。采集失败、未确认和错过场景分别为 `capture_failed`、`unconfirmed` 和 `missed`。这些结果不参与画面统计，进程返回 1 并保留应用报告。
+
+## 自动导出日用场景数值
+
+在原有的实时采集命令或离线报告命令中加入 `--metrics-out`，指定新的 JSON 路径。已有 IPA 和已保存的报告都能使用。
+
+```sh
+python3 ios-bench.py --report /tmp/after.json --metrics-out /tmp/after-metrics.json
+```
+
+`scenes` 按原顺序保留各项状态、应用回调间隔、每秒回调数、主线程工作耗时和长间隔占比。
+同时提供 `--host-samples` 时，`host` 包含有效采样时长、进程 CPU、内存和分显卡峰值。
+提供 `--cpu-log` 时，`vcpu` 包含翻译次数、生成代码字节数、翻译块与 TLB 失效增量。
+缺少有效采样窗口时省略对应字段。地址采样只在本地控制台显示。
+`by_stall_rate` 按超过 100 ms、超过 33 ms 的比例和 p95 依次排序。`excluded` 列出失败、样本不足、
+未发生有效移动等无法排名的场景。有效触控另记事件延迟、手势数和移动距离。部分报告仍会导出，
+请检查 `complete` 和 `active`。回调速率只覆盖测试应用，桌面、控制中心和 Safari 需要分别验证。
 
 ## 离线诊断
 

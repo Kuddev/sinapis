@@ -295,13 +295,20 @@ func (s *NativeDisplay) cleanup() {
 	s.closing = true
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	edgeActive := !s.desktop && s.touch.active && s.touch.edge != 0
 	releaseErr := s.releaseTouch(ctx)
 	_, unbindErr := s.qmp.call(ctx, "x-sinapis-display-unbind", map[string]any{"display": s.display})
 	if releaseErr == nil && unbindErr == nil {
 		return
 	}
-	// Reconnect once when a broken control stream could have left a press or
-	// producer binding active. Closing the UI never stops the VM itself.
+	// If only an edge release failed while QMP unbind succeeded, do not
+	// reconnect QMP or retry/replay the contact onto USB.
+	if unbindErr == nil && edgeActive {
+		s.cleanupErr = releaseErr
+		return
+	}
+	// Reconnect once when a broken control stream could have left a USB press
+	// or producer binding active. Closing the UI never stops the VM itself.
 	s.qmp.close()
 	retryCtx, retryCancel := context.WithTimeout(context.Background(), time.Second)
 	defer retryCancel()
@@ -312,7 +319,15 @@ func (s *NativeDisplay) cleanup() {
 	}
 	defer qmp.close()
 	s.qmp = qmp
-	releaseErr = s.releaseTouch(retryCtx)
-	_, unbindErr = qmp.call(retryCtx, "x-sinapis-display-unbind", map[string]any{"display": s.display})
-	s.cleanupErr = errors.Join(releaseErr, unbindErr)
+	retryReleaseErr := s.releaseTouch(retryCtx)
+	_, retryUnbindErr := qmp.call(retryCtx, "x-sinapis-display-unbind", map[string]any{"display": s.display})
+	if retryReleaseErr == nil && retryUnbindErr == nil {
+		// Edge failure is never retried, so preserve it if it occurred;
+		// a recovered USB release + unbind clears the transient error.
+		if edgeActive {
+			s.cleanupErr = releaseErr
+		}
+		return
+	}
+	s.cleanupErr = errors.Join(releaseErr, retryReleaseErr, retryUnbindErr)
 }

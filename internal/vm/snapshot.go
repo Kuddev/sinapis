@@ -123,6 +123,9 @@ func createSnapshot(ctx context.Context, vmDir, name string, opts SnapshotOption
 	}
 	defer lock()
 
+	if err := requireCleanExit(absDir); err != nil {
+		return rec, err
+	}
 	base, err := FindDiskBase(absDir)
 	if err != nil {
 		return rec, err

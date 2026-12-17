@@ -55,6 +55,11 @@ exit 2
 			t.Fatal(err)
 		}
 	}
+	for name, size := range map[string]int64{"Disk.img": 64 << 20, "nvram.bin": vm.IOSNVRAMHeaderBytes + (32 << 20)} {
+		if err := os.Truncate(filepath.Join(dir, name), size); err != nil {
+			t.Fatal(err)
+		}
+	}
 	m := daemon.NewManager(root)
 	m.SetTranslationThreads(8)
 	s, err := m.Create(vm.Spec{Name: "migration", Engine: "sinapis-ios", System: "ios", Directory: dir, Runtime: dir, CID: 42, CPUs: 6, MemoryGiB: 2})
@@ -71,6 +76,9 @@ exit 2
 	records, err := m.List()
 	if err != nil || len(records) != 1 || records[0].State != "failed" || !strings.Contains(records[0].Detail, "SpringBoard.migrator") || records[0].MemoryBudget != (vm.MemoryBudget{}) {
 		t.Fatal("stale daemon state after panic", records, err)
+	}
+	if pending, err := vm.CheckInterruptedRun(ctx, s); err != nil || !pending {
+		t.Fatal("migration panic lost the disk marker", pending, err)
 	}
 	log, err := m.Log(s.ID)
 	if err != nil || strings.Count(string(log), panicLine) != 3 {

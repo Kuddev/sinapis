@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/Kuddev/mujica-ui v0.0.0-20261213154400-d9f1fdb109a9
+	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/klauspost/compress v1.20.5
 	golang.org/x/crypto v0.50.0
 	golang.org/x/sys v0.50.0

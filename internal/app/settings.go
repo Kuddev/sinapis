@@ -344,7 +344,7 @@ func (m *Model) settingsAbout(c ui.C) {
 			ui.Slot(c).Size(design.Icon64, design.Icon64).Draw(drawSinapisMark)
 			ui.Row(c).Gap(design.S8).Items(ui.Center).Children(func() {
 				ui.Text(c, m.tr("芥子 Sinapis")).FontSize(design.FontH2).Bold()
-				ui.Badge(c, "v0.1.1-preview", ui.BadgeAccent)
+				ui.Badge(c, "v0.1.2-preview", ui.BadgeAccent)
 			})
 			ui.Row(c).Gap(design.S8).Children(func() {
 				if ui.Button(c, m.tr("检查更新")).Icon(lucide.ExternalLink).Outline().Clicked() {

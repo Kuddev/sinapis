@@ -73,6 +73,89 @@ func TestWarmProbeBudgetsAndFreshHealth(t *testing.T) {
 	}
 }
 
+func TestPhonePauseDiscardsStaleHealthBeforeResume(t *testing.T) {
+	m := NewManager(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		ready := make(chan struct{})
+		close(ready)
+		stale, fresh := make(chan struct{}), make(chan struct{})
+		calls := 0
+		probe := warmHealthProbe{health: func(ctx context.Context) error {
+			calls++
+			switch calls {
+			case 1:
+				<-stale // The old request may outlive cancellation.
+			case 2:
+				if ctx.Value(coldProbeDial{}) != nil {
+					t.Error("resume entered cold transport recovery")
+				}
+				<-fresh
+			default:
+				t.Error("unexpected health probe", calls)
+			}
+			return nil
+		}}
+		p := &process{record: vm.Record{Spec: vm.Spec{ID: "phone", Engine: "sinapis-ios", System: "ios"}, State: "running", GuestReady: true},
+			done: make(chan struct{}), channels: &nativeChannels{ready: ready, probe: probe}}
+		m.active[p.record.ID] = p
+		old := make(chan error, 1)
+		go func() { _, err := m.WaitReady(t.Context(), "phone"); old <- err }()
+		synctest.Wait()
+		m.mu.Lock()
+		p.record.State = "paused"
+		p.pausePhoneHealth()
+		m.mu.Unlock()
+		if p.record.GuestReady || p.readiness != nil || !p.warmStart {
+			t.Fatal("pause retained old guest state")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := m.WaitReady(ctx, "phone"); !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
+			t.Fatal("paused guest was probed or ignored caller deadline", err, calls)
+		}
+		waiting := make(chan error, 1)
+		go func() { _, err := m.WaitReady(t.Context(), "phone"); waiting <- err }()
+		synctest.Wait()
+		m.mu.Lock()
+		p.record.State = "starting"
+		p.wakeResumeWaiters()
+		m.mu.Unlock()
+		go m.awaitNativeReady(p)
+		synctest.Wait()
+		current := p.readiness
+		if current == nil || p.resumePending {
+			t.Fatal("resume did not start a fresh health check")
+		}
+		prior := p.record.Detail
+		gen := p.generation
+		m.reportPhoneResponse(t.Context(), &readyCheck{}, p, gen)
+		if p.record.Detail != prior {
+			t.Fatal("a stale clock response changed the current status")
+		}
+		m.reportPhoneResponse(t.Context(), current, p, gen)
+		if p.record.GuestReady || p.record.State != "starting" || p.record.Detail == prior {
+			t.Fatal("clock response should only report progress", p.record)
+		}
+		close(stale)
+		if err := <-old; err == nil || p.record.GuestReady || current == nil || p.readiness != current {
+			t.Fatal("old response replaced resumed probe", err)
+		}
+		close(fresh)
+		if err := <-waiting; err != nil {
+			t.Fatal("waiting caller did not follow resume", err)
+		}
+		synctest.Wait()
+		if !p.record.GuestReady || p.record.State != "running" || p.readiness != nil || calls != 2 {
+			t.Fatal("resumed guest did not become ready", p.record, calls)
+		}
+		confirmed := p.record.Detail
+		m.reportPhoneResponse(t.Context(), current, p, gen)
+		if p.record.Detail != confirmed || !p.record.GuestReady {
+			t.Fatal("late clock response overwrote confirmed health", p.record)
+		}
+	})
+}
+
 func TestStopCancelsProbeAndRetainsControlUntilExit(t *testing.T) {
 	m, spec := warmDesktop(t)
 	synctest.Test(t, func(t *testing.T) {

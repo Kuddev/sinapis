@@ -205,6 +205,9 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 			return err
 		}
 		defer owner.Close()
+		if err := checkOfflineInstall(ctx, bundle, inputs.Runtime); err != nil {
+			return err
+		}
 		progress("沿用已停止的 SSH ramdisk，继续根快照与 NVRAM 准备", 0, 0)
 		return finishGuestInstall(ctx, bundle, work, inputs.Runtime, &receipt)
 	}
@@ -218,6 +221,10 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 		diskPath := filepath.Join(bundle.Directory, "Disk.img")
 		owner, lockErr := filelock.Acquire(filepath.Join(bundle.Directory, ".sinapis-owner.lock"))
 		if lockErr == nil {
+			if err := checkOfflineInstall(ctx, bundle, inputs.Runtime); err != nil {
+				owner.Close()
+				return err
+			}
 			if err := receipt.prepareStorage(ctx, bundle, inputs.Runtime); err != nil {
 				owner.Close()
 				return err
@@ -460,6 +467,17 @@ func (d Driver) install(ctx context.Context, r provision.Record, work string, in
 		return fmt.Errorf("native guest installation: %w", err)
 	}
 	progress("客体 CFW 文件已校验安装，正常启动磁盘已准备", 0, 0)
+	return nil
+}
+
+// These offline writers reacquire the owner lock after payload verification.
+// A different library may have run the VM in between. Leave any marker for
+// the next supervised engine exit, even after successful journal replay.
+func checkOfflineInstall(ctx context.Context, bundle iosbuild.Bundle, runtimeDir string) error {
+	spec := vm.Spec{Engine: uiapi.NativeIOSEngine, System: "ios", Directory: bundle.Directory, Runtime: runtimeDir}
+	if _, err := vm.CheckInterruptedRun(ctx, spec); err != nil {
+		return fmt.Errorf("上次运行中断，磁盘检查未通过，已停止离线安装：%w", err)
+	}
 	return nil
 }
 

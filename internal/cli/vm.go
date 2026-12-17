@@ -20,7 +20,7 @@ import (
 
 func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("用法：sinapis vm create|provision|start|stop|list|status|log|display-scale|display-stats|snapshot|compact|guest")
+		return errors.New("用法：sinapis vm create|provision|start|stop|pause|resume|list|status|log|display-scale|display-stats|snapshot|compact|guest")
 	}
 	command := args[0]
 	if command == "guest" {
@@ -43,6 +43,10 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	flags := flag.NewFlagSet("vm "+command, flag.ContinueOnError)
 	flags.SetOutput(errOut)
+	var unlock bool
+	if command == "resume" {
+		flags.BoolVar(&unlock, "unlock", false, "继续已暂停的原生 iOS 设备并请求解锁一次")
+	}
 	root := flags.String("data-dir", "", "资料库与 daemon 数据目录")
 	force := flags.Bool("force", false, "允许内存低于 VM 加 2 GiB 时启动")
 	warm := flags.String("warm-slot", "", "从预热快照槽位 1 至 8 启动，恢复该时刻的磁盘和内存")
@@ -123,6 +127,12 @@ func runVM(ctx context.Context, args []string, out, errOut io.Writer) error {
 	client := apiv1.NewClient(*root)
 	client.NoStart = *noStart
 	defer client.Close()
+	if unlock {
+		if *force || *endpoint != "" || *cid != 3 {
+			return errors.New("继续并解锁只能使用已登记的设备 ID")
+		}
+		return apiClientRun(ctx, client, uiapi.Request{Action: "vm.guest.resume_unlock", ID: request.ID}, out, errOut)
+	}
 	if command == "status" && wantsJSON(ctx) {
 		result, err := client.Execute(ctx, apiv1.Operation(request), nil)
 		if err != nil {

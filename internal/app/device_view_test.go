@@ -354,6 +354,29 @@ func TestDeviceViewStaticFrameAndCapabilityVisibility(t *testing.T) {
 	}
 }
 
+func TestResumeArmsDisplayAfterConfirmedState(t *testing.T) {
+	for _, tc := range []struct {
+		page, state string
+		want        bool
+	}{
+		{"library", "running", true}, {"detail", "starting", true},
+		{"library", "paused", false}, {"library", "stopping", false},
+		{"settings", "running", false}, {"device", "running", false},
+	} {
+		t.Run(tc.page+"/"+tc.state, func(t *testing.T) {
+			m, _ := displayModel()
+			m.page, m.operation = tc.page, 1
+			m.lastRequest = uiapi.Request{Action: "resume", ID: m.selected}
+			snapshot := m.state
+			snapshot.Devices[0].State = tc.state
+			m.accept(message{operation: 1, event: uiapi.Event{Finished: true, Snapshot: &snapshot}})
+			if (m.deviceView.autoOpen == "device-0") != tc.want || m.nextPage != "" {
+				t.Fatal("unexpected resume action", m.deviceView.autoOpen, m.nextPage)
+			}
+		})
+	}
+}
+
 func TestDeviceViewAutoOpensOnlyAfterFirstValidFrame(t *testing.T) {
 	m, b := displayModel()
 	m.page = "library"

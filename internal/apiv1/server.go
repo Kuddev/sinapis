@@ -56,7 +56,7 @@ func route(action string) (policy, bool) {
 		return policy{"Engines", "read", false}, true
 	case "vm.guest.health", "vm.guest.version", "vm.guest.resolution", "guest.health", "connect", "apps.list", "ai.ui_snapshot":
 		return policy{"Devices", "read", false}, true
-	case "vm.guest.launch", "vm.guest.shutdown", "input.type":
+	case "vm.guest.launch", "vm.guest.shutdown", "vm.guest.resume_unlock", "input.type":
 		return policy{"Devices", "operate", true}, true
 	// Guest transfers can read or create arbitrary paths on the daemon host.
 	case "vm.guest.upload", "vm.guest.download", "vm.guest.screenshot":

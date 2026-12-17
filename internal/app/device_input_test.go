@@ -149,6 +149,44 @@ func TestDeviceWheelUsesGuestPointsAndEndsWithoutIdleTimer(t *testing.T) {
 	}
 }
 
+func TestDeviceWheelContinuesAcrossScreenEdges(t *testing.T) {
+	for _, horizontal := range []bool{false, true} {
+		i, events := inputRecorder(t)
+		e := gfx.ScrollEvent{X: 200, Y: 200, DeltaY: 48}
+		if horizontal {
+			e.Modifiers = gfx.ModifierShift
+		}
+		for n := range 12 {
+			at := time.Duration(n) * 30 * time.Millisecond
+			i.scroll(e, gfx.Rect{Width: 400, Height: 400}, 800, 800, 2, at)
+			i.tick(at + 15*time.Millisecond)
+		}
+		i.tick(time.Second)
+		var last, distance float64
+		active := false
+		for _, event := range *events {
+			p := event.GetTouch()
+			v := p.Y
+			if horizontal {
+				v = p.X
+			}
+			if (p.Phase == agentv1.Touch_BEGIN) == active {
+				t.Fatal("unpaired contact", p)
+			}
+			if active {
+				if v > last {
+					t.Fatal("wheel reversed direction", p)
+				}
+				distance += last - v
+			}
+			last, active = v, p.Phase != agentv1.Touch_END
+		}
+		if active || math.Abs(distance-12*.14) > 1e-5 {
+			t.Fatalf("incomplete scroll: active=%v distance=%v", active, distance)
+		}
+	}
+}
+
 func TestDeviceWheelFollowsEarlyDisplayFrames(t *testing.T) {
 	i, events := inputRecorder(t)
 	i.scroll(gfx.ScrollEvent{X: 100, Y: 200, DeltaY: 48}, gfx.Rect{Width: 200, Height: 400}, 400, 800, 2, 0)

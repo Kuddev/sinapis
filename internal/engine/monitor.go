@@ -163,6 +163,56 @@ func QueryState(ctx context.Context, endpoint string) (state MonitorState, err e
 	return state, monitorError(ctx, err)
 }
 
+// CanResetVSock 只信任当前设备的明确许可。旧引擎没有该属性，
+// 也不能安全调用旧版的 x-query-virtio-status 查询 vsock。
+func CanResetVSock(ctx context.Context, endpoint string) bool {
+	allowed, _ := vsockProperty(ctx, endpoint, "can-reset-transport")
+	return allowed
+}
+
+// VSockCanReceive 区分旧引擎不支持查询和客体尚未投放接收缓冲。
+func VSockCanReceive(ctx context.Context, endpoint string) (ready, known bool) {
+	return vsockProperty(ctx, endpoint, "can-receive-packet")
+}
+
+func vsockProperty(ctx context.Context, endpoint, property string) (value, known bool) {
+	m, err := openMonitor(ctx, endpoint)
+	if err != nil {
+		return false, false
+	}
+	defer m.close()
+	data, err := m.call("x-query-virtio")
+	var devices []struct{ Name, Path string }
+	if err != nil || json.Unmarshal(data, &devices) != nil {
+		return false, false
+	}
+	// QEMU 按 virtio 设备 ID 命名，用户态 vsock 也使用 vhost-vsock。
+	var path string
+	for _, device := range devices {
+		if device.Name == "vhost-vsock" {
+			if path != "" || !strings.HasPrefix(device.Path, "/machine/") {
+				return false, false
+			}
+			path = device.Path
+		}
+	}
+	if path == "" {
+		return false, false
+	}
+	data, err = m.callWithArgs("qom-get", map[string]string{"path": path, "property": property})
+	if err != nil {
+		return false, false
+	}
+	switch string(data) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 // Quit closes a temporary recovery engine and flushes its block devices. Normal
 // VM shutdown continues to use the guest shutdown operation.
 func Quit(ctx context.Context, endpoint string) error {

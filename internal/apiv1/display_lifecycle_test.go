@@ -91,6 +91,39 @@ func TestDisplayFramesProgressDuringInputAudit(t *testing.T) {
 	}
 }
 
+func TestInteractiveDisplayPreparesBeforeFirstInput(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		a := delayedDisplayAudit{started: make(chan struct{}), resume: make(chan struct{})}
+		if fail {
+			a.err = errors.New("audit storage unavailable")
+		}
+		c, _, backend := startDisplayAPI(t, false, func(s *Server) { s.Audit = a })
+		unblock := sync.OnceFunc(func() { close(a.resume) })
+		defer unblock()
+		s, err := c.OpenDisplay(t.Context(), uiapi.DisplayRequest{ID: displayVM, Scale: 1, Interactive: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine := receive(t, backend.opened)
+		awaitClosed(t, a.started)
+		engine.updates <- uiapi.DisplayUpdate{HealthKnown: true, Healthy: true}
+		if !receive(t, s.Updates()).Healthy || len(engine.inputs) != 0 {
+			t.Fatal("preparation must allow display updates without injecting input")
+		}
+		unblock()
+		err = s.Send(t.Context(), uiapi.DisplayInput{Events: touchBatch(1).Events})
+		if fail {
+			if status.Code(err) != codes.Internal || len(engine.inputs) != 0 {
+				t.Fatal("failed preparation must reject input", err)
+			}
+		} else if err != nil || len(engine.inputs) != 1 {
+			t.Fatal("input not delivered after preparation", err)
+		}
+		_ = s.Close()
+		awaitClosed(t, s.(*remoteDisplay).done)
+	}
+}
+
 func TestDisplayReleaseProgressesWhileInputIsBlocked(t *testing.T) {
 	path, owner := sharedFixture(t)
 	c, _, backend := startDisplayAPI(t, true)

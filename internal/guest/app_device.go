@@ -24,19 +24,37 @@ func knownVphoned2171(hash string) bool {
 	return hash == Vphoned2171SHA256 || hash == windowsVphoned2171SHA256
 }
 
+// Existing agents ignore the query and return the full health report. The
+// scoped response is for install compatibility only, never for VM readiness.
+const appDeviceReportPath = "/v1/health?sinapis_device=1"
+
+func healthDependencyUnavailable(body []byte) bool {
+	var reply struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &reply) == nil &&
+		(reply.Error.Code == "health_check_timed_out" || reply.Error.Code == "health_check_busy")
+}
+
 // AppDeviceInfo returns only the inputs needed for compatibility checks on
 // known agents. Read a fresh report per operation: a loopback port, vsock CID
 // and even a restored agent instance can all be reused by a different guest.
 func (c *Client) AppDeviceInfo(ctx context.Context) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, deviceReadTimeout)
 	defer cancel()
-	report, err := c.Health(ctx)
+	report, err := c.request(ctx, http.MethodGet, appDeviceReportPath, "", nil, 0)
 	if err != nil {
 		var status *httpStatusError
-		if !errors.As(err, &status) || (status.code != http.StatusNotFound && status.code != http.StatusMethodNotAllowed) {
+		if !errors.As(err, &status) || (status.code != http.StatusNotFound && status.code != http.StatusMethodNotAllowed &&
+			!(status.code == http.StatusServiceUnavailable && healthDependencyUnavailable(report))) {
 			return nil, err
 		}
 	} else {
+		if _, err := c.decodeHealthReport(report, false); err != nil {
+			return nil, err
+		}
 		var h struct {
 			Name     string          `json:"name"`
 			API      int             `json:"api_version"`

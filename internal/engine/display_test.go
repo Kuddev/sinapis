@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -196,6 +197,46 @@ func TestNativeDisplayRebindKeepsOldFrameAndReleasesTouch(t *testing.T) {
 	}
 }
 
+func TestPhoneEdgeContactStaysOnOneTransport(t *testing.T) {
+	f := newDisplayFixture(t)
+	s, err := OpenNativeDisplay(t.Context(), f.endpoint, t.TempDir(), 0, 60, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var got []string
+	send := func(ctx context.Context, edge int, phase string, x, y float64) error {
+		got = append(got, fmt.Sprintf("%d/%s", edge, phase))
+		return nil
+	}
+	var seq uint64
+	point := func(phase agentv1.Touch_Phase, y float64, route EdgeTouchFunc) {
+		seq++
+		event := &agentv1.InputEvent{Sequence: seq, Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{Phase: phase, X: .8, Y: y}}}
+		if err := s.SendInputWithEdges(t.Context(), []*agentv1.InputEvent{event}, route); err != nil {
+			t.Fatal(err)
+		}
+	}
+	point(agentv1.Touch_BEGIN, .99, send)
+	point(agentv1.Touch_MOVE, .5, nil)
+	point(agentv1.Touch_END, .4, nil)
+	point(agentv1.Touch_BEGIN, .5, send)
+	point(agentv1.Touch_END, .01, send)
+	point(agentv1.Touch_BEGIN, .01, send)
+	if err := s.QuiesceInput(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	point(agentv1.Touch_END, .6, nil)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if fmt.Sprint(got) != "[2/down 2/move 2/up 1/down 1/up]" || len(f.inputs) != 2 {
+		t.Fatalf("edge=%v usb=%d", got, len(f.inputs))
+	}
+}
+
 func TestPhoneKeyboardAndTouchShareSequenceAndRelease(t *testing.T) {
 	f := newDisplayFixture(t)
 	s, err := OpenNativeDisplay(t.Context(), f.endpoint, t.TempDir(), 0, 60, 1)
@@ -295,5 +336,107 @@ func TestNativeDisplayBoundedModeChanges(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 		}
+	}
+}
+
+func TestPhoneEdgeReleaseFailureDoesNotReplayOrFallbackToUSB(t *testing.T) {
+	f := newDisplayFixture(t)
+	s, err := OpenNativeDisplay(t.Context(), f.endpoint, t.TempDir(), 0, 60, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var got []string
+	failRelease := errors.New("edge release timeout")
+	send := func(ctx context.Context, edge int, phase string, x, y float64) error {
+		got = append(got, fmt.Sprintf("%d/%s", edge, phase))
+		if phase == "up" {
+			return failRelease
+		}
+		return nil
+	}
+	var seq uint64
+	sendPoint := func(phase agentv1.Touch_Phase, x, y float64, route EdgeTouchFunc) error {
+		seq++
+		event := &agentv1.InputEvent{Sequence: seq, Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{Phase: phase, X: x, Y: y}}}
+		return s.SendInputWithEdges(t.Context(), []*agentv1.InputEvent{event}, route)
+	}
+
+	// Top-right corner edge contact (control center region).
+	if err := sendPoint(agentv1.Touch_BEGIN, 0.92, 0.01, send); err != nil {
+		t.Fatal(err)
+	}
+	if !s.HasActiveTouch() {
+		t.Fatal("expected active touch after edge BEGIN")
+	}
+	if err := sendPoint(agentv1.Touch_MOVE, 0.90, 0.35, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendPoint(agentv1.Touch_END, 0.88, 0.50, nil); !errors.Is(err, failRelease) {
+		t.Fatalf("expected release failure, got %v", err)
+	}
+	// Close must not retry the failed edge release or replay anything on USB.
+	if err := s.Close(); err != nil {
+		t.Fatalf("close after failed edge END returned error: %v", err)
+	}
+	f.mu.Lock()
+	usbCount := len(f.inputs)
+	f.mu.Unlock()
+	if usbCount != 0 {
+		t.Fatalf("edge release failure fell back to USB: usbCount=%d", usbCount)
+	}
+	if fmt.Sprint(got) != "[1/down 1/move 1/up]" {
+		t.Fatalf("expected single release attempt without replay, got %v", got)
+	}
+}
+
+func TestPhoneEdgeBindingSurvivesRotationAndResubscribe(t *testing.T) {
+	f := newDisplayFixture(t)
+	dir := t.TempDir()
+	s, err := OpenNativeDisplay(t.Context(), f.endpoint, dir, 0, 60, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiveNativeFrame(t, s).Frame.Release()
+
+	var got []string
+	send := func(ctx context.Context, edge int, phase string, x, y float64) error {
+		got = append(got, fmt.Sprintf("%d/%s", edge, phase))
+		return nil
+	}
+	var seq uint64
+	sendPoint := func(phase agentv1.Touch_Phase, x, y float64, route EdgeTouchFunc) {
+		seq++
+		event := &agentv1.InputEvent{Sequence: seq, Event: &agentv1.InputEvent_Touch{Touch: &agentv1.Touch{Phase: phase, X: x, Y: y}}}
+		if err := s.SendInputWithEdges(t.Context(), []*agentv1.InputEvent{event}, route); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Top-left edge press, then display rotates mid-gesture, then CANCEL on same edge transport.
+	sendPoint(agentv1.Touch_BEGIN, 0.08, 0.01, send)
+	f.resize(5, 7)
+	receiveNativeFrame(t, s).Frame.Release()
+	sendPoint(agentv1.Touch_MOVE, 0.10, 0.40, nil)
+	sendPoint(agentv1.Touch_CANCEL, 0.10, 0.40, nil)
+	if s.HasActiveTouch() {
+		t.Fatal("touch still active after CANCEL")
+	}
+
+	// Bottom edge press followed by session close (disconnect/blur) releases on edge transport.
+	sendPoint(agentv1.Touch_BEGIN, 0.50, 0.99, send)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	f.mu.Lock()
+	usbCount := len(f.inputs)
+	f.mu.Unlock()
+	if usbCount != 0 {
+		t.Fatalf("edge contacts leaked to USB: %d", usbCount)
+	}
+	if fmt.Sprint(got) != "[1/down 1/move 1/up 2/down 2/up]" {
+		t.Fatalf("unexpected edge sequence: %v", got)
 	}
 }

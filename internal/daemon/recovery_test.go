@@ -74,6 +74,9 @@ func TestRecoveryOwnsDiskUntilEngineExit(t *testing.T) {
 				if !prepared || !strings.HasPrefix(endpoint, "127.0.0.1:") {
 					t.Fatal("operation was not tied to its prepared engine")
 				}
+				if pending, err := vm.CheckInterruptedRun(ctx, o.Spec); !pending || err != nil {
+					t.Fatal("recovery engine started without disk marker", pending, err)
+				}
 				if mode == "failure" {
 					return errors.New("restore failed")
 				}
@@ -92,6 +95,19 @@ func TestRecoveryOwnsDiskUntilEngineExit(t *testing.T) {
 			}, command)
 			if wantSuccess != (err == nil) {
 				t.Fatalf("mode %s: %v", mode, err)
+			}
+			if pending, err := vm.CheckInterruptedRun(t.Context(), o.Spec); pending == wantSuccess || err != nil {
+				t.Fatal("unexpected recovery marker", pending, err)
+			}
+			if !wantSuccess {
+				prepared = false
+				if err := os.Truncate(filepath.Join(root, "Disk.img"), 1); err != nil {
+					t.Fatal(err)
+				}
+				err := runRecovery(t.Context(), o, func(context.Context, string) error { return nil }, command)
+				if err == nil || prepared || !strings.Contains(err.Error(), "磁盘检查未通过") {
+					t.Fatal("recovery preparation bypassed the disk check", err)
+				}
 			}
 			if finished != wantSuccess {
 				t.Fatal("post-exit disk finalization ran in the wrong state")

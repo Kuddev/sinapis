@@ -6,6 +6,24 @@ import (
 	"testing"
 )
 
+func TestResumeUnlockOnlyTargetsRegisteredPausedVM(t *testing.T) {
+	root, id := startDiskDaemon(t, t.TempDir(), t.TempDir())
+	for _, args := range [][]string{
+		{"vm", "resume", "--unlock", "--data-dir", root, "--no-start", id},
+		{"--json", "vm", "resume", "--unlock", "--data-dir", root, "--no-start", id},
+	} {
+		err := Run(t.Context(), args, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "没有可暂停或继续的活动设备") {
+			t.Fatalf("resume did not reach daemon: %v", err)
+		}
+	}
+	for _, args := range []string{"start --unlock", "pause --unlock", "resume --unlock --endpoint http://127.0.0.1:9999", "resume --unlock --cid 4", "resume --unlock --force"} {
+		if err := runVM(t.Context(), append(strings.Fields(args), "--no-start", id), io.Discard, io.Discard); err == nil || strings.Contains(err.Error(), "没有可暂停") {
+			t.Fatalf("accepted invalid flags: %s: %v", args, err)
+		}
+	}
+}
+
 func TestVMGuestNativeRouting(t *testing.T) {
 	root, id := startDiskDaemon(t, t.TempDir(), t.TempDir())
 	for _, tc := range []struct{ cmd, extra, want string }{

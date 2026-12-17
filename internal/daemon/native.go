@@ -21,7 +21,9 @@ type nativeChannels struct {
 	// Opening a phone display and freezing existing input must not overlap.
 	displayQMP  string
 	displayGate sync.RWMutex
+	interactive func()              // once per engine, only when a display and the guest are both ready
 	phones      [16]*displaySession // protected by Manager.mu
+	touchProbe  *touchProbeCoordinator
 	mu          sync.Mutex
 	listener    net.Listener
 	http        *http.Server
@@ -33,13 +35,17 @@ type nativeChannels struct {
 	closed      chan struct{}
 	once        sync.Once
 	wg          sync.WaitGroup
+
+	checkRX        func(context.Context) (ready, known bool) // 首次放行后清空，由 mu 保护
+	canResetVSock  func(context.Context) bool
+	resetAttempted bool // 由 Manager.mu 保护，与引擎进程同寿命
 }
 
 func prepareNative(spec *vm.Spec, qmp string, translationThreads int) (*exec.Cmd, *nativeChannels, error) {
-	return prepareNativeBoot(spec, qmp, translationThreads, false)
+	return prepareNativeBoot(spec, qmp, translationThreads, false, false)
 }
 
-func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first bool) (*exec.Cmd, *nativeChannels, error) {
+func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first, warm bool) (*exec.Cmd, *nativeChannels, error) {
 	bind := guestProbes[spec.NativeGuestID()]
 	if bind == nil {
 		return nil, nil, errors.New("未注册该客体的生命周期探针")
@@ -53,7 +59,7 @@ func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first 
 		l.Close()
 		return nil, nil, err
 	}
-	s := &nativeChannels{listener: l, ram: ram, ready: make(chan struct{}), closed: make(chan struct{})}
+	s := &nativeChannels{listener: l, ram: ram, ready: make(chan struct{}), closed: make(chan struct{}), touchProbe: newTouchProbeCoordinator()}
 	cmd, err := engine.NativeCommandWithAccelerator(*spec, engine.NativeOptions{
 		HostCPUs: engine.EffectiveHostCPUs(), FirstBoot: first,
 		QMP: qmp, GuestTransport: l.Addr().String(), SharedMemory: ramPath, TranslationThreads: translationThreads,
@@ -80,6 +86,12 @@ func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first 
 		// The first ExtraFile becomes fd 3. Ownership locks are appended later.
 		cmd.ExtraFiles = append(cmd.ExtraFiles, ram)
 	}
+	if !first && spec.NativeGuestID() == vm.IOSARM64 && qmp != "" {
+		s.canResetVSock = func(ctx context.Context) bool { return engine.CanResetVSock(ctx, qmp) }
+		if !warm {
+			s.checkRX = func(ctx context.Context) (bool, bool) { return engine.VSockCanReceive(ctx, qmp) }
+		}
+	}
 	s.probe, err = bind(s, spec)
 	if err != nil {
 		s.Close()
@@ -90,21 +102,46 @@ func prepareNativeBoot(spec *vm.Spec, qmp string, translationThreads int, first 
 	return cmd, s, nil
 }
 
+// 通过本轮 HTTP 错误链携带代次，避免已取消请求遗留的异步拨号参与恢复。
+type coldProbeDial struct{}
+type handshakeTimeout struct{ mux *nativevsock.Mux }
+
+func (*handshakeTimeout) Error() string { return context.DeadlineExceeded.Error() }
+func (*handshakeTimeout) Unwrap() error { return context.DeadlineExceeded }
+
 func (s *nativeChannels) dialGuest(ctx context.Context, port uint32) (net.Conn, error) {
+	s.mu.Lock()
+	// 外部 HTTP 代理也会拨号。不能让被取消的请求在冷启动时排入引擎。
+	if s.checkRX != nil {
+		s.mu.Unlock()
+		return nil, errors.New("客体尚未提供 vsock 接收缓冲")
+	}
+	mux, ready := s.mux, s.ready
+	s.mu.Unlock()
+	bound := mux != nil
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-s.closed:
 		return nil, net.ErrClosed
-	case <-s.bindingReady():
+	case <-ready:
 	}
-	s.mu.Lock()
-	mux := s.mux
-	s.mu.Unlock()
-	if mux == nil {
-		return nil, errors.New("引擎客体通道尚未就绪")
+	if !bound {
+		s.mu.Lock()
+		mux = s.mux
+		s.mu.Unlock()
+		if mux == nil {
+			return nil, errors.New("引擎客体通道尚未就绪")
+		}
 	}
-	return mux.DialContext(ctx, port)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := mux.DialContext(ctx, port)
+	if bound && err == context.DeadlineExceeded && ctx.Err() == context.DeadlineExceeded && ctx.Value(coldProbeDial{}) == true {
+		return nil, &handshakeTimeout{mux}
+	}
+	return conn, err
 }
 
 // Each disconnected interval has its own signal. A first-boot notification
@@ -115,11 +152,34 @@ func (s *nativeChannels) bindingReady() <-chan struct{} {
 	return s.ready
 }
 
+func (s *nativeChannels) ensureTouchProbe() *touchProbeCoordinator {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.touchProbe == nil {
+		s.touchProbe = newTouchProbeCoordinator()
+	}
+	return s.touchProbe
+}
+
+func (s *nativeChannels) invalidateTouchProbe() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	coord := s.touchProbe
+	s.mu.Unlock()
+	if coord != nil {
+		coord.invalidate()
+	}
+}
+
 // Capture the pre-load transport. The replacement can arrive before the QMP
 // reply on Windows. Never retire that new socket or wait for the old TCP EOF.
 func (s *nativeChannels) beforeRestore() func() {
+	s.invalidateTouchProbe()
 	s.mu.Lock()
 	old := s.mux
+	s.checkRX = nil // 恢复快照后使用热启动握手预算
 	s.mu.Unlock()
 	return func() {
 		if old != nil {
@@ -187,6 +247,7 @@ func (s *nativeChannels) Close() {
 		return
 	}
 	s.once.Do(func() {
+		s.invalidateTouchProbe()
 		close(s.closed)
 		s.listener.Close()
 		if s.http != nil {

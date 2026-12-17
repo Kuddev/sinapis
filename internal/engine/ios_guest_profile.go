@@ -53,6 +53,201 @@ func PrepareIOSStorage(ctx context.Context, spec vm.Spec) error {
 	return nil
 }
 
+// AudioBufferMode classifies how the Windows iOS DirectSound playback buffer
+// length is selected for QEMU's `-audiodev dsound` argument.
+type AudioBufferMode string
+
+const (
+	AudioBufferNativeDefault    AudioBufferMode = "native_default"
+	AudioBufferCandidate200ms   AudioBufferMode = "candidate_200ms"
+	AudioBufferExplicitOverride AudioBufferMode = "explicit_override"
+)
+
+// Env keys for iOS Windows audio playback buffer selection.
+const (
+	EnvAudioBufferUS    = "SINAPIS_AUDIO_BUFFER_US"
+	EnvIOSAudioBufferUS = "SINAPIS_IOS_AUDIO_BUFFER_US"
+	EnvAudioBufferMode  = "SINAPIS_AUDIO_BUFFER_MODE"
+)
+
+const (
+	defaultIOSAudioBufferUS = 200000
+	minIOSAudioBufferUS     = 20000
+	maxIOSAudioBufferUS     = 1000000
+
+	// Base playback-only DirectSound audiodev argument. `in.voices=0` keeps
+	// host capture disabled (dsoundaudio.c skips DirectSoundCapture init).
+	iosWindowsAudioDevBase = "dsound,id=phone-out,in.voices=0,out.frequency=48000,out.channels=2,out.format=s16"
+)
+
+// IOSAudioOutConfig captures the resolved playback buffer configuration, the
+// parameter source, whether out.buffer-length is applied to this host/guest
+// pair, and any fallback reason on invalid input.
+type IOSAudioOutConfig struct {
+	Mode           AudioBufferMode
+	BufferUS       int
+	Source         string
+	Applied        bool
+	FallbackReason string
+	HostGOOS       string
+	GuestProfile   string
+	AudioDevArg    string
+}
+
+// AudioDevValue returns the exact `-audiodev` argument value for this resolved
+// configuration, or "" when audio playback config is not applicable to the
+// target host/guest pair.
+func (c IOSAudioOutConfig) AudioDevValue() string {
+	return c.AudioDevArg
+}
+
+// RecordString returns a concise, stable single-line summary suitable for
+// launch diagnostics and effective-config auditing.
+func (c IOSAudioOutConfig) RecordString() string {
+	return fmt.Sprintf(
+		"host=%s guest=%s mode=%s buffer_us=%d applied=%t source=%s fallback=%s",
+		c.HostGOOS, c.GuestProfile, c.Mode, c.BufferUS, c.Applied, c.Source, c.FallbackReason,
+	)
+}
+
+// ResolveIOSAudioOutConfig resolves the playback buffer setting for the
+// Windows iOS (`ios-arm64`) DirectSound playback stream from a single source
+// of truth used by both QEMU argument construction and effective-config
+// recording.
+//
+// Precedence:
+//  1. SINAPIS_IOS_AUDIO_BUFFER_US (explicit iOS-scoped override / "0" / "native")
+//  2. SINAPIS_AUDIO_BUFFER_US (legacy compatible env var: "0" / "native" / us)
+//  3. SINAPIS_AUDIO_BUFFER_MODE ("native_default"|"native"|"candidate_200ms"|"200ms")
+//  4. Default: candidate_200ms (200000 us)
+//
+// On non-Windows hosts or non-iOS guest profiles, Applied is false and no
+// dsound `-audiodev` argument is emitted. Invalid values safely fall back to
+// candidate_200ms with FallbackReason populated.
+func ResolveIOSAudioOutConfig(goos string, lookupEnv func(string) (string, bool)) IOSAudioOutConfig {
+	return resolveIOSAudioOutConfigForGuest(goos, string(vm.IOSARM64), lookupEnv)
+}
+
+// ResolveAudioOutConfig resolves the playback buffer setting for an explicit
+// host OS and guest profile, returning Applied=false and an empty AudioDevArg
+// whenever the pair is not Windows + ios-arm64.
+func ResolveAudioOutConfig(goos string, guest vm.GuestProfileID, lookupEnv func(string) (string, bool)) IOSAudioOutConfig {
+	return resolveIOSAudioOutConfigForGuest(goos, string(guest), lookupEnv)
+}
+
+func resolveIOSAudioOutConfigForGuest(goos, guestProfile string, lookupEnv func(string) (string, bool)) IOSAudioOutConfig {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	cfg := IOSAudioOutConfig{
+		Mode:         AudioBufferCandidate200ms,
+		BufferUS:     defaultIOSAudioBufferUS,
+		Source:       "default",
+		HostGOOS:     goos,
+		GuestProfile: guestProfile,
+	}
+
+	rawUS, sourceUS := lookupTrimmedEnv(lookupEnv, EnvIOSAudioBufferUS, EnvAudioBufferUS)
+	rawMode, hasMode := lookupTrimmedSingle(lookupEnv, EnvAudioBufferMode)
+
+	switch {
+	case sourceUS != "":
+		cfg.Source = sourceUS
+		lower := strings.ToLower(rawUS)
+		switch lower {
+		case "0", "native", string(AudioBufferNativeDefault):
+			cfg.Mode = AudioBufferNativeDefault
+			cfg.BufferUS = 0
+		case "200ms", string(AudioBufferCandidate200ms):
+			cfg.Mode = AudioBufferCandidate200ms
+			cfg.BufferUS = defaultIOSAudioBufferUS
+		default:
+			v, err := strconv.Atoi(rawUS)
+			switch {
+			case err != nil:
+				cfg.Mode = AudioBufferCandidate200ms
+				cfg.BufferUS = defaultIOSAudioBufferUS
+				cfg.FallbackReason = fmt.Sprintf("invalid %s=%q: not an integer", sourceUS, rawUS)
+			case v < 0:
+				cfg.Mode = AudioBufferCandidate200ms
+				cfg.BufferUS = defaultIOSAudioBufferUS
+				cfg.FallbackReason = fmt.Sprintf("invalid %s=%d: negative buffer length", sourceUS, v)
+			case v < minIOSAudioBufferUS || v > maxIOSAudioBufferUS:
+				cfg.Mode = AudioBufferCandidate200ms
+				cfg.BufferUS = defaultIOSAudioBufferUS
+				cfg.FallbackReason = fmt.Sprintf("invalid %s=%d: out of range [%d,%d]", sourceUS, v, minIOSAudioBufferUS, maxIOSAudioBufferUS)
+			case v == defaultIOSAudioBufferUS:
+				cfg.Mode = AudioBufferCandidate200ms
+				cfg.BufferUS = v
+			default:
+				cfg.Mode = AudioBufferExplicitOverride
+				cfg.BufferUS = v
+			}
+		}
+	case hasMode && rawMode != "":
+		cfg.Source = EnvAudioBufferMode
+		switch strings.ToLower(rawMode) {
+		case "native", "0", string(AudioBufferNativeDefault):
+			cfg.Mode = AudioBufferNativeDefault
+			cfg.BufferUS = 0
+		case "200ms", "candidate", string(AudioBufferCandidate200ms):
+			cfg.Mode = AudioBufferCandidate200ms
+			cfg.BufferUS = defaultIOSAudioBufferUS
+		case string(AudioBufferExplicitOverride):
+			cfg.Mode = AudioBufferCandidate200ms
+			cfg.BufferUS = defaultIOSAudioBufferUS
+			cfg.FallbackReason = fmt.Sprintf("invalid %s=%q: missing explicit buffer length in %s or %s", EnvAudioBufferMode, rawMode, EnvIOSAudioBufferUS, EnvAudioBufferUS)
+		default:
+			cfg.Mode = AudioBufferCandidate200ms
+			cfg.BufferUS = defaultIOSAudioBufferUS
+			cfg.FallbackReason = fmt.Sprintf("invalid %s=%q: unknown audio buffer mode", EnvAudioBufferMode, rawMode)
+		}
+	}
+
+	if goos != "windows" {
+		if cfg.FallbackReason == "" {
+			cfg.FallbackReason = fmt.Sprintf("host_os_unsupported:%s", goos)
+		}
+		return cfg
+	}
+	if guestProfile != string(vm.IOSARM64) {
+		if cfg.FallbackReason == "" {
+			cfg.FallbackReason = fmt.Sprintf("guest_profile_unsupported:%s", guestProfile)
+		}
+		return cfg
+	}
+
+	if cfg.BufferUS > 0 {
+		cfg.Applied = true
+		cfg.AudioDevArg = iosWindowsAudioDevBase + ",out.buffer-length=" + strconv.Itoa(cfg.BufferUS)
+	} else {
+		cfg.Applied = false
+		cfg.AudioDevArg = iosWindowsAudioDevBase
+	}
+	return cfg
+}
+
+func lookupTrimmedEnv(lookupEnv func(string) (string, bool), keys ...string) (string, string) {
+	for _, k := range keys {
+		if val, ok := lookupTrimmedSingle(lookupEnv, k); ok && val != "" {
+			return val, k
+		}
+	}
+	return "", ""
+}
+
+func lookupTrimmedSingle(lookupEnv func(string) (string, bool), key string) (string, bool) {
+	raw, ok := lookupEnv(key)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(raw), true
+}
+
+func iosWindowsAudioDevArg() string {
+	return ResolveIOSAudioOutConfig("windows", os.LookupEnv).AudioDevValue()
+}
+
 func iosSnapshotDrivesEnabled(spec vm.Spec) bool {
 	switch strings.TrimSpace(os.Getenv("SINAPIS_IOS_SNAPSHOT_DRIVES")) {
 	case "0":
@@ -98,8 +293,11 @@ func iosBoot(spec vm.Spec, cpus, hz int, headless bool) (guestBoot, error) {
 			boot.firmwareArgs = append(boot.firmwareArgs, "-rtc", "base=utc,clock=host")
 			// 客体 HAL 使用 VirtIO。只配置一条播放流，保留旧快照的设备拓扑。
 			if manifest.Capabilities.VirtIOSound && !manifest.Capabilities.MemorySnapshot && !iosSnapshotDrivesEnabled(spec) {
-				boot.firmwareArgs = append(boot.firmwareArgs, "-audiodev", "dsound,id=phone-out,in.voices=0,out.frequency=48000,out.channels=2,out.format=s16",
-					"-device", "virtio-sound-pci,id=phone-audio,audiodev=phone-out,streams=1")
+				audioCfg := ResolveAudioOutConfig(runtime.GOOS, spec.NativeGuestID(), os.LookupEnv)
+				if arg := audioCfg.AudioDevValue(); arg != "" {
+					boot.firmwareArgs = append(boot.firmwareArgs, "-audiodev", arg,
+						"-device", "virtio-sound-pci,id=phone-audio,audiodev=phone-out,streams=1")
+				}
 			}
 		}
 		resolution, err := os.ReadFile(filepath.Join(spec.Directory, "gfx-res"))
@@ -131,7 +329,7 @@ func iosBoot(spec vm.Spec, cpus, hz int, headless bool) (guestBoot, error) {
 			}
 			if hasSEP {
 				boot.afterRoot = append(boot.afterRoot,
-					"-drive", "file=" + filepath.Join(spec.Directory, vm.IOSSEPImage) + ",if=none,id=sep-storage,format=qcow2,file.locking=off",
+					"-drive", "file="+filepath.Join(spec.Directory, vm.IOSSEPImage)+",if=none,id=sep-storage,format=qcow2,file.locking=off",
 				)
 			}
 			return boot, nil

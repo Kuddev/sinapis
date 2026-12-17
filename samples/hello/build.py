@@ -53,8 +53,10 @@ def main():
                    "-Wall", "-Wextra", "-Werror", "-c", "main.m", "-o", str(obj)]
     # Keep function symbols and the deterministic UUID. Remove timestamped OSO
     # debug-map entries; full DWARF remains available in build/Hello.o.
+    # On Windows ld64.lld embeds the output argument in the ad-hoc
+    # signature identifier. Link from the app directory with a bare filename.
     link_cmd = [linker, "-arch", "arm64", "-platform_version", "ios", "15.0", "15.0",
-                "-e", "_main", "-adhoc_codesign", "-S", "-o", str(exe), str(obj)]
+                "-e", "_main", "-adhoc_codesign", "-S", "-o", exe.name, str(obj)]
     link_cmd.extend(str(SOURCE / "stubs" / name) for name in
                     ["UIKit.tbd", "Foundation.tbd", "CoreFoundation.tbd", "libobjc.tbd", "libSystem.tbd"])
     commands = [compile_cmd, link_cmd]
@@ -64,10 +66,10 @@ def main():
             version = subprocess.check_output([executable, "--version"], text=True)
             versions[name] = version.strip()
             log.write(version)
-        for command in commands:
-            log.write(json.dumps(command) + "\n")
+        for command, cwd in zip(commands, (SOURCE, app)):
+            log.write(json.dumps({"cwd": str(cwd), "argv": command}) + "\n")
             log.flush()
-            subprocess.run(command, cwd=SOURCE, stdout=log, stderr=subprocess.STDOUT, check=True)
+            subprocess.run(command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, check=True)
     exe.chmod(0o755)
     metadata = {
         "CFBundleDevelopmentRegion": "en",

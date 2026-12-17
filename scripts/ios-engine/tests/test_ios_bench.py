@@ -421,9 +421,10 @@ class BenchTests(unittest.TestCase):
             driver.observe(doc, guest, time.monotonic())
         self.assertEqual(events, [])
         guest.rpc.return_value = {"bundle_id": bench.BUNDLE, "verified": True}
-        with mock.patch.object(bench.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(bench.time, "sleep") as pause, contextlib.redirect_stdout(io.StringIO()):
             for _ in range(2):
                 driver.observe(doc, guest, time.monotonic())
+        self.assertEqual(pause.call_args_list, [mock.call(.035), mock.call(.115)] * 10)
         actual = [(e[0]["data"]["key"]["data"], e[0]["data"]["down"]) for e in events]
         codes = (*"fastx", "backspace", *"qvm", "ret")
         self.assertEqual(actual, [(code, down) for code in codes for down in (True, False)])
@@ -432,6 +433,28 @@ class BenchTests(unittest.TestCase):
         self.assertTrue(driver.summarize(result))
         row["mismatches"] = 1
         self.assertFalse(driver.summarize(result))
+
+    def test_typing_burst_keeps_all_key_transitions_and_only_sends_once(self):
+        addr, events = self.serve_qmp()
+        driver = bench.TouchDriver(addr, typing=True, burst=True)
+        doc = report(complete=False, active="typing", measuring=True, scenes=[])
+        guest = mock.Mock(deadline=time.monotonic()+10)
+        guest.rpc.return_value = {"bundle_id": bench.BUNDLE, "verified": True}
+        with mock.patch.object(bench.time, "sleep") as pause, contextlib.redirect_stdout(io.StringIO()):
+            driver.observe(dict(doc, measuring=False), guest, time.monotonic())
+            self.assertEqual(events, [])
+            for _ in range(2):
+                driver.observe(doc, guest, time.monotonic())
+            pause.assert_not_called()
+        guest.rpc.assert_called_once_with("apps.foreground", timeout=10)
+        self.assertEqual([(e[0]["data"]["key"]["data"], e[0]["data"]["down"]) for e in events],
+                         [(key, down) for key in (*"fastx", "backspace", *"qvm", "ret") for down in (True, False)])
+
+    def test_typing_burst_requires_typing_qmp(self):
+        with self.assertRaises(SystemExit) as err:
+            self.run_cli("--tcp", "localhost:1234", "--out", self.out, "--typing-burst")
+        self.assertEqual(err.exception.code, 2)
+        self.assertFalse(self.out.exists())
 
     def test_slow_foreground_rechecks_the_same_live_touch_scene(self):
         addr, _ = self.serve_qmp()
@@ -526,6 +549,24 @@ class BenchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench.touch_endpoint(value)
 
+    def test_offline_metrics_preserve_failures_and_rank_only_measured_scenes(self):
+        metrics = self.folder / "metrics.json"
+        self.out.write_text(json.dumps(report(scenes=[
+            scene("pages", over_100ms=0), scene("inertia", work_p95_ms=45),
+            scene("touch-pages", extra={"touch": {"gestures": 2, "events": 40, "distance_pt": 708, "event_lag_p95_ms": 18}}),
+            scene("touch-list", extra={"touch": {"events": 0, "event_lag_p95_ms": 0}}),
+            scene("camera", status="failed"), scene("short", intervals=8)])))
+        rc, _ = self.run_cli("--report", self.out, "--metrics-out", metrics)
+        self.assertEqual(rc, 1)
+        result = json.loads(metrics.read_bytes())
+        self.assertEqual(result["by_stall_rate"], ["inertia", "touch-pages", "pages"])
+        self.assertEqual(result["excluded"], ["touch-list", "camera", "short"])
+        self.assertEqual(result["scenes"][1]["over_100ms_pct"], 2.5)
+        self.assertEqual(result["scenes"][2]["touch"]["event_lag_p95_ms"], 18)
+        self.assertNotIn("touch", result["scenes"][3])
+        self.assertNotIn("p95_ms", result["scenes"][4])
+        self.assertEqual(self.run_cli("--report", self.out, "--metrics-out", self.out)[0], 2)
+
     def test_offline_rank_and_deltas(self):
         base = self.folder / "base.json"
         older = scene(p95_ms=50, over_100ms=2, extra={"rss_peak_mib": 60},
@@ -610,20 +651,28 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(stats["cpu_ms"], {"0": 13, "1": 8})
         self.assertEqual(stats["translations"], 7)
         self.assertIsNone(stats["translation_kinds"])
+        self.assertIsNone(stats["tlb_flushes"])
         self.assertEqual(stats["translation_wall_ms"], .6)
         self.assertEqual(stats["code_bytes"], 320)
         self.assertEqual(stats["tb_flushes"], 1)
         self.assertEqual(stats["tb_invalidations"], 4)
         self.assertEqual(stats["hot_16k_pages"], [["0x4000", 4], ["0x8000", 2]])
         engine.write_bytes(
-            b"fqcpu 1200000 42 0 4100 100 12 100000 50 1 5 1 2 1\n"
-            b"fqcpu 1300000 42 1 4200 100 30 200000 50 1 5 0 1 0\n"
-            b"fqcpu 1700000 42 1 4200 200 34 300000 60 2 7 0 3 0\n"
-            b"fqcpu 1800000 42 0 4100 300 17 400000 90 2 8 2 3 2\n")
-        rc, log = self.run_cli("--report", self.out, "--host-samples", host, "--cpu-log", engine)
+            b"fqcpu 1200000 42 0 4100 100 12 100000 50 1 5 1 2 1 0 110 300\n"
+            b"fqcpu 1300000 42 1 4200 100 30 200000 50 1 5 0 1 0 1 3 10\n"
+            b"fqcpu 1700000 42 1 4200 200 34 300000 60 2 7 0 3 0 1 8 19\n"
+            b"fqcpu 1800000 42 0 4100 300 17 400000 90 2 8 2 3 2 1 114 307\n")
+        metrics = self.folder / "joined.json"
+        rc, log = self.run_cli("--report", self.out, "--host-samples", host, "--cpu-log", engine,
+                               "--metrics-out", metrics)
         self.assertEqual(rc, 0, log)
         stats = json.loads(log.split("vcpu scroll ")[1].splitlines()[0])
+        joined = json.loads(metrics.read_bytes())["scenes"][0]
+        self.assertEqual(joined["host"]["observed_ms"], 3000)
+        self.assertEqual(joined["vcpu"]["tlb_flushes"], stats["tlb_flushes"])
+        self.assertNotIn("hot_16k_pages", joined["vcpu"])
         self.assertEqual(stats["translations"], 9)
+        self.assertEqual(stats["tlb_flushes"], {"full": 1, "partial": 9, "elided": 16})
         self.assertEqual(stats["translation_kinds"],
                          dict(duplicates=1, rebuilt=3, temporary=1, new_in_epoch=4))
         engine.write_bytes(b"no profile\n")

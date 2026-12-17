@@ -11,9 +11,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -21,13 +24,32 @@ import (
 const (
 	maxReplyBytes       = 4 << 20
 	maxOperationTimeout = 10 * time.Minute
+	touchIdleTimeout    = 5 * time.Second
 )
 
 type Client struct {
-	http      *http.Client
-	transport *http.Transport
-	base      string
-	sequence  atomic.Uint64
+	http        *http.Client
+	transport   *http.Transport
+	touchMu     sync.Mutex
+	touch       *Client
+	touchClosed bool
+	base        string
+	sequence    atomic.Uint64
+	edgeTouch   atomic.Bool
+	isTouch     bool
+}
+
+func touchKeepAliveEnabled() bool {
+	return strings.TrimSpace(os.Getenv("SINAPIS_TOUCH_KEEPALIVE")) == "1"
+}
+
+func newClient(t *http.Transport, base string) *Client {
+	h := &http.Client{Transport: t, Timeout: maxOperationTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &Client{
+		http:      h,
+		transport: t,
+		base:      base,
+	}
 }
 
 // NewWithDialer uses a daemon-owned local transport, such as a native userspace
@@ -41,8 +63,7 @@ func NewWithDialer(dial func(context.Context, string, string) (net.Conn, error))
 		defer cancel()
 		return dial(ctx, network, addr)
 	}
-	h := &http.Client{Transport: t, Timeout: maxOperationTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Client{http: h, transport: t, base: "http://localhost"}
+	return newClient(t, "http://localhost")
 }
 
 func DefaultEndpoint() string {
@@ -118,11 +139,56 @@ func New(endpoint string) (*Client, error) {
 		}
 		base = "http://localhost"
 	}
-	h := &http.Client{Transport: t, Timeout: maxOperationTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Client{http: h, transport: t, base: base}, nil
+	return newClient(t, base), nil
 }
 
-func (c *Client) Close() { c.transport.CloseIdleConnections() }
+func (c *Client) Close() {
+	c.touchMu.Lock()
+	c.touchClosed = true
+	touch := c.touch
+	c.touch = nil
+	c.touchMu.Unlock()
+	if touch != nil {
+		touch.Close()
+	}
+	if c.transport != nil {
+		c.transport.CloseIdleConnections()
+	}
+}
+
+func (c *Client) touchClient() (*Client, error) {
+	if c.transport == nil || c.http == nil {
+		return c, nil
+	}
+	c.touchMu.Lock()
+	defer c.touchMu.Unlock()
+	if c.touchClosed {
+		return nil, errors.New("客体客户端已关闭")
+	}
+	if c.touch != nil {
+		return c.touch, nil
+	}
+	touchTransport := c.transport.Clone()
+	touchTransport.MaxConnsPerHost = 1
+	touchTransport.ForceAttemptHTTP2 = false
+	if touchKeepAliveEnabled() {
+		touchTransport.DisableKeepAlives = false
+		touchTransport.MaxIdleConns = 1
+		touchTransport.MaxIdleConnsPerHost = 1
+		touchTransport.IdleConnTimeout = touchIdleTimeout
+	} else {
+		touchTransport.DisableKeepAlives = true
+	}
+	touchHTTP := *c.http
+	touchHTTP.Transport = touchTransport
+	c.touch = &Client{
+		http:      &touchHTTP,
+		transport: touchTransport,
+		base:      c.base,
+		isTouch:   true,
+	}
+	return c.touch, nil
+}
 
 func (c *Client) withHeaderTimeout(timeout time.Duration) *Client {
 	transport := c.transport.Clone()
@@ -145,6 +211,11 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	if body != nil {
 		req.ContentLength = size
 	}
+	if c.isTouch {
+		// Never let net/http silently replay a touch RPC on an ambiguous
+		// transport error or slow ACK.
+		req.GetBody = nil
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -154,8 +225,8 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			// Discard detached dials with no waiter before the next request
+		if ctx.Err() != nil || c.isTouch {
+			// Discard detached dials or broken sockets before the next request
 			// queues behind the single per-guest connection slot.
 			c.http.CloseIdleConnections()
 		}
@@ -174,6 +245,9 @@ func (c *Client) request(ctx context.Context, method, path, contentType string, 
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		err := &httpStatusError{resp.StatusCode, fmt.Errorf("客体返回 HTTP %d：%s", resp.StatusCode, limited(data, 1024))}
+		if path == appDeviceReportPath && resp.StatusCode == http.StatusServiceUnavailable && len(data) <= 4096 {
+			return data, err
+		}
 		// APIWire returns RPC errors as HTTP 400. Keep small envelopes for
 		// callers that can distinguish a rejection from a lost reply by ID.
 		if path == "/v1/rpc" && resp.StatusCode == http.StatusBadRequest && len(data) <= 4096 {
@@ -196,6 +270,10 @@ func (c *Client) Health(ctx context.Context) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.decodeHealthReport(data, true)
+}
+
+func (c *Client) decodeHealthReport(data []byte, updateCapabilities bool) (json.RawMessage, error) {
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(data, &object); err != nil || len(object) == 0 {
 		return nil, errors.New("客体健康检查没有返回有效 JSON 对象")
@@ -213,6 +291,10 @@ func (c *Client) Health(ctx context.Context) (json.RawMessage, error) {
 		}
 	} else if value, ok := object["ok"]; !ok || string(value) != "true" {
 		return nil, errors.New("客体健康检查缺少明确的成功状态")
+	}
+	if updateCapabilities {
+		var caps []string
+		c.edgeTouch.Store(json.Unmarshal(object["capabilities"], &caps) == nil && slices.Contains(caps, "touch_edge"))
 	}
 	return json.RawMessage(data), nil
 }
@@ -297,8 +379,15 @@ func (c *Client) RPC(ctx context.Context, method string, params any) (json.RawMe
 		"apps.foreground", "apps.list", "apps.terminate", "logs.syslog", "logs.crashes", "logs.crash":
 		timeout = 2 * time.Minute
 	}
-	// Keep full snapshots off the single connection used by health and HID.
-	if c.transport != nil && (method == "device.info" || timeout > c.transport.ResponseHeaderTimeout) {
+	// Keep edge touches off the single connection shared with health checks,
+	// and keep full snapshots / long RPCs off both.
+	if method == "input.touch" {
+		touch, err := c.touchClient()
+		if err != nil {
+			return nil, err
+		}
+		requestClient = touch
+	} else if c.transport != nil && (method == "device.info" || timeout > c.transport.ResponseHeaderTimeout) {
 		requestClient = c.withHeaderTimeout(timeout)
 		defer requestClient.Close()
 	}

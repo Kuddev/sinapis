@@ -25,6 +25,35 @@ Start passes the tag directly to QEMU before guest execution. A missing
 tag or incompatible image fails startup. The start response confirms
 process creation; guest readiness is reported separately.
 
+## Interrupted native runs
+
+The native daemon writes `.sinapis-run.json` in the disk directory before
+starting an engine, including a temporary recovery engine. It removes the
+record after a successful exit while it still owns `.sinapis-owner.lock`.
+If the daemon disappears while the engine survives, the engine retains the
+lock. Wait for the owner to exit before trying to start another instance.
+Keep the lock and the run record in place.
+
+After an interruption, start the device normally. Once it holds the lock,
+Sinapis compares the recorded layout and capacities with the current files.
+It checks writable qcow2 headers and runs `qemu-img check` without repairs on
+the root overlay and any qcow2 firmware or companion drives. Raw disks have
+no qcow2 metadata. The guest handles filesystem recovery on cold boot.
+Writes still in guest memory at termination may be lost.
+
+A missing drive, a failed check or an unavailable checker blocks startup,
+even with `--force`. Keep the original bundle intact. If the tool is missing,
+restore `qemu-img` in the runtime directory and retry. For damaged media,
+preserve a separate copy before choosing a known-good cold snapshot to
+restore. Restoring a snapshot discards changes made after that snapshot.
+Cold snapshot creation and compaction stay blocked while the run is pending.
+
+The first restart uses a cold boot. Sinapis refuses an explicit warm start
+until this boot exits cleanly. For subsequent Quick Boots it records the
+latest existing complete warm slot timestamp in `.sinapis-quickboot-after`
+and considers only slots with a later timestamp. Older slots remain available
+for deliberate rollback. A malformed cutoff disables automatic selection.
+
 ## Linked cold clones
 
 Stop the native source. Choose an unused destination on the same filesystem.
@@ -51,7 +80,8 @@ transfer live RAM or QEMU snapshot tags into the new leaf.
 Cold restore needs space for a staged copy of the saved layer and sidecars.
 It checks the base capacity and computes the layer SHA-256 while copying.
 Until staging succeeds, the active files stay unchanged. Once replacement
-starts, a pending directory blocks native boot and snapshot deletion.
+starts, a pending directory blocks native boot and snapshot deletion through
+cleanup of the old iOS companion drives.
 If interrupted, repeat the same restore command with the original snapshot.
 Sinapis verifies both replaced and pending files before finishing the switch.
 Keep the snapshot and `.sinapis-restore-pending` directory intact until then.

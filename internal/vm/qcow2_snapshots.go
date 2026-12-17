@@ -302,12 +302,53 @@ func FindWarmSlots(dir string, profile GuestProfileID) ([]SnapshotRecord, error)
 	return result, nil
 }
 
-// DefaultWarmSlot returns the lowest-numbered restorable warm slot ("1".."8")
+// Compare snapshot times with one another, independent of the host clock.
+// A crash must never make a previously excluded generation eligible again.
+const quickBootCutoff = ".sinapis-quickboot-after"
+
+func readQuickBootCutoff(dir string) (time.Time, error) {
+	data, err := regularRead(filepath.Join(dir, quickBootCutoff), 64)
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, string(data))
+}
+
+func excludeInterruptedSlots(dir string, profile GuestProfileID) error {
+	slots, err := FindWarmSlots(dir, profile)
+	if err != nil || len(slots) == 0 {
+		return err
+	}
+	cutoff, err := readQuickBootCutoff(dir)
+	if err != nil {
+		return err
+	}
+	for _, slot := range slots {
+		if slot.CreatedAt.After(cutoff) {
+			cutoff = slot.CreatedAt
+		}
+	}
+	return atomicWrite(filepath.Join(dir, quickBootCutoff), []byte(cutoff.UTC().Format(time.RFC3339Nano)))
+}
+
+// DefaultWarmSlot returns the lowest-numbered eligible warm slot ("1".."8")
 // for Quick Boot, or ("", false) when the bundle must perform a cold boot.
 func DefaultWarmSlot(dir string, profile GuestProfileID) (string, bool) {
 	slots, err := FindWarmSlots(dir, profile)
 	if err != nil || len(slots) == 0 {
 		return "", false
 	}
-	return strconv.Itoa(slots[0].WarmSlot), true
+	cutoff, err := readQuickBootCutoff(dir)
+	if err != nil {
+		return "", false
+	}
+	for _, slot := range slots {
+		if slot.CreatedAt.After(cutoff) {
+			return strconv.Itoa(slot.WarmSlot), true
+		}
+	}
+	return "", false
 }

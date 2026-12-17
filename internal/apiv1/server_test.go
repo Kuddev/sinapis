@@ -289,7 +289,7 @@ func TestGuestControlScopes(t *testing.T) {
 	}
 	for action, scope := range map[string]string{
 		"health": "read", "resolution": "read", "version": "read", "launch": "operate", "shutdown": "operate",
-		"upload": "admin", "download": "admin", "screenshot": "admin",
+		"resume_unlock": "operate", "upload": "admin", "download": "admin", "screenshot": "admin",
 	} {
 		op := &pb.Operation{Action: "vm.guest." + action, Id: "vm"}
 		if p, ok := route(op.Action); !ok || p.scope != scope || p.service != "Devices" || p.write != (scope != "read") {

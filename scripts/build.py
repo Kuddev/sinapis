@@ -12,7 +12,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.1-preview"
+VERSION = "0.1.2-preview"
 
 
 def run(argv, env=None):
@@ -78,7 +78,7 @@ def main():
                       (ROOT / "internal/nativeios/README.md", "internal/nativeios/README.md"),
                       (ROOT / "docs/handoff-20261206-native-ios.md", "docs/handoff-20261206-native-ios.md"),
                       (ROOT / "scripts/ios-engine/README.md", "scripts/ios-engine/README.md")])
-    for name in ("README.md", "README.en.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/validation.md", "docs/windows-test.md"):
+    for name in ("README.md", "README.en.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/validation.md", "docs/windows-test.md", "docs/windows-ios-devloop.md"):
         source = ROOT / name
         if source.is_file():
             files.append((source, name))

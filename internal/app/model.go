@@ -425,16 +425,17 @@ func (m *Model) pauseTaskByID(taskID string) {
 }
 
 func (m *Model) sendDeviceText(text string) {
-	d := m.currentDevice()
-	if text == "" || m.backend == nil || d == nil || d.State != "running" {
+	v, d := &m.deviceView, m.currentDevice()
+	if text == "" || !v.focused || v.stream == nil || d == nil || d.ID != v.stream.id || d.State != "running" {
 		return
 	}
-	req := uiapi.Request{Action: "input.type", ID: d.ID, Endpoint: d.Endpoint, Path: text}
-	go func() {
-		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
-		defer cancel()
-		_, _ = m.backend.Run(ctx, req, func(uiapi.Event) {})
-	}()
+	if d.Endpoint == "" || !v.stream.input.enqueue(queuedInput{text: text, endpoint: d.Endpoint}) {
+		m.textInputFailed()
+	}
+}
+
+func (m *Model) textInputFailed() {
+	m.toasts.Show(m.tr("需要处理"), m.tr("未确认文本输入，请检查后重试。"), ui.ToastError)
 }
 
 func (m *Model) drain() {
@@ -603,6 +604,14 @@ func (m *Model) accept(msg message) {
 			m.status = "任务已取消"
 		}
 	} else if msg.operation != 0 {
+		// A paused subscription can already have a frozen frame. Only arm
+		// auto-open once the daemon confirms the resumed device is active.
+		if m.lastRequest.Action == "resume" && e.Snapshot != nil && m.nextPage == "" &&
+			(m.page == "library" || (m.page == "detail" && m.selected == m.lastRequest.ID)) {
+			if d := m.deviceByID(m.lastRequest.ID); m.canDisplay(d) && (d.State == "running" || d.State == "starting") {
+				m.deviceView.autoOpen, m.deviceView.err = d.ID, ""
+			}
+		}
 		if m.lastRequest.Action == "snapshot.restore" && m.lastRequest.SnapshotCold && m.hwDeviceID == m.lastRequest.ID {
 			if d := m.currentDevice(); d != nil && d.ID == m.hwDeviceID && d.DisplayScale != 0 {
 				m.hwScale = d.DisplayScale

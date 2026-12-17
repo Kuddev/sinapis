@@ -36,20 +36,17 @@ func windowsTimeZoneID() string {
 	return windows.UTF16ToString(output[:n])
 }
 
-// 调用方持有 Manager.mu。每个引擎只保留一个校时任务，恢复请求可合并。
-func (m *Manager) requestPhoneClock(p *process) {
-	if p.clockWake == nil {
-		p.clockWake = make(chan struct{}, 1)
-		go m.runPhoneClock(p)
+// 调用方持有 Manager.mu。每个运行代次只保留一个延迟校时/时区同步任务，
+// 将非必要校时工作移出首触关键路径，并在暂停、进程替换或关机时立即取消。
+func (m *Manager) requestPhoneClockForGeneration(p *process, gen uint64, genCtx context.Context, deferDelay time.Duration) {
+	if p == nil || p.channels == nil || genCtx == nil {
+		return
 	}
-	select {
-	case p.clockWake <- struct{}{}:
-	default:
-	}
+	go m.runPhoneClockForGeneration(p, gen, genCtx, deferDelay)
 }
 
-func (m *Manager) runPhoneClock(p *process) {
-	ctx, cancel := context.WithCancel(context.Background())
+func (m *Manager) runPhoneClockForGeneration(p *process, gen uint64, genCtx context.Context, deferDelay time.Duration) {
+	ctx, cancel := context.WithCancel(genCtx)
 	defer cancel()
 	go func() {
 		select {
@@ -64,29 +61,49 @@ func (m *Manager) runPhoneClock(p *process) {
 	active := func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		return ctx.Err() == nil && m.canProbe(p) && p.record.GuestReady && p.record.State == "running"
+		return ctx.Err() == nil && m.canProbe(p) && p.generation == gen && p.record.GuestReady && p.record.State == "running"
 	}
-	var next <-chan time.Time
-	for {
+	if deferDelay > 0 {
+		timer := time.NewTimer(deferDelay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-p.clockWake:
-		case <-next:
+		case <-timer.C:
 		}
-		next = nil
+	}
+	var next *time.Timer
+	defer func() {
+		if next != nil {
+			next.Stop()
+		}
+	}()
+	for {
 		if !active() {
-			continue
+			return
 		}
 		// iOS 启动后 timed 可能用上次关机时间覆盖 RTC。把宿主时间交给
 		// timed 校准，保留客体手动设定。周期复查也覆盖宿主睡眠和改时区。
 		probe, stop := context.WithTimeout(ctx, 10*time.Second)
 		_, _ = client.RPC(probe, "time.clock", map[string]float64{"time": float64(time.Now().UnixMicro()) / 1e6})
 		stop()
-		// 前一笔 RPC 期间可能发生暂停或恢复，不能跨状态继续发请求。
-		if active() {
-			syncGuestZone(ctx, client, active)
-			next = time.After(time.Minute)
+		// 前一笔 RPC 期间可能发生暂停、替换或关机，不能跨代次继续发请求。
+		if !active() {
+			return
+		}
+		syncGuestZone(ctx, client, active)
+		if !active() {
+			return
+		}
+		if next == nil {
+			next = time.NewTimer(time.Minute)
+		} else {
+			next.Reset(time.Minute)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-next.C:
 		}
 	}
 }

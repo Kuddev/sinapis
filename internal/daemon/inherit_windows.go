@@ -3,10 +3,29 @@
 package daemon
 
 import (
-	"github.com/Kuddev/sinapis/internal/filelock"
 	"os/exec"
+	"syscall"
+
+	"github.com/Kuddev/sinapis/internal/filelock"
+	"golang.org/x/sys/windows"
 )
 
-// Windows keeps locks in the daemon and binds engines to a kill-on-close job.
-// WSL uses its own Linux daemon and descriptor inheritance.
-func inheritOwnership(*exec.Cmd, *filelock.Lock) {}
+// The share mode survives duplication even if the supervisor dies between
+// CreateProcess and AssignProcessToJobObject. Only pass these handles to the
+// selected child, and close the temporary parent copies immediately on return.
+func startOwned(cmd *exec.Cmd, locks ...*filelock.Lock) error {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	attr := cmd.SysProcAttr
+	self := windows.CurrentProcess()
+	for _, lock := range locks {
+		var handle windows.Handle
+		if err := windows.DuplicateHandle(self, windows.Handle(lock.File().Fd()), self, &handle, 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
+			return err
+		}
+		defer windows.CloseHandle(handle)
+		attr.AdditionalInheritedHandles = append(attr.AdditionalInheritedHandles, syscall.Handle(handle))
+	}
+	return cmd.Start()
+}

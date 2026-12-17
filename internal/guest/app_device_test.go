@@ -74,6 +74,10 @@ func TestAppDeviceLegacyAndFailure(t *testing.T) {
 		{"missing", 404, "", true},
 		{"denied", 403, "", false},
 		{"busy", 503, "", false},
+		{"health timed out", 503, `{"error":{"code":"health_check_timed_out"}}`, true},
+		{"health busy", 503, `{"error":{"code":"health_check_busy"}}`, true},
+		{"unknown unavailable", 503, `{"error":{"code":"maintenance"}}`, false},
+		{"invalid unavailable", 503, `{"error":true}`, false},
 		{"not ready", 200, `{"status":"starting"}`, false},
 		{"conflict", 200, `{"status":"ok","name":"vphoned","api_version":1,"instance":"a","ios":"26","sinapis_device":{"ios_version":"27"}}`, false},
 		{"bad caps", 200, `{"status":"ok","name":"vphoned","api_version":1,"instance":"a","ios":"26","sinapis_device":{"ios_version":"26","device_capabilities":3}}`, false},
@@ -114,6 +118,33 @@ func TestAppDeviceLegacyAndFailure(t *testing.T) {
 				t.Fatal(caps, err)
 			}
 		})
+	}
+}
+
+func TestAppDeviceReportDoesNotSetReadinessOrChangeHID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.RequestURI {
+		case "/v1/health":
+			fmt.Fprint(w, `{"status":"ok","capabilities":["touch_edge"]}`)
+		case "/v1/health?sinapis_device=1":
+			fmt.Fprint(w, `{"status":"ok","scope":"install_compatibility","name":"vphoned","instance":"current","api_version":1,"ios":"26.6.2","sinapis_device":{"ios_version":"26.6.2","product_type":"iPhone16,1"}}`)
+		default:
+			t.Errorf("unexpected request %s", r.RequestURI)
+			http.Error(w, "unknown", 404)
+		}
+	}))
+	defer srv.Close()
+	client, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Health(t.Context()); err != nil || !client.SupportsEdgeTouch() {
+		t.Fatal("full health did not confirm touch", err)
+	}
+	facts, err := client.AppDeviceInfo(t.Context())
+	if err != nil || !client.SupportsEdgeTouch() || string(facts) != `{"ios_version":"26.6.2","product_type":"iPhone16,1"}` {
+		t.Fatal("install changed the session or lost fresh device facts", string(facts), err)
 	}
 }
 

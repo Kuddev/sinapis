@@ -84,8 +84,10 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 	}
 	qmp, done := p.qmp, p.done
 	var guestClient *guest.Client
+	var touchCoord *touchProbeCoordinator
 	if p.channels != nil {
 		guestClient = p.channels.client
+		touchCoord = p.channels.ensureTouchProbe()
 		if p.channels.displayQMP != "" {
 			qmp = p.channels.displayQMP
 		}
@@ -100,7 +102,7 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 		cancel()
 		return nil, err
 	}
-	s := &displaySession{native: native, guest: guestClient, updates: make(chan uiapi.DisplayUpdate, 1), ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), touch: touch, keyboard: keyboard}
+	s := &displaySession{native: native, display: r.Display, guest: guestClient, touchCoord: touchCoord, updates: make(chan uiapi.DisplayUpdate, 1), ctx: sessionCtx, cancel: cancel, done: make(chan struct{}), touch: touch, keyboard: keyboard}
 	if desktop {
 		s.desktop = true
 		s.scale = int(r.Scale)
@@ -119,7 +121,7 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 	} else if p.channels != nil {
 		p.channels.phones[r.Display] = s
 		if p.record.GuestReady && p.record.State == "running" {
-			go s.primeTouchscreen(p.channels)
+			go s.primePhoneDisplay(p.channels)
 		}
 	}
 	m.mu.Unlock()
@@ -152,45 +154,69 @@ func (m *Manager) openActiveDisplay(ctx context.Context, r uiapi.DisplayRequest,
 }
 
 type displaySession struct {
-	native     *engine.NativeDisplay
-	ctx        context.Context
-	cancel     context.CancelFunc
-	done       chan struct{}
-	updates    chan uiapi.DisplayUpdate
-	touch      bool
-	keyboard   bool
-	guest      *guest.Client
-	guestReady func() bool
-	inputMu    sync.Mutex
-	inputReady bool
-	touchProbe chan struct{}
-	desktop    bool
-	scale      int
-	rescan     chan struct{}
-	resolved   chan desktopResolution
-	generation atomic.Uint64
+	native         *engine.NativeDisplay
+	display        uint32
+	ctx            context.Context
+	cancel         context.CancelFunc
+	done           chan struct{}
+	updates        chan uiapi.DisplayUpdate
+	touch          bool
+	keyboard       bool
+	guest          *guest.Client
+	guestReady     func() bool
+	inputMu        sync.Mutex
+	inputReady     bool
+	inputReadyGen  uint64
+	firstInputSeen bool
+	touchCoord     *touchProbeCoordinator
+	timing         *inputTimingCollector
+	desktop        bool
+	scale          int
+	rescan         chan struct{}
+	resolved       chan desktopResolution
+	generation     atomic.Uint64
+}
+
+func (s *displaySession) timingCollector() *inputTimingCollector {
+	if s.timing != nil {
+		return s.timing
+	}
+	return inputTimingDefault
+}
+
+func (s *displaySession) probeCoordinator() *touchProbeCoordinator {
+	if s.touchCoord == nil {
+		s.touchCoord = newTouchProbeCoordinator()
+	}
+	return s.touchCoord
 }
 
 // 只提前读取枚举结果。后台探测不重连 USB，不持有输入锁，失败时保留
-// 首次按下的正常恢复流程。换快照后旧通道的回执不会污染新会话。
-func (s *displaySession) primeTouchscreen(channels *nativeChannels) {
-	if !s.touch || s.desktop || s.guest == nil || !s.inputMu.TryLock() {
+// 首次按下的正常恢复流程。换快照、暂停和关闭后旧代次的回执不会污染新会话。
+func (s *displaySession) primePhoneDisplay(channels *nativeChannels) {
+	if channels.interactive != nil && s.ctx.Err() == nil {
+		channels.interactive()
+	}
+	if !s.touch || s.desktop || s.guest == nil || s.ctx.Err() != nil {
 		return
 	}
-	if s.inputReady || s.touchProbe != nil || s.ctx.Err() != nil {
-		s.inputMu.Unlock()
+	// An unbound native transport cannot prime a display. In particular,
+	// don't make a valid foreground client wait on its missing vsock peer.
+	channels.mu.Lock()
+	bound := channels.mux != nil
+	channels.mu.Unlock()
+	if !bound {
 		return
 	}
-	ready := make(chan struct{})
-	s.touchProbe = ready
-	s.inputMu.Unlock()
+	coord := channels.ensureTouchProbe()
+	run, probeCtx := coord.startBackground(s.ctx)
+	if run == nil {
+		return
+	}
 	client := iosProbeClient(channels.dialGuest)
 	defer client.Close()
-	ctx, cancel := context.WithTimeout(s.ctx, uiapi.DisplayInputTimeout)
-	defer cancel()
-	if ok, err := client.NativeTouchscreenReady(ctx); err == nil && ok {
-		close(ready)
-	}
+	ok, err := client.NativeTouchscreenReady(probeCtx)
+	coord.finish(run, ok, err)
 }
 
 func (s *displaySession) Updates() <-chan uiapi.DisplayUpdate { return s.updates }
@@ -208,47 +234,198 @@ func (s *displaySession) Send(ctx context.Context, input uiapi.DisplayInput) err
 			}
 		}
 	}
+	timingOn := inputTimingEnabled() || s.timing != nil
+	var enqueueNS int64
+	if timingOn {
+		enqueueNS = inputTimingNowNS()
+	}
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !s.desktop && !s.inputReady {
-		if s.guest == nil {
-			return errors.New("客体触屏通道尚未就绪")
-		}
-		// 锁屏可早于 vphoned 出现。启动期沿用原生 QMP 触摸，避免探测失败断开画面。
-		// 就绪后只在新手势开始时检查枚举，防止在手指按下期间重连 USB。
-		// 仅首次按下触点需要检查 USB 枚举，避免键入时等待触屏重连。
-		begin := false
+	// Only select a transport on BEGIN. The native session owns the rest of
+	// the contact, including release after cancellation or snapshot quiescence.
+	var edge engine.EdgeTouchFunc
+	usbBegin := false
+	hasTouch := false
+	if !s.desktop {
 		for _, event := range input.Events {
-			if touch := event.GetTouch(); touch != nil {
-				begin = touch.Phase == agentv1.Touch_BEGIN
-				break
+			t := event.GetTouch()
+			if t == nil {
+				continue
+			}
+			hasTouch = true
+			if t.Phase != agentv1.Touch_BEGIN {
+				continue
+			}
+			if event.Display == 0 && engine.PhoneEdge(t) != 0 && s.guest != nil && s.guest.SupportsEdgeTouch() && s.guestReady() {
+				edge = s.guest.EdgeTouch
+			} else {
+				usbBegin = true
 			}
 		}
-		if !begin || !s.guestReady() {
-			return s.native.SendInput(ctx, input.Events)
-		}
-		select {
-		case <-s.touchProbe:
-		default:
-			if err := prepareTouchscreen(ctx, s.guest.NativeTouchscreenReady, s.native.ReconnectTouchscreen); err != nil {
-				return err
-			}
-		}
-		s.inputReady = true
 	}
-	return s.native.SendInput(ctx, input.Events)
+	firstInput := !s.firstInputSeen
+	var prepNS int64
+	var sendGen uint64
+	var sendCoord *touchProbeCoordinator
+	if !s.desktop {
+		coord := s.probeCoordinator()
+		sendCoord = coord
+		curGen := coord.currentGeneration()
+		sendGen = curGen
+		if s.inputReady && s.inputReadyGen != curGen {
+			s.inputReady = false
+			s.inputReadyGen = 0
+		}
+		if !s.inputReady {
+			if s.guest == nil {
+				return errors.New("客体触屏通道尚未就绪")
+			}
+			// 锁屏可早于 vphoned 出现。启动期沿用原生 QMP 触摸，避免探测失败断开画面。
+			// 就绪后只在新手势开始时检查枚举，防止在手指按下期间重连 USB。
+			// 仅首次按下触点需要检查 USB 枚举，避免键入时等待触屏重连。
+			if usbBegin && s.guestReady() {
+				if timingOn {
+					prepNS = inputTimingNowNS()
+				}
+				if err := s.ensureTouchscreenReady(ctx, coord); err != nil {
+					if timingOn {
+						s.timingCollector().record(InputTimingRecord{
+							Display:          s.display,
+							FirstInput:       firstInput,
+							Channel:          "usb",
+							EnqueueNS:        enqueueNS,
+							FirstTouchPrepNS: prepNS,
+							AckNS:            inputTimingNowNS(),
+							Err:              err.Error(),
+						}, false)
+					}
+					return err
+				}
+				if coord.currentGeneration() != sendGen {
+					return errTouchProbeGenerationChanged
+				}
+				s.inputReady = true
+				s.inputReadyGen = sendGen
+			}
+		}
+		// Never dispatch a gesture started in a previous guest generation
+		// after pause/restore invalidated it.
+		if sendCoord != nil && sendCoord.currentGeneration() != sendGen {
+			return errTouchProbeGenerationChanged
+		}
+	}
+	var dispatchNS int64
+	if timingOn {
+		dispatchNS = inputTimingNowNS()
+	}
+	err := s.native.SendInputWithEdges(ctx, input.Events, edge)
+	if err == nil && firstInput {
+		s.firstInputSeen = true
+	}
+	if timingOn {
+		channel := "usb"
+		if edge != nil {
+			channel = "edge"
+		} else if !hasTouch {
+			channel = "keyboard"
+		}
+		rec := InputTimingRecord{
+			Display:          s.display,
+			FirstInput:       firstInput,
+			Channel:          channel,
+			EnqueueNS:        enqueueNS,
+			FirstTouchPrepNS: prepNS,
+			DispatchNS:       dispatchNS,
+			AckNS:            inputTimingNowNS(),
+		}
+		if err != nil {
+			rec.Err = err.Error()
+		}
+		s.timingCollector().record(rec, err == nil && (firstInput || hasTouch))
+	}
+	return err
 }
 
-func prepareTouchscreen(ctx context.Context, ready func(context.Context) (bool, error), reconnect func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	available, err := ready(ctx)
-	if err != nil || available {
+func (s *displaySession) ensureTouchscreenReady(ctx context.Context, coord *touchProbeCoordinator) error {
+	return ensureTouchscreenWith(ctx, coord, s.guest.NativeTouchscreenReady, func() bool {
+		return s.native != nil && s.native.HasActiveTouch()
+	}, s.native.ReconnectTouchscreen)
+}
+
+func ensureTouchscreenWith(
+	ctx context.Context,
+	coord *touchProbeCoordinator,
+	ready func(context.Context) (bool, error),
+	hasActiveTouch func() bool,
+	reconnect func(context.Context) error,
+) error {
+	waitCtx, waitCancel := context.WithTimeout(ctx, touchProbeForegroundWait)
+	defer waitCancel()
+
+	if err := waitCtx.Err(); err != nil {
 		return err
 	}
+	gen, isReady, run, probeCtx, started, err := coord.joinOrStart(waitCtx)
+	if err != nil {
+		return err
+	}
+	if isReady {
+		return nil
+	}
+	if started {
+		ok, probeErr := ready(probeCtx)
+		coord.finish(run, ok, probeErr)
+	} else {
+		// Share the in-flight pre-probe without issuing a duplicate RPC,
+		// strictly bounded by waitCtx (touchProbeForegroundWait or caller ctx).
+		select {
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		case <-run.done:
+		}
+	}
+	// If pause/restore invalidated this generation while waiting, fail this
+	// gesture cleanly so an old-generation press is never dispatched to the
+	// next generation.
+	if coord.currentGeneration() != gen {
+		return errTouchProbeGenerationChanged
+	}
+	switch run.outcome {
+	case probeReady:
+		return nil
+	case probeError:
+		// Distinguish probe failure from confirmed missing HID device:
+		// never trigger USB reconnect on an error.
+		return run.err
+	case probeMissing:
+		// Never interrupt an active touch contact with USB reconnect.
+		if hasActiveTouch != nil && hasActiveTouch() {
+			return errors.New("触点按下期间禁止重连 USB 触屏")
+		}
+		rem := coord.remainingBudget()
+		if rem <= 0 {
+			return context.DeadlineExceeded
+		}
+		recCtx, cancel := context.WithTimeout(waitCtx, rem)
+		err := reconnectAndVerifyTouchscreen(recCtx, ready, reconnect)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if coord.currentGeneration() != gen {
+			return errTouchProbeGenerationChanged
+		}
+		coord.markReady(gen)
+		return nil
+	default:
+		return errors.New("触屏预探测结果无效")
+	}
+}
+
+func reconnectAndVerifyTouchscreen(ctx context.Context, ready func(context.Context) (bool, error), reconnect func(context.Context) error) error {
 	if err := reconnect(ctx); err != nil {
 		return err
 	}
@@ -260,7 +437,7 @@ func prepareTouchscreen(ctx context.Context, ready func(context.Context) (bool, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		available, err = ready(ctx)
+		available, err := ready(ctx)
 		if err != nil || available {
 			return err
 		}
@@ -278,9 +455,27 @@ func prepareTouchscreen(ctx context.Context, ready func(context.Context) (bool, 
 		}
 	}
 }
+
+func prepareTouchscreen(ctx context.Context, ready func(context.Context) (bool, error), reconnect func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, touchProbeTotalBudget)
+	defer cancel()
+	available, err := ready(ctx)
+	if err != nil || available {
+		return err
+	}
+	return reconnectAndVerifyTouchscreen(ctx, ready, reconnect)
+}
+
 func (s *displaySession) Close() error {
 	s.cancel()
-	err := s.native.Close()
+	if s.touchCoord != nil {
+		// Invalidate session-bound probe state when closing a window.
+		s.touchCoord.invalidate()
+	}
+	var err error
+	if s.native != nil {
+		err = s.native.Close()
+	}
 	<-s.done
 	return err
 }
@@ -344,6 +539,9 @@ func (s *displaySession) forwardUpdates(source <-chan engine.NativeDisplayUpdate
 			}
 			var out uiapi.DisplayUpdate
 			if f := update.Frame; f != nil {
+				if inputTimingEnabled() || s.timing != nil {
+					s.timingCollector().markFrameChange(s.display, inputTimingNowNS())
+				}
 				if dropped {
 					f.Dirty = nil
 				}

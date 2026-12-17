@@ -1,0 +1,2 @@
+# git apply consumes the patches as unified diffs against LF upstream sources.
+*.patch text eol=lf

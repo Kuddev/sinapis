@@ -14,8 +14,12 @@ import (
 	"github.com/Kuddev/sinapis/internal/uiapi"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+// Optional optimization hint. Older daemons keep lazy admission on first input.
+const interactiveDisplayHeader = "sinapis-display-interactive"
 
 type displaySend struct {
 	ctx    context.Context
@@ -74,6 +78,9 @@ func (c *Client) OpenDisplay(ctx context.Context, request uiapi.DisplayRequest) 
 	// still owns release IDs for pixels retained by the window.
 	wireCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopOpen := context.AfterFunc(ctx, cancel)
+	if request.Interactive {
+		wireCtx = metadata.AppendToOutgoingContext(wireCtx, interactiveDisplayHeader, "1")
+	}
 	stream, err := pb.NewDevicesClient(conn).Display(bearer(wireCtx, token))
 	if err == nil {
 		err = sendDisplayOpen(stream, &pb.DisplayOpen{Id: request.ID, Display: request.Display, Fps: request.FPS, Scale: request.Scale})

@@ -13,6 +13,7 @@ const (
 	DeviceWheelEnd                = 60 * time.Millisecond
 	DeviceWheelPoints     float32 = 56
 	DeviceWheelNotch      float32 = 48
+	DeviceWheelInset      float32 = .1
 	DeviceCollapseWidth   float32 = 1400
 	DeviceToolbarWidth    float32 = 48
 	DeviceToolSize        float32 = 36

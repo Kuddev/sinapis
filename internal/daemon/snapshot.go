@@ -115,6 +115,7 @@ func (m *Manager) Snapshot(ctx context.Context, request uiapi.Request) (any, err
 		}
 		retire = p.channels.beforeRestore()
 		p.restoring = true
+		p.resumePending = false
 		p.record.GuestReady = false
 		p.record.Detail = "正在恢复客体，等待重新确认就绪"
 		if m.OnState != nil {

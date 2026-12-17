@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -9,22 +10,45 @@ import (
 	"github.com/Kuddev/sinapis/internal/uiapi"
 )
 
+const (
+	moveAnchorMinDistSq = 0.0016 // 4% screen travel to lock initial gesture direction
+	moveDwellGap        = 80 * time.Millisecond
+	moveReversalMinSq   = 1e-6
+)
+
 type queuedInput struct {
 	uiapi.DisplayInput
-	move bool
+	move           bool
+	text, endpoint string
+	at             time.Time
+	anchor         bool
+	targetGen      uint64
 }
 
 // One display, one window producer and one ordered sender. Only consecutive,
-// unsent MOVE packets with the same contacts may replace each other.
+// unsent MOVE packets with the same contacts may replace each other, while
+// preserving initial direction after BEGIN, direction reversals, and dwell pauses.
 type displayInputs struct {
-	mu      sync.Mutex
-	ready   chan struct{}
-	urgent  chan struct{}
-	items   []queuedInput
-	head    int
-	count   int
-	buttons uint32
-	timer   *time.Timer // owned by the sender
+	mu         sync.Mutex
+	ready      chan struct{}
+	urgent     chan struct{}
+	items      []queuedInput
+	head       int
+	count      int
+	buttons    uint32
+	timer      *time.Timer // owned by the sender
+	targetGen  uint64
+	hasLastPt  bool
+	lastPtX    float64
+	lastPtY    float64
+	hasBegin   bool
+	beginX     float64
+	beginY     float64
+	needAnchor bool
+	hasDir     bool
+	dirX       float64
+	dirY       float64
+	lastMoveAt time.Time
 }
 
 func newDisplayInputs(capacity int) *displayInputs {
@@ -48,8 +72,25 @@ func touchMotion(input uiapi.DisplayInput) bool {
 	return true
 }
 
+func primaryMotionPoint(input uiapi.DisplayInput) (x, y float64, ok bool) {
+	if len(input.Events) == 0 {
+		return 0, 0, false
+	}
+	e := input.Events[0]
+	if t := e.GetTouch(); t != nil {
+		return t.X, t.Y, true
+	}
+	if p := e.GetPointer(); p != nil {
+		return p.X, p.Y, true
+	}
+	return 0, 0, false
+}
+
 func continuesMotion(prev, next queuedInput) bool {
-	if !prev.move || !next.move || len(prev.Events) != len(next.Events) {
+	if !prev.move || !next.move || prev.anchor || len(prev.Events) != len(next.Events) {
+		return false
+	}
+	if prev.targetGen != next.targetGen {
 		return false
 	}
 	for i, a := range prev.Events {
@@ -68,10 +109,172 @@ func continuesMotion(prev, next queuedInput) bool {
 	return true
 }
 
-func (q *displayInputs) push(input uiapi.DisplayInput) bool {
+func isDirectionReversal(dx1, dy1, dx2, dy2 float64) bool {
+	n1 := dx1*dx1 + dy1*dy1
+	n2 := dx2*dx2 + dy2*dy2
+	if n1 < 1e-10 || n2 < 1e-10 {
+		return false
+	}
+	dot := dx1*dx2 + dy1*dy2
+	// Dot product < 0 indicates > 90-degree direction reversal.
+	return dot < -1e-10
+}
+
+func isReleaseOnly(item queuedInput) bool {
+	if item.text != "" || item.Button != "" || len(item.Events) == 0 {
+		return false
+	}
+	for _, e := range item.Events {
+		if k := e.GetKey(); k != nil {
+			if k.Pressed {
+				return false
+			}
+			continue
+		}
+		if t := e.GetTouch(); t != nil {
+			if t.Phase != agentv1.Touch_END && t.Phase != agentv1.Touch_CANCEL {
+				return false
+			}
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (q *displayInputs) resetMotionStateLocked() {
+	q.hasBegin = false
+	q.needAnchor = false
+	q.hasDir = false
+	q.hasLastPt = false
+	q.lastMoveAt = time.Time{}
+}
+
+func (q *displayInputs) observeNonMoveLocked(item queuedInput) {
+	q.resetMotionStateLocked()
+	if item.text != "" || item.Button != "" {
+		return
+	}
+	for _, e := range item.Events {
+		if t := e.GetTouch(); t != nil {
+			if t.Phase == agentv1.Touch_BEGIN {
+				q.hasBegin = true
+				q.beginX, q.beginY = t.X, t.Y
+				q.hasLastPt = true
+				q.lastPtX, q.lastPtY = t.X, t.Y
+				q.needAnchor = true
+				q.hasDir = false
+				q.lastMoveAt = item.at
+			} else if t.Phase == agentv1.Touch_END || t.Phase == agentv1.Touch_CANCEL {
+				q.resetMotionStateLocked()
+			}
+		} else if p := e.GetPointer(); p != nil {
+			q.hasLastPt = true
+			q.lastPtX, q.lastPtY = p.X, p.Y
+			q.hasDir = false
+			q.lastMoveAt = item.at
+		}
+	}
+}
+
+// evictRedundantMoveLocked removes one replaceable queued MOVE slot so a
+// critical transition (BEGIN/END/CANCEL/key/button/text) is never crowded out
+// by motion bursts while keeping the queue strictly bounded.
+func (q *displayInputs) evictRedundantMoveLocked() bool {
+	// Prefer evicting an earlier non-anchor MOVE first; if only anchor MOVEs
+	// remain, evict the oldest MOVE so critical transitions/keys always fit.
+	victim := -1
+	for pass := 0; pass < 2 && victim < 0; pass++ {
+		for offset := 0; offset < q.count; offset++ {
+			idx := (q.head + offset) % len(q.items)
+			it := q.items[idx]
+			if !it.move {
+				continue
+			}
+			if pass == 0 && it.anchor {
+				continue
+			}
+			victim = offset
+			break
+		}
+	}
+	if victim < 0 {
+		return false
+	}
+	for offset := victim; offset+1 < q.count; offset++ {
+		dst := (q.head + offset) % len(q.items)
+		src := (q.head + offset + 1) % len(q.items)
+		q.items[dst] = q.items[src]
+	}
+	tail := (q.head + q.count - 1) % len(q.items)
+	q.items[tail] = queuedInput{}
+	q.count--
+	return true
+}
+
+// cancelPendingTargetInput invalidates queued unsent text commits, key presses,
+// and motion from the previous focus/app target while preserving any release-only
+// events (key-ups / touch releases) so held keys never get stuck in the guest.
+func (q *displayInputs) cancelPendingTargetInput() {
+	if q == nil {
+		return
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	item := queuedInput{DisplayInput: input, move: touchMotion(input)}
+	q.targetGen++
+	q.resetMotionStateLocked()
+	if q.count == 0 {
+		return
+	}
+	kept := 0
+	for offset := 0; offset < q.count; offset++ {
+		idx := (q.head + offset) % len(q.items)
+		it := q.items[idx]
+		q.items[idx] = queuedInput{}
+		if isReleaseOnly(it) {
+			it.targetGen = q.targetGen
+			q.items[(q.head+kept)%len(q.items)] = it
+			kept++
+		}
+	}
+	q.count = kept
+	if q.count == 0 {
+		q.head = 0
+		select {
+		case <-q.ready:
+		default:
+		}
+	} else {
+		select {
+		case q.urgent <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (q *displayInputs) currentTargetGen() uint64 {
+	if q == nil {
+		return 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.targetGen
+}
+
+func (q *displayInputs) push(input uiapi.DisplayInput) bool {
+	return q.enqueue(queuedInput{DisplayInput: input, move: touchMotion(input)})
+}
+
+func (q *displayInputs) enqueue(item queuedInput) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := item.at
+	if now.IsZero() {
+		now = time.Now()
+		item.at = now
+	}
+	item.targetGen = q.targetGen
+	input := item.DisplayInput
 	// Tablet packets carry the current button mask, not a phase. Preserve
 	// the exact down/up position even when subsequent motion is queued.
 	buttons := q.buttons
@@ -81,24 +284,117 @@ func (q *displayInputs) push(input uiapi.DisplayInput) bool {
 			item.move = buttons == q.buttons
 		}
 	}
-	if q.count > 0 {
-		last := (q.head + q.count - 1) % len(q.items)
-		if continuesMotion(q.items[last], item) {
-			q.items[last] = item
+	if item.move && q.count > 0 {
+		lastIdx := (q.head + q.count - 1) % len(q.items)
+		prev := q.items[lastIdx]
+		if continuesMotion(prev, item) {
+			px, py, pOK := primaryMotionPoint(prev.DisplayInput)
+			nx, ny, nOK := primaryMotionPoint(item.DisplayInput)
+			preservePrev := false
+			// Only a known touch-down establishes a trajectory. Isolated
+			// MOVE batches and parallel fingers keep the latest paired sample.
+			if pOK && nOK && q.hasBegin && len(item.Events) == 1 {
+				// 1. Dwell / pause before continuing motion (e.g. swipe-up-and-hold).
+				if !prev.at.IsZero() && now.Sub(prev.at) >= moveDwellGap {
+					preservePrev = true
+				}
+				// 2. Preserve one initial-direction anchor MOVE after BEGIN once
+				// the gesture establishes travel and continues moving further.
+				// Use a 4% travel threshold (~15pt on phone) so edge gestures
+				// preserve an early-trajectory point while fine sub-percent steps
+				// coalesce cleanly.
+				if !preservePrev && q.needAnchor && q.hasBegin {
+					adx, ady := px-q.beginX, py-q.beginY
+					stepX, stepY := nx-px, ny-py
+					if adx*adx+ady*ady >= moveAnchorMinDistSq && stepX*stepX+stepY*stepY >= moveReversalMinSq {
+						preservePrev = true
+						q.needAnchor = false
+						q.dirX, q.dirY = adx, ady
+						q.hasDir = true
+					}
+				}
+				// 3. Direction reversal (e.g. pull down then reverse up).
+				if !preservePrev && q.hasDir {
+					if isDirectionReversal(q.dirX, q.dirY, nx-px, ny-py) {
+						preservePrev = true
+					}
+				}
+			}
+			// Preserve prev when needed, but only if at least one non-anchor
+			// slot remains or we have room for both the anchor and a trailing
+			// transition; never let anchors alone fill the entire queue.
+			if preservePrev && q.count+1 < len(q.items) {
+				q.items[lastIdx].anchor = true
+				if pOK && nOK {
+					dx, dy := nx-px, ny-py
+					if math.Abs(dx) > 1e-6 || math.Abs(dy) > 1e-6 {
+						q.dirX, q.dirY = dx, dy
+						q.hasDir = true
+					}
+					q.lastPtX, q.lastPtY = nx, ny
+					q.hasLastPt = true
+				}
+				q.lastMoveAt = now
+				q.items[(q.head+q.count)%len(q.items)] = item
+				q.count++
+				return true
+			}
+			// Coalesce into the tail MOVE slot (preserving boundedness even if full).
+			if pOK && nOK {
+				// Keep q.dirX/q.dirY anchored to the last significant displacement
+				// before updating lastPt; once established, tiny jitter does not erase it.
+				if q.hasLastPt {
+					dx, dy := nx-q.lastPtX, ny-q.lastPtY
+					if dx*dx+dy*dy >= 1e-8 {
+						q.dirX, q.dirY = dx, dy
+						q.hasDir = true
+					}
+				}
+				q.lastPtX, q.lastPtY = nx, ny
+				q.hasLastPt = true
+			}
+			q.lastMoveAt = now
+			// Preserve the anchor slot's original arrival time? No: we only
+			// coalesce non-anchor slots, and updating item.at tracks the latest
+			// coalesced point timestamp for subsequent dwell detection.
+			q.items[lastIdx] = item
 			return true
 		}
 	}
 	if q.count == len(q.items) {
-		return false
+		if item.move {
+			// Never drop a transition for a MOVE; if the queue is saturated
+			// with non-MOVE transitions, reject the excess MOVE.
+			return false
+		}
+		if !q.evictRedundantMoveLocked() {
+			return false
+		}
 	}
 	q.buttons = buttons
+	if !item.move {
+		q.observeNonMoveLocked(item)
+	} else {
+		if nx, ny, ok := primaryMotionPoint(item.DisplayInput); ok {
+			if q.hasLastPt {
+				dx, dy := nx-q.lastPtX, ny-q.lastPtY
+				if dx*dx+dy*dy >= 1e-8 {
+					q.dirX, q.dirY = dx, dy
+					q.hasDir = true
+				}
+			}
+			q.lastPtX, q.lastPtY = nx, ny
+			q.hasLastPt = true
+		}
+		q.lastMoveAt = now
+	}
 	q.items[(q.head+q.count)%len(q.items)] = item
 	q.count++
 	if q.count == 1 {
 		q.ready <- struct{}{}
 	} else if !item.move {
 		// Wake a sender pacing a queued MOVE so transitions (END, CANCEL, keys,
-		// buttons) flush immediately without waiting out the MOVE interval.
+		// buttons, text) flush immediately without waiting out the MOVE interval.
 		select {
 		case q.urgent <- struct{}{}:
 		default:
@@ -108,49 +404,62 @@ func (q *displayInputs) push(input uiapi.DisplayInput) bool {
 }
 
 func (q *displayInputs) next(ctx context.Context, moveAt time.Time) (queuedInput, bool) {
-	select {
-	case <-ctx.Done():
-		return queuedInput{}, false
-	case <-q.ready:
-	}
-	q.mu.Lock()
-	// Keep the head replaceable while waiting for the next input tick.
-	// No timer runs between gestures, and transitions never start a timer
-	// or wait behind a paced MOVE.
-	var delay time.Duration
-	if q.items[q.head].move && q.count == 1 {
-		delay = time.Until(moveAt)
+	for {
+		select {
+		case <-ctx.Done():
+			return queuedInput{}, false
+		case <-q.ready:
+		}
+		q.mu.Lock()
+		if q.count == 0 {
+			q.mu.Unlock()
+			continue
+		}
+		// Keep the head replaceable while waiting for the next input tick.
+		// No timer runs between gestures, and transitions never start a timer
+		// or wait behind a paced MOVE.
+		var delay time.Duration
+		if q.items[q.head].move && q.count == 1 {
+			delay = time.Until(moveAt)
+			if delay > 0 {
+				select {
+				case <-q.urgent:
+				default:
+				}
+			}
+		}
 		if delay > 0 {
+			q.mu.Unlock()
+			if q.timer == nil {
+				q.timer = time.NewTimer(delay)
+			} else {
+				q.timer.Reset(delay)
+			}
 			select {
+			case <-ctx.Done():
+				q.timer.Stop()
+				return queuedInput{}, false
+			case <-q.timer.C:
 			case <-q.urgent:
+				q.timer.Stop()
+			}
+			q.mu.Lock()
+			if q.count == 0 {
+				q.mu.Unlock()
+				continue
+			}
+		}
+		input := q.items[q.head]
+		q.items[q.head] = queuedInput{}
+		q.head = (q.head + 1) % len(q.items)
+		q.count--
+		if q.count != 0 {
+			select {
+			case q.ready <- struct{}{}:
 			default:
 			}
 		}
-	}
-	if delay > 0 {
 		q.mu.Unlock()
-		if q.timer == nil {
-			q.timer = time.NewTimer(delay)
-		} else {
-			q.timer.Reset(delay)
-		}
-		select {
-		case <-ctx.Done():
-			q.timer.Stop()
-			return queuedInput{}, false
-		case <-q.timer.C:
-		case <-q.urgent:
-			q.timer.Stop()
-		}
-		q.mu.Lock()
+		return input, ctx.Err() == nil
 	}
-	input := q.items[q.head]
-	q.items[q.head] = queuedInput{}
-	q.head = (q.head + 1) % len(q.items)
-	q.count--
-	if q.count != 0 {
-		q.ready <- struct{}{}
-	}
-	q.mu.Unlock()
-	return input, ctx.Err() == nil
 }

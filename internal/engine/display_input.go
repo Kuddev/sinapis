@@ -11,8 +11,52 @@ import (
 
 type nativeTouch struct {
 	active, cancelled bool
+	releaseFailed     bool
 	sequence          uint64
 	x, y              float64
+	edge              int
+	sendEdge          EdgeTouchFunc
+}
+
+// HasActiveTouch reports whether a phone touch contact is currently active.
+// Used to ensure USB touchscreen recovery never interrupts an in-flight contact.
+func (s *NativeDisplay) HasActiveTouch() bool {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	return !s.desktop && s.touch.active
+}
+
+// EdgeTouchFunc is supplied only for guests advertising digitizer edge flags.
+type EdgeTouchFunc func(ctx context.Context, edge int, phase string, x, y float64) error
+
+// PhoneEdge classifies the initial press. Keep the strips narrow so ordinary
+// page swipes and scrolling stay on the virtual USB touchscreen.
+func PhoneEdge(t *agentv1.Touch) int {
+	if t == nil || t.Phase != agentv1.Touch_BEGIN {
+		return 0
+	}
+	switch {
+	case t.Y <= .02:
+		return 1
+	case t.Y >= .98:
+		return 2
+	}
+	return 0
+}
+
+func (s *NativeDisplay) sendTouch(ctx context.Context, t *agentv1.Touch) error {
+	if s.touch.edge == 0 {
+		_, err := s.qmp.call(ctx, "input-send-event", map[string]any{"events": touchInputs(t)})
+		return err
+	}
+	phase := "move"
+	switch t.Phase {
+	case agentv1.Touch_BEGIN:
+		phase = "down"
+	case agentv1.Touch_END, agentv1.Touch_CANCEL:
+		phase = "up"
+	}
+	return s.touch.sendEdge(ctx, s.touch.edge, phase, t.X, t.Y)
 }
 
 type qmpInput struct {
@@ -71,6 +115,12 @@ func nextPhoneInput(current nativeTouch, event *agentv1.InputEvent, display uint
 // SendInput keeps keyboard and touchscreen events on one ordered QMP stream.
 // Each event has a separate sync so a short begin/end batch remains a real tap.
 func (s *NativeDisplay) SendInput(ctx context.Context, events []*agentv1.InputEvent) error {
+	return s.SendInputWithEdges(ctx, events, nil)
+}
+
+// SendInputWithEdges binds a contact to one transport until release, including
+// cancellation, teardown and snapshot quiescence. Never replay a press on USB.
+func (s *NativeDisplay) SendInputWithEdges(ctx context.Context, events []*agentv1.InputEvent, edge EdgeTouchFunc) error {
 	if len(events) == 0 || len(events) > 256 {
 		return errors.New("invalid native input batch size")
 	}
@@ -106,14 +156,38 @@ func (s *NativeDisplay) SendInput(ctx context.Context, events []*agentv1.InputEv
 			continue
 		}
 		possibleDown := s.touch.active || next.active
+		t := event.GetTouch()
+		if t.Phase == agentv1.Touch_BEGIN {
+			next.edge, next.sendEdge = 0, nil
+			next.releaseFailed = false
+			if edge != nil && s.display == 0 {
+				next.edge = PhoneEdge(t)
+				if next.edge != 0 {
+					next.sendEdge = edge
+				}
+			}
+		}
 		s.touch = next
-		_, err := s.qmp.call(ctx, "input-send-event", map[string]any{"events": touchInputs(event.GetTouch())})
-		if err != nil {
-			// An unsuccessful reply may follow a delivered press. Close always
-			// sends a release for that possibility before detaching the display.
-			s.touch.active = possibleDown
+		if err := s.sendTouch(ctx, t); err != nil {
+			if t.Phase == agentv1.Touch_END || t.Phase == agentv1.Touch_CANCEL {
+				// Release failed on the contact's bound transport. Do not
+				// leave the contact active so cleanup never replays a full
+				// tap or attempts a cross-channel fallback release.
+				s.touch.active = false
+				s.touch.cancelled = true
+				s.touch.releaseFailed = true
+				s.touch.edge, s.touch.sendEdge = 0, nil
+			} else {
+				// An unsuccessful BEGIN/MOVE reply may follow a delivered
+				// press. Close sends one best-effort release on the same
+				// bound transport before detaching the display.
+				s.touch.active = possibleDown
+			}
 			s.cancel()
 			return err
+		}
+		if t.Phase == agentv1.Touch_END || t.Phase == agentv1.Touch_CANCEL {
+			s.touch.edge, s.touch.sendEdge = 0, nil
 		}
 	}
 	return nil
@@ -123,10 +197,18 @@ func (s *NativeDisplay) releaseTouch(ctx context.Context) error {
 	if s.desktop || !s.touch.active {
 		return s.releaseTablet(ctx)
 	}
+	isEdge := s.touch.edge != 0
 	t := &agentv1.Touch{Phase: agentv1.Touch_CANCEL, X: s.touch.x, Y: s.touch.y}
-	_, err := s.qmp.call(ctx, "input-send-event", map[string]any{"events": touchInputs(t)})
-	if err == nil {
-		s.touch.active, s.touch.cancelled = false, true
+	err := s.sendTouch(ctx, t)
+	if err == nil || isEdge {
+		// Always clear an edge contact after one release attempt so cleanup
+		// or QMP reconnect never retries edge release or falls back to USB.
+		s.touch.active = false
+		s.touch.cancelled = true
+		s.touch.edge, s.touch.sendEdge = 0, nil
+		if err != nil {
+			s.touch.releaseFailed = true
+		}
 	}
 	return errors.Join(err, s.releaseTablet(ctx))
 }

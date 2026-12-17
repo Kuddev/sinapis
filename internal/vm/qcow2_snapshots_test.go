@@ -202,6 +202,50 @@ func TestFindWarmSlotsIOSCompanionQCOW2Drives(t *testing.T) {
 	}
 }
 
+func TestInterruptedQuickBootCutoff(t *testing.T) {
+	dir := t.TempDir()
+	writeSlots := func(times ...uint32) {
+		t.Helper()
+		for _, name := range []string{overlayName, IOSAuxImage} {
+			var entries []syntheticQCOW2Snapshot
+			for i, ns := range times {
+				slot := string(rune('1' + i))
+				s := syntheticQCOW2Snapshot{id: slot, name: "sinapis-warm-" + slot, dateSec: 100, dateNsec: ns, extraBytes: 16}
+				if name == overlayName {
+					s.vmState64 = 64 << 20
+				}
+				entries = append(entries, s)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), buildSyntheticQCOW2(3, entries), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	wantSlot := func(want string) {
+		t.Helper()
+		if slot, ok := DefaultWarmSlot(dir, IOSARM64); slot != want || ok != (want != "") {
+			t.Fatalf("automatic slot = %q, %v, want %q", slot, ok, want)
+		}
+	}
+	writeSlots(20, 40, 10)
+	wantSlot("1")
+	if err := excludeInterruptedSlots(dir, IOSARM64); err != nil {
+		t.Fatal(err)
+	}
+	wantSlot("")
+	// Another interruption with the newest slot absent cannot lower the cutoff.
+	writeSlots(20)
+	if err := excludeInterruptedSlots(dir, IOSARM64); err != nil {
+		t.Fatal(err)
+	}
+	writeSlots(20, 40, 41, 42)
+	wantSlot("3")
+	if err := os.WriteFile(filepath.Join(dir, quickBootCutoff), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wantSlot("")
+}
+
 func TestFindWarmSlotsRejectsInvalidDuplicateAndSymlink(t *testing.T) {
 	dir := t.TempDir()
 	// Duplicate sinapis-warm-1 where one entry has invalid dateNsec >= 1e9 must poison the slot.

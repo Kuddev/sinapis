@@ -148,6 +148,8 @@ func (i *deviceInput) scroll(e gfx.ScrollEvent, screen gfx.Rect, width, height i
 	if !i.wheel || now-i.wheelAt > design.DeviceWheelMerge {
 		i.cancelTouch()
 		i.touch, i.wheel, i.mode = true, true, 0
+		// A wheel stroke scrolls content, even over the system gesture strips.
+		p.Y = max(design.DeviceWheelInset, min(design.One-design.DeviceWheelInset, p.Y))
 		i.wheelTarget, i.wheelStep = p, now
 		i.fingers(agentv1.Touch_BEGIN, p)
 	}
@@ -170,8 +172,9 @@ func (i *deviceInput) scroll(e gfx.ScrollEvent, screen gfx.Rect, width, height i
 			pixelsPerPoint = 1
 		}
 	}
-	i.wheelTarget.X = max(design.Zero, min(design.One, i.wheelTarget.X-dx*pixelsPerPoint/float32(width)))
-	i.wheelTarget.Y = max(design.Zero, min(design.One, i.wheelTarget.Y-dy*pixelsPerPoint/float32(height)))
+	// Keep up to one screen of pending movement, even across the digitizer edge.
+	i.wheelTarget.X = max(i.last.X-design.One, min(i.last.X+design.One, i.wheelTarget.X-dx*pixelsPerPoint/float32(width)))
+	i.wheelTarget.Y = max(i.last.Y-design.One, min(i.last.Y+design.One, i.wheelTarget.Y-dy*pixelsPerPoint/float32(height)))
 	i.wheelAt = now
 	return true
 }
@@ -188,7 +191,19 @@ func (i *deviceInput) tick(now time.Duration) bool {
 		if remaining > 0 {
 			fraction = min(design.One, float32(now-i.wheelStep)/float32(remaining))
 		}
-		position := gfx.Point{X: i.last.X + (i.wheelTarget.X-i.last.X)*fraction, Y: i.last.Y + (i.wheelTarget.Y-i.last.Y)*fraction}
+		dx, dy := (i.wheelTarget.X-i.last.X)*fraction, (i.wheelTarget.Y-i.last.Y)*fraction
+		position := gfx.Point{X: i.last.X + dx, Y: i.last.Y + dy}
+		// Lift before crossing a boundary and carry the remaining distance to
+		// a new contact. Never send the return trip as a reverse scroll.
+		if position.X < 0 || position.X > 1 || position.Y < 0 || position.Y > 1 {
+			start := gfx.Point{X: wheelRestart(i.last.X, dx), Y: wheelRestart(i.last.Y, dy)}
+			i.wheelTarget.X += start.X - i.last.X
+			i.wheelTarget.Y += start.Y - i.last.Y
+			i.fingers(agentv1.Touch_END, i.last)
+			i.fingers(agentv1.Touch_BEGIN, start)
+			position.X = max(design.Zero, min(design.One, start.X+dx))
+			position.Y = max(design.Zero, min(design.One, start.Y+dy))
+		}
 		i.wheelStep = now
 		if i.last != position {
 			i.fingers(agentv1.Touch_MOVE, position)
@@ -199,6 +214,17 @@ func (i *deviceInput) tick(now time.Duration) bool {
 		i.touch, i.wheel = false, false
 	}
 	return i.wheel
+}
+
+func wheelRestart(at, delta float32) float32 {
+	// Keep synthetic starts away from the Home and Control Center zones.
+	if at+delta < 0 {
+		return design.One - design.DeviceWheelInset
+	}
+	if at+delta > 1 {
+		return design.DeviceWheelInset
+	}
+	return max(design.DeviceWheelInset, min(design.One-design.DeviceWheelInset, at))
 }
 
 func hidKey(e gfx.KeyEvent) uint32 {

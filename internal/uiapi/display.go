@@ -70,6 +70,8 @@ type DisplayRequest struct {
 	Display uint32
 	FPS     uint32
 	Scale   uint32 // 1, 2 or 4: the full frame, half size or quarter size
+	// Interactive requests early input preparation. It never grants input rights.
+	Interactive bool
 }
 
 // DisplayFrame retains a frame-bus lease. Frame and its pixels stay immutable

@@ -36,6 +36,22 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	if r.Action == "vm.guest.resume_unlock" {
+		record, err := m.setPaused(ctx, r.ID, false, true)
+		if record.State != "starting" && record.State != "running" {
+			return uiapi.Event{}, err
+		}
+		event, encodeErr := guestResult(map[string]any{
+			"id": record.ID, "state": record.State, "resumed": true,
+			"unlock_confirmed": err == nil, "guest_ready": record.GuestReady,
+		})
+		if err != nil {
+			event.Stage = "设备已恢复，解锁未确认"
+		} else {
+			event.Stage = "设备已恢复并解锁"
+		}
+		return event, errors.Join(err, encodeErr)
+	}
 	if r.Action == "vm.guest.shutdown" {
 		record, err := m.Stop(ctx, r.ID)
 		if err != nil {
@@ -98,6 +114,27 @@ func (m *Manager) GuestControl(ctx context.Context, r uiapi.Request) (uiapi.Even
 	event, err := guestResult(result)
 	event.Launched = r.Action == "vm.guest.launch"
 	return event, err
+}
+
+// Called with p.control held. Health and display must be able to progress
+// independently while SpringBoard handles this one explicit request.
+func (m *Manager) unlockResumedPhone(ctx context.Context, p *process) (vm.Record, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	ctx = context.WithValue(ctx, warmDialDeadline{}, deadline)
+	client := iosProbeClient(p.channels.dialGuest)
+	defer client.Close()
+	err := client.UnlockScreenOnce(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.canProbe(p) || p.record.State == "paused" {
+		return vm.Record{}, errors.New("设备进程已退出或切换，解锁结果已失效")
+	}
+	if err != nil {
+		return p.record, errors.Join(errors.New("引擎已恢复，客体未确认解锁"), err)
+	}
+	return p.record, nil
 }
 
 func guestResult(result any) (uiapi.Event, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"sync"
 	"time"
 
 	pb "github.com/Kuddev/sinapis/api/sinapis/v1"
@@ -12,6 +13,7 @@ import (
 	"github.com/Kuddev/sinapis/internal/vm"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -152,18 +154,34 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 	authorize := func(scope string) error {
 		return s.Tokens.reauthorize(principal, scope)
 	}
-	// Only the input worker writes audited. Teardown reads it after inputDone.
-	// Recheck the grant after the first durable append and any queue delay.
-	audited := false
-	go runDisplayInputs(runCtx, session, inputs, inputResults, inputDone, func() error {
-		if !audited {
-			if err := s.record(ctx, "display.input", open.Id, "accepted"); err != nil {
+	// Only the ordered worker writes these flags. Teardown waits for inputDone.
+	// A viewer never needs an input audit. An interactive operator can overlap
+	// both durable appends with first-frame delivery, even on a slow drive.
+	hint := metadata.ValueFromIncomingContext(ctx, interactiveDisplayHeader)
+	interactive := len(hint) == 1 && hint[0] == "1"
+	var audited, used bool
+	go func() {
+		prepare := sync.OnceValue(func() error {
+			err := s.record(ctx, "display.input", open.Id, "accepted")
+			audited = err == nil
+			return err
+		})
+		if interactive && runCtx.Err() == nil && authorize("operate") == nil {
+			// A failed preparation still permits viewing. Surface it on input.
+			_ = prepare()
+		}
+		runDisplayInputs(runCtx, session, inputs, inputResults, inputDone, func() error {
+			if err := prepare(); err != nil {
 				return err
 			}
-			audited = true
-		}
-		return authorize("operate")
-	})
+			// Preparation is not a grant. Recheck after disk I/O and queue delay.
+			if err := authorize("operate"); err != nil {
+				return err
+			}
+			used = true
+			return nil
+		})
+	}()
 	caps := device.Capabilities
 	leases := make(map[uint64]*uiapi.DisplayFrame, uiapi.DisplayMaxInFlight)
 	var pending *uiapi.DisplayFrame
@@ -191,6 +209,8 @@ func (s *Server) display(stream grpc.BidiStreamingServer[pb.DisplayClientMessage
 			outcome := "completed"
 			if result != nil || closeErr != nil || failure != nil {
 				outcome = "failed"
+			} else if !used {
+				outcome = "unused"
 			}
 			if auditErr := s.record(ctx, "display.input", open.Id, outcome); result == nil && auditErr != nil {
 				result = auditErr

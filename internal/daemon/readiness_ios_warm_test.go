@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,47 @@ import (
 
 	"github.com/Kuddev/sinapis/internal/vm"
 )
+
+func TestResumeClockNeedsReadOnlyMatchingReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		want           bool
+	}{
+		{"valid", `{"id":1,"result":{"time":123.25,"automatic":false}}`, true},
+		{"missing automatic", `{"id":1,"result":{"time":123}}`, false},
+		{"no clock", `{"id":1,"result":{"automatic":true}}`, false},
+		{"wrong request", `{"id":2,"result":{"time":123,"automatic":true}}`, false},
+		{"rejected", `{"id":1,"error":{"code":"busy"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := iosProbeClient(func(context.Context, uint32) (net.Conn, error) {
+				local, remote := net.Pipe()
+				go func() {
+					defer remote.Close()
+					r, err := http.ReadRequest(bufio.NewReader(remote))
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer r.Body.Close()
+					var req struct {
+						Method string
+						Params json.RawMessage
+					}
+					if json.NewDecoder(r.Body).Decode(&req) != nil || req.Method != "time.clock" || string(req.Params) != "{}" {
+						t.Error("resume probe must not set the clock")
+					}
+					io.WriteString(remote, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"+tc.response)
+				}()
+				return local, nil
+			})
+			defer client.Close()
+			if got := phoneClockResponded(t.Context(), client); got != tc.want {
+				t.Fatalf("got %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestWarmIOSBoundsOnlyFirstVSockHandshake(t *testing.T) {
 	for _, tc := range []struct {

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"time"
@@ -55,10 +56,46 @@ func bindIOS(s *nativeChannels, spec *vm.Spec) (guestProbe, error) {
 	}
 	spec.Endpoint = "http://" + bridge.Addr().String()
 	s.client = iosProbeClient(s.dialGuest)
-	s.http = &http.Server{Handler: s.client.BridgeHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, WriteTimeout: 10 * time.Minute, MaxHeaderBytes: 64 << 10}
+	handler := s.client.BridgeHandler()
+	if s.checkRX != nil {
+		handler = s.coldHealthBridge(handler)
+	}
+	s.http = &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, WriteTimeout: 10 * time.Minute, MaxHeaderBytes: 64 << 10}
 	s.wg.Add(1)
 	go func() { defer s.wg.Done(); _ = s.http.Serve(bridge) }()
 	return iosProbe{client: s.client, spec: *spec}, nil
+}
+
+// 冷启动等待期间直接告知本地健康检查稍后重试，避免代理误报 502。
+func (s *nativeChannels) coldHealthBridge(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/health" && r.Header.Get("Origin") == "" {
+			s.mu.Lock()
+			waiting := s.checkRX != nil
+			s.mu.Unlock()
+			if waiting {
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "正在等待客体提供 vsock 接收缓冲", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// phoneClockResponded sends a strictly read-only time.clock query. A valid
+// receipt only shows transport/daemon responsiveness; callers MUST NEVER
+// promote it to GuestReady or satisfy GateGuestService.
+func phoneClockResponded(ctx context.Context, client *guest.Client) bool {
+	if client == nil || ctx.Err() != nil {
+		return false
+	}
+	data, err := client.RPC(ctx, "time.clock", struct{}{})
+	var clock struct {
+		Time      float64 `json:"time"`
+		Automatic *bool   `json:"automatic"`
+	}
+	return err == nil && ctx.Err() == nil && json.Unmarshal(data, &clock) == nil && clock.Time > 0 && clock.Automatic != nil
 }
 
 func (p iosProbe) Health(ctx context.Context) error {

@@ -33,8 +33,7 @@ func TestEngineRetainsLockWhenSupervisorDescriptorCloses(t *testing.T) {
 	}
 	qmp := filepath.Join(root, "qmp.sock")
 	cmd := exec.Command(executable, "-test.run=^TestEngineHelper$", "--", "-qmp", "unix:"+qmp+",server=on,wait=off")
-	inheritOwnership(cmd, lock)
-	if err := cmd.Start(); err != nil {
+	if err := startOwned(cmd, lock); err != nil {
 		lock.Close()
 		t.Fatal(err)
 	}

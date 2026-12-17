@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,36 +20,49 @@ import (
 )
 
 type process struct {
-	control         sync.Mutex
-	record          vm.Record
-	command         *exec.Cmd
-	done            chan struct{}
-	qmp             string
-	channels        *nativeChannels
-	desktop         *displaySession
-	readiness       *readyCheck
-	clockWake       chan struct{}
-	cancelStart     context.CancelFunc
-	warmStart       bool
-	restoring       bool
-	cancelTrim      func()
-	reclaim         *diskReclaim
-	bootLog         os.FileInfo
-	bootStart       time.Time
-	bootCaches      BootCaches
-	recovering      bool
-	migrationPlugin string
+	control          sync.Mutex
+	record           vm.Record
+	command          *exec.Cmd
+	done             chan struct{}
+	qmp              string
+	channels         *nativeChannels
+	desktop          *displaySession
+	readiness        *readyCheck
+	resumeWait       chan struct{} // explicit iOS health waiters while paused, protected by Manager.mu
+	resumePending    bool          // same-process resume after a confirmed iOS health response
+	generation       uint64
+	genCtx           context.Context
+	genCancel        context.CancelFunc
+	clockResponded   bool
+	postReadyClock   bool
+	primedPhones     [16]*displaySession
+	primedDesktopGen uint64
+	background       bool
+	highLoad         bool
+	cancelStart      context.CancelFunc
+	warmStart        bool
+	restoring        bool
+	cancelTrim       func()
+	reclaim          *diskReclaim
+	bootLog          os.FileInfo
+	bootStart        time.Time
+	bootTiming       *phoneBootTiming
+	bootCaches       BootCaches
+	recovering       bool
+	migrationPlugin  string
 }
 type Manager struct {
-	Admission          *scheduler.Admission
-	OnState            func(vm.Record)
-	translationThreads int
-	mu                 sync.Mutex
-	library            vm.Library
-	active             map[string]*process
-	reclaiming         sync.Mutex
-	daemonPowerActive  bool
-	applyDaemonPower   func(bool)
+	Admission           *scheduler.Admission
+	OnState             func(vm.Record)
+	translationThreads  int
+	mu                  sync.Mutex
+	library             vm.Library
+	active              map[string]*process
+	reclaiming          sync.Mutex
+	daemonPowerActive   bool
+	applyDaemonPower    func(bool)
+	postReadyClockDelay *time.Duration
+	postReadyClockHook  func(context.Context, *process, uint64)
 }
 
 func NewManager(root string) *Manager {
@@ -101,10 +115,16 @@ func (m *Manager) listStates() ([]vm.Record, error) {
 	for _, spec := range specs {
 		dir, _ := m.library.Directory(spec.ID)
 		r := vm.Record{Spec: spec, State: "stopped", Log: filepath.Join(dir, "logs", "engine.log")}
-		if p, ok := m.active[spec.ID]; ok {
+		if p := m.active[spec.ID]; p != nil {
 			r = p.record
-		} else {
-			// Check disk ownership on each explicit refresh, never by polling.
+		}
+		if r.State == "stopped" || r.State == "failed" {
+			// A cached exit belongs to the previous process. Another library
+			// may now own the bundle, and the package may have been updated.
+			r.Spec = spec
+			if spec.NativeGuestID() != "" {
+				r.Endpoint = ""
+			}
 			lock, err := filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
 			if err == nil {
 				lock.Close()
@@ -141,7 +161,7 @@ func (m *Manager) start(ctx context.Context, id string, force bool, warmTag stri
 	return m.startLocked(ctx, id, force, warmTag, false, cold)
 }
 
-func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTag string, first, cold bool) (vm.Record, error) {
+func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTag string, first, cold bool) (_ vm.Record, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return vm.Record{}, err
 	}
@@ -170,11 +190,18 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		record:      vm.Record{Spec: spec, State: "starting", Log: filepath.Join(dir, "logs", "engine.log"), Detail: "正在准备启动引擎"},
 		cancelStart: cancel, done: make(chan struct{}),
 	}
+	if spec.NativeGuestID() != "" {
+		// Only bindIOS can publish a bridge for this generation.
+		pending.record.Endpoint = ""
+	}
 	m.active[id] = pending
 	start := preparedStart{threads: m.translationThreads, admission: m.Admission}
-	launched := false
+	launched, undoMarker := false, false
 	defer func() {
 		cancel()
+		if undoMarker {
+			resultErr = errors.Join(resultErr, vm.FinishNativeRun(spec.Directory))
+		}
 		if start.release != nil {
 			start.release()
 		}
@@ -202,6 +229,15 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	}
 	m.mu.Unlock()
 	err = start.prepare(ctx, m.library, &spec, dir, warmTag, first, force, cold)
+	if err == nil && spec.NativeGuestID() != "" {
+		// Sync before spawn, outside the global control lock. The bundle
+		// remains exclusively owned throughout preparation and publication.
+		if err = vm.MarkNativeRun(spec, start.interrupted); err != nil {
+			err = fmt.Errorf("无法保存启动前磁盘记录，已取消启动：%w", err)
+		} else {
+			undoMarker = !start.interrupted
+		}
+	}
 	m.mu.Lock()
 	if errors.Is(err, errStartSpecChanged) {
 		// Drop the old stopped record so List reads the new configuration.
@@ -239,8 +275,6 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		}
 	}
 	cmd.Stdout, cmd.Stderr = log, log
-	inheritOwnership(cmd, lock)
-	inheritOwnership(cmd, packageLock)
 	releaseToken, err := restrictEngine(cmd)
 	if err != nil {
 		log.Close()
@@ -258,10 +292,16 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		log.Close()
 		return vm.Record{}, err
 	}
-	if err := cmd.Start(); err != nil {
+	var timingStart time.Time
+	if !first && effectiveWarm == "" && channels != nil && spec.NativeGuestID() == vm.IOSARM64 && os.Getenv("SINAPIS_BOOT_TIMING") == "1" {
+		timingStart = time.Now()
+	}
+	if err := startOwned(cmd, lock, packageLock); err != nil {
 		log.Close()
 		return vm.Record{}, err
 	}
+	// Even if job binding fails, the child can already have written data.
+	undoMarker = false
 	releaseOwner, err := bindProcessOwner(cmd)
 	if err != nil {
 		cmd.Process.Kill()
@@ -269,8 +309,15 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		log.Close()
 		return vm.Record{}, err
 	}
+	if channels != nil && spec.Engine == "sinapis-ios" && spec.NativeGuestID() == vm.IOSARM64 && spec.CPUs == 4 && !first &&
+		len(cmd.Args) >= 3 && cmd.Args[1] == "-accel" && strings.HasPrefix(cmd.Args[2], "tcg,") {
+		child := cmd.Process
+		channels.interactive = sync.OnceFunc(func() { setIOSLocality(child) })
+	}
 	detail := "引擎进程已创建；客体就绪须另行检查"
-	if start.quickBootSlot != "" {
+	if start.interrupted {
+		detail = "上次运行中断，已核对磁盘布局和现有 qcow2 镜像，正在冷启动并等待客体就绪"
+	} else if start.quickBootSlot != "" {
 		detail = fmt.Sprintf("正在从预热快照槽位 %s 快速恢复；客体就绪须另行检查", start.quickBootSlot)
 	} else if effectiveWarm != "" {
 		detail = "正在从预热快照恢复；客体就绪须另行检查"
@@ -280,6 +327,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		p.record.Accelerator = "whpx"
 	}
 	p.bootLog, p.bootStart, p.bootCaches = bootLog, bootStart, caches
+	if !timingStart.IsZero() {
+		p.bootTiming = newPhoneBootTiming(os.Stderr, timingStart, cmd.Process.Pid)
+	}
 	p.warmStart = effectiveWarm != ""
 	p.record.CaptureMemoryBudget(cmd)
 	m.active[id] = p
@@ -294,6 +344,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 	go func() {
 		err := cmd.Wait()
 		channels.Close()
+		if channels != nil && err == nil {
+			err = vm.FinishNativeRun(spec.Directory)
+		}
 		releaseOwner()
 		log.Close()
 		lock.Close()
@@ -303,12 +356,18 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		p.stopIdleTrim()
 		p.record.State = "stopped"
 		p.record.GuestReady = false
+		if channels != nil {
+			p.record.Endpoint = ""
+		}
 		p.record.Accelerator = ""
 		p.record.MemoryBudget = vm.MemoryBudget{}
 		p.record.Detail = "引擎进程已退出"
 		if err != nil {
 			p.record.State = "failed"
 			p.record.Detail = err.Error()
+			if channels != nil {
+				p.record.Detail += "。未确认正常退出，下次启动将先检查磁盘。"
+			}
 		}
 		if p.migrationPlugin != "" {
 			p.markMigrationFailure()
@@ -333,6 +392,7 @@ type preparedStart struct {
 	qmp                string
 	warmTag            string
 	quickBootSlot      string
+	interrupted        bool
 }
 
 var errStartSpecChanged = errors.New("启动准备期间设备配置已变化，请刷新后重新启动")
@@ -341,7 +401,7 @@ func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *v
 	// Another library client may have committed a configuration change
 	// between resolving the ID and joining an in-flight disk reclaim.
 	var err error
-	s.packageLock, err = filelock.Acquire(filepath.Join(dir, ".lock"))
+	s.packageLock, err = filelock.AcquireForEngine(filepath.Join(dir, ".lock"))
 	if err != nil {
 		return err
 	}
@@ -371,11 +431,20 @@ func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *v
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.owner, err = filelock.Acquire(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
+	s.owner, err = filelock.AcquireForEngine(filepath.Join(spec.Directory, ".sinapis-owner.lock"))
 	if err != nil {
 		return err
 	}
-	if s.warmTag == "" && !cold && !first && !force {
+	if spec.NativeGuestID() != "" {
+		s.interrupted, err = vm.CheckInterruptedRun(ctx, *spec)
+		if err != nil {
+			return fmt.Errorf("上次运行中断，磁盘检查未通过，已阻止启动。请保留原盘及写层：%w", err)
+		}
+		if s.interrupted && warmTag != "" {
+			return errors.New("上次运行中断，请先冷启动以保留当前写层，暂不加载热快照")
+		}
+	}
+	if !s.interrupted && s.warmTag == "" && !cold && !first && !force {
 		s.warmTag, s.quickBootSlot = resolveQuickBootTag(*spec)
 	}
 	if s.admission != nil {
@@ -418,7 +487,7 @@ func (s *preparedStart) prepare(ctx context.Context, library vm.Library, spec *v
 		return err
 	}
 	if spec.Engine == "sinapis-ios" {
-		s.command, s.channels, err = prepareNativeBoot(spec, s.qmp, s.threads, first)
+		s.command, s.channels, err = prepareNativeBoot(spec, s.qmp, s.threads, first, s.warmTag != "")
 	} else {
 		s.command, err = engine.CommandWithOptions(*spec, s.qmp, s.threads)
 	}
@@ -480,6 +549,12 @@ func startMonitor(engineName, dir string) (string, error) {
 }
 
 func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Record, error) {
+	return m.setPaused(ctx, id, paused, false)
+}
+
+// The optional unlock stays under the same process control lock as resume.
+// The daemon owns the transport; no saved endpoint or caller-selected port is used.
+func (m *Manager) setPaused(ctx context.Context, id string, paused, unlock bool) (vm.Record, error) {
 	spec, readErr := m.library.Read(id)
 	if readErr != nil {
 		return vm.Record{}, readErr
@@ -490,6 +565,11 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 	if !ok || p.qmp == "" || (p.record.State != "starting" && p.record.State != "running" && p.record.State != "paused") {
 		m.mu.Unlock()
 		return vm.Record{}, errors.New("没有可暂停或继续的活动设备")
+	}
+	if unlock && (paused || p.record.State != "paused" || !p.resumePending || p.record.NativeGuestID() != vm.IOSARM64 ||
+		p.channels == nil || p.channels.client == nil || !m.canProbe(p)) {
+		m.mu.Unlock()
+		return vm.Record{}, errors.New("仅支持继续并解锁暂停前已就绪的原生 iOS 设备")
 	}
 	if p.record.Engine == "vphone-cli" {
 		m.mu.Unlock()
@@ -523,12 +603,16 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 		return vm.Record{}, err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.active[id] != p || p.record.State == "stopped" || p.record.State == "failed" {
-		return p.record, errors.New("设备进程在操作期间退出")
+		record := p.record
+		m.mu.Unlock()
+		if unlock {
+			return vm.Record{}, errors.New("设备进程已退出或切换，未发送解锁请求")
+		}
+		return record, errors.New("设备进程在操作期间退出")
 	}
-	p.record.State = state.Status
 	if state.Status == "paused" && !state.Running {
+		p.pausePhoneHealth()
 		if p.command != nil {
 			setEnginePowerPolicy(p.command.Process, false)
 		}
@@ -536,21 +620,35 @@ func (m *Manager) SetPaused(ctx context.Context, id string, paused bool) (vm.Rec
 	} else if state.Running && p.command != nil {
 		setEnginePowerPolicy(p.command.Process, true)
 	}
+	p.record.State = state.Status
 	if !paused && state.Running && p.record.GuestReady && p.channels != nil && p.channels.client != nil && spec.NativeGuestID() == vm.IOSARM64 {
-		m.requestPhoneClock(p)
+		gen, genCtx := p.ensureGenerationLocked()
+		m.schedulePostReadyClockLocked(p, gen, genCtx)
 	}
+	if state.Running {
+		p.wakeResumeWaiters()
+	}
+	p.record.Detail = "引擎已确认运行状态：" + state.Status
 	if state.Running && p.channels != nil && !p.record.GuestReady {
 		p.record.State = "starting"
+		p.record.Detail = "引擎已恢复，正在重新确认客体服务。"
 		if p.readiness == nil {
 			go m.awaitNativeReady(p)
 		}
 	}
 	m.syncDaemonPowerPolicyLocked()
-	p.record.Detail = "引擎已确认运行状态：" + state.Status
 	if m.OnState != nil {
 		m.OnState(p.record)
 	}
-	return p.record, nil
+	record := p.record
+	m.mu.Unlock()
+	if unlock {
+		if !state.Running {
+			return record, errors.New("引擎未确认恢复，未发送解锁请求")
+		}
+		return m.unlockResumedPhone(ctx, p)
+	}
+	return record, nil
 }
 
 func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
@@ -615,23 +713,38 @@ func (m *Manager) Stop(ctx context.Context, id string) (vm.Record, error) {
 		return vm.Record{}, fmt.Errorf("无法请求正常关机；设备仍可能运行：%w", err)
 	}
 	m.mu.Lock()
-	if p.record.State == "starting" || p.record.State == "running" {
+	if p.record.State == "starting" || p.record.State == "running" || p.record.State == "paused" {
 		p.record.State = "stopping"
-		p.record.Detail = "已请求客体正常关机"
+		p.wakeResumeWaiters()
+		p.record.GuestReady = false
+		if p.channels != nil {
+			p.record.Endpoint = ""
+		}
+		p.record.Detail = "已请求客体正常关机，正在等待引擎退出"
 		if check := p.readiness; check != nil && check.cancel != nil {
 			check.cancel()
+		}
+		if m.OnState != nil {
+			m.OnState(p.record)
 		}
 	}
 	m.mu.Unlock()
 	select {
 	case <-done:
-		m.mu.Lock()
-		r := p.record
-		m.mu.Unlock()
-		return r, nil
 	case <-ctx.Done():
-		return vm.Record{}, fmt.Errorf("关机尚未完成；没有强制结束进程：%w", ctx.Err())
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p.record.State == "stopped" || p.record.State == "failed" {
+		return p.record, nil
+	}
+	if m.active[id] == p && p.record.State == "stopping" {
+		p.record.Detail = "等待关机已中断，引擎尚未确认退出。请勿启动共享此磁盘的设备。"
+		if m.OnState != nil {
+			m.OnState(p.record)
+		}
+	}
+	return p.record, fmt.Errorf("关机尚未完成，未强制结束进程：%w", ctx.Err())
 }
 
 func (m *Manager) Log(id string) ([]byte, error) {

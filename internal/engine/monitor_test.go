@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,11 +29,12 @@ func qmpFixture(t *testing.T, initial string, ignore bool) (string, *[]string, *
 		defer conn.Close()
 		decoder, encoder := json.NewDecoder(conn), json.NewEncoder(conn)
 		encoder.Encode(map[string]any{"QMP": map[string]any{"version": map[string]any{}, "capabilities": []string{}}})
-		state := initial
+		state := strings.TrimPrefix(initial, "rx:")
 		for {
 			var req struct {
-				Execute string `json:"execute"`
-				ID      uint64 `json:"id"`
+				Execute   string            `json:"execute"`
+				ID        uint64            `json:"id"`
+				Arguments map[string]string `json:"arguments"`
 			}
 			if decoder.Decode(&req) != nil {
 				return
@@ -54,6 +56,23 @@ func qmpFixture(t *testing.T, initial string, ignore bool) (string, *[]string, *
 				encoder.Encode(map[string]any{"event": "RESUME"})
 			case "query-status":
 				result = MonitorState{Status: state, Running: state == "running"}
+			case "x-query-virtio":
+				devices := []map[string]string{{"name": "vhost-vsock", "path": "/machine/vsock"}}
+				if state == "ambiguous" {
+					devices = append(devices, devices[0])
+				}
+				result = devices
+			case "qom-get":
+				want := "can-reset-transport"
+				if strings.HasPrefix(initial, "rx:") {
+					want = "can-receive-packet"
+				}
+				if req.Arguments["path"] != "/machine/vsock" || req.Arguments["property"] != want {
+					t.Error(req.Arguments)
+				}
+				if state != "unsupported" {
+					result = state != "paused"
+				}
 			}
 			if encoder.Encode(map[string]any{"id": req.ID, "return": result}) != nil {
 				return
@@ -61,6 +80,25 @@ func qmpFixture(t *testing.T, initial string, ignore bool) (string, *[]string, *
 		}
 	}()
 	return "tcp://" + listener.Addr().String(), &commands, &mu
+}
+
+func TestVSockCanReceiveDistinguishesUnknown(t *testing.T) {
+	for _, state := range []string{"running", "paused", "unsupported", "ambiguous"} {
+		endpoint, _, _ := qmpFixture(t, "rx:"+state, false)
+		ready, known := VSockCanReceive(t.Context(), endpoint)
+		if ready != (state == "running") || known != (state == "running" || state == "paused") {
+			t.Fatal(state, ready, known)
+		}
+	}
+}
+
+func TestCanResetVSockRequiresExplicitPermission(t *testing.T) {
+	for _, state := range []string{"running", "paused", "unsupported", "ambiguous"} {
+		endpoint, _, _ := qmpFixture(t, state, false)
+		if CanResetVSock(t.Context(), endpoint) != (state == "running") {
+			t.Fatal(state)
+		}
+	}
 }
 
 func TestPauseResumeRequireVerifiedState(t *testing.T) {

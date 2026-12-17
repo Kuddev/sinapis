@@ -95,9 +95,16 @@ func restoreColdFiles(ctx context.Context, dir string, rec SnapshotRecord, meta 
 	if !efi {
 		// Drop any derived live-snapshot companion qcow2 images so the next
 		// start regenerates them from the restored raw nvram.bin / SEPStorage.
-		return RemoveIOSLiveStorage(dir)
+		if err := RemoveIOSLiveStorage(dir); err != nil {
+			return err
+		}
 	}
-	return nil
+	// Keep the restore guard until stale companions and the interrupted run
+	// have both been retired. A retry can verify the already published files.
+	if err := FinishNativeRun(dir); err != nil {
+		return err
+	}
+	return retireColdRestore(dir, pending)
 }
 
 func stageColdFiles(ctx context.Context, dir string, rec SnapshotRecord, files []string, identity []byte) error {
@@ -192,6 +199,10 @@ func publishColdFiles(dir, pending string, files []string) error {
 			return fmt.Errorf("恢复 %s 失败，请重试同一快照：%w", name, err)
 		}
 	}
+	return syncDirectory(dir)
+}
+
+func retireColdRestore(dir, pending string) error {
 	if err := syncDirectory(dir); err != nil {
 		return err
 	}

@@ -280,7 +280,29 @@
          case .appsTerminate: MethodSpec(.required("bundle_id", .string, "Bundle id of the app to stop"),
 --- a/VPhoneDaemon/Daemon/GuestHyperTextHandler.swift
 +++ b/VPhoneDaemon/Daemon/GuestHyperTextHandler.swift
-@@ -335,6 +335,29 @@ private final class HTTPJob: @unchecked Sendable {
+@@ -115,6 +115,21 @@
+     private func handle(_ head: HTTPRequestHead, body: Data, channel: Channel) {
+         let path = head.uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? head.uri
+         if head.method == .GET, path == "/v1/health" {
++            // Deployment only needs fresh OS and product facts. Keep the
++            // full readiness check independent of this explicitly scoped read.
++            if head.uri == "/v1/health?sinapis_device=1" {
++                let version = ProcessInfo.processInfo.operatingSystemVersion
++                let ios = "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
++                let device = ["ios_version": ios, "product_type": GuestVirtualAudioProduct.machine()]
++                let facts: [String: Any] = [
++                    "name": "vphoned", "api_version": 1, "status": "ok",
++                    "scope": "install_compatibility", "instance": GuestAPI.instance,
++                    "ios": ios, "sinapis_device": device,
++                ]
++                Self.send(.json(facts), on: channel)
++                return
++            }
++
+             GuestHealthCheck.shared.request(produce: { GuestAPI.health() }) { outcome in
+                 let reply: APIReply
+                 switch outcome {
+@@ -335,6 +350,29 @@ private final class HTTPJob: @unchecked Sendable {
      }
 
 +    // Never queue full snapshots behind a stuck system service or hold up

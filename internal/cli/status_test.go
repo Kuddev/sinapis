@@ -34,9 +34,9 @@ func TestFailedSigningFallbackThroughDaemonAndCLI(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"id": q.ID, "result": map[string]string{"ios_version": "27.0"}})
 	}))
 	defer server.Close()
-	root, id := startDiskDaemon(t, t.TempDir(), t.TempDir())
+	root, stoppedID := startDiskDaemon(t, t.TempDir(), t.TempDir())
 	lib := vm.Library{Root: root}
-	spec, err := lib.Read(id)
+	spec, err := lib.Read(stoppedID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +44,14 @@ func TestFailedSigningFallbackThroughDaemonAndCLI(t *testing.T) {
 	if _, err := lib.Update(spec); err != nil {
 		t.Fatal(err)
 	}
+	// The stopped native VM no longer owns its bridge. A separately
+	// registered external endpoint may now reuse that address.
+	bound, err := lib.Create(vm.Spec{Name: "bound", Engine: "vphone-linux", Directory: t.TempDir(),
+		Runtime: t.TempDir(), Endpoint: server.URL, CID: spec.CID + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := bound.ID
 	t.Setenv("SINAPIS_DATA_DIR", root)
 	t.Setenv("SINAPIS_IPA_FALLBACK_SIGNER", filepath.Join(t.TempDir(), "private-signer"))
 	t.Setenv("SINAPIS_AUTO_COMPACT", "1")
@@ -81,6 +89,10 @@ func TestFailedSigningFallbackThroughDaemonAndCLI(t *testing.T) {
 	}
 	if h := list().RecentIpaSigningFallbacks; len(h) != 1 || !proto.Equal(h[0], a) {
 		t.Fatal(h)
+	}
+	var stopped pb.VM
+	if err := protojson.Unmarshal(run(false, "--json", "vm", "status", "--no-start", stoppedID), &stopped); err != nil || stopped.Endpoint != "" || stopped.LastIpaSigningFallback != nil {
+		t.Fatal("stale native endpoint claimed install", &stopped, err)
 	}
 	var status pb.VM
 	if err := protojson.Unmarshal(run(false, "--json", "vm", "status", "--no-start", id), &status); err != nil || !proto.Equal(status.LastIpaSigningFallback, a) {

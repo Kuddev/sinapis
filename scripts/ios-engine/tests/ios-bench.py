@@ -315,16 +315,18 @@ class Tablet:
             events.append(dict(type="btn", data=dict(button="left", down=down)))
         self.command("input-send-event", events=events)
 
-    def type_search(self):
+    def type_search(self, burst=False):
         # 只发送 IPA 预设的序列，每次按下都在独立的 QMP 事件中释放。
         for code in (*"fastx", "backspace", *"qvm", "ret"):
             key = dict(type="qcode", data=code)
             try:
                 self.command("input-send-event", events=[dict(type="key", data=dict(key=key, down=True))])
-                time.sleep(.035)
+                if not burst:
+                    time.sleep(.035)
             finally:
                 self.command("input-send-event", events=[dict(type="key", data=dict(key=key, down=False))])
-            time.sleep(.115)
+            if not burst:
+                time.sleep(.115)
 
     def swipe(self, scene, index, duration):
         pos = position(scene, index, 0)
@@ -359,7 +361,8 @@ def position(scene, index, t):
 
 
 class TouchDriver:
-    def __init__(self, endpoint, typing=False):
+    def __init__(self, endpoint, typing=False, burst=False):
+        self.burst = burst
         self.family, self.address = touch_endpoint(endpoint)
         self.sent = dict.fromkeys(("typing",) if typing else TOUCH_SCENES, 0)
 
@@ -409,7 +412,8 @@ class TouchDriver:
                 start_ns = time.perf_counter_ns()
                 first = tablet.sequence
                 if active == "typing":
-                    tablet.type_search()
+                    print("typing mode", "burst" if self.burst else "paced", flush=True)
+                    tablet.type_search(burst=self.burst)
                 else:
                     tablet.swipe(active, index, duration)
                 end_ns = time.perf_counter_ns()
@@ -538,7 +542,7 @@ def quality(scene):
     return "weak" if scene["intervals"] < 20 else "ok"
 
 
-def cpu_summary(log, pid, windows):
+def cpu_summary(log, pid, windows, metrics=None):
     """Join FastQVM safe points to observed host intervals, never to the guest clock."""
     # 相邻采样由毫秒时间戳和高精度时长换算，允许 1 ms 的取整误差。
     merged = []
@@ -549,13 +553,14 @@ def cpu_summary(log, pid, windows):
     windows = merged
     ends = [end for end, _, _ in windows]
     stats = {name: dict(pages=Counter(), cpu=Counter(), calls=0, ns=0, code=0,
-                        flush=0, invalid=0, kinds=Counter()) for _, _, name in windows}
+                        flush=0, invalid=0, kinds=Counter(), tlb=Counter()) for _, _, name in windows}
     previous = {}
     global_counts = {}
     # 引擎串口与诊断日志共用一个文件，只读取完整的采样行，不解析客体文本。
     pattern = re.compile(rb"fqcpu (\d+) (\d+) (\d+) ([\da-f]+)" + rb" (\d+)" * 6
-                         + rb"(?: (\d+) (\d+) (\d+))?\r?\n")
+                         + rb"(?: (\d+) (\d+) (\d+)(?: (\d+) (\d+) (\d+))?)?\r?\n")
     kinds = ("duplicates", "rebuilt", "temporary")
+    tlb_fields = ("full", "partial", "elided")
     with log.open("rb") as stream:
         for line in stream:
             match = pattern.fullmatch(line)
@@ -568,7 +573,8 @@ def cpu_summary(log, pid, windows):
             row = stats[windows[i][2]]
             row["pages"][pc & ~0x3fff] += 1
             cpu, calls, ns, code, flush, invalid = map(int, match.groups()[4:10])
-            detail = tuple(map(int, match.groups()[10:])) if match[11] else None
+            detail = tuple(map(int, match.groups()[10:13])) if match[11] else None
+            tlb = tuple(map(int, match.groups()[13:16])) if match[14] else None
             # 每个窗口单独差分，不跨过未标记区间。全局清空与失效计数只加一次。
             prev = previous.get(core)
             if prev and prev[0] == i:
@@ -588,7 +594,16 @@ def cpu_summary(log, pid, windows):
                         raise ValueError("inconsistent translation counts")
                     row["kinds"].update(dict(zip(kinds, deltas)))
                     row["kinds"]["new_in_epoch"] += new_keys
-            previous[core] = i, cpu, calls, ns, code, detail
+                # TLB counters belong to a single vCPU. Never diff across cores,
+                # unobserved intervals, or samples from an older engine.
+                if tlb is None or prev[6] is None:
+                    row["tlb"] = None
+                elif row["tlb"] is not None:
+                    diff = [end - start for end, start in zip(tlb, prev[6])]
+                    if min(diff) < 0:
+                        raise ValueError("vCPU TLB counter regressed")
+                    row["tlb"].update(dict(zip(tlb_fields, diff)))
+            previous[core] = i, cpu, calls, ns, code, detail, tlb
             # 各核在全局锁外写日志，按采样时间而非文件行序取首末值。
             sample = stamp, flush, invalid
             first, last = global_counts.get(i, (sample, sample))
@@ -606,16 +621,20 @@ def cpu_summary(log, pid, windows):
             valid = False
             continue
         pages = row["pages"]
-        print("vcpu", name, json.dumps(dict(
+        counters = dict(
             samples=pages.total(), cpu_ms={k: v / 1000 for k, v in row["cpu"].items()},
             translations=row["calls"], translation_kinds=row["kinds"],
             translation_wall_ms=round(row["ns"] / 1e6, 3),
             code_bytes=row["code"], tb_flushes=row["flush"], tb_invalidations=row["invalid"],
+            tlb_flushes=row["tlb"])
+        if metrics is not None:
+            metrics[name]["vcpu"] = counters
+        print("vcpu", name, json.dumps(dict(counters,
             hot_16k_pages=[(hex(pc), count) for pc, count in pages.most_common(5)])))
     return valid
 
 
-def host_summary(report, path, cpu_log=None):
+def host_summary(report, path, cpu_log=None, metrics=None):
     """Attach PID counters only to the IPA run and scene observed by the sampler."""
     durations = {s["id"]: s["duration_ms"] for s in report["scenes"] if quality(s) == "ok"}
     groups = {name: [] for name in durations}
@@ -661,18 +680,23 @@ def host_summary(report, path, cpu_log=None):
                 end = round(row["unix_ms"] * 1000)
                 windows.append((end, end - round(row["interval_ms"] * 1000), name))
         cpu = sum(r["cpu_pct"] * r["interval_ms"] for r in rows) / elapsed
-        print("host", name, "pid", pid, "samples", len(rows), "observed_ms", round(elapsed),
-              "cpu_pct", round(cpu, 2), "peak_rss_mib", max(r["rss_mib"] for r in rows),
-              "peak_private_mib", max(r["private_mib"] for r in rows))
+        counters = dict(pid=pid, samples=len(rows), observed_ms=round(elapsed), cpu_pct=round(cpu, 2),
+                        peak_rss_mib=max(r["rss_mib"] for r in rows),
+                        peak_private_mib=max(r["private_mib"] for r in rows))
+        print("host", name, *(v for pair in counters.items() for v in pair))
+        gpu = {}
+        if metrics is not None:
+            metrics[name]["host"] = dict(counters, gpu_peak=gpu)
         for adapter in sorted({k for r in rows for k in r["gpu"]}):
             counters = [r["gpu"][adapter] for r in rows if adapter in r["gpu"]]
             if not all(isinstance(item, dict) for item in counters):
                 raise ValueError("invalid GPU counters")
             peaks = {k: max(item[k] for item in counters if number(item.get(k)))
                      for k in sorted({k for item in counters for k, v in item.items() if number(v)})}
+            gpu[adapter] = peaks
             print("gpu_peak", name, adapter, json.dumps(peaks, sort_keys=True))
     if cpu_log:
-        valid = cpu_summary(cpu_log, pid, windows) and valid
+        valid = cpu_summary(cpu_log, pid, windows, metrics) and valid
     return valid
 
 
@@ -680,6 +704,47 @@ def touch_metrics(scene):
     extra = scene.get("extra")
     touch = extra.get("touch") if isinstance(extra, dict) else None
     return touch if isinstance(touch, dict) else {}
+
+
+def scene_metrics(scene):
+    """Export only measured quantities. Idle callback cadence is not display FPS."""
+    status = quality(scene)
+    row = {"id": scene["id"], "status": status}
+    if status not in ("ok", "weak") or not scene["intervals"]:
+        return row
+    row.update({key: scene[key] for key in ("intervals", "duration_ms", "p50_ms", "p95_ms", "max_ms",
+                                           "over_33ms", "over_100ms")})
+    row["callbacks_per_s"] = round(1000 * scene["intervals"] / scene["duration_ms"], 2)
+    for key in ("over_33ms", "over_100ms"):
+        row[key + "_pct"] = round(100 * scene[key] / scene["intervals"], 2)
+    extra = scene.get("extra") if isinstance(scene.get("extra"), dict) else {}
+    if number(scene.get("work_p95_ms")):
+        row["work_p95_ms"] = scene["work_p95_ms"]
+    for key in ("callback_lag_p95_ms", "main_cpu_ms", "process_cpu_ms", "rss_peak_mib", "memory_warnings"):
+        if number(extra.get(key)):
+            row[key] = extra[key]
+    if scene.get("unit") and number(scene.get("units")):
+        row["unit"] = scene["unit"]
+        row["units_per_s"] = round(1000 * scene["units"] / scene["duration_ms"], 2)
+    if scene["id"] in TOUCH_SCENES:
+        touch = touch_metrics(scene)
+        if not all(number(touch.get(k)) and touch[k] > 0 for k in ("events", "gestures", "distance_pt")):
+            row["status"] = "no_motion"
+        else:
+            row["touch"] = {k: touch[k] for k in ("events", "gestures", "distance_pt", "moving_frames",
+                            "event_lag_p95_ms", "event_lag_max_ms") if number(touch.get(k))}
+    return row
+
+
+def export_metrics(report):
+    rows = [scene_metrics(scene) for scene in report["scenes"]]
+    valid = [row for row in rows if row["status"] == "ok"]
+    ranked = sorted(valid, key=lambda row: (row["over_100ms_pct"], row["over_33ms_pct"], row["p95_ms"]), reverse=True)
+    return dict(schema=1, source="SinapisBench", run_id=report["run_id"], bench_version=report.get("bench_version"),
+                target_hz=report.get("target_hz"), complete=report["complete"] and not report.get("active"),
+                active=report.get("active"), measured=len(valid), scenes=rows,
+                by_stall_rate=[row["id"] for row in ranked],
+                excluded=[row["id"] for row in rows if row["status"] != "ok"])
 
 
 def summarize(report, baseline=None):
@@ -783,11 +848,14 @@ def main(argv=None):
     action.add_argument("--launch", action="store_true", help="launch once and wait for a fresh run_id")
     action.add_argument("--restart", action="store_true", help="stop SinapisBench first, then launch a fresh run")
     parser.add_argument("--out", type=Path, help="new local report path for live collection")
+    parser.add_argument("--metrics-out", type=Path, help="write per-scene callback, work, touch and stall metrics to a new JSON file")
     parser.add_argument("--timeout", default=900, type=float, help="overall seconds")
     parser.add_argument("--interval", type=float, help="poll seconds (5, 0.65 with --capture, 0.35 with --touch-qmp)")
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--touch-qmp", help="control QMP socket path or 127.0.0.1:PORT for touch scenes")
     inputs.add_argument("--typing-qmp", help="local control QMP for the native typing suite only")
+    parser.add_argument("--typing-burst", action="store_true",
+                        help="send the fixed typing sequence without added delays, still awaiting each QMP reply")
     parser.add_argument("--baseline", type=Path, help="prior local JSON report for A/B comparison")
     parser.add_argument("--host-samples", type=Path, help="join Windows host JSONL by IPA run and scene")
     parser.add_argument("--cpu-log", type=Path, help="FastQVM engine.log with FASTQVM_CPU_PROFILE=1")
@@ -800,6 +868,8 @@ def main(argv=None):
     if args.capture or args.qmp or args.bundle:
         if args.report or not (args.capture and args.qmp and args.bundle):
             parser.error("--capture, --qmp and --bundle require each other and live collection")
+    if args.typing_burst and not args.typing_qmp:
+        parser.error("--typing-burst requires --typing-qmp")
     input_qmp = args.touch_qmp or args.typing_qmp
     if args.report and (args.ipa or args.data_container or args.launch or args.restart or args.out or input_qmp):
         parser.error("--report cannot be combined with live collection options")
@@ -810,15 +880,24 @@ def main(argv=None):
     if not all(number(n) and n > 0 for n in (args.timeout, args.interval)):
         parser.error("--timeout and --interval must be positive and finite")
     try:
+        if args.metrics_out:
+            if args.metrics_out.exists() or not args.metrics_out.parent.is_dir() or (
+                    args.out and args.out.resolve() == args.metrics_out.resolve()):
+                raise ValueError("choose a new --metrics-out path separate from --out")
         baseline = validate(json.loads(args.baseline.read_bytes())) if args.baseline else None
         display = DisplaySamples(args) if args.capture else None
-        touch = TouchDriver(input_qmp, typing=bool(args.typing_qmp)) if input_qmp else None
+        touch = TouchDriver(input_qmp, typing=bool(args.typing_qmp), burst=args.typing_burst) if input_qmp else None
         if display and touch and touch_endpoint(args.qmp) == (touch.family, touch.address):
             raise ValueError("use separate capture and touch QMP sockets")
         report = validate(json.loads(args.report.read_bytes())) if args.report else collect(args, display, touch)
         valid = summarize(report, baseline)
+        metrics = export_metrics(report) if args.metrics_out else None
         if args.host_samples:
-            valid = host_summary(report, args.host_samples, args.cpu_log) and valid
+            by_id = {s["id"]: s for s in metrics["scenes"]} if metrics else None
+            valid = host_summary(report, args.host_samples, args.cpu_log, by_id) and valid
+        if metrics:
+            save(args.metrics_out, metrics)
+            valid = valid and not metrics["excluded"]
         if display:
             valid = display.summarize(report) and valid
         if touch:

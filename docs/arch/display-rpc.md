@@ -38,7 +38,10 @@ running/starting/paused，并且实际声明 `console.embed` 和 `frames.shm`。
 每次输入、帧和健康消息交付重新核对令牌；撤销通知即时关闭静止会话，到期由单次定时器关闭。
 Release 在令牌失效后仍有效。输入使用容量 16 的顺序队列，每次后端 Send 的上限为 2 秒，
 Close 和 Release 在 Send 期间仍可处理。队列溢出关闭输入会话，释放已按下的触点和按键。
-审计记录一次 `display.input` accepted 和一次 completed/failed，不记录坐标或键盘内容。
+`display.input` 按输入会话审计，记录一次 accepted 和一次 completed/failed，不记录坐标或键盘内容。
+交互窗口通过可选 gRPC 元数据 `sinapis-display-interactive: 1` 请求在收帧期间提前准备输入。
+仅持有 operate 的会话提前写入，首笔操作等待写入成功并重新核权。准备失败仍允许收帧，拒绝输入。
+已准备而未使用的会话正常关闭时记为 unused。无提示的客户端和旧 daemon 沿用首次输入时写入。
 
 ## 描述符与所有权
 
@@ -112,8 +115,10 @@ Sequence 跳跃；服务端和客户端都只要求同代递增，不要求连�
 QMP 事件由原生引擎适配器处理；RPC 只等待 Updates。生产者在无订阅时停止 readback，
 忙槽丢帧。该路径直接读取共享内存，不经过 VNC 或 screendump。
 
-当前输入后端用 `input-send-event` 的 abs + btn 路径实现单触摸，能力只声明
-`input.touch`。gRPC 传递已校验的 agent v1 Touch，由后端转换成 QMP 事件。
+普通单指触摸经 `input-send-event` 的 abs + btn 路径发送。主屏的 iOS 客体已就绪且健康回执声明
+`touch_edge` 时，从顶部或底部 2% 区域开始的单指手势使用 `input.touch` 和对应边缘标记。
+每个回执须匹配起始边缘和触摸阶段。按下后通道固定，取消、断开和快照前释放也走原通道。
+兼容旧客体时沿用 USB。手势回执只说明事件派发，系统界面状态需要独立验证。
 键盘、多指、文本、pointer、scroll 和实体按钮各自需要已验证的能力；QMP 内部使用
 abs + btn 不会自动获得这些能力。UI 滚轮合成的单指 Touch 仍走单触摸通道。
 
