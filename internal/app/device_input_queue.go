@@ -38,6 +38,7 @@ type displayInputs struct {
 	buttons    uint32
 	timer      *time.Timer // owned by the sender
 	targetGen  uint64
+	textCancel context.CancelFunc
 	hasLastPt  bool
 	lastPtX    float64
 	lastPtY    float64
@@ -157,7 +158,8 @@ func (q *displayInputs) observeNonMoveLocked(item queuedInput) {
 	}
 	for _, e := range item.Events {
 		if t := e.GetTouch(); t != nil {
-			if t.Phase == agentv1.Touch_BEGIN {
+			if t.Phase == agentv1.Touch_BEGIN && !q.hasBegin {
+				// Track the same primary contact as primaryMotionPoint on MOVE.
 				q.hasBegin = true
 				q.beginX, q.beginY = t.X, t.Y
 				q.hasLastPt = true
@@ -181,20 +183,18 @@ func (q *displayInputs) observeNonMoveLocked(item queuedInput) {
 // critical transition (BEGIN/END/CANCEL/key/button/text) is never crowded out
 // by motion bursts while keeping the queue strictly bounded.
 func (q *displayInputs) evictRedundantMoveLocked() bool {
-	// Prefer evicting an earlier non-anchor MOVE first; if only anchor MOVEs
-	// remain, evict the oldest MOVE so critical transitions/keys always fit.
+	// An anchor has a newer sample behind it. Under pressure drop the
+	// oldest anchor before sacrificing any gesture's final position.
 	victim := -1
-	for pass := 0; pass < 2 && victim < 0; pass++ {
-		for offset := 0; offset < q.count; offset++ {
-			idx := (q.head + offset) % len(q.items)
-			it := q.items[idx]
-			if !it.move {
-				continue
-			}
-			if pass == 0 && it.anchor {
-				continue
-			}
+	for offset := 0; offset < q.count; offset++ {
+		it := q.items[(q.head+offset)%len(q.items)]
+		if !it.move {
+			continue
+		}
+		if victim < 0 || it.anchor {
 			victim = offset
+		}
+		if it.anchor {
 			break
 		}
 	}
@@ -212,43 +212,132 @@ func (q *displayInputs) evictRedundantMoveLocked() bool {
 	return true
 }
 
+// beginTextCommit registers an in-flight input.type commit for gen so a target
+// or focus change can cancel it immediately without allocating on the hot MOVE path.
+func (q *displayInputs) beginTextCommit(parent context.Context, gen uint64, timeout time.Duration) (context.Context, func(), bool) {
+	q.mu.Lock()
+	if gen != q.targetGen {
+		q.mu.Unlock()
+		return nil, nil, false
+	}
+	commit, cancel := context.WithTimeout(parent, timeout)
+	q.textCancel = cancel
+	q.mu.Unlock()
+	return commit, func() {
+		q.mu.Lock()
+		q.textCancel = nil
+		q.mu.Unlock()
+		cancel()
+	}, true
+}
+
 // cancelPendingTargetInput invalidates queued unsent text commits, key presses,
 // and motion from the previous focus/app target while preserving any release-only
-// events (key-ups / touch releases) so held keys never get stuck in the guest.
+// events (key-ups / touch releases) and device-level hardware buttons so held keys
+// never get stuck in the guest. Also cancels any in-flight input.type commit.
 func (q *displayInputs) cancelPendingTargetInput() {
 	if q == nil {
 		return
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	q.targetGen++
+	cancelText := q.textCancel
+	q.textCancel = nil
 	q.resetMotionStateLocked()
-	if q.count == 0 {
+	if q.count > 0 {
+		kept := 0
+		for offset := 0; offset < q.count; offset++ {
+			idx := (q.head + offset) % len(q.items)
+			it := q.items[idx]
+			q.items[idx] = queuedInput{}
+			if isReleaseOnly(it) || it.Button != "" {
+				it.targetGen = q.targetGen
+				q.items[(q.head+kept)%len(q.items)] = it
+				kept++
+			}
+		}
+		q.count = kept
+		if q.count == 0 {
+			q.head = 0
+			select {
+			case <-q.ready:
+			default:
+			}
+		} else {
+			select {
+			case q.urgent <- struct{}{}:
+			default:
+			}
+		}
+	}
+	q.mu.Unlock()
+	if cancelText != nil {
+		cancelText()
+	}
+}
+
+// cancelPendingTextInput cancels any in-flight input.type commit and drops
+// queued text commits plus any non-release inputs queued behind them when focus
+// is lost, while leaving pre-blur raw HID key pairs intact when no text backlog
+// exists.
+func (q *displayInputs) cancelPendingTextInput() {
+	if q == nil {
 		return
 	}
-	kept := 0
-	for offset := 0; offset < q.count; offset++ {
-		idx := (q.head + offset) % len(q.items)
-		it := q.items[idx]
-		q.items[idx] = queuedInput{}
-		if isReleaseOnly(it) {
-			it.targetGen = q.targetGen
-			q.items[(q.head+kept)%len(q.items)] = it
-			kept++
+	q.mu.Lock()
+	cancelText := q.textCancel
+	firstText := -1
+	if cancelText == nil {
+		for offset := 0; offset < q.count; offset++ {
+			idx := (q.head + offset) % len(q.items)
+			if q.items[idx].text != "" {
+				firstText = offset
+				break
+			}
+		}
+		if firstText < 0 {
+			q.mu.Unlock()
+			return
 		}
 	}
-	q.count = kept
-	if q.count == 0 {
-		q.head = 0
-		select {
-		case <-q.ready:
-		default:
+	q.targetGen++
+	q.textCancel = nil
+	q.resetMotionStateLocked()
+	if q.count > 0 {
+		kept := 0
+		for offset := 0; offset < q.count; offset++ {
+			idx := (q.head + offset) % len(q.items)
+			it := q.items[idx]
+			q.items[idx] = queuedInput{}
+			keep := false
+			if cancelText == nil && offset < firstText {
+				keep = true
+			} else if isReleaseOnly(it) || it.Button != "" {
+				keep = true
+			}
+			if keep {
+				it.targetGen = q.targetGen
+				q.items[(q.head+kept)%len(q.items)] = it
+				kept++
+			}
 		}
-	} else {
-		select {
-		case q.urgent <- struct{}{}:
-		default:
+		q.count = kept
+		if q.count == 0 {
+			q.head = 0
+			select {
+			case <-q.ready:
+			default:
+			}
+		} else {
+			select {
+			case q.urgent <- struct{}{}:
+			default:
+			}
 		}
+	}
+	q.mu.Unlock()
+	if cancelText != nil {
+		cancelText()
 	}
 }
 
@@ -291,9 +380,7 @@ func (q *displayInputs) enqueue(item queuedInput) bool {
 			px, py, pOK := primaryMotionPoint(prev.DisplayInput)
 			nx, ny, nOK := primaryMotionPoint(item.DisplayInput)
 			preservePrev := false
-			// Only a known touch-down establishes a trajectory. Isolated
-			// MOVE batches and parallel fingers keep the latest paired sample.
-			if pOK && nOK && q.hasBegin && len(item.Events) == 1 {
+			if pOK && nOK {
 				// 1. Dwell / pause before continuing motion (e.g. swipe-up-and-hold).
 				if !prev.at.IsZero() && now.Sub(prev.at) >= moveDwellGap {
 					preservePrev = true
@@ -313,8 +400,9 @@ func (q *displayInputs) enqueue(item queuedInput) bool {
 						q.hasDir = true
 					}
 				}
-				// 3. Direction reversal (e.g. pull down then reverse up).
-				if !preservePrev && q.hasDir {
+				// Only preserve reversals during an active gesture. Hover and
+				// unpaired MOVE samples have no direction to retain across ticks.
+				if !preservePrev && q.hasDir && (q.hasBegin || buttons != 0) {
 					if isDirectionReversal(q.dirX, q.dirY, nx-px, ny-py) {
 						preservePrev = true
 					}
@@ -361,6 +449,7 @@ func (q *displayInputs) enqueue(item queuedInput) bool {
 			return true
 		}
 	}
+	wasEmpty := q.count == 0
 	if q.count == len(q.items) {
 		if item.move {
 			// Never drop a transition for a MOVE; if the queue is saturated
@@ -390,8 +479,13 @@ func (q *displayInputs) enqueue(item queuedInput) bool {
 	}
 	q.items[(q.head+q.count)%len(q.items)] = item
 	q.count++
-	if q.count == 1 {
-		q.ready <- struct{}{}
+	if wasEmpty {
+		// A sender may still be pacing a canceled item. Never block the
+		// producer under the queue lock if a wakeup is already pending.
+		select {
+		case q.ready <- struct{}{}:
+		default:
+		}
 	} else if !item.move {
 		// Wake a sender pacing a queued MOVE so transitions (END, CANCEL, keys,
 		// buttons, text) flush immediately without waiting out the MOVE interval.

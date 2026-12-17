@@ -23,7 +23,10 @@ type deviceInput struct {
 	keys                 [256]bool
 	wheel                bool
 	wheelAt, wheelStep   time.Duration
-	wheelTarget          gfx.Point
+	wheelTargetX         float64
+	wheelTargetY         float64
+	wheelPosX            float64
+	wheelPosY            float64
 }
 
 func normalizedPoint(r gfx.Rect, x, y float32) (gfx.Point, bool) {
@@ -136,27 +139,39 @@ func (i *deviceInput) cancelTouch() {
 		i.fingers(agentv1.Touch_CANCEL, i.last)
 	}
 	i.touch, i.wheel = false, false
+	i.wheelTargetX, i.wheelTargetY = 0, 0
+	i.wheelPosX, i.wheelPosY = 0, 0
 }
 
 // ScrollEvent deltas have already been normalized by Mujica to logical pixels;
 // a non-precise notch is 48 on Windows/X11. Precise deltas are guest points.
 func (i *deviceInput) scroll(e gfx.ScrollEvent, screen gfx.Rect, width, height int, pixelsPerPoint float32, now time.Duration) bool {
 	p, inside := normalizedPoint(screen, e.X, e.Y)
-	if !inside || width <= 0 || height <= 0 || (i.touch && !i.wheel) || (e.DeltaX == 0 && e.DeltaY == 0) {
+	if !inside || width <= 0 || height <= 0 || (i.touch && !i.wheel) {
+		return false
+	}
+	if math.IsNaN(float64(e.DeltaX)) || math.IsInf(float64(e.DeltaX), 0) ||
+		math.IsNaN(float64(e.DeltaY)) || math.IsInf(float64(e.DeltaY), 0) ||
+		(e.DeltaX == 0 && e.DeltaY == 0) {
 		return false
 	}
 	if !i.wheel || now-i.wheelAt > design.DeviceWheelMerge {
 		i.cancelTouch()
 		i.touch, i.wheel, i.mode = true, true, 0
-		// A wheel stroke scrolls content, even over the system gesture strips.
-		p.Y = max(design.DeviceWheelInset, min(design.One-design.DeviceWheelInset, p.Y))
-		i.wheelTarget, i.wheelStep = p, now
+		// A wheel stroke scrolls content, even over the system gesture strips
+		// (top/bottom Home/CC strips and left/right edge-back strips).
+		p.X = clampWheelInset(p.X)
+		p.Y = clampWheelInset(p.Y)
+		i.wheelPosX, i.wheelPosY = float64(p.X), float64(p.Y)
+		i.wheelTargetX, i.wheelTargetY = i.wheelPosX, i.wheelPosY
+		i.wheelStep = now
 		i.fingers(agentv1.Touch_BEGIN, p)
 	}
-	dx, dy := e.DeltaX, e.DeltaY
+	dx, dy := float64(e.DeltaX), float64(e.DeltaY)
 	if !e.Precise {
-		dx *= design.DeviceWheelPoints / design.DeviceWheelNotch
-		dy *= design.DeviceWheelPoints / design.DeviceWheelNotch
+		scale := float64(design.DeviceWheelPoints) / float64(design.DeviceWheelNotch)
+		dx *= scale
+		dy *= scale
 	}
 	if e.Modifiers&gfx.ModifierShift != 0 && dx == 0 {
 		dx, dy = dy, 0
@@ -172,9 +187,22 @@ func (i *deviceInput) scroll(e gfx.ScrollEvent, screen gfx.Rect, width, height i
 			pixelsPerPoint = 1
 		}
 	}
-	// Keep up to one screen of pending movement, even across the digitizer edge.
-	i.wheelTarget.X = max(i.last.X-design.One, min(i.last.X+design.One, i.wheelTarget.X-dx*pixelsPerPoint/float32(width)))
-	i.wheelTarget.Y = max(i.last.Y-design.One, min(i.last.Y+design.One, i.wheelTarget.Y-dy*pixelsPerPoint/float32(height)))
+	stepX := -dx * float64(pixelsPerPoint) / float64(width)
+	stepY := -dy * float64(pixelsPerPoint) / float64(height)
+	// On per-axis reversal, discard stale opposite-direction backlog on that
+	// axis only so reversing wheel direction responds immediately without
+	// affecting perpendicular scroll momentum.
+	remX := i.wheelTargetX - i.wheelPosX
+	if stepX != 0 && remX != 0 && (stepX < 0) != (remX < 0) {
+		i.wheelTargetX = i.wheelPosX
+	}
+	remY := i.wheelTargetY - i.wheelPosY
+	if stepY != 0 && remY != 0 && (stepY < 0) != (remY < 0) {
+		i.wheelTargetY = i.wheelPosY
+	}
+	// Keep up to one screen of pending movement per axis, even across the digitizer edge.
+	i.wheelTargetX = max(i.wheelPosX-1, min(i.wheelPosX+1, i.wheelTargetX+stepX))
+	i.wheelTargetY = max(i.wheelPosY-1, min(i.wheelPosY+1, i.wheelTargetY+stepY))
 	i.wheelAt = now
 	return true
 }
@@ -187,44 +215,116 @@ func (i *deviceInput) tick(now time.Duration) bool {
 	}
 	if now > i.wheelStep {
 		remaining := i.wheelAt + design.DeviceWheelEnd - i.wheelStep
-		fraction := design.One
+		fraction := 1.0
 		if remaining > 0 {
-			fraction = min(design.One, float32(now-i.wheelStep)/float32(remaining))
+			fraction = min(1.0, float64(now-i.wheelStep)/float64(remaining))
 		}
-		dx, dy := (i.wheelTarget.X-i.last.X)*fraction, (i.wheelTarget.Y-i.last.Y)*fraction
-		position := gfx.Point{X: i.last.X + dx, Y: i.last.Y + dy}
-		// Lift before crossing a boundary and carry the remaining distance to
-		// a new contact. Never send the return trip as a reverse scroll.
-		if position.X < 0 || position.X > 1 || position.Y < 0 || position.Y > 1 {
-			start := gfx.Point{X: wheelRestart(i.last.X, dx), Y: wheelRestart(i.last.Y, dy)}
-			i.wheelTarget.X += start.X - i.last.X
-			i.wheelTarget.Y += start.Y - i.last.Y
+		stepDX := (i.wheelTargetX - i.wheelPosX) * fraction
+		stepDY := (i.wheelTargetY - i.wheelPosY) * fraction
+		// Advance the planned displacement, splitting across screen boundaries
+		// so diagonal and high-velocity scrolls preserve every bit of travel
+		// without losing remainder or triggering system edge gestures.
+		for stepDX != 0 || stepDY != 0 {
+			nextX := i.wheelPosX + stepDX
+			nextY := i.wheelPosY + stepDY
+			if nextX >= 0 && nextX <= 1 && nextY >= 0 && nextY <= 1 {
+				i.wheelPosX, i.wheelPosY = nextX, nextY
+				stepDX, stepDY = 0, 0
+				pos := gfx.Point{X: float32(i.wheelPosX), Y: float32(i.wheelPosY)}
+				if pos != i.last {
+					i.fingers(agentv1.Touch_MOVE, pos)
+				}
+				break
+			}
+			// Find the earliest parametric boundary crossing t in [0, 1] along
+			// (stepDX, stepDY) so diagonal motion reaches the edge cleanly before
+			// lifting and restarting with the exact remaining travel.
+			t := 1.0
+			hitX, hitY := false, false
+			if nextX < 0 && stepDX < 0 {
+				if tx := -i.wheelPosX / stepDX; tx < t {
+					t = tx
+					hitX, hitY = true, false
+				}
+			} else if nextX > 1 && stepDX > 0 {
+				if tx := (1 - i.wheelPosX) / stepDX; tx < t {
+					t = tx
+					hitX, hitY = true, false
+				}
+			}
+			if nextY < 0 && stepDY < 0 {
+				ty := -i.wheelPosY / stepDY
+				if ty < t-1e-12 {
+					t = ty
+					hitX, hitY = false, true
+				} else if math.Abs(ty-t) <= 1e-12 {
+					hitY = true
+				}
+			} else if nextY > 1 && stepDY > 0 {
+				ty := (1 - i.wheelPosY) / stepDY
+				if ty < t-1e-12 {
+					t = ty
+					hitX, hitY = false, true
+				} else if math.Abs(ty-t) <= 1e-12 {
+					hitY = true
+				}
+			}
+			if t < 0 {
+				t = 0
+			}
+			if t > 0 {
+				edgeX := max(0.0, min(1.0, i.wheelPosX+stepDX*t))
+				edgeY := max(0.0, min(1.0, i.wheelPosY+stepDY*t))
+				i.wheelPosX, i.wheelPosY = edgeX, edgeY
+				stepDX -= stepDX * t
+				stepDY -= stepDY * t
+				edgePos := gfx.Point{X: float32(i.wheelPosX), Y: float32(i.wheelPosY)}
+				if edgePos != i.last {
+					i.fingers(agentv1.Touch_MOVE, edgePos)
+				}
+			}
+			// Lift at the boundary and start a fresh synthetic contact inset away
+			// from system edge strips, carrying the remaining (wheelTarget - wheelPos)
+			// verbatim so total travel is preserved.
+			startX := wheelRestartAxis(i.wheelPosX, stepDX, hitX)
+			startY := wheelRestartAxis(i.wheelPosY, stepDY, hitY)
+			i.wheelTargetX += startX - i.wheelPosX
+			i.wheelTargetY += startY - i.wheelPosY
+			i.wheelPosX, i.wheelPosY = startX, startY
 			i.fingers(agentv1.Touch_END, i.last)
-			i.fingers(agentv1.Touch_BEGIN, start)
-			position.X = max(design.Zero, min(design.One, start.X+dx))
-			position.Y = max(design.Zero, min(design.One, start.Y+dy))
+			i.fingers(agentv1.Touch_BEGIN, gfx.Point{X: float32(startX), Y: float32(startY)})
+			// Guard against degenerate zero-progress loops if step exceeds span.
+			if math.Abs(stepDX) < 1e-9 && math.Abs(stepDY) < 1e-9 {
+				break
+			}
 		}
 		i.wheelStep = now
-		if i.last != position {
-			i.fingers(agentv1.Touch_MOVE, position)
-		}
 	}
 	if now-i.wheelAt >= design.DeviceWheelEnd {
 		i.fingers(agentv1.Touch_END, i.last)
 		i.touch, i.wheel = false, false
+		i.wheelTargetX, i.wheelTargetY = 0, 0
+		i.wheelPosX, i.wheelPosY = 0, 0
 	}
 	return i.wheel
 }
 
-func wheelRestart(at, delta float32) float32 {
-	// Keep synthetic starts away from the Home and Control Center zones.
-	if at+delta < 0 {
-		return design.One - design.DeviceWheelInset
+func clampWheelInset(v float32) float32 {
+	return max(design.DeviceWheelInset, min(design.One-design.DeviceWheelInset, v))
+}
+
+func wheelRestartAxis(at, rem float64, crossed bool) float64 {
+	inset := float64(design.DeviceWheelInset)
+	// Keep synthetic starts away from Home, Control Center, and left/right edge-back strips.
+	if crossed || at+rem < 0 || at+rem > 1 {
+		if rem < 0 {
+			return 1 - inset
+		}
+		if rem > 0 {
+			return inset
+		}
 	}
-	if at+delta > 1 {
-		return design.DeviceWheelInset
-	}
-	return max(design.DeviceWheelInset, min(design.One-design.DeviceWheelInset, at))
+	return max(inset, min(1-inset, at))
 }
 
 func hidKey(e gfx.KeyEvent) uint32 {
@@ -411,14 +511,17 @@ func (i *deviceInput) tablet(e gfx.PointerEvent, screen gfx.Rect) bool {
 
 func (i *deviceInput) tabletScroll(e gfx.ScrollEvent, screen gfx.Rect) bool {
 	p, inside := normalizedPoint(screen, e.X, e.Y)
-	if !inside || e.DeltaX == 0 && e.DeltaY == 0 {
+	if !inside || math.IsNaN(float64(e.DeltaX)) || math.IsInf(float64(e.DeltaX), 0) ||
+		math.IsNaN(float64(e.DeltaY)) || math.IsInf(float64(e.DeltaY), 0) ||
+		(e.DeltaX == 0 && e.DeltaY == 0) {
 		return false
 	}
-	dx, dy := e.DeltaX, e.DeltaY
+	dx, dy := float64(e.DeltaX), float64(e.DeltaY)
 	if e.Modifiers&gfx.ModifierShift != 0 && dx == 0 {
 		dx, dy = dy, 0
 	}
-	steps := func(v float32) float64 { return max(-32, min(32, float64(v/design.DeviceWheelNotch))) }
+	notch := float64(design.DeviceWheelNotch)
+	steps := func(v float64) float64 { return max(-32.0, min(32.0, v/notch)) }
 	i.point(p)
 	i.emit(&agentv1.InputEvent{Event: &agentv1.InputEvent_Scroll{Scroll: &agentv1.Scroll{Dx: steps(dx), Dy: steps(dy)}}})
 	return true

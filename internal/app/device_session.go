@@ -134,13 +134,24 @@ func (s *displayStream) sendInputs(ctx context.Context, session uiapi.DisplaySes
 			if backend == nil {
 				return errors.New("设备未提供文本输入接口")
 			}
-			commit, cancel := context.WithTimeout(ctx, 5*time.Second)
+			commit, cleanup, ok := s.input.beginTextCommit(ctx, input.targetGen, 5*time.Second)
+			if !ok {
+				continue
+			}
 			r := uiapi.Request{Action: "input.type", ID: s.id, Endpoint: input.endpoint, Text: input.text}
 			result, err := backend.Run(commit, r, nil)
-			cancel()
+			cleanup()
+			if input.targetGen != s.input.currentTargetGen() {
+				// Input target or focus changed while in flight; stop remaining
+				// dispatch without surfacing a spurious failure toast.
+				continue
+			}
 			if (err != nil || result.Err != nil) && ctx.Err() == nil && !s.textFailed.Swap(true) {
 				wake()
 			}
+			continue
+		}
+		if !isReleaseOnly(input) && input.Button == "" && input.targetGen != s.input.currentTargetGen() {
 			continue
 		}
 		inputCtx, cancel := context.WithTimeout(ctx, budget.Timeout(input.Events))
@@ -250,8 +261,7 @@ func (m *Model) canDisplay(device *uiapi.Device) bool {
 func (m *Model) syncDisplay() {
 	v := &m.deviceView
 	if v.focused && !v.canInput(uiapi.InputKeyboard) {
-		v.focused = false
-		v.input.reset()
+		v.releaseFocus()
 	}
 	if v.input.buttons != 0 && !v.canInput("input.pointer") {
 		v.input.cancelTouch()
@@ -282,12 +292,16 @@ func (m *Model) syncDisplay() {
 		m.stopDisplay()
 		return
 	}
+	if v.stream != nil && device.State != "running" {
+		v.cancelTargetInput()
+	}
 	if v.stream != nil || v.err != "" {
 		return
 	}
 	v.stream = v.newDisplayStream(m.ctx, m.backend.(uiapi.DisplayBackend), id, uint32(device.DisplayHz), m.wake)
 	v.sequence = 0
 	v.input.sequence = 0
+	v.foregroundApp = ""
 }
 
 func (m *Model) stopDisplay() {
@@ -345,6 +359,9 @@ func (m *Model) drainDisplay() {
 			if v.frame == nil {
 				v.revealAt = -1
 			} else if prev, next := v.frame.Descriptor, u.Frame.Descriptor; v.frame.Frame.Width != f.Width || v.frame.Frame.Height != f.Height || (prev != nil && next != nil && prev.Generation != next.Generation) {
+				if prev != nil && next != nil && prev.Generation != next.Generation {
+					v.cancelTargetInput()
+				}
 				v.input.cancelTouch()
 				v.pointerInside = false
 				v.pixelsPerPoint = u.PixelsPerPoint

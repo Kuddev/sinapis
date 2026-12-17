@@ -113,6 +113,61 @@ func TestDisplayInputPacingAndBoundaries(t *testing.T) {
 	})
 }
 
+func TestDisplayInputFullQueueKeepsLatestPosition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newDisplayInputs(4)
+		i := deviceInput{mode: 1, send: func(events []*agentv1.InputEvent) {
+			if !q.push(uiapi.DisplayInput{Events: events}) {
+				t.Fatal("unexpected overflow")
+			}
+		}}
+		i.fingers(agentv1.Touch_BEGIN, gfx.Point{X: .125})
+		i.fingers(agentv1.Touch_MOVE, gfx.Point{X: .25})
+		i.fingers(agentv1.Touch_MOVE, gfx.Point{X: .75})
+		i.fingers(agentv1.Touch_END, i.last)
+		if q.count != 4 || !q.push(uiapi.DisplayInput{Button: "home"}) {
+			t.Fatal("expected full queue to accept a button")
+		}
+		for _, seq := range []uint64{1, 5, 7} {
+			in, ok := q.next(t.Context(), time.Time{})
+			if !ok || len(in.Events) != 2 || in.Events[0].Sequence != seq || in.Events[1].Sequence != seq+1 {
+				t.Fatalf("expected finger pair %d, got %v", seq, in.Events)
+			}
+		}
+		if in, ok := q.next(t.Context(), time.Time{}); !ok || in.Button != "home" {
+			t.Fatal("lost button after release")
+		}
+	})
+}
+
+func TestDisplayInputSingleSlotTransition(t *testing.T) {
+	for _, waiting := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			q := newDisplayInputs(1)
+			q.push(uiapi.DisplayInput{Events: []*agentv1.InputEvent{new(touchContact).init(0, agentv1.Touch_MOVE, gfx.Point{})}})
+			start := time.Now()
+			got := make(chan queuedInput, 1)
+			send := func() {
+				in, _ := q.next(t.Context(), start.Add(time.Second))
+				got <- in
+			}
+			if waiting {
+				go send()
+				synctest.Wait()
+			}
+			if !q.push(uiapi.DisplayInput{Button: "home"}) {
+				t.Fatal("button rejected")
+			}
+			if !waiting {
+				send()
+			}
+			if in := <-got; in.Button != "home" || !time.Now().Equal(start) {
+				t.Fatalf("button lost or delayed, waiting=%v", waiting)
+			}
+		})
+	}
+}
+
 func TestDisplayInputPointerTransitions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		session := newDisplayFixture()
@@ -216,6 +271,124 @@ func TestDisplayInputPacingAllocations(t *testing.T) {
 		})
 		if allocs != 0 {
 			t.Fatalf("paced move allocated %.0f times", allocs)
+		}
+	})
+}
+
+func TestDisplayInputCoalescingPreservesInitialAnchorReversalDwellAndBounds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newDisplayInputs(8)
+		var seq uint64
+		pushTouch := func(phase agentv1.Touch_Phase, x, y float32) bool {
+			seq++
+			ev := new(touchContact).init(0, phase, gfx.Point{X: x, Y: y})
+			ev.Sequence = seq
+			return q.push(uiapi.DisplayInput{Events: []*agentv1.InputEvent{ev}})
+		}
+
+		// BEGIN -> large initial downward move (anchor) -> continue down -> reverse up -> dwell pause -> continue up -> END.
+		if !pushTouch(agentv1.Touch_BEGIN, 0.9, 0.02) {
+			t.Fatal("begin rejected")
+		}
+		if !pushTouch(agentv1.Touch_MOVE, 0.9, 0.08) { // 6% travel >= 4% anchor threshold
+			t.Fatal("anchor move rejected")
+		}
+		if !pushTouch(agentv1.Touch_MOVE, 0.9, 0.25) {
+			t.Fatal("down move rejected")
+		}
+		if !pushTouch(agentv1.Touch_MOVE, 0.9, 0.35) { // coalesces with 0.25
+			t.Fatal("coalesced down move rejected")
+		}
+		// Direction reversal back upward must preserve peak (0.35) before moving up.
+		if !pushTouch(agentv1.Touch_MOVE, 0.9, 0.20) {
+			t.Fatal("reversal move rejected")
+		}
+		// Dwell pause >= moveDwellGap must preserve 0.20 before continuing.
+		time.Sleep(moveDwellGap + 10*time.Millisecond)
+		if !pushTouch(agentv1.Touch_MOVE, 0.9, 0.10) {
+			t.Fatal("post-dwell move rejected")
+		}
+		if !pushTouch(agentv1.Touch_END, 0.9, 0.10) {
+			t.Fatal("end rejected")
+		}
+
+		var got []struct {
+			phase agentv1.Touch_Phase
+			y     float64
+		}
+		for q.count > 0 {
+			in, ok := q.next(t.Context(), time.Time{})
+			if !ok {
+				t.Fatal("unexpected next failure")
+			}
+			tr := in.Events[0].GetTouch()
+			got = append(got, struct {
+				phase agentv1.Touch_Phase
+				y     float64
+			}{tr.Phase, tr.Y})
+		}
+		// Expect: BEGIN(0.02), MOVE(0.08 anchor), MOVE(0.35 peak before reversal), MOVE(0.20 before dwell), MOVE(0.10 latest), END(0.10).
+		if len(got) != 6 {
+			t.Fatalf("preserved trajectory len=%d, want 6: %+v", len(got), got)
+		}
+		wantPhases := []agentv1.Touch_Phase{
+			agentv1.Touch_BEGIN,
+			agentv1.Touch_MOVE,
+			agentv1.Touch_MOVE,
+			agentv1.Touch_MOVE,
+			agentv1.Touch_MOVE,
+			agentv1.Touch_END,
+		}
+		wantY := []float64{0.02, 0.08, 0.35, 0.20, 0.10, 0.10}
+		for i := range wantPhases {
+			if got[i].phase != wantPhases[i] {
+				t.Fatalf("item %d phase=%v, want %v", i, got[i].phase, wantPhases[i])
+			}
+			diff := got[i].y - wantY[i]
+			if diff < -1e-4 || diff > 1e-4 {
+				t.Fatalf("item %d y=%v, want %v", i, got[i].y, wantY[i])
+			}
+		}
+
+		// Queue saturation by MOVE anchors/reversals must still accept critical key/END transitions by evicting redundant MOVEs.
+		qSmall := newDisplayInputs(4)
+		seq = 0
+		pushSmall := func(ev *agentv1.InputEvent) bool {
+			seq++
+			ev.Sequence = seq
+			return qSmall.push(uiapi.DisplayInput{Events: []*agentv1.InputEvent{ev}})
+		}
+		pushSmall(new(touchContact).init(0, agentv1.Touch_BEGIN, gfx.Point{X: 0.5, Y: 0.1}))
+		pushSmall(new(touchContact).init(0, agentv1.Touch_MOVE, gfx.Point{X: 0.5, Y: 0.2}))
+		pushSmall(new(touchContact).init(0, agentv1.Touch_MOVE, gfx.Point{X: 0.5, Y: 0.4}))
+		// Reversal fills slot 4; queue is now full with BEGIN + 3 MOVEs.
+		pushSmall(new(touchContact).init(0, agentv1.Touch_MOVE, gfx.Point{X: 0.5, Y: 0.25}))
+		// Key press (Shift/Backspace/Enter) must NEVER be crowded out by queued MOVEs.
+		keyDown := &agentv1.InputEvent{Event: &agentv1.InputEvent_Key{Key: &agentv1.Key{UsagePage: 7, Code: 42, Pressed: true}}}
+		keyUp := &agentv1.InputEvent{Event: &agentv1.InputEvent_Key{Key: &agentv1.Key{UsagePage: 7, Code: 42, Pressed: false}}}
+		if !pushSmall(keyDown) || !pushSmall(keyUp) {
+			t.Fatal("critical key transitions crowded out by queued MOVEs")
+		}
+		if !pushSmall(new(touchContact).init(0, agentv1.Touch_END, gfx.Point{X: 0.5, Y: 0.25})) {
+			t.Fatal("END transition crowded out by queued MOVEs")
+		}
+		sawKeyDown, sawKeyUp, sawEnd := false, false, false
+		for qSmall.count > 0 {
+			in, _ := qSmall.next(t.Context(), time.Time{})
+			e := in.Events[0]
+			if k := e.GetKey(); k != nil {
+				if k.Pressed {
+					sawKeyDown = true
+				} else {
+					sawKeyUp = true
+				}
+			}
+			if tr := e.GetTouch(); tr != nil && tr.Phase == agentv1.Touch_END {
+				sawEnd = true
+			}
+		}
+		if !sawKeyDown || !sawKeyUp || !sawEnd {
+			t.Fatalf("lost critical transitions: keyDown=%v keyUp=%v end=%v", sawKeyDown, sawKeyUp, sawEnd)
 		}
 	})
 }

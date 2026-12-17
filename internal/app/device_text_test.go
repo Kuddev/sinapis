@@ -106,3 +106,72 @@ func TestDeviceTextFailureDoesNotReplayOrBlockKeyboard(t *testing.T) {
 		}
 	})
 }
+
+func TestDeviceTextStopsImmediatelyOnFocusOrForegroundAppChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, backend := openTextDisplay(t)
+		defer m.Close()
+		v := &m.deviceView
+		v.setForegroundApp("com.apple.mobilesafari")
+
+		// Start first text commit, queue a second commit plus Enter and a held Shift.
+		m.sendDeviceText("first")
+		<-backend.requests
+		m.sendDeviceText("second")
+		v.input.key(gfx.KeyEvent{Key: gfx.KeyShiftLeft})
+		v.input.key(gfx.KeyEvent{Key: gfx.KeyEnter})
+		v.input.key(gfx.KeyEvent{Key: gfx.KeyEnter, Release: true})
+
+		// Focus loss must cancel the in-flight text commit and drop pending
+		// second text + Enter press while still releasing the held Shift key.
+		v.releaseFocus()
+		synctest.Wait()
+		m.drainDisplay()
+
+		if m.toasts.Len() != 0 {
+			t.Fatalf("unexpected failure toast on focus-change cancellation: %d", m.toasts.Len())
+		}
+		if len(backend.requests) != 0 {
+			t.Fatalf("second text dispatched after focus loss: %d", len(backend.requests))
+		}
+		sawShiftUp := false
+		for len(backend.inputs) > 0 {
+			in := <-backend.inputs
+			for _, e := range in.Events {
+				if k := e.GetKey(); k != nil {
+					if k.Pressed {
+						t.Fatalf("stale key press %d dispatched after focus loss", k.Code)
+					}
+					if k.Code == 225 { // ShiftLeft HID usage
+						sawShiftUp = true
+					}
+				}
+			}
+		}
+		if !sawShiftUp {
+			t.Fatal("held Shift release was lost on focus loss")
+		}
+
+		// Re-focus and test foreground app change stopping remaining dispatch.
+		v.focused = true
+		m.sendDeviceText("safari-query")
+		<-backend.requests
+		m.sendDeviceText("stale-after-switch")
+		v.input.key(gfx.KeyEvent{Key: gfx.KeyBackspace})
+		v.setForegroundApp("com.apple.Preferences")
+		synctest.Wait()
+		m.drainDisplay()
+
+		if len(backend.requests) != 0 {
+			t.Fatalf("stale text dispatched after foreground app change: %d", len(backend.requests))
+		}
+		for len(backend.inputs) > 0 {
+			in := <-backend.inputs
+			for _, e := range in.Events {
+				if k := e.GetKey(); k != nil && k.Pressed {
+					t.Fatalf("stale key press %d dispatched after foreground app change", k.Code)
+				}
+			}
+		}
+	})
+}

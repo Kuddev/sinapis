@@ -39,6 +39,7 @@ type deviceView struct {
 	cursor                                            gfx.Point
 	lastFrame, revealAt, focusAt, homeAt              time.Duration
 	autoOpen, returnPage, frameID, err                string
+	foregroundApp                                     string
 	menuOpen                                          bool
 }
 
@@ -199,6 +200,31 @@ func (v *deviceView) canInput(capability string) bool {
 	return v.stream != nil && v.frame != nil && v.err == "" && d != nil && (d.State == "running" || d.State == "starting") && d.Capabilities[capability].Available
 }
 
+func (v *deviceView) releaseFocus() {
+	v.focused = false
+	if v.stream != nil {
+		v.stream.input.cancelPendingTextInput()
+	}
+	v.input.reset()
+}
+
+func (v *deviceView) cancelTargetInput() {
+	if v.stream != nil {
+		v.stream.input.cancelPendingTargetInput()
+	}
+}
+
+func (v *deviceView) setForegroundApp(bundleID string) {
+	if bundleID == "" {
+		return
+	}
+	if v.foregroundApp != "" && v.foregroundApp != bundleID {
+		v.cancelTargetInput()
+		v.input.reset()
+	}
+	v.foregroundApp = bundleID
+}
+
 func (m *Model) openDevice(id string) {
 	device := m.deviceByID(id)
 	if !m.canDisplay(device) {
@@ -275,7 +301,7 @@ func (m *Model) devicePage(c ui.C) {
 		}
 		screen := ui.Control(c.Part("guest-screen"), m.tr("设备画面"), &v.handlers).Absolute().Left(r.X-v.area.X).Top(r.Y-v.area.Y).Size(r.Width, r.Height).HitWith(v.screenID, m.tr("设备画面"), gfx.HitOptions{Role: gfx.RoleTerminal, Cursor: cursor}).Draw(v.draw)
 		if v.focused && !screen.State().Focused && c.Canvas().Focused() != v.screenID {
-			c.After(func() { v.focused = false; v.input.reset() })
+			c.After(v.releaseFocus)
 		}
 		ui.ContextMenu(c, screen, func(menu *ui.MenuItems) {
 			if d.Capabilities["button.home"].Available && menu.Item(m.tr("主屏幕")).Clicked() {
@@ -517,7 +543,12 @@ func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
 	v.model.sampleEventTime()
 	if v.overlayBlocksInput() {
 		v.pointerInside = false
-		v.input.cancelTouch()
+		if v.focused {
+			v.cancelTargetInput()
+			v.releaseFocus()
+		} else {
+			v.input.cancelTouch()
+		}
 		return gfx.EventResult{Handled: e.Kind == gfx.PointerDown}
 	}
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary && e.Modifiers&gfx.ModifierAlt != 0 && !v.canInput("input.pointer") && !v.canInput(uiapi.InputMultitouch) {
@@ -533,8 +564,7 @@ func (v *deviceView) pointer(e gfx.PointerEvent) gfx.EventResult {
 	v.cursor = gfx.Point{X: e.X, Y: e.Y}
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary {
 		if !inside {
-			v.focused = false
-			v.input.reset()
+			v.releaseFocus()
 			return gfx.EventResult{Handled: true, Repaint: true, Blur: true}
 		}
 		v.focused = v.canInput(uiapi.InputKeyboard)
@@ -729,6 +759,9 @@ func (m *Model) deviceButton(name string) {
 	if m.page != "device" || d == nil || !d.Capabilities["button."+name].Available {
 		return
 	}
+	if name == "home" || name == "multitask" || name == "lock" {
+		m.deviceView.cancelTargetInput()
+	}
 	m.enqueueDeviceInput(uiapi.DisplayInput{Button: name})
 }
 
@@ -859,7 +892,7 @@ func (m *Model) deviceToolbar(c ui.C) {
 		}
 		more := ui.Button(c, m.tr("更多")).Icon(lucide.Ellipsis).IconOnly().Ghost().Size(design.ButtonM, design.ButtonM)
 		if more.Clicked() {
-			c.After(func() { v.menuOpen = true; v.focused = false; v.input.reset() })
+			c.After(func() { v.menuOpen = true; v.releaseFocus() })
 		}
 		ui.Menu(c, more, &v.menuOpen, func(menu *ui.MenuItems) {
 			for _, action := range []struct{ id, label string }{{"resume", "继续"}, {"pause", "暂停"}, {"restart", "重启设备"}, {"stop", "关机"}, {"force-stop", "强制关机"}} {

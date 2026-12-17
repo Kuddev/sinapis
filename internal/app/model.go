@@ -88,80 +88,80 @@ type Model struct {
 	sortOrder                  string
 	menuDevice                 string
 
-	initial                                                <-chan uiapi.Event
-	loadStarted                                            bool
-	sidebarEntrance, workspaceEntrance, wizardEntrance     *entrance
-	tileEntrances                                          [4]*entrance
-	wizardPaintStep                                        int
-	sidebarID                                              gfx.ID
-	sidebarDraw                                            func(*ui.DrawContext)
-	brandDraw                                              func(*ui.DrawContext)
-	brandAt                                                time.Duration
-	brandStarted                                           bool
-	stepVisuals                                            map[string]*stepVisual
-	taskCaption                                            string
-	lastLogCount                                           int
-	logTaskID                                              string
-	backend                                                uiapi.Backend
-	state                                                  uiapi.Snapshot
-	palette                                                design.Palette
-	stages                                                 map[string]*stagePaint
-	doctorOpen, engineOpen                                 bool
-	engineSelected                                         string
-	nextPage                                               string
-	navigationAt, pageEnterAt                              time.Duration
-	pageGroup                                              gfx.VisualGroup
-	theme                                                  gfx.Theme
-	appearance                                             design.Appearance
-	page, selected, detailTab                              string
-	filter, query                                          string
-	grid, collapsed                                        bool
-	commandOpen, logsOpen, registrationOpen                bool
-	commandQuery                                           string
-	form                                                   wizard
-	onboarding                                             int
-	settings                                               uiapi.Settings
-	endpoint, ipaPath, bundleID                            string
-	launchAfter                                            bool
-	registrationName, registrationDir, registrationRuntime string
-	busy, failed, loading                                  bool
-	status, detail                                         string
-	bytes, total                                           int64
-	lastRequest                                            uiapi.Request
-	operation                                              uint64
-	cancelTask                                             context.CancelFunc
-	bgOps                                                  map[uint64]*bgOperation
-	licenseOpen                                            bool
-	licenseTitle, licenseBody                              string
-	logErrorsOnly                                          bool
-	logCopiedAt                                            time.Duration
-	doctorCopiedKey                                        string
-	doctorCopiedAt                                         time.Duration
-	hwDeviceID                                             string
-	hwScale, hwHz, hwCPUs, hwMemGiB                        int
+	initial                                                 <-chan uiapi.Event
+	loadStarted                                             bool
+	sidebarEntrance, workspaceEntrance, wizardEntrance      *entrance
+	tileEntrances                                           [4]*entrance
+	wizardPaintStep                                         int
+	sidebarID                                               gfx.ID
+	sidebarDraw                                             func(*ui.DrawContext)
+	brandDraw                                               func(*ui.DrawContext)
+	brandAt                                                 time.Duration
+	brandStarted                                            bool
+	stepVisuals                                             map[string]*stepVisual
+	taskCaption                                             string
+	lastLogCount                                            int
+	logTaskID                                               string
+	backend                                                 uiapi.Backend
+	state                                                   uiapi.Snapshot
+	palette                                                 design.Palette
+	stages                                                  map[string]*stagePaint
+	doctorOpen, engineOpen                                  bool
+	engineSelected                                          string
+	nextPage                                                string
+	navigationAt, pageEnterAt                               time.Duration
+	pageGroup                                               gfx.VisualGroup
+	theme                                                   gfx.Theme
+	appearance                                              design.Appearance
+	page, selected, detailTab                               string
+	filter, query                                           string
+	grid, collapsed                                         bool
+	commandOpen, logsOpen, registrationOpen                 bool
+	commandQuery                                            string
+	form                                                    wizard
+	onboarding                                              int
+	settings                                                uiapi.Settings
+	endpoint, ipaPath, bundleID                             string
+	launchAfter                                             bool
+	registrationName, registrationDir, registrationRuntime  string
+	busy, failed, loading                                   bool
+	status, detail                                          string
+	bytes, total                                            int64
+	lastRequest                                             uiapi.Request
+	operation                                               uint64
+	cancelTask                                              context.CancelFunc
+	bgOps                                                   map[uint64]*bgOperation
+	licenseOpen                                             bool
+	licenseTitle, licenseBody                               string
+	logErrorsOnly                                           bool
+	logCopiedAt                                             time.Duration
+	doctorCopiedKey                                         string
+	doctorCopiedAt                                          time.Duration
+	hwDeviceID                                              string
+	hwScale, hwHz, hwCPUs, hwMemGiB                         int
 	snapshotName, snapActive, snapPrevActive, snapEjectName string
-	snapSwitchAt, snapFlashAt, snapEjectAt                 time.Duration
-	mcpCopiedAt                                            time.Duration
-	settingsSectionAt                                      time.Duration
-	settingsShortcutsOpen                                  bool
-	ipaPaths                                               map[string]string
-	ctx                                                    context.Context
-	close                                                  context.CancelFunc
-	closed                                                 sync.Once
-	stopAppearance                                         func()
-	invalidator                                            native.Invalidator
-	inbox                                                  chan message
-	progress                                               atomic.Pointer[message]
-	wakeQueued                                             atomic.Bool
-	toasts                                                 ui.Toaster
-	deviceList, taskList, logList                          ui.ListState
-	visibleDevices                                         []int
-	deviceRows                                             []string
-	selectedTask                                           string
-	logFollow                                              bool
-	pageDraw                                               func(*ui.DrawContext)
-	endPageDraw                                            func(*ui.DrawContext)
-	pageID                                                 gfx.ID
+	snapSwitchAt, snapFlashAt, snapEjectAt                  time.Duration
+	mcpCopiedAt                                             time.Duration
+	settingsSectionAt                                       time.Duration
+	settingsShortcutsOpen                                   bool
+	ipaPaths                                                map[string]string
+	ctx                                                     context.Context
+	close                                                   context.CancelFunc
+	closed                                                  sync.Once
+	stopAppearance                                          func()
+	invalidator                                             native.Invalidator
+	inbox                                                   chan message
+	progress                                                atomic.Pointer[message]
+	wakeQueued                                              atomic.Bool
+	toasts                                                  ui.Toaster
+	deviceList, taskList, logList                           ui.ListState
+	visibleDevices                                          []int
+	deviceRows                                              []string
+	selectedTask                                            string
+	logFollow                                               bool
+	pageDraw                                                func(*ui.DrawContext)
+	endPageDraw                                             func(*ui.DrawContext)
+	pageID                                                  gfx.ID
 }
 
 func New(backend uiapi.Backend) *Model {
@@ -243,8 +243,7 @@ func (m *Model) Config() native.Config {
 	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
 		if m.page == "device" && event.Kind == gfx.PointerDown {
 			if _, inside := normalizedPoint(m.deviceView.geometry.screen, event.X, event.Y); !inside {
-				m.deviceView.focused = false
-				m.deviceView.input.reset()
+				m.deviceView.releaseFocus()
 			}
 		}
 		return pointer(event)

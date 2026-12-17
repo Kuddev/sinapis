@@ -266,3 +266,95 @@ func TestDesktopTablet(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDeviceWheelDiagonalCrossingReversalHighResAndEdgeInset(t *testing.T) {
+	// 1. Diagonal scroll across screen edges must preserve total X and Y travel
+	// without reversing direction or restarting inside system edge strips.
+	i, events := inputRecorder(t)
+	screen := gfx.Rect{Width: 400, Height: 400}
+	for n := range 10 {
+		at := time.Duration(n) * 30 * time.Millisecond
+		i.scroll(gfx.ScrollEvent{X: 396, Y: 396, DeltaX: 48, DeltaY: 48}, screen, 800, 800, 2, at)
+		i.tick(at + 15*time.Millisecond)
+	}
+	i.tick(time.Second)
+	var lastX, lastY, distX, distY float64
+	active := false
+	restarts := 0
+	inset := float64(design.DeviceWheelInset)
+	for _, ev := range *events {
+		p := ev.GetTouch()
+		if p.Phase == agentv1.Touch_BEGIN {
+			if active {
+				t.Fatal("BEGIN while contact active")
+			}
+			if p.X < inset-1e-5 || p.X > 1-inset+1e-5 || p.Y < inset-1e-5 || p.Y > 1-inset+1e-5 {
+				t.Fatalf("synthetic BEGIN inside system gesture strip: (%v, %v)", p.X, p.Y)
+			}
+			if restarts > 0 || len(*events) > 0 {
+				restarts++
+			}
+		} else if active {
+			if p.X > lastX+1e-6 || p.Y > lastY+1e-6 {
+				t.Fatalf("diagonal wheel reversed unexpectedly: (%v,%v) -> (%v,%v)", lastX, lastY, p.X, p.Y)
+			}
+			distX += lastX - p.X
+			distY += lastY - p.Y
+		}
+		lastX, lastY = p.X, p.Y
+		active = p.Phase != agentv1.Touch_END && p.Phase != agentv1.Touch_CANCEL
+	}
+	wantDist := 10 * float64(design.DeviceWheelPoints) * 2 / 800
+	if active || restarts < 2 || math.Abs(distX-wantDist) > 1e-4 || math.Abs(distY-wantDist) > 1e-4 {
+		t.Fatalf("diagonal travel mismatch: active=%v restarts=%d dist=(%v,%v) want=%v", active, restarts, distX, distY, wantDist)
+	}
+
+	// 2. Per-axis reversal drops stale backlog on the reversed axis while
+	// preserving perpendicular axis progress.
+	i2, events2 := inputRecorder(t)
+	i2.scroll(gfx.ScrollEvent{X: 200, Y: 200, DeltaX: 48, DeltaY: 48}, screen, 800, 800, 2, 0)
+	i2.tick(15 * time.Millisecond)
+	yBeforeReverse := (*events2)[len(*events2)-1].GetTouch().Y
+	// Reverse Y only while continuing X in the same direction.
+	i2.scroll(gfx.ScrollEvent{X: 200, Y: 200, DeltaX: 48, DeltaY: -48}, screen, 800, 800, 2, 20*time.Millisecond)
+	i2.tick(time.Second)
+	final := (*events2)[len(*events2)-1].GetTouch()
+	if final.Phase != agentv1.Touch_END {
+		t.Fatalf("expected END, got %v", final)
+	}
+	if final.Y <= yBeforeReverse {
+		t.Fatalf("Y reversal did not immediately move in opposite direction: before=%v final=%v", yBeforeReverse, final.Y)
+	}
+	if final.X >= 0.5-0.2 {
+		t.Fatalf("perpendicular X momentum lost on Y reversal: finalX=%v", final.X)
+	}
+
+	// 3. High-resolution sub-pixel wheel bursts accumulate accurately without
+	// quantization loss and ignore NaN/Inf deltas.
+	i3, events3 := inputRecorder(t)
+	if i3.scroll(gfx.ScrollEvent{X: 200, Y: 200, DeltaY: float32(math.NaN())}, screen, 800, 800, 2, 0) {
+		t.Fatal("accepted NaN scroll delta")
+	}
+	for n := range 100 {
+		at := time.Duration(n) * 2 * time.Millisecond
+		i3.scroll(gfx.ScrollEvent{X: 200, Y: 200, DeltaY: 0.5, Precise: true}, screen, 800, 800, 2, at)
+		if n%5 == 0 {
+			i3.tick(at + time.Millisecond)
+		}
+	}
+	i3.tick(time.Second)
+	var hiResDist float64
+	active = false
+	for _, ev := range *events3 {
+		p := ev.GetTouch()
+		if active {
+			hiResDist += lastY - p.Y
+		}
+		lastY = p.Y
+		active = p.Phase != agentv1.Touch_END && p.Phase != agentv1.Touch_CANCEL
+	}
+	wantHiRes := 100 * 0.5 * 2 / 800 // 0.125
+	if active || math.Abs(hiResDist-wantHiRes) > 1e-4 {
+		t.Fatalf("high-res sub-pixel wheel travel=%v, want %v", hiResDist, wantHiRes)
+	}
+}
