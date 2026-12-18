@@ -259,6 +259,48 @@ func iosSnapshotDrivesEnabled(spec vm.Spec) bool {
 	return err == nil && manifest.Capabilities.MemorySnapshot
 }
 
+// ensureWindowsHomeEnv populates HOME=%USERPROFILE% on Windows when HOME is
+// missing or empty so Vulkan/driver pipeline caches do not silently disable
+// themselves when launched from shortcuts or background services.
+func ensureWindowsHomeEnv(env []string, goos string) []string {
+	if goos != "windows" {
+		return env
+	}
+	var (
+		homeVal        string
+		userProfileVal string
+	)
+	for _, entry := range env {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch {
+		case strings.EqualFold(key, "HOME"):
+			homeVal = val
+		case strings.EqualFold(key, "USERPROFILE"):
+			userProfileVal = val
+		}
+	}
+	if strings.TrimSpace(homeVal) != "" {
+		return env
+	}
+	profile := strings.TrimSpace(userProfileVal)
+	if profile == "" {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(key, "HOME") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	out = append(out, "HOME="+profile)
+	return out
+}
+
 func iosBoot(spec vm.Spec, cpus, hz int, headless bool) (guestBoot, error) {
 	if cpus > 31 {
 		return guestBoot{}, errors.New("vresearch101 为 SEP 预留一个 CPU 插槽，最多支持 31 个应用处理器")
@@ -278,8 +320,8 @@ func iosBoot(spec vm.Spec, cpus, hz int, headless bool) (guestBoot, error) {
 		machineOptions: fmt.Sprintf(",ecid=0x%x,sep-rom=%s", ecid, rom),
 		flashBase:      true,
 		usbGlobal:      "vresearch-vusb.chardev=vusb",
-		engineEnv: append(os.Environ(), "REIMS_VGPU_WINDOW=0", "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name,
-			"REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz)),
+		engineEnv: ensureWindowsHomeEnv(append(os.Environ(), "REIMS_VGPU_WINDOW=0", "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name,
+			"REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz)), runtime.GOOS),
 	}
 	if !headless {
 		manifest, err := ReadManifest(spec.Runtime)

@@ -19,6 +19,7 @@ type enginePolicyEntry struct {
 	pid          uint32
 	creationTime uint64
 	child        atomic.Pointer[os.Process]
+	guestCPUs    atomic.Int32
 	controller   *EnginePolicyController
 	lease        *LocalityLease
 }
@@ -121,7 +122,7 @@ func getOrCreateEnginePolicyEntry(child *os.Process) (*enginePolicyEntry, bool) 
 				if proc == nil {
 					return false, nil
 				}
-				lease, err := applyIOSLocality(proc)
+				lease, err := applyIOSLocalityForCPUs(proc, int(entry.guestCPUs.Load()))
 				if lease != nil {
 					if entry.lease != nil && entry.lease != lease {
 						_ = entry.lease.Close()
@@ -162,9 +163,16 @@ func applyEngineLifecyclePolicy(child *os.Process, key EngineTransitionKey) Engi
 }
 
 func notifyEngineFirstDisplay(child *os.Process) bool {
+	return notifyEngineFirstDisplayForCPUs(child, 0)
+}
+
+func notifyEngineFirstDisplayForCPUs(child *os.Process, guestCPUs int) bool {
 	entry, ok := getOrCreateEnginePolicyEntry(child)
 	if !ok {
 		return false
+	}
+	if guestCPUs > 0 {
+		entry.guestCPUs.Store(int32(guestCPUs))
 	}
 	entry.controller.SetLocalityEnabled(true)
 	entry.controller.ApplyTransition(EngineTransitionKey{State: EngineStateFirstDisplay})

@@ -25,6 +25,9 @@ type ARM64TCGOptions struct {
 	MemoryGiB                int // Configured guest RAM, independent of board topology.
 	TBSizeMB                 int // Explicit override; zero selects the automatic budget.
 	available                func() (uint64, error)
+	getenv                   func(string) string
+	hostCPUs                 int
+	hostTopology             *HostCPUTopology
 }
 
 type ARM64TCGConfig struct {
@@ -62,8 +65,75 @@ func windowsShadowDefaults(goos, arch string, getenv func(string) string) []stri
 	return defaults
 }
 
+// appleTCGFeatureDefaults enables long translation blocks and the compact
+// external TB arena by default for Apple GXF guests unless the caller already
+// configured either the Sinapis or legacy vphone environment variable.
+func appleTCGFeatureDefaults(getenv func(string) string) []string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	var defaults []string
+	if strings.TrimSpace(getenv("SINAPIS_TCG_LONG_TB")) == "" && strings.TrimSpace(getenv("VPHONE_LONG_TB")) == "" {
+		defaults = append(defaults, "SINAPIS_TCG_LONG_TB=3")
+	}
+	if strings.TrimSpace(getenv("SINAPIS_TCG_TB_ARENA")) == "" && strings.TrimSpace(getenv("VPHONE_TB_ARENA")) == "" {
+		defaults = append(defaults, "SINAPIS_TCG_TB_ARENA=1")
+	}
+	return defaults
+}
+
+func isDisabledEnvValue(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "0", "off", "false", "no", "disable", "disabled":
+		return true
+	default:
+		return false
+	}
+}
+
+// tbArenaEnabled reports whether the external 192-byte compact TB arena is
+// active for profile under getenv. ARM64AppleGXF enables it by default unless
+// disabled via SINAPIS_TCG_TB_ARENA or VPHONE_TB_ARENA.
+func tbArenaEnabled(profile ARM64AccelProfile, getenv func(string) string) bool {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if v := strings.TrimSpace(getenv("SINAPIS_TCG_TB_ARENA")); v != "" {
+		return !isDisabledEnvValue(v)
+	}
+	if v := strings.TrimSpace(getenv("VPHONE_TB_ARENA")); v != "" {
+		return !isDisabledEnvValue(v)
+	}
+	return profile == ARM64AppleGXF
+}
+
+// tbArenaOverheadMiB estimates the peak external TB metadata commit overhead
+// (~35% / tb_size*3/8 at full code-cache occupancy) when tb_arena is enabled.
+func tbArenaOverheadMiB(tbMiB int) int {
+	if tbMiB <= 0 {
+		return 0
+	}
+	return (tbMiB*3 + 7) / 8
+}
+
+// fitTBSizeFromBudgetMiB returns the largest 128 MiB-aligned code cache size
+// whose total commit (tb_size + arena overhead when enabled) stays within
+// budgetMiB.
+func fitTBSizeFromBudgetMiB(budgetMiB uint64, arenaEnabled bool) int {
+	if !arenaEnabled {
+		return int(budgetMiB/128) * 128
+	}
+	// Since tb + tb*3/8 = tb*11/8 for 128 MiB multiples, floor(budget*8/11)
+	// rounded down to 128 MiB guarantees tb + tbArenaOverheadMiB(tb) <= budget.
+	return int(((budgetMiB*8)/11)/128) * 128
+}
+
 func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, error) {
 	var cfg ARM64TCGConfig
+	getenv := opts.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
 	switch profile {
 	case ARM64AppleGXF:
 		neon := "1"
@@ -76,16 +146,17 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 			"VPHONE_TLB_RANGE_PAGES=1",
 			"VPHONE_XPAGE_LINKS=1",
 			"VPHONE_FAST_CNT=1",
-			"VPHONE_RET_PREFETCH=" + appleReturnPrefetch(runtime.GOARCH, os.Getenv("VPHONE_RAS"), os.Getenv("VPHONE_INLINE_LOOKUP")),
+			"VPHONE_RET_PREFETCH=" + appleReturnPrefetch(runtime.GOARCH, getenv("VPHONE_RAS"), getenv("VPHONE_INLINE_LOOKUP")),
 			"QEMU_TLB_UNSYNCED=2",
 			"SINAPIS_TCG_NEON=" + neon,
 		} {
 			name, _, _ := strings.Cut(setting, "=")
-			if os.Getenv(name) == "" {
+			if getenv(name) == "" {
 				cfg.Env = append(cfg.Env, setting)
 			}
 		}
-		cfg.Env = append(cfg.Env, windowsShadowDefaults(runtime.GOOS, runtime.GOARCH, os.Getenv)...)
+		cfg.Env = append(cfg.Env, appleTCGFeatureDefaults(getenv)...)
+		cfg.Env = append(cfg.Env, windowsShadowDefaults(runtime.GOOS, runtime.GOARCH, getenv)...)
 	case ARM64Generic:
 		// Use QEMU's native page size and TLB synchronization defaults.
 	default:
@@ -96,13 +167,23 @@ func (profile ARM64AccelProfile) TCG(opts ARM64TCGOptions) (ARM64TCGConfig, erro
 		cfg.CPUs = opts.TranslationThreads
 	}
 	if cfg.CPUs <= 0 {
-		cfg.CPUs = RecommendedTranslationThreads(runtime.NumCPU())
+		hostCPUs := opts.hostCPUs
+		if hostCPUs <= 0 {
+			hostCPUs = runtime.NumCPU()
+		}
+		var topo HostCPUTopology
+		if opts.hostTopology != nil {
+			topo = *opts.hostTopology
+		} else {
+			topo = probeHostCPUTopology()
+		}
+		cfg.CPUs = recommendedTranslationThreadsForTopology(hostCPUs, topo, getenv)
 	}
 	available := opts.available
 	if available == nil {
 		available = scheduler.AvailableMemory
 	}
-	cfg.Accel = fmt.Sprintf("tcg,thread=multi,tb-size=%d", profile.resolveTBSizeMB(opts, available))
+	cfg.Accel = fmt.Sprintf("tcg,thread=multi,tb-size=%d", profile.resolveTBSizeMBWithEnv(opts, runtime.GOOS, runtime.GOARCH, available, getenv))
 	return cfg, nil
 }
 
@@ -164,9 +245,16 @@ func (profile ARM64AccelProfile) resolveTBSizeMB(opts ARM64TCGOptions, available
 }
 
 func (profile ARM64AccelProfile) resolveTBSizeMBFor(opts ARM64TCGOptions, goos, arch string, available func() (uint64, error)) int {
+	return profile.resolveTBSizeMBWithEnv(opts, goos, arch, available, os.Getenv)
+}
+
+func (profile ARM64AccelProfile) resolveTBSizeMBWithEnv(opts ARM64TCGOptions, goos, arch string, available func() (uint64, error), getenv func(string) string) int {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
 	option := opts.TBSizeMB
 	if option <= 0 {
-		if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SINAPIS_TCG_TB_SIZE"))); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(getenv("SINAPIS_TCG_TB_SIZE"))); err == nil {
 			option = n
 		}
 	}
@@ -188,45 +276,67 @@ func (profile ARM64AccelProfile) resolveTBSizeMBFor(opts ARM64TCGOptions, goos, 
 		return min(limit, max(256, option))
 	}
 
+	arenaEnabled := tbArenaEnabled(profile, getenv)
+	tbCommitBytes := func(tbMiB int) uint64 {
+		totalMiB := tbMiB
+		if arenaEnabled {
+			totalMiB += tbArenaOverheadMiB(tbMiB)
+		}
+		return uint64(totalMiB) << 20
+	}
+
 	reserved := uint64(max(0, opts.MemoryGiB))<<30 + scheduler.HeadroomBytes
-	// 3 GiB iOS 来宾在 256 MiB 缓存下反复整表清空。只给自动档使用实际余量，
-	// 不挤占调度器预留，也不放宽手动指定值、图形缓存或其他来宾的限制。
+	// 3 GiB iOS 来宾在 256 MiB 缓存下反复整表清空。只给自动档使用实际余量
+	// （启用 tb_arena 时同时计入外部 TB 元数据峰值），不挤占调度器预留，
+	// 也不放宽手动指定值、图形缓存或其他来宾的限制。
 	if profile == ARM64AppleGXF && opts.MemoryGiB == 3 && goos == "windows" &&
-		arch == "amd64" && freeErr == nil && free >= reserved+512<<20 {
+		arch == "amd64" && freeErr == nil && free >= reserved+tbCommitBytes(512) {
 		spareMiB := (free - reserved) >> 20
-		return min(1536, int(spareMiB/128)*128)
+		return min(1536, fitTBSizeFromBudgetMiB(spareMiB, arenaEnabled))
 	}
 	// A 4 GiB iOS guest on x86-64 translates ~1.39 GiB of code at boot.
-	// Grow the cache only if the whole tier fits beyond guest RAM and
-	// scheduler headroom. Smaller hosts keep their existing pressure tiers.
+	// Grow the cache only if the whole tier (plus TB arena metadata peak when
+	// enabled) fits beyond guest RAM and scheduler headroom. Smaller hosts keep
+	// their existing pressure tiers.
 	if profile == ARM64AppleGXF && opts.MemoryGiB == 4 && arch == "amd64" &&
 		(goos == "linux" || goos == "windows") && freeErr == nil {
 		switch {
-		case free >= reserved+2048<<20:
+		case free >= reserved+tbCommitBytes(2048):
 			return 2048
-		case free >= reserved+1536<<20:
+		case free >= reserved+tbCommitBytes(1536):
 			return 1536
 		}
 	}
 
-	// Windows keeps a balanced tier when only 4–6 GiB is available.
+	// Windows keeps a balanced tier when only 4–6 GiB is available. When
+	// tb_arena is enabled and net spare RAM cannot cover tier + arena overhead,
+	// scale the code-cache tier down so tb_size + arena_est stays within budget.
 	if goos == "windows" && opts.MemoryGiB == 4 && freeErr == nil {
+		tier := 256
 		switch {
 		case free >= 24<<30:
-			return 2048
+			tier = 2048
 		case free >= 12<<30:
-			return 1536
+			tier = 1536
 		case free >= 8<<30:
-			return 1280
+			tier = 1280
 		case free >= 6<<30:
-			return 1024
+			tier = 1024
 		case free >= 4<<30:
-			return 768
+			tier = 768
 		case free >= 2<<30:
-			return 512
-		default:
-			return 256
+			tier = 512
 		}
+		if arenaEnabled && free < reserved+tbCommitBytes(tier) {
+			budgetMiB := uint64(tier)
+			if free > reserved {
+				if spareMiB := (free - reserved) >> 20; spareMiB > budgetMiB {
+					budgetMiB = spareMiB
+				}
+			}
+			return max(256, min(tier, fitTBSizeFromBudgetMiB(budgetMiB, true)))
+		}
+		return tier
 	}
 
 	// Leave space for guest RAM and the scheduler before rounding down
@@ -237,7 +347,7 @@ func (profile ARM64AccelProfile) resolveTBSizeMBFor(opts ARM64TCGOptions, goos, 
 			return 256
 		}
 		spareMB := (free - reserved) >> 20
-		limit = min(recommendedTBSizeMB(int(free>>30), goos, arch), max(256, int(spareMB/128)*128))
+		limit = min(recommendedTBSizeMB(int(free>>30), goos, arch), max(256, fitTBSizeFromBudgetMiB(spareMB, arenaEnabled)))
 	}
 	if strictLow {
 		limit = min(limit, budget.tbMiB)

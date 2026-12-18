@@ -56,11 +56,15 @@ func iosThreads(host, cpus, override int, first bool, lp string) (int, int) {
 }
 
 func iosThreadsForOS(goos string, host, cpus, override int, first bool, lp, swRenderer string) (int, int) {
+	return iosThreadsForTopology(goos, host, HostCPUTopology{}, cpus, override, first, lp, swRenderer, nil)
+}
+
+func iosThreadsForTopology(goos string, host int, topo HostCPUTopology, cpus, override int, first bool, lp, swRenderer string, getenv func(string) string) (int, int) {
 	if override > 0 {
 		cpus = override
 	}
 	if cpus <= 0 {
-		cpus = RecommendedTranslationThreads(host)
+		cpus = recommendedTranslationThreadsForTopology(host, topo, getenv)
 	}
 	if cpus > 31 {
 		return cpus, 0

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 )
 
 var (
@@ -16,8 +17,33 @@ var (
 	ErrAffinityPIDReused = errors.New("affinity target PID reused or creation time mismatch")
 )
 
+// LocalityMode identifies the selected host CPU affinity strategy for an iOS
+// TCG engine process.
+type LocalityMode string
+
+const (
+	LocalityModeNone         LocalityMode = "none"
+	LocalityModeExplicit     LocalityMode = "explicit"
+	LocalityModeMultiL3      LocalityMode = "multi_l3"
+	LocalityModeHybridPCore  LocalityMode = "hybrid_pcore"
+	LocalityModeHybridTiered LocalityMode = "hybrid_tiered"
+)
+
+// IOSAffinityPlan captures the pre-launch CPU affinity decision for a native
+// iOS TCG engine.
+type IOSAffinityPlan struct {
+	Mode                  LocalityMode
+	GuestCPUs             int
+	InjectTieredEnv       bool
+	EnableProcessLocality bool
+	CandidateMask         uintptr
+	PCores                int
+	PLogicalCPUs          int
+	PolicyReason          string
+}
+
 // LocalityCriteria captures the platform and topology applicability conditions
-// for single-L3 affinity pinning (D07).
+// for single-L3 or hybrid P-core affinity pinning (D07).
 type LocalityCriteria struct {
 	MinL3Domains         int
 	MinPhysicalCores     int
@@ -26,6 +52,7 @@ type LocalityCriteria struct {
 	RequireSingleGroup   bool
 	RequireUniformSMT    bool
 	AvoidCPU0            bool
+	GuestCPUs            int
 }
 
 func defaultIOSLocalityCriteria() LocalityCriteria {
@@ -41,11 +68,17 @@ func defaultIOSLocalityCriteria() LocalityCriteria {
 }
 
 // LocalityState exposes the explicit applicability conditions, masks, process
-// identity, and decision rationale for an L3 affinity policy evaluation.
+// identity, and decision rationale for an L3/hybrid affinity policy evaluation.
 type LocalityState struct {
 	PID                 uint32
 	CreationTime        uint64
 	EnvSetting          string
+	Mode                LocalityMode
+	GuestCPUs           int
+	HybridTopology      bool
+	PCores              int
+	PLogicalCPUs        int
+	TieredRequested     bool
 	Criteria            LocalityCriteria
 	ProcessorGroupCount uint32
 	TotalPhysicalCores  int
@@ -133,17 +166,37 @@ func (l *LocalityLease) Revert() error { return nil }
 
 func (l *LocalityLease) Close() error { return nil }
 
+func planIOSLaunchAffinity(cmd *exec.Cmd, specCPUs int) IOSAffinityPlan {
+	var args []string
+	if cmd != nil {
+		args = cmd.Args
+	}
+	return IOSAffinityPlan{
+		Mode:         LocalityModeNone,
+		GuestCPUs:    effectiveCommandCPUs(specCPUs, args),
+		PolicyReason: "L3/hybrid locality affinity unsupported on this platform; keeping system scheduler",
+	}
+}
+
 func applyIOSLocality(child *os.Process) (*LocalityLease, error) {
+	return applyIOSLocalityForCPUs(child, 0)
+}
+
+func applyIOSLocalityForCPUs(child *os.Process, guestCPUs int) (*LocalityLease, error) {
 	var pid uint32
 	if child != nil && child.Pid > 0 {
 		pid = uint32(child.Pid)
 	}
+	criteria := defaultIOSLocalityCriteria()
+	criteria.GuestCPUs = guestCPUs
 	return &LocalityLease{
 		state: LocalityState{
 			PID:          pid,
 			EnvSetting:   os.Getenv("SINAPIS_ENGINE_LOCALITY"),
-			Criteria:     defaultIOSLocalityCriteria(),
-			PolicyReason: "L3 locality affinity unsupported on this platform; keeping system scheduler",
+			Mode:         LocalityModeNone,
+			GuestCPUs:    guestCPUs,
+			Criteria:     criteria,
+			PolicyReason: "L3/hybrid locality affinity unsupported on this platform; keeping system scheduler",
 		},
 	}, nil
 }
@@ -157,3 +210,5 @@ func revertIOSLocality(int) error { return nil }
 func releaseIOSLocality(int) {}
 
 func setIOSLocality(*os.Process) {}
+
+func setIOSLocalityForCPUs(*os.Process, int) {}

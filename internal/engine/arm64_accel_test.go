@@ -91,49 +91,136 @@ func TestWindowsGeneric4GiBTBSize(t *testing.T) {
 
 func TestAppleAutomaticTBSize(t *testing.T) {
 	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	t.Setenv("SINAPIS_TCG_TB_ARENA", "")
+	t.Setenv("VPHONE_TB_ARENA", "")
 	opts := ARM64TCGOptions{MemoryGiB: 4}
-	for _, tt := range []struct {
-		free           uint64
-		linux, windows int
-	}{
-		{3 << 30, 256, 512},
-		{5 << 30, 256, 768},
-		{6 << 30, 256, 1024},
-		{7 << 30, 512, 1024},
-		{7600 << 20, 512, 1024},
-		{7680<<20 - 1, 512, 1024},
-		{7680 << 20, 1536, 1536},
-		{8<<30 - 1, 1536, 1536},
-		{8 << 30, 2048, 2048},
-		{12 << 30, 2048, 2048},
-		{32 << 30, 2048, 2048},
-	} {
-		for goos, want := range map[string]int{"linux": tt.linux, "windows": tt.windows} {
-			calls := 0
-			free := func() (uint64, error) {
-				calls++
-				return tt.free, nil
-			}
-			got := ARM64AppleGXF.resolveTBSizeMBFor(opts, goos, "amd64", free)
-			if got != want || calls != 1 {
-				t.Errorf("%s free=%d: tb-size=%d, probes=%d, want %d and one probe", goos, tt.free, got, calls, want)
+
+	// Default ARM64AppleGXF enables tb_arena, so automatic tiers reserve
+	// tb_size + tbArenaOverheadMiB(tb_size) (~35% / tb*3/8) within net spare RAM.
+	t.Run("default-tb-arena-enabled", func(t *testing.T) {
+		const reserved = uint64(4+2) << 30 // 4 GiB guest + 2 GiB headroom
+		for _, tt := range []struct {
+			free           uint64
+			linux, windows int
+		}{
+			{3 << 30, 256, 256},
+			{5 << 30, 256, 512},
+			{6 << 30, 256, 640},
+			{7 << 30, 512, 640},
+			{7552 << 20, 512, 1024}, // spare 1408 MiB == 1024 + 384
+			{7680 << 20, 512, 1024},
+			{8 << 30, 512, 1280},    // spare 2048 MiB >= 1280 + 480 (1760)
+			{8256<<20 - 1, 512, 1280},
+			{8256 << 20, 1536, 1536}, // spare 2112 MiB == 1536 + 576
+			{8960<<20 - 1, 1536, 1536},
+			{8960 << 20, 2048, 2048}, // spare 2816 MiB == 2048 + 768
+			{12 << 30, 2048, 2048},
+			{32 << 30, 2048, 2048},
+		} {
+			for goos, want := range map[string]int{"linux": tt.linux, "windows": tt.windows} {
+				calls := 0
+				free := func() (uint64, error) {
+					calls++
+					return tt.free, nil
+				}
+				got := ARM64AppleGXF.resolveTBSizeMBFor(opts, goos, "amd64", free)
+				if got != want || calls != 1 {
+					t.Errorf("%s free=%d: tb-size=%d, probes=%d, want %d and one probe", goos, tt.free, got, calls, want)
+				}
+				if tt.free >= reserved+uint64(256+tbArenaOverheadMiB(256))<<20 {
+					spareMiB := int((tt.free - reserved) >> 20)
+					if total := got + tbArenaOverheadMiB(got); total > spareMiB {
+						t.Errorf("%s free=%d: tb(%d)+arena(%d)=%d exceeds spare %d MiB", goos, tt.free, got, tbArenaOverheadMiB(got), total, spareMiB)
+					}
+				}
 			}
 		}
+	})
+
+	// Disabling tb_arena via SINAPIS_TCG_TB_ARENA=0 or VPHONE_TB_ARENA=0 restores
+	// the exact code-cache-only budget tiers.
+	for _, disableKey := range []string{"SINAPIS_TCG_TB_ARENA", "VPHONE_TB_ARENA"} {
+		t.Run("disabled-via-"+disableKey, func(t *testing.T) {
+			t.Setenv("SINAPIS_TCG_TB_ARENA", "")
+			t.Setenv("VPHONE_TB_ARENA", "")
+			t.Setenv(disableKey, "0")
+			for _, tt := range []struct {
+				free           uint64
+				linux, windows int
+			}{
+				{3 << 30, 256, 512},
+				{5 << 30, 256, 768},
+				{6 << 30, 256, 1024},
+				{7 << 30, 512, 1024},
+				{7600 << 20, 512, 1024},
+				{7680<<20 - 1, 512, 1024},
+				{7680 << 20, 1536, 1536},
+				{8<<30 - 1, 1536, 1536},
+				{8 << 30, 2048, 2048},
+				{12 << 30, 2048, 2048},
+				{32 << 30, 2048, 2048},
+			} {
+				for goos, want := range map[string]int{"linux": tt.linux, "windows": tt.windows} {
+					calls := 0
+					free := func() (uint64, error) {
+						calls++
+						return tt.free, nil
+					}
+					got := ARM64AppleGXF.resolveTBSizeMBFor(opts, goos, "amd64", free)
+					if got != want || calls != 1 {
+						t.Errorf("%s free=%d: tb-size=%d, probes=%d, want %d and one probe", goos, tt.free, got, calls, want)
+					}
+				}
+			}
+		})
 	}
 }
 
 func TestWindowsThreeGiBAppleAutomaticCache(t *testing.T) {
 	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	t.Setenv("SINAPIS_TCG_TB_ARENA", "")
+	t.Setenv("VPHONE_TB_ARENA", "")
 	opts := ARM64TCGOptions{MemoryGiB: 3}
-	for _, tc := range []struct{ freeMiB, want int }{
-		{5120, 256}, {5458, 256}, {5631, 384}, {5632, 512},
-		{5759, 512}, {5760, 640}, {6144, 1024}, {6656, 1536}, {8192, 1536},
-	} {
-		free := func() (uint64, error) { return uint64(tc.freeMiB) << 20, nil }
-		if got := ARM64AppleGXF.resolveTBSizeMBFor(opts, "windows", "amd64", free); got != tc.want {
-			t.Errorf("available=%d MiB: got %d MiB, want %d", tc.freeMiB, got, tc.want)
+
+	t.Run("default-tb-arena-enabled", func(t *testing.T) {
+		const reservedMiB = (3 + 2) * 1024 // 5120 MiB
+		for _, tc := range []struct{ freeMiB, want int }{
+			{5120, 256},
+			{5458, 256},
+			{5631, 256},
+			{5648, 384}, // spare 528 == 384 + 144
+			{5823, 384},
+			{5824, 512}, // spare 704 == 512 + 192
+			{6144, 640}, // spare 1024 >= 640 + 240 (880), < 768 + 288 (1056)
+			{6656, 1024}, // spare 1536 >= 1024 + 384 (1408)
+			{7232, 1536}, // spare 2112 == 1536 + 576
+			{8192, 1536},
+		} {
+			free := func() (uint64, error) { return uint64(tc.freeMiB) << 20, nil }
+			got := ARM64AppleGXF.resolveTBSizeMBFor(opts, "windows", "amd64", free)
+			if got != tc.want {
+				t.Errorf("available=%d MiB: got %d MiB, want %d", tc.freeMiB, got, tc.want)
+			}
+			if spare := tc.freeMiB - reservedMiB; spare >= 256+tbArenaOverheadMiB(256) {
+				if total := got + tbArenaOverheadMiB(got); total > spare {
+					t.Errorf("available=%d MiB: tb(%d)+arena(%d)=%d exceeds spare %d MiB", tc.freeMiB, got, tbArenaOverheadMiB(got), total, spare)
+				}
+			}
 		}
-	}
+	})
+
+	t.Run("tb-arena-disabled", func(t *testing.T) {
+		t.Setenv("SINAPIS_TCG_TB_ARENA", "0")
+		for _, tc := range []struct{ freeMiB, want int }{
+			{5120, 256}, {5458, 256}, {5631, 384}, {5632, 512},
+			{5759, 512}, {5760, 640}, {6144, 1024}, {6656, 1536}, {8192, 1536},
+		} {
+			free := func() (uint64, error) { return uint64(tc.freeMiB) << 20, nil }
+			if got := ARM64AppleGXF.resolveTBSizeMBFor(opts, "windows", "amd64", free); got != tc.want {
+				t.Errorf("available=%d MiB: got %d MiB, want %d", tc.freeMiB, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestAppleTBSizeScope(t *testing.T) {
@@ -192,9 +279,18 @@ func TestARM64AccelProfiles(t *testing.T) {
 	t.Setenv("VPHONE_TARGET_PAGE_BITS", "")
 	t.Setenv("QEMU_TLB_UNSYNCED", "0")
 	t.Setenv("SINAPIS_TCG_TB_SIZE", " 1024 ")
+	t.Setenv("SINAPIS_TCG_LONG_TB", "")
+	t.Setenv("VPHONE_LONG_TB", "")
+	t.Setenv("SINAPIS_TCG_TB_ARENA", "")
+	t.Setenv("VPHONE_TB_ARENA", "")
+	t.Setenv("VPHONE_SMP_CORES", "")
+	t.Setenv("SINAPIS_SMP_ALLOW_SMT", "")
 	apple, err := ARM64AppleGXF.TCG(ARM64TCGOptions{CPUs: 2})
 	if err != nil || apple.CPUs != 2 || apple.Accel != "tcg,thread=multi,tb-size=1024" ||
-		!slices.Contains(apple.Env, "VPHONE_TARGET_PAGE_BITS=14") || slices.Contains(apple.Env, "QEMU_TLB_UNSYNCED=2") {
+		!slices.Contains(apple.Env, "VPHONE_TARGET_PAGE_BITS=14") ||
+		!slices.Contains(apple.Env, "SINAPIS_TCG_LONG_TB=3") ||
+		!slices.Contains(apple.Env, "SINAPIS_TCG_TB_ARENA=1") ||
+		slices.Contains(apple.Env, "QEMU_TLB_UNSYNCED=2") {
 		t.Fatalf("Apple profile: %+v, %v", apple, err)
 	}
 	generic, err := ARM64Generic.TCG(ARM64TCGOptions{CPUs: 2, TranslationThreads: 3, TBSizeMB: 768})
@@ -202,11 +298,83 @@ func TestARM64AccelProfiles(t *testing.T) {
 		t.Fatalf("generic profile: %+v, %v", generic, err)
 	}
 	auto, err := ARM64Generic.TCG(ARM64TCGOptions{})
-	if err != nil || auto.CPUs != RecommendedTranslationThreads(runtime.NumCPU()) {
-		t.Fatalf("auto CPUs: %+v, %v", auto, err)
+	if err != nil || auto.CPUs != RecommendedHostTranslationThreads() {
+		t.Fatalf("auto CPUs: %+v, %v (want %d)", auto, err, RecommendedHostTranslationThreads())
+	}
+	t.Setenv("SINAPIS_SMP_ALLOW_SMT", "1")
+	autoSMT, err := ARM64Generic.TCG(ARM64TCGOptions{})
+	if err != nil || autoSMT.CPUs != RecommendedTranslationThreads(runtime.NumCPU()) {
+		t.Fatalf("auto CPUs with SINAPIS_SMP_ALLOW_SMT=1: %+v, %v", autoSMT, err)
 	}
 	if _, err := ARM64AccelProfile("unknown").TCG(ARM64TCGOptions{}); err == nil {
 		t.Fatal("accepted an unknown CPU profile")
+	}
+}
+
+func TestAppleTCGFeatureDefaultsAndOverrides(t *testing.T) {
+	cases := []struct {
+		name           string
+		env            map[string]string
+		wantEnv        []string
+		wantArenaState bool
+	}{
+		{
+			name:           "defaults-when-unset",
+			env:            nil,
+			wantEnv:        []string{"SINAPIS_TCG_LONG_TB=3", "SINAPIS_TCG_TB_ARENA=1"},
+			wantArenaState: true,
+		},
+		{
+			name:           "sinapis-long-tb-override-preserved",
+			env:            map[string]string{"SINAPIS_TCG_LONG_TB": "0"},
+			wantEnv:        []string{"SINAPIS_TCG_TB_ARENA=1"},
+			wantArenaState: true,
+		},
+		{
+			name:           "legacy-vphone-long-tb-override-preserved",
+			env:            map[string]string{"VPHONE_LONG_TB": "2"},
+			wantEnv:        []string{"SINAPIS_TCG_TB_ARENA=1"},
+			wantArenaState: true,
+		},
+		{
+			name:           "sinapis-tb-arena-off-preserved",
+			env:            map[string]string{"SINAPIS_TCG_TB_ARENA": "0"},
+			wantEnv:        []string{"SINAPIS_TCG_LONG_TB=3"},
+			wantArenaState: false,
+		},
+		{
+			name:           "legacy-vphone-tb-arena-off-preserved",
+			env:            map[string]string{"VPHONE_TB_ARENA": "0"},
+			wantEnv:        []string{"SINAPIS_TCG_LONG_TB=3"},
+			wantArenaState: false,
+		},
+		{
+			name:           "sinapis-tb-arena-takes-precedence-over-vphone",
+			env:            map[string]string{"SINAPIS_TCG_TB_ARENA": "1", "VPHONE_TB_ARENA": "0"},
+			wantEnv:        []string{"SINAPIS_TCG_LONG_TB=3"},
+			wantArenaState: true,
+		},
+		{
+			name:           "both-overridden",
+			env:            map[string]string{"VPHONE_LONG_TB": "0", "VPHONE_TB_ARENA": "0"},
+			wantEnv:        nil,
+			wantArenaState: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(k string) string { return tc.env[k] }
+			if got := appleTCGFeatureDefaults(getenv); !slices.Equal(got, tc.wantEnv) {
+				t.Fatalf("appleTCGFeatureDefaults() = %v, want %v", got, tc.wantEnv)
+			}
+			if got := tbArenaEnabled(ARM64AppleGXF, getenv); got != tc.wantArenaState {
+				t.Fatalf("tbArenaEnabled(ARM64AppleGXF) = %t, want %t", got, tc.wantArenaState)
+			}
+		})
+	}
+	if tbArenaEnabled(ARM64Generic, func(string) string { return "" }) {
+		t.Fatal("ARM64Generic must not enable tb_arena by default")
 	}
 }
 

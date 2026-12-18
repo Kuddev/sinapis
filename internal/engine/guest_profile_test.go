@@ -511,3 +511,83 @@ func TestResolveIOSAudioOutConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsHomeFallbackEnv(t *testing.T) {
+	cases := []struct {
+		name     string
+		goos     string
+		in       []string
+		wantHome string
+		wantLen  int
+	}{
+		{
+			name:     "windows-missing-home-uses-userprofile",
+			goos:     "windows",
+			in:       []string{"PATH=C:\\Windows", "USERPROFILE=C:\\Users\\alice"},
+			wantHome: "HOME=C:\\Users\\alice",
+			wantLen:  3,
+		},
+		{
+			name:     "windows-empty-home-replaced-without-duplicate",
+			goos:     "windows",
+			in:       []string{"Home=", "UserProfile=C:\\Users\\bob"},
+			wantHome: "HOME=C:\\Users\\bob",
+			wantLen:  2,
+		},
+		{
+			name:     "windows-explicit-home-preserved",
+			goos:     "windows",
+			in:       []string{"HOME=D:\\custom-home", "USERPROFILE=C:\\Users\\bob"},
+			wantHome: "HOME=D:\\custom-home",
+			wantLen:  2,
+		},
+		{
+			name:     "windows-both-empty-unchanged",
+			goos:     "windows",
+			in:       []string{"PATH=C:\\Windows"},
+			wantHome: "",
+			wantLen:  1,
+		},
+		{
+			name:     "linux-does-not-copy-userprofile",
+			goos:     "linux",
+			in:       []string{"USERPROFILE=C:\\Users\\bob"},
+			wantHome: "",
+			wantLen:  1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ensureWindowsHomeEnv(tc.in, tc.goos)
+			if len(got) != tc.wantLen {
+				t.Fatalf("len(env) = %d (%v), want %d", len(got), got, tc.wantLen)
+			}
+			if tc.wantHome != "" && !slices.Contains(got, tc.wantHome) {
+				t.Fatalf("env %v missing %q", got, tc.wantHome)
+			}
+			if tc.wantHome == "" {
+				for _, entry := range got {
+					if k, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(k, "HOME") {
+						t.Fatalf("unexpected HOME entry in %v", got)
+					}
+				}
+			}
+		})
+	}
+
+	if runtime.GOOS != "windows" {
+		return
+	}
+	spec := nativeFixture(t)
+	profileDir := t.TempDir()
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", profileDir)
+	cmd, err := NativeCommand(spec, NativeOptions{Headless: true, TBSizeMB: 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cmd.Environ(), "HOME="+profileDir) {
+		t.Fatalf("NativeCommand missing Windows HOME fallback %q in env", "HOME="+profileDir)
+	}
+}

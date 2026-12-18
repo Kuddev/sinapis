@@ -17,6 +17,8 @@ func applyEngineLifecyclePolicy(_ *os.Process, key EngineTransitionKey) EnginePo
 
 func notifyEngineFirstDisplay(*os.Process) bool { return false }
 
+func notifyEngineFirstDisplayForCPUs(*os.Process, int) bool { return false }
+
 func releaseOwnedEnginePolicy(*os.Process) {}
 
 func releaseEnginePolicyController(int) {}

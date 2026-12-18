@@ -179,7 +179,11 @@ func (p GuestProfile) command(spec vm.Spec, options NativeOptions) (*exec.Cmd, e
 	}
 	workers := 0
 	if options.HostCPUs > 0 && spec.NativeGuestID() == vm.IOSARM64 && !options.Headless {
-		options.TranslationThreads, workers = iosThreadsForOS(runtime.GOOS, options.HostCPUs, spec.CPUs, options.TranslationThreads, options.FirstBoot, os.Getenv("LP_NUM_THREADS"), os.Getenv("SINAPIS_SOFTWARE_RENDERER"))
+		var topo HostCPUTopology
+		if options.HostCPUs == runtime.NumCPU() {
+			topo = probeHostCPUTopology()
+		}
+		options.TranslationThreads, workers = iosThreadsForTopology(runtime.GOOS, options.HostCPUs, topo, spec.CPUs, options.TranslationThreads, options.FirstBoot, os.Getenv("LP_NUM_THREADS"), os.Getenv("SINAPIS_SOFTWARE_RENDERER"), os.Getenv)
 	}
 	// Sample host available memory once per launch so TCG TB sizing and
 	// display memory budgets agree on the exact same tier.
@@ -278,6 +282,7 @@ func (p GuestProfile) command(spec vm.Spec, options NativeOptions) (*exec.Cmd, e
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
 	}
+	cmd.Env = ensureWindowsHomeEnv(cmd.Env, runtime.GOOS)
 	if !options.Headless {
 		if err := ensureShaderCacheDirs(spec.Directory); err == nil {
 			cmd.Env = append(cmd.Env, shaderCacheEnv(spec.Directory, runtime.GOOS, os.Getenv)...)

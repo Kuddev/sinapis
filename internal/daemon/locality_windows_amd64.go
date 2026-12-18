@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"math/bits"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
 
+	"github.com/Kuddev/sinapis/internal/engine"
 	"golang.org/x/sys/windows"
 )
 
@@ -52,9 +54,52 @@ type processorInfo struct {
 	_         uint32
 }
 
+// LocalityMode identifies the selected host CPU affinity strategy for an iOS
+// TCG engine process.
+type LocalityMode string
+
+const (
+	LocalityModeNone         LocalityMode = "none"
+	LocalityModeExplicit     LocalityMode = "explicit"
+	LocalityModeMultiL3      LocalityMode = "multi_l3"
+	LocalityModeHybridPCore  LocalityMode = "hybrid_pcore"
+	LocalityModeHybridTiered LocalityMode = "hybrid_tiered"
+)
+
+// IOSAffinityPlan captures the pre-launch CPU affinity decision for a native
+// iOS TCG engine, deciding between process-level LocalityLease pinning (mode A
+// / multi-L3) and engine-side tiered thread pinning (mode B via
+// SINAPIS_TCG_TIERED_CPUS=1).
+type IOSAffinityPlan struct {
+	Mode                  LocalityMode
+	GuestCPUs             int
+	InjectTieredEnv       bool
+	EnableProcessLocality bool
+	CandidateMask         uintptr
+	PCores                int
+	PLogicalCPUs          int
+	PolicyReason          string
+}
+
+type localityEnvConfig struct {
+	EngineLocality string
+	CPUAffinity    string
+	VPhoneCPUs     string
+	TieredCPUs     string
+}
+
+func currentLocalityEnvConfig() localityEnvConfig {
+	return localityEnvConfig{
+		EngineLocality: os.Getenv("SINAPIS_ENGINE_LOCALITY"),
+		CPUAffinity:    os.Getenv("SINAPIS_CPU_AFFINITY"),
+		VPhoneCPUs:     os.Getenv("VPHONE_CPUS"),
+		TieredCPUs:     os.Getenv("SINAPIS_TCG_TIERED_CPUS"),
+	}
+}
+
 // LocalityCriteria captures the explicit platform and topology applicability
 // conditions required before narrowing an engine process to a single L3 cache
-// domain (D07).
+// domain (D07) or hybrid P-core subset.
 type LocalityCriteria struct {
 	MinL3Domains         int
 	MinPhysicalCores     int
@@ -63,6 +108,7 @@ type LocalityCriteria struct {
 	RequireSingleGroup   bool
 	RequireUniformSMT    bool
 	AvoidCPU0            bool
+	GuestCPUs            int
 }
 
 func defaultIOSLocalityCriteria() LocalityCriteria {
@@ -78,11 +124,17 @@ func defaultIOSLocalityCriteria() LocalityCriteria {
 }
 
 // LocalityState exposes the explicit applicability conditions, masks, process
-// identity, and decision rationale for an L3 affinity policy evaluation (D07/D08).
+// identity, and decision rationale for an L3/hybrid affinity policy evaluation (D07/D08).
 type LocalityState struct {
 	PID                 uint32
 	CreationTime        uint64
 	EnvSetting          string
+	Mode                LocalityMode
+	GuestCPUs           int
+	HybridTopology      bool
+	PCores              int
+	PLogicalCPUs        int
+	TieredRequested     bool
 	Criteria            LocalityCriteria
 	ProcessorGroupCount uint32
 	TotalPhysicalCores  int
@@ -181,6 +233,126 @@ func parseLocalityEnv(raw string) (localityEnvMode, uintptr, string) {
 	return localityEnvInvalid, 0, "unrecognized SINAPIS_ENGINE_LOCALITY=" + trimmed + "; keeping system scheduler"
 }
 
+func parseHybridAffinityOverride(cpuAffinity, vphoneCPUs string) (string, string) {
+	source := "SINAPIS_CPU_AFFINITY"
+	raw := strings.TrimSpace(cpuAffinity)
+	if raw == "" {
+		source = "VPHONE_CPUS"
+		raw = strings.TrimSpace(vphoneCPUs)
+	}
+	if raw == "" {
+		return "auto", ""
+	}
+	switch strings.ToLower(raw) {
+	case "all":
+		return "all", source
+	case "tiered":
+		return "tiered", source
+	case "auto":
+		return "auto", ""
+	default:
+		return "auto", ""
+	}
+}
+
+func isTieredEnvExplicitEnabled(raw string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return false
+	}
+	switch trimmed {
+	case "0", "off", "false", "no", "disable", "disabled":
+		return false
+	default:
+		return true
+	}
+}
+
+// selectHybridLocality implements the two-tier hybrid CPU affinity policy:
+//   - Mode A (abundant P-cores: P_logical_threads >= vCPUs + 2): process-level
+//     P-core affinity mask applied through LocalityLease.
+//   - Mode B (scarce P-cores: P_logical_threads < vCPUs + 2): keep process
+//     affinity unrestricted and signal SINAPIS_TCG_TIERED_CPUS=1 so FastQVM
+//     pins only the main and vCPU threads to P-cores while graphics/disk I/O
+//     threads run freely on E-cores.
+func selectHybridLocality(topo engine.HostCPUTopology, allowed, system uintptr, criteria LocalityCriteria) LocalityState {
+	state := LocalityState{
+		Mode:               LocalityModeNone,
+		GuestCPUs:          criteria.GuestCPUs,
+		HybridTopology:     true,
+		Criteria:           criteria,
+		TotalPhysicalCores: topo.PhysicalCores,
+		TotalLogicalCPUs:   topo.LogicalCPUs,
+		PCores:             topo.PCores,
+		PLogicalCPUs:       topo.PLogicalCPUs,
+		SystemMask:         system,
+		AllowedMask:        allowed,
+		OriginalMask:       allowed,
+	}
+
+	effectiveAllowed := allowed & system
+	if system == 0 || effectiveAllowed == 0 {
+		state.PolicyReason = "empty system or allowed affinity mask; keeping system scheduler"
+		return state
+	}
+	state.AllowedMask = effectiveAllowed
+
+	if topo.MultiGroup {
+		state.PolicyReason = "hybrid topology spans multiple processor groups; keeping system scheduler"
+		return state
+	}
+
+	targetCPUs := criteria.GuestCPUs
+	if targetCPUs > 0 && (targetCPUs < 2 || targetCPUs > 8) {
+		state.PolicyReason = fmt.Sprintf("hybrid affinity disabled for %d vCPUs (supported range 2-8); keeping system scheduler", targetCPUs)
+		return state
+	}
+	if targetCPUs <= 0 {
+		targetCPUs = 4
+	}
+
+	fullPMask := uintptr(topo.Group0PCoreMask)
+	pMask := fullPMask & effectiveAllowed
+	if pMask == 0 {
+		state.PCores = 0
+		state.PLogicalCPUs = 0
+		state.PolicyReason = "no hybrid P-cores in allowed process affinity; keeping system scheduler"
+		return state
+	}
+
+	pLogicalAllowed := bits.OnesCount64(uint64(pMask))
+	pCoresAllowed := 0
+	for _, coreMask := range topo.Group0PCoreMasks {
+		if uintptr(coreMask)&pMask != 0 {
+			pCoresAllowed++
+		}
+	}
+	state.PCores = pCoresAllowed
+	state.PLogicalCPUs = pLogicalAllowed
+
+	if pLogicalAllowed < targetCPUs+2 {
+		state.Mode = LocalityModeHybridTiered
+		state.TieredRequested = true
+		state.PolicyReason = fmt.Sprintf("hybrid P-core logical threads (%d) < vCPUs+2 (%d); using tiered engine thread affinity", pLogicalAllowed, targetCPUs+2)
+		return state
+	}
+
+	if pMask == effectiveAllowed {
+		state.PolicyReason = "allowed affinity mask already confined to hybrid P-cores; keeping system scheduler"
+		return state
+	}
+
+	state.Mode = LocalityModeHybridPCore
+	state.CandidateMask = pMask
+	state.CandidateCoreCount = pCoresAllowed
+	if pMask != fullPMask {
+		state.PolicyReason = "selected hybrid P-core candidate clipped to allowed process affinity"
+	} else {
+		state.PolicyReason = "selected hybrid P-core candidate within allowed process affinity"
+	}
+	return state
+}
+
 type l3DomainInfo struct {
 	mask      uintptr
 	cacheSize uint32
@@ -193,6 +365,8 @@ type l3DomainInfo struct {
 // allowed intersection, CandidateMask is 0 and PolicyReason explains why.
 func selectIOSLocality(info []processorInfo, allowed, system uintptr, criteria LocalityCriteria) LocalityState {
 	state := LocalityState{
+		Mode:         LocalityModeNone,
+		GuestCPUs:    criteria.GuestCPUs,
 		Criteria:     criteria,
 		SystemMask:   system,
 		AllowedMask:  allowed,
@@ -205,6 +379,16 @@ func selectIOSLocality(info []processorInfo, allowed, system uintptr, criteria L
 	if criteria.MinPhysicalCores <= 0 {
 		criteria.MinPhysicalCores = 1
 		state.Criteria.MinPhysicalCores = 1
+	}
+	requiredCores := criteria.MinPhysicalCores
+	requiredLPs := 0
+	if criteria.GuestCPUs > 0 {
+		if criteria.GuestCPUs < 2 || criteria.GuestCPUs > 8 {
+			state.PolicyReason = fmt.Sprintf("multi-L3 locality disabled for %d vCPUs (supported range 2-8); keeping system scheduler", criteria.GuestCPUs)
+			return state
+		}
+		requiredCores = max(requiredCores, criteria.GuestCPUs)
+		requiredLPs = criteria.GuestCPUs + 2
 	}
 
 	effectiveAllowed := allowed & system
@@ -353,7 +537,7 @@ func selectIOSLocality(info []processorInfo, allowed, system uintptr, criteria L
 			activeLPs:   bits.OnesCount64(uint64(clipped)),
 			avoidsCPU0:  clipped&1 == 0,
 		}
-		if cand.activeCores < criteria.MinPhysicalCores || cand.clipped == effectiveAllowed {
+		if cand.activeCores < requiredCores || (requiredLPs > 0 && cand.activeLPs < requiredLPs) || cand.clipped == effectiveAllowed {
 			continue
 		}
 		if !haveBest {
@@ -382,10 +566,11 @@ func selectIOSLocality(info []processorInfo, allowed, system uintptr, criteria L
 		return state
 	}
 	if !haveBest {
-		state.PolicyReason = fmt.Sprintf("insufficient physical cores in allowed L3 intersection (need >= %d); keeping system scheduler", criteria.MinPhysicalCores)
+		state.PolicyReason = fmt.Sprintf("insufficient physical cores in allowed L3 intersection (need >= %d); keeping system scheduler", requiredCores)
 		return state
 	}
 
+	state.Mode = LocalityModeMultiL3
 	state.CandidateMask = best.clipped
 	state.CandidateCoreCount = best.activeCores
 	if best.clipped != best.fullMask {
@@ -394,6 +579,88 @@ func selectIOSLocality(info []processorInfo, allowed, system uintptr, criteria L
 		state.PolicyReason = "selected multi-L3 candidate within allowed process affinity"
 	}
 	return state
+}
+
+// evaluateIOSLocality evaluates explicit overrides, hybrid P-core topology
+// (GetLogicalProcessorInformationEx), and multi-L3 AMD CCD topology
+// (GetLogicalProcessorInformation) from a single deterministic policy engine.
+func evaluateIOSLocality(coreInfoEx []byte, l3Info []processorInfo, allowed, system uintptr, groupCount uint32, envCfg localityEnvConfig, criteria LocalityCriteria) LocalityState {
+	state := LocalityState{
+		Mode:                LocalityModeNone,
+		GuestCPUs:           criteria.GuestCPUs,
+		EnvSetting:          envCfg.EngineLocality,
+		Criteria:            criteria,
+		ProcessorGroupCount: groupCount,
+		SystemMask:          system,
+		AllowedMask:         allowed,
+		OriginalMask:        allowed,
+	}
+
+	hybridMode, hybridSource := parseHybridAffinityOverride(envCfg.CPUAffinity, envCfg.VPhoneCPUs)
+	switch hybridMode {
+	case "all":
+		state.PolicyReason = fmt.Sprintf("disabled by %s=all; keeping system scheduler", hybridSource)
+		return state
+	case "tiered":
+		state.Mode = LocalityModeHybridTiered
+		state.TieredRequested = true
+		state.PolicyReason = fmt.Sprintf("tiered CPU affinity requested by %s=tiered; delegating P-core thread pinning to engine", hybridSource)
+		return state
+	}
+
+	mode, explicitMask, envReason := parseLocalityEnv(envCfg.EngineLocality)
+	if mode == localityEnvDisabled || mode == localityEnvInvalid {
+		state.PolicyReason = envReason
+		return state
+	}
+	if mode == localityEnvExplicit {
+		state.RequestedMask = explicitMask
+		clipped := explicitMask & allowed & system
+		if clipped == 0 {
+			state.PolicyReason = fmt.Sprintf("explicit mask 0x%x has empty intersection with allowed mask 0x%x; keeping system scheduler", explicitMask, allowed)
+			return state
+		}
+		state.CandidateMask = clipped
+		if clipped == allowed {
+			state.PolicyReason = "explicit mask matches original allowed affinity; no change needed"
+			return state
+		}
+		state.Mode = LocalityModeExplicit
+		if explicitMask&^(allowed&system) != 0 {
+			state.PolicyReason = "explicit mask clipped to allowed process affinity"
+		} else {
+			state.PolicyReason = envReason
+		}
+		return state
+	}
+
+	if isTieredEnvExplicitEnabled(envCfg.TieredCPUs) {
+		state.Mode = LocalityModeHybridTiered
+		state.TieredRequested = true
+		state.PolicyReason = "SINAPIS_TCG_TIERED_CPUS already enabled; skipping process-wide affinity"
+		return state
+	}
+
+	if criteria.RequireSingleGroup && groupCount != 1 {
+		state.PolicyReason = fmt.Sprintf("multiple processor groups (%d); keeping system scheduler", groupCount)
+		return state
+	}
+
+	if len(coreInfoEx) > 0 {
+		if topo, err := engine.ParseWindowsProcessorCoreInfoEx(coreInfoEx); err == nil && topo.Valid && topo.IsHybrid {
+			selected := selectHybridLocality(topo, allowed, system, criteria)
+			selected.EnvSetting = envCfg.EngineLocality
+			selected.ProcessorGroupCount = groupCount
+			selected.OriginalMask = allowed
+			return selected
+		}
+	}
+
+	selected := selectIOSLocality(l3Info, allowed, system, criteria)
+	selected.EnvSetting = envCfg.EngineLocality
+	selected.ProcessorGroupCount = groupCount
+	selected.OriginalMask = allowed
+	return selected
 }
 
 // Keep the translator and renderer within one shared L3 only on verified
@@ -412,6 +679,7 @@ type affinityProcessOps interface {
 	GetAffinityMask(handle uintptr) (processMask, systemMask uintptr, err error)
 	SetAffinityMask(handle uintptr, mask uintptr) error
 	ProcessorGroupCount() (uint32, error)
+	ProcessorCoreInfoEx() ([]byte, error)
 	LogicalProcessorInfo() ([]processorInfo, error)
 }
 
@@ -522,6 +790,10 @@ func (winAffinityProcessOps) ProcessorGroupCount() (uint32, error) {
 		return 0, win32CallError("GetActiveProcessorGroupCount", callErr)
 	}
 	return uint32(n), nil
+}
+
+func (winAffinityProcessOps) ProcessorCoreInfoEx() ([]byte, error) {
+	return engine.QueryWindowsProcessorCoreInfoEx()
 }
 
 func (winAffinityProcessOps) LogicalProcessorInfo() ([]processorInfo, error) {
@@ -728,11 +1000,17 @@ func (l *LocalityLease) Revert() error {
 }
 
 func applyIOSLocalityWithOps(pid uint32, sourceHandle uintptr, envSetting string, criteria LocalityCriteria, ops affinityProcessOps) (*LocalityLease, error) {
+	return applyIOSLocalityPolicyWithOps(pid, sourceHandle, localityEnvConfig{EngineLocality: envSetting}, criteria, ops)
+}
+
+func applyIOSLocalityPolicyWithOps(pid uint32, sourceHandle uintptr, envCfg localityEnvConfig, criteria LocalityCriteria, ops affinityProcessOps) (*LocalityLease, error) {
 	lease := &LocalityLease{
 		ops: ops,
 		state: LocalityState{
 			PID:        pid,
-			EnvSetting: envSetting,
+			EnvSetting: envCfg.EngineLocality,
+			Mode:       LocalityModeNone,
+			GuestCPUs:  criteria.GuestCPUs,
 			Criteria:   criteria,
 		},
 	}
@@ -741,9 +1019,27 @@ func applyIOSLocalityWithOps(pid uint32, sourceHandle uintptr, envSetting string
 		return lease, nil
 	}
 
-	mode, explicitMask, envReason := parseLocalityEnv(envSetting)
+	hybridMode, hybridSource := parseHybridAffinityOverride(envCfg.CPUAffinity, envCfg.VPhoneCPUs)
+	switch hybridMode {
+	case "all":
+		lease.state.PolicyReason = fmt.Sprintf("disabled by %s=all; keeping system scheduler", hybridSource)
+		return lease, nil
+	case "tiered":
+		lease.state.Mode = LocalityModeHybridTiered
+		lease.state.TieredRequested = true
+		lease.state.PolicyReason = fmt.Sprintf("tiered CPU affinity requested by %s=tiered; delegating P-core thread pinning to engine", hybridSource)
+		return lease, nil
+	}
+
+	mode, _, envReason := parseLocalityEnv(envCfg.EngineLocality)
 	if mode == localityEnvDisabled || mode == localityEnvInvalid {
 		lease.state.PolicyReason = envReason
+		return lease, nil
+	}
+	if mode != localityEnvExplicit && isTieredEnvExplicitEnabled(envCfg.TieredCPUs) {
+		lease.state.Mode = LocalityModeHybridTiered
+		lease.state.TieredRequested = true
+		lease.state.PolicyReason = "SINAPIS_TCG_TIERED_CPUS already enabled; skipping process-wide affinity"
 		return lease, nil
 	}
 
@@ -819,25 +1115,13 @@ func applyIOSLocalityWithOps(pid uint32, sourceHandle uintptr, envSetting string
 	lease.state.OriginalMask = allowed
 	lease.state.SystemMask = system
 
-	if mode == localityEnvExplicit {
-		lease.state.RequestedMask = explicitMask
-		clipped := explicitMask & allowed & system
-		if clipped == 0 {
-			lease.state.PolicyReason = fmt.Sprintf("explicit mask 0x%x has empty intersection with allowed mask 0x%x; keeping system scheduler", explicitMask, allowed)
-			return lease, nil
-		}
-		lease.state.CandidateMask = clipped
-		if clipped == allowed {
-			lease.state.PolicyReason = "explicit mask matches original allowed affinity; no change needed"
-			return lease, nil
-		}
-		if explicitMask&^(allowed&system) != 0 {
-			lease.state.PolicyReason = "explicit mask clipped to allowed process affinity"
-		} else {
-			lease.state.PolicyReason = envReason
-		}
-	} else {
-		groupCount, err := ops.ProcessorGroupCount()
+	var (
+		groupCount uint32 = 1
+		coreInfoEx []byte
+		l3Info     []processorInfo
+	)
+	if mode != localityEnvExplicit {
+		groupCount, err = ops.ProcessorGroupCount()
 		if err != nil {
 			lease.state.PolicyReason = "query processor group count failed; keeping system scheduler"
 			return lease, err
@@ -847,21 +1131,31 @@ func applyIOSLocalityWithOps(pid uint32, sourceHandle uintptr, envSetting string
 			lease.state.PolicyReason = fmt.Sprintf("multiple processor groups (%d); keeping system scheduler", groupCount)
 			return lease, nil
 		}
-		info, err := ops.LogicalProcessorInfo()
-		if err != nil {
-			lease.state.PolicyReason = "query logical processor topology failed; keeping system scheduler"
-			return lease, err
+		if rawCore, coreErr := ops.ProcessorCoreInfoEx(); coreErr == nil && len(rawCore) > 0 {
+			coreInfoEx = rawCore
 		}
-		selected := selectIOSLocality(info, allowed, system, criteria)
-		selected.PID = pid
-		selected.CreationTime = creationTime
-		selected.EnvSetting = envSetting
-		selected.ProcessorGroupCount = groupCount
-		selected.OriginalMask = allowed
-		lease.state = selected
-		if lease.state.CandidateMask == 0 {
-			return lease, nil
+		needL3 := true
+		if len(coreInfoEx) > 0 {
+			if topo, parseErr := engine.ParseWindowsProcessorCoreInfoEx(coreInfoEx); parseErr == nil && topo.Valid && topo.IsHybrid {
+				needL3 = false
+			}
 		}
+		if needL3 {
+			l3Info, err = ops.LogicalProcessorInfo()
+			if err != nil {
+				lease.state.PolicyReason = "query logical processor topology failed; keeping system scheduler"
+				return lease, err
+			}
+		}
+	}
+
+	selected := evaluateIOSLocality(coreInfoEx, l3Info, allowed, system, groupCount, envCfg, criteria)
+	selected.PID = pid
+	selected.CreationTime = creationTime
+	selected.OriginalMask = allowed
+	lease.state = selected
+	if lease.state.CandidateMask == 0 {
+		return lease, nil
 	}
 
 	// Defensive guarantee: never write bits outside the process allowed mask.
@@ -889,14 +1183,149 @@ func applyIOSLocalityWithOps(pid uint32, sourceHandle uintptr, envSetting string
 	return lease, nil
 }
 
-// applyIOSLocality evaluates and applies L3 affinity to child and returns an
-// explicit LocalityLease with recorded masks, identity, policy reason, and a
-// Revert() method (D07/D08).
+func localityEnvFromCmd(cmd *exec.Cmd) localityEnvConfig {
+	if cmd == nil || len(cmd.Env) == 0 {
+		return currentLocalityEnvConfig()
+	}
+	var cfg localityEnvConfig
+	for _, entry := range cmd.Env {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch {
+		case strings.EqualFold(key, "SINAPIS_ENGINE_LOCALITY"):
+			cfg.EngineLocality = val
+		case strings.EqualFold(key, "SINAPIS_CPU_AFFINITY"):
+			cfg.CPUAffinity = val
+		case strings.EqualFold(key, "VPHONE_CPUS"):
+			cfg.VPhoneCPUs = val
+		case strings.EqualFold(key, "SINAPIS_TCG_TIERED_CPUS"):
+			cfg.TieredCPUs = val
+		}
+	}
+	return cfg
+}
+
+func planIOSLaunchAffinityWithOps(guestCPUs int, envCfg localityEnvConfig, criteria LocalityCriteria, ops affinityProcessOps, currentHandle uintptr) IOSAffinityPlan {
+	criteria.GuestCPUs = guestCPUs
+	plan := IOSAffinityPlan{
+		Mode:      LocalityModeNone,
+		GuestCPUs: guestCPUs,
+	}
+
+	hybridMode, hybridSource := parseHybridAffinityOverride(envCfg.CPUAffinity, envCfg.VPhoneCPUs)
+	switch hybridMode {
+	case "all":
+		plan.PolicyReason = fmt.Sprintf("disabled by %s=all; keeping system scheduler", hybridSource)
+		return plan
+	case "tiered":
+		plan.Mode = LocalityModeHybridTiered
+		plan.InjectTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) == ""
+		plan.PolicyReason = fmt.Sprintf("tiered CPU affinity requested by %s=tiered; delegating P-core thread pinning to engine", hybridSource)
+		return plan
+	}
+
+	envMode, _, envReason := parseLocalityEnv(envCfg.EngineLocality)
+	if envMode == localityEnvDisabled || envMode == localityEnvInvalid {
+		plan.PolicyReason = envReason
+		return plan
+	}
+	if envMode != localityEnvExplicit && isTieredEnvExplicitEnabled(envCfg.TieredCPUs) {
+		plan.Mode = LocalityModeHybridTiered
+		plan.PolicyReason = "SINAPIS_TCG_TIERED_CPUS already enabled; skipping process-wide affinity"
+		return plan
+	}
+
+	allowed, system, err := ops.GetAffinityMask(currentHandle)
+	if err != nil {
+		plan.PolicyReason = "query current process affinity mask failed; keeping system scheduler"
+		return plan
+	}
+
+	var (
+		groupCount uint32 = 1
+		coreInfoEx []byte
+		l3Info     []processorInfo
+	)
+	if envMode != localityEnvExplicit {
+		groupCount, err = ops.ProcessorGroupCount()
+		if err != nil {
+			plan.PolicyReason = "query processor group count failed; keeping system scheduler"
+			return plan
+		}
+		if criteria.RequireSingleGroup && groupCount != 1 {
+			plan.PolicyReason = fmt.Sprintf("multiple processor groups (%d); keeping system scheduler", groupCount)
+			return plan
+		}
+		if rawCore, coreErr := ops.ProcessorCoreInfoEx(); coreErr == nil && len(rawCore) > 0 {
+			coreInfoEx = rawCore
+		}
+		needL3 := true
+		if len(coreInfoEx) > 0 {
+			if topo, parseErr := engine.ParseWindowsProcessorCoreInfoEx(coreInfoEx); parseErr == nil && topo.Valid && topo.IsHybrid {
+				needL3 = false
+			}
+		}
+		if needL3 {
+			l3Info, err = ops.LogicalProcessorInfo()
+			if err != nil {
+				plan.PolicyReason = "query logical processor topology failed; keeping system scheduler"
+				return plan
+			}
+		}
+	}
+
+	state := evaluateIOSLocality(coreInfoEx, l3Info, allowed, system, groupCount, envCfg, criteria)
+	plan.Mode = state.Mode
+	plan.CandidateMask = state.CandidateMask
+	plan.PCores = state.PCores
+	plan.PLogicalCPUs = state.PLogicalCPUs
+	plan.PolicyReason = state.PolicyReason
+	switch state.Mode {
+	case LocalityModeHybridTiered:
+		plan.InjectTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) == ""
+	case LocalityModeExplicit, LocalityModeMultiL3, LocalityModeHybridPCore:
+		plan.EnableProcessLocality = state.CandidateMask != 0
+	}
+	return plan
+}
+
+// planIOSLaunchAffinity decides before process launch whether to inject
+// SINAPIS_TCG_TIERED_CPUS=1 (hybrid scarce P-core / explicit tiered mode) or
+// arm process-level LocalityLease pinning on first display (hybrid abundant
+// P-core / AMD multi-L3 / explicit mask).
+func planIOSLaunchAffinity(cmd *exec.Cmd, specCPUs int) IOSAffinityPlan {
+	var args []string
+	if cmd != nil {
+		args = cmd.Args
+	}
+	guestCPUs := effectiveCommandCPUs(specCPUs, args)
+	return planIOSLaunchAffinityWithOps(
+		guestCPUs,
+		localityEnvFromCmd(cmd),
+		defaultIOSLocalityCriteria(),
+		winAffinityProcessOps{},
+		uintptr(windows.CurrentProcess()),
+	)
+}
+
+// applyIOSLocality evaluates and applies L3 or hybrid P-core affinity to child
+// and returns an explicit LocalityLease with recorded masks, identity, policy
+// reason, and a Revert() method (D07/D08).
 func applyIOSLocality(child *os.Process) (*LocalityLease, error) {
+	return applyIOSLocalityForCPUs(child, 0)
+}
+
+func applyIOSLocalityForCPUs(child *os.Process, guestCPUs int) (*LocalityLease, error) {
+	criteria := defaultIOSLocalityCriteria()
+	criteria.GuestCPUs = guestCPUs
 	if child == nil || child.Pid <= 0 || child.Pid == os.Getpid() {
 		return &LocalityLease{
 			state: LocalityState{
-				Criteria:     defaultIOSLocalityCriteria(),
+				Mode:         LocalityModeNone,
+				GuestCPUs:    guestCPUs,
+				Criteria:     criteria,
 				PolicyReason: "invalid or self target process",
 			},
 		}, nil
@@ -905,18 +1334,19 @@ func applyIOSLocality(child *os.Process) (*LocalityLease, error) {
 		lease *LocalityLease
 		err   error
 	)
-	envSetting := os.Getenv("SINAPIS_ENGINE_LOCALITY")
-	criteria := defaultIOSLocalityCriteria()
+	envCfg := currentLocalityEnvConfig()
 	ops := winAffinityProcessOps{}
 	withErr := child.WithHandle(func(h uintptr) {
-		lease, err = applyIOSLocalityWithOps(uint32(child.Pid), h, envSetting, criteria, ops)
+		lease, err = applyIOSLocalityPolicyWithOps(uint32(child.Pid), h, envCfg, criteria, ops)
 	})
 	if lease == nil {
 		if withErr != nil {
 			return &LocalityLease{
 				state: LocalityState{
 					PID:          uint32(child.Pid),
-					EnvSetting:   envSetting,
+					EnvSetting:   envCfg.EngineLocality,
+					Mode:         LocalityModeNone,
+					GuestCPUs:    guestCPUs,
 					Criteria:     criteria,
 					PolicyReason: fmt.Sprintf("process handle unavailable: %v", withErr),
 				},
@@ -925,7 +1355,9 @@ func applyIOSLocality(child *os.Process) (*LocalityLease, error) {
 		return &LocalityLease{
 			state: LocalityState{
 				PID:          uint32(child.Pid),
-				EnvSetting:   envSetting,
+				EnvSetting:   envCfg.EngineLocality,
+				Mode:         LocalityModeNone,
+				GuestCPUs:    guestCPUs,
 				Criteria:     criteria,
 				PolicyReason: "process handle unavailable",
 			},
@@ -1000,12 +1432,16 @@ func releaseIOSLocality(pid int) {
 }
 
 // setIOSLocality preserves the existing daemon entry point used on first
-// interactive display, applying verified L3 locality and registering its
+// interactive display, applying verified L3/hybrid locality and registering its
 // explicit Revert() lease while notifying the engine lifecycle controller.
 func setIOSLocality(child *os.Process) {
+	setIOSLocalityForCPUs(child, 0)
+}
+
+func setIOSLocalityForCPUs(child *os.Process, guestCPUs int) {
 	if child == nil || child.Pid <= 0 || child.Pid == os.Getpid() {
 		return
 	}
 	// A dead or unavailable process must not recreate a detached lease.
-	notifyEngineFirstDisplay(child)
+	notifyEngineFirstDisplayForCPUs(child, guestCPUs)
 }

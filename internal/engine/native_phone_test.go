@@ -63,6 +63,8 @@ func TestNativeExecutableDoesNotHideBrokenStandaloneLink(t *testing.T) {
 func TestNativeCommandTranslationSettings(t *testing.T) {
 	t.Setenv("VPHONE_RAS", "")
 	t.Setenv("VPHONE_INLINE_LOOKUP", "")
+	t.Setenv("VPHONE_LONG_TB", "")
+	t.Setenv("VPHONE_TB_ARENA", "")
 	prefetch := [2]string{"2", "0"}
 	if runtime.GOARCH == "amd64" {
 		prefetch = [2]string{"0", "2"}
@@ -79,6 +81,8 @@ func TestNativeCommandTranslationSettings(t *testing.T) {
 		"VPHONE_RET_PREFETCH":     prefetch,
 		"QEMU_TLB_UNSYNCED":       {"2", "0"},
 		"SINAPIS_TCG_NEON":        neon,
+		"SINAPIS_TCG_LONG_TB":     {"3", "0"},
+		"SINAPIS_TCG_TB_ARENA":    {"1", "0"},
 	}
 	if got := appleReturnPrefetch("amd64", "", ""); got != "0" {
 		t.Fatalf("amd64 default prefetch = %q, want 0", got)
@@ -221,7 +225,7 @@ func TestNativeResourceLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := RecommendedTranslationThreads(runtime.NumCPU())
+	n := RecommendedHostTranslationThreads()
 	if !slices.Contains(cmd.Args, fmt.Sprintf("%d,maxcpus=%d", n, n+1)) ||
 		!slices.Contains(cmd.Args, "tcg,thread=multi,tb-size="+limit) {
 		t.Fatal(cmd.Args)

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -295,6 +296,13 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		return vm.Record{}, err
 	}
 	bootTimingEnabled := !first && channels != nil && spec.NativeGuestID() == vm.IOSARM64 && os.Getenv("SINAPIS_BOOT_TIMING") == "1"
+	isIOSTCG := channels != nil && spec.Engine == "sinapis-ios" && spec.NativeGuestID() == vm.IOSARM64 && !first &&
+		len(cmd.Args) >= 3 && cmd.Args[1] == "-accel" && strings.HasPrefix(cmd.Args[2], "tcg,")
+	var affinityPlan IOSAffinityPlan
+	if isIOSTCG {
+		affinityPlan = planIOSLaunchAffinity(cmd, spec.CPUs)
+		applyIOSLaunchAffinityEnv(cmd, affinityPlan)
+	}
 	if err := startOwned(cmd, lock, packageLock); err != nil {
 		log.Close()
 		return vm.Record{}, err
@@ -311,9 +319,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		log.Close()
 		return vm.Record{}, err
 	}
-	if channels != nil && spec.Engine == "sinapis-ios" && spec.NativeGuestID() == vm.IOSARM64 && spec.CPUs == 4 && !first &&
-		len(cmd.Args) >= 3 && cmd.Args[1] == "-accel" && strings.HasPrefix(cmd.Args[2], "tcg,") {
-		channels.interactive = sync.OnceFunc(func() { setIOSLocality(child) })
+	if isIOSTCG && affinityPlan.EnableProcessLocality {
+		guestCPUs := affinityPlan.GuestCPUs
+		channels.interactive = sync.OnceFunc(func() { setIOSLocalityForCPUs(child, guestCPUs) })
 	}
 	detail := "引擎进程已创建；客体就绪须另行检查"
 	if start.interrupted {
@@ -399,6 +407,49 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		close(p.done)
 	}()
 	return p.record, nil
+}
+
+func effectiveCommandCPUs(specCPUs int, args []string) int {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "-smp" {
+			continue
+		}
+		firstPart, _, _ := strings.Cut(strings.TrimSpace(args[i+1]), ",")
+		firstPart = strings.TrimPrefix(firstPart, "cpus=")
+		if n, err := strconv.Atoi(strings.TrimSpace(firstPart)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return specCPUs
+}
+
+// applyIOSLaunchAffinityEnv injects SINAPIS_TCG_TIERED_CPUS=1 before process
+// start when tiered hybrid thread pinning is selected, without overriding a
+// caller-supplied non-empty value.
+func applyIOSLaunchAffinityEnv(cmd *exec.Cmd, plan IOSAffinityPlan) {
+	if cmd == nil || !plan.InjectTieredEnv {
+		return
+	}
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	const key = "SINAPIS_TCG_TIERED_CPUS"
+	emptyIdx := -1
+	for i, entry := range cmd.Env {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || !strings.EqualFold(k, key) {
+			continue
+		}
+		if strings.TrimSpace(v) != "" {
+			return
+		}
+		emptyIdx = i
+	}
+	if emptyIdx >= 0 {
+		cmd.Env[emptyIdx] = key + "=1"
+		return
+	}
+	cmd.Env = append(cmd.Env, key+"=1")
 }
 
 type preparedStart struct {
