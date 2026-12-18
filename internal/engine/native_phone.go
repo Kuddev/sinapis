@@ -178,10 +178,14 @@ func (p GuestProfile) command(spec vm.Spec, options NativeOptions) (*exec.Cmd, e
 		memory = p.DefaultMemoryGiB
 	}
 	workers := 0
+	var probedTopo *HostCPUTopology
 	if options.HostCPUs > 0 && spec.NativeGuestID() == vm.IOSARM64 && !options.Headless {
 		var topo HostCPUTopology
 		if options.HostCPUs == runtime.NumCPU() {
 			topo = probeHostCPUTopology()
+			if topo.Valid {
+				probedTopo = &topo
+			}
 		}
 		options.TranslationThreads, workers = iosThreadsForTopology(runtime.GOOS, options.HostCPUs, topo, spec.CPUs, options.TranslationThreads, options.FirstBoot, os.Getenv("LP_NUM_THREADS"), os.Getenv("SINAPIS_SOFTWARE_RENDERER"), os.Getenv)
 	}
@@ -193,7 +197,7 @@ func (p GuestProfile) command(spec vm.Spec, options NativeOptions) (*exec.Cmd, e
 	tcg, err := p.CPU.TCG(ARM64TCGOptions{
 		CPUs: spec.CPUs, MemoryGiB: memory,
 		TranslationThreads: options.TranslationThreads, TBSizeMB: options.TBSizeMB,
-		available: availableSnapshot,
+		available: availableSnapshot, hostCPUs: options.HostCPUs, hostTopology: probedTopo,
 	})
 	if err != nil {
 		return nil, err

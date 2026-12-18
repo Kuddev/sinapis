@@ -511,15 +511,15 @@ func TestIOSLocalityHybridTopologiesAndTwoTierPolicy(t *testing.T) {
 			wantEnableLocality: true,
 		},
 		{
-			name:               "intel-4P8E4LPE-6vcpu-boundary-8-ge-8-mode-A",
+			name:               "intel-4P8E4LPE-6vcpu-pcore-shortage-mode-B-tiered",
 			coreEx:             raw4P8E4LPE,
 			allowed:            mask4P8E4LPE,
 			system:             mask4P8E4LPE,
 			guestCPUs:          6,
-			wantMode:           LocalityModeHybridPCore,
-			wantMask:           0x000000ff,
-			wantInjectTiered:   false,
-			wantEnableLocality: true,
+			wantMode:           LocalityModeHybridTiered,
+			wantMask:           0,
+			wantInjectTiered:   true,
+			wantEnableLocality: false,
 		},
 		{
 			name:               "intel-4P8E4LPE-7vcpu-mode-B-tiered",
@@ -604,6 +604,16 @@ func TestIOSLocalityHybridEnvOverrides(t *testing.T) {
 		wantInjectTiered   bool
 		wantEnableLocality bool
 	}{
+		{
+			name:               "engine-locality-off-overrides-vphone-tiered",
+			coreEx:             raw8P16E,
+			mask:               mask8P16E,
+			guestCPUs:          4,
+			env:                localityEnvConfig{EngineLocality: "off", VPhoneCPUs: "tiered", TieredCPUs: "1"},
+			wantMode:           LocalityModeNone,
+			wantInjectTiered:   false,
+			wantEnableLocality: false,
+		},
 		{
 			name:               "abundant-P-forced-tiered-via-VPHONE_CPUS",
 			coreEx:             raw8P16E,

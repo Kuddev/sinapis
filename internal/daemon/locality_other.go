@@ -35,6 +35,7 @@ type IOSAffinityPlan struct {
 	Mode                  LocalityMode
 	GuestCPUs             int
 	InjectTieredEnv       bool
+	ClearTieredEnv        bool
 	EnableProcessLocality bool
 	CandidateMask         uintptr
 	PCores                int
@@ -206,6 +207,8 @@ func storeIOSLocalityLease(*LocalityLease) {}
 func lookupIOSLocality(int) *LocalityLease { return nil }
 
 func revertIOSLocality(int) error { return nil }
+
+func recordIOSLocalityPlanEnv(int, IOSAffinityPlan) {}
 
 func releaseIOSLocality(int) {}
 

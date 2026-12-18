@@ -319,6 +319,9 @@ func (m *Manager) startLocked(ctx context.Context, id string, force bool, warmTa
 		log.Close()
 		return vm.Record{}, err
 	}
+	if isIOSTCG {
+		recordIOSLocalityPlanEnv(child.Pid, affinityPlan)
+	}
 	if isIOSTCG && affinityPlan.EnableProcessLocality {
 		guestCPUs := affinityPlan.GuestCPUs
 		channels.interactive = sync.OnceFunc(func() { setIOSLocalityForCPUs(child, guestCPUs) })
@@ -423,17 +426,36 @@ func effectiveCommandCPUs(specCPUs int, args []string) int {
 	return specCPUs
 }
 
-// applyIOSLaunchAffinityEnv injects SINAPIS_TCG_TIERED_CPUS=1 before process
-// start when tiered hybrid thread pinning is selected, without overriding a
-// caller-supplied non-empty value.
+// applyIOSLaunchAffinityEnv updates SINAPIS_TCG_TIERED_CPUS before process
+// start: injecting "=1" when tiered thread pinning is selected, or clearing an
+// inherited value when process-wide / disabled affinity was chosen to prevent
+// conflicting process and thread masks.
 func applyIOSLaunchAffinityEnv(cmd *exec.Cmd, plan IOSAffinityPlan) {
-	if cmd == nil || !plan.InjectTieredEnv {
+	if cmd == nil {
+		return
+	}
+	const key = "SINAPIS_TCG_TIERED_CPUS"
+	if plan.ClearTieredEnv {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		out := cmd.Env[:0]
+		for _, entry := range cmd.Env {
+			k, _, ok := strings.Cut(entry, "=")
+			if ok && strings.EqualFold(k, key) {
+				continue
+			}
+			out = append(out, entry)
+		}
+		cmd.Env = out
+		return
+	}
+	if !plan.InjectTieredEnv {
 		return
 	}
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
 	}
-	const key = "SINAPIS_TCG_TIERED_CPUS"
 	emptyIdx := -1
 	for i, entry := range cmd.Env {
 		k, v, ok := strings.Cut(entry, "=")

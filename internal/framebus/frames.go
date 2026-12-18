@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/Kuddev/sinapis/internal/vm"
@@ -131,7 +133,7 @@ func (b *Buffer) Acquire(after uint64) (*Frame, error) {
 	if b.closed.Load() {
 		return nil, errors.New("frame mapping closed")
 	}
-	for attempt := 0; attempt < 8; attempt++ {
+	for attempt := 0; attempt < 24; attempt++ {
 		seq := atomic.LoadUint64(b.u64(16))
 		if seq == 0 || seq <= after {
 			return nil, ErrNoFrame
@@ -144,6 +146,11 @@ func (b *Buffer) Acquire(after uint64) (*Frame, error) {
 		state := b.u32(offset)
 		readers := atomic.LoadUint32(state)
 		if readers&writing != 0 || readers >= 1<<20 {
+			if attempt < 4 {
+				runtime.Gosched()
+			} else {
+				time.Sleep(50 * time.Microsecond)
+			}
 			continue
 		}
 		if !atomic.CompareAndSwapUint32(state, readers, readers+1) {

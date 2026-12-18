@@ -44,6 +44,39 @@ func TestARM64MemoryBudgets(t *testing.T) {
 	if n := ARM64AppleGXF.resolveTBSizeMB(opts, noProbe); n != 256 {
 		t.Errorf("option lower bound: tb-size=%d", n)
 	}
+	// 3 GiB Windows iOS explicit override must honor dynamic headroom cap
+	// rather than regressing below automatic budget (e.g. 1024 -> 384 MiB),
+	// while still clamping oversized requests and keeping noProbe at 384 MiB.
+	free7GiB := func() (uint64, error) { return 7300 << 20, nil }
+	t.Setenv("SINAPIS_TCG_TB_ARENA", "")
+	t.Setenv("VPHONE_TB_ARENA", "")
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "1024")
+	if n := ARM64AppleGXF.resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 3}, "windows", "amd64", free7GiB); n != 1024 {
+		t.Errorf("3 GiB windows 7.1 GiB free explicit 1024: got %d, want 1024", n)
+	}
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "8192")
+	if n := ARM64AppleGXF.resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 3}, "windows", "amd64", free7GiB); n != 1536 {
+		t.Errorf("3 GiB windows 7.1 GiB free explicit 8192: got %d, want 1536 cap", n)
+	}
+	// Default 6 GiB iOS guest with 11 GiB free must use dynamic headroom rather
+	// than dropping to 512 MiB via total-RAM tier lookup.
+	t.Setenv("SINAPIS_TCG_TB_SIZE", "")
+	free11GiB := func() (uint64, error) { return 11 << 30, nil }
+	if n := ARM64AppleGXF.resolveTBSizeMBFor(ARM64TCGOptions{MemoryGiB: 6}, "windows", "amd64", free11GiB); n < 1536 {
+		t.Errorf("6 GiB windows 11 GiB free automatic: got %d, want >= 1536", n)
+	}
+	// SINAPIS_SMP_ALLOW_SMT=0 must take precedence over legacy VPHONE_SMP_CORES=0.
+	if defaultCPUsAllowSMT(func(k string) string {
+		switch k {
+		case "SINAPIS_SMP_ALLOW_SMT":
+			return "0"
+		case "VPHONE_SMP_CORES":
+			return "0"
+		}
+		return ""
+	}) {
+		t.Errorf("SINAPIS_SMP_ALLOW_SMT=0 should override VPHONE_SMP_CORES=0")
+	}
 	// A failed host probe keeps the 512 MiB ceiling for a 4 GiB guest.
 	if n := ARM64AppleGXF.resolveTBSizeMB(ARM64TCGOptions{MemoryGiB: 4}, noProbe); n != 512 {
 		t.Errorf("4 GiB no host reading: tb-size=%d, want 512", n)

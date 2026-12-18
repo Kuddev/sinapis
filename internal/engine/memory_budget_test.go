@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Kuddev/sinapis/internal/scheduler"
 	"github.com/Kuddev/sinapis/internal/vm"
 )
 
@@ -28,7 +29,14 @@ func TestNativeMemoryTiers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(cmd.Args, fmt.Sprintf("tcg,thread=multi,tb-size=%d", tc.tb)) {
+			wantTB := tc.tb
+			if spec.NativeGuestID() == vm.IOSARM64 && tc.ram == 3 {
+				wantTB = ARM64AppleGXF.resolveTBSizeMB(ARM64TCGOptions{MemoryGiB: 3, TBSizeMB: 2048}, scheduler.AvailableMemory)
+				if wantTB < 384 || wantTB > 1536 {
+					t.Fatalf("unexpected 3 GiB iOS TB cap: %d", wantTB)
+				}
+			}
+			if !slices.Contains(cmd.Args, fmt.Sprintf("tcg,thread=multi,tb-size=%d", wantTB)) {
 				t.Fatal(cmd.Args)
 			}
 			env := cmd.Environ()

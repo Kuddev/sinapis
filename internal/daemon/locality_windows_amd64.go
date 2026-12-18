@@ -74,11 +74,14 @@ type IOSAffinityPlan struct {
 	Mode                  LocalityMode
 	GuestCPUs             int
 	InjectTieredEnv       bool
+	ClearTieredEnv        bool
 	EnableProcessLocality bool
 	CandidateMask         uintptr
 	PCores                int
 	PLogicalCPUs          int
 	PolicyReason          string
+	envCfg                localityEnvConfig
+	hasEnvCfg             bool
 }
 
 type localityEnvConfig struct {
@@ -251,7 +254,7 @@ func parseHybridAffinityOverride(cpuAffinity, vphoneCPUs string) (string, string
 	case "auto":
 		return "auto", ""
 	default:
-		return "auto", ""
+		return "invalid", source
 	}
 }
 
@@ -330,10 +333,10 @@ func selectHybridLocality(topo engine.HostCPUTopology, allowed, system uintptr, 
 	state.PCores = pCoresAllowed
 	state.PLogicalCPUs = pLogicalAllowed
 
-	if pLogicalAllowed < targetCPUs+2 {
+	if pCoresAllowed < targetCPUs || pLogicalAllowed < targetCPUs+2 {
 		state.Mode = LocalityModeHybridTiered
 		state.TieredRequested = true
-		state.PolicyReason = fmt.Sprintf("hybrid P-core logical threads (%d) < vCPUs+2 (%d); using tiered engine thread affinity", pLogicalAllowed, targetCPUs+2)
+		state.PolicyReason = fmt.Sprintf("hybrid P-core capacity (%d cores / %d logical threads) insufficient for %d vCPUs; using tiered engine thread affinity", pCoresAllowed, pLogicalAllowed, targetCPUs)
 		return state
 	}
 
@@ -596,23 +599,31 @@ func evaluateIOSLocality(coreInfoEx []byte, l3Info []processorInfo, allowed, sys
 		OriginalMask:        allowed,
 	}
 
+	mode, explicitMask, envReason := parseLocalityEnv(envCfg.EngineLocality)
+	if mode == localityEnvDisabled || mode == localityEnvInvalid {
+		state.PolicyReason = envReason
+		return state
+	}
+
 	hybridMode, hybridSource := parseHybridAffinityOverride(envCfg.CPUAffinity, envCfg.VPhoneCPUs)
 	switch hybridMode {
 	case "all":
 		state.PolicyReason = fmt.Sprintf("disabled by %s=all; keeping system scheduler", hybridSource)
 		return state
+	case "invalid":
+		state.PolicyReason = fmt.Sprintf("unrecognized %s value; keeping system scheduler", hybridSource)
+		return state
 	case "tiered":
+		if criteria.RequireSingleGroup && groupCount != 1 {
+			state.PolicyReason = fmt.Sprintf("multiple processor groups (%d); keeping system scheduler", groupCount)
+			return state
+		}
 		state.Mode = LocalityModeHybridTiered
 		state.TieredRequested = true
 		state.PolicyReason = fmt.Sprintf("tiered CPU affinity requested by %s=tiered; delegating P-core thread pinning to engine", hybridSource)
 		return state
 	}
 
-	mode, explicitMask, envReason := parseLocalityEnv(envCfg.EngineLocality)
-	if mode == localityEnvDisabled || mode == localityEnvInvalid {
-		state.PolicyReason = envReason
-		return state
-	}
 	if mode == localityEnvExplicit {
 		state.RequestedMask = explicitMask
 		clipped := explicitMask & allowed & system
@@ -635,6 +646,10 @@ func evaluateIOSLocality(coreInfoEx []byte, l3Info []processorInfo, allowed, sys
 	}
 
 	if isTieredEnvExplicitEnabled(envCfg.TieredCPUs) {
+		if criteria.RequireSingleGroup && groupCount != 1 {
+			state.PolicyReason = fmt.Sprintf("multiple processor groups (%d); keeping system scheduler", groupCount)
+			return state
+		}
 		state.Mode = LocalityModeHybridTiered
 		state.TieredRequested = true
 		state.PolicyReason = "SINAPIS_TCG_TIERED_CPUS already enabled; skipping process-wide affinity"
@@ -649,6 +664,15 @@ func evaluateIOSLocality(coreInfoEx []byte, l3Info []processorInfo, allowed, sys
 	if len(coreInfoEx) > 0 {
 		if topo, err := engine.ParseWindowsProcessorCoreInfoEx(coreInfoEx); err == nil && topo.Valid && topo.IsHybrid {
 			selected := selectHybridLocality(topo, allowed, system, criteria)
+			// Guard against hybrid multi-L3 topologies (e.g. heterogeneous multi-CCX):
+			// if P-cores span multiple L3 domains, fall back to single-L3 selection.
+			if selected.Mode == LocalityModeHybridPCore && pMaskSpansMultipleL3(l3Info, selected.CandidateMask) {
+				fallback := selectIOSLocality(l3Info, allowed, system, criteria)
+				fallback.EnvSetting = envCfg.EngineLocality
+				fallback.ProcessorGroupCount = groupCount
+				fallback.OriginalMask = allowed
+				return fallback
+			}
 			selected.EnvSetting = envCfg.EngineLocality
 			selected.ProcessorGroupCount = groupCount
 			selected.OriginalMask = allowed
@@ -661,6 +685,28 @@ func evaluateIOSLocality(coreInfoEx []byte, l3Info []processorInfo, allowed, sys
 	selected.ProcessorGroupCount = groupCount
 	selected.OriginalMask = allowed
 	return selected
+}
+
+func pMaskSpansMultipleL3(info []processorInfo, mask uintptr) bool {
+	if mask == 0 || len(info) == 0 {
+		return false
+	}
+	hits := 0
+	for _, entry := range info {
+		if entry.relation != 2 || entry.level != 3 {
+			continue
+		}
+		if entry.cacheType != 0 && entry.cacheType != 2 {
+			continue
+		}
+		if entry.mask&mask != 0 {
+			hits++
+			if hits > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Keep the translator and renderer within one shared L3 only on verified
@@ -800,12 +846,13 @@ func (winAffinityProcessOps) LogicalProcessorInfo() ([]processorInfo, error) {
 	if err := procGetLogicalProcessorInformation.Find(); err != nil {
 		return nil, err
 	}
+	const maxWin32LPIBytes uint32 = 16 << 20
 	entrySize := unsafe.Sizeof(processorInfo{})
 	buf := make([]processorInfo, 256)
 	size := uint32(uintptr(len(buf)) * entrySize)
 	r1, _, callErr := procGetLogicalProcessorInformation.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
 	if r1 == 0 {
-		if !isWin32Errno(callErr, winErrInsufficientBuffer) || size == 0 {
+		if !isWin32Errno(callErr, winErrInsufficientBuffer) || size == 0 || size > maxWin32LPIBytes {
 			return nil, win32CallError("GetLogicalProcessorInformation", callErr)
 		}
 		needed := (uintptr(size) + entrySize - 1) / entrySize
@@ -815,6 +862,9 @@ func (winAffinityProcessOps) LogicalProcessorInfo() ([]processorInfo, error) {
 		if r1 == 0 {
 			return nil, win32CallError("GetLogicalProcessorInformation", callErr)
 		}
+	}
+	if uintptr(size) > uintptr(len(buf))*entrySize {
+		return nil, fmt.Errorf("GetLogicalProcessorInformation returned size %d > buffer %d", size, uintptr(len(buf))*entrySize)
 	}
 	return buf[:uintptr(size)/entrySize], nil
 }
@@ -1134,18 +1184,16 @@ func applyIOSLocalityPolicyWithOps(pid uint32, sourceHandle uintptr, envCfg loca
 		if rawCore, coreErr := ops.ProcessorCoreInfoEx(); coreErr == nil && len(rawCore) > 0 {
 			coreInfoEx = rawCore
 		}
-		needL3 := true
+		isHybrid := false
 		if len(coreInfoEx) > 0 {
 			if topo, parseErr := engine.ParseWindowsProcessorCoreInfoEx(coreInfoEx); parseErr == nil && topo.Valid && topo.IsHybrid {
-				needL3 = false
+				isHybrid = true
 			}
 		}
-		if needL3 {
-			l3Info, err = ops.LogicalProcessorInfo()
-			if err != nil {
-				lease.state.PolicyReason = "query logical processor topology failed; keeping system scheduler"
-				return lease, err
-			}
+		l3Info, err = ops.LogicalProcessorInfo()
+		if err != nil && !isHybrid {
+			lease.state.PolicyReason = "query logical processor topology failed; keeping system scheduler"
+			return lease, err
 		}
 	}
 
@@ -1212,26 +1260,49 @@ func planIOSLaunchAffinityWithOps(guestCPUs int, envCfg localityEnvConfig, crite
 	plan := IOSAffinityPlan{
 		Mode:      LocalityModeNone,
 		GuestCPUs: guestCPUs,
+		envCfg:    envCfg,
+		hasEnvCfg: true,
+	}
+
+	envMode, _, envReason := parseLocalityEnv(envCfg.EngineLocality)
+	if envMode == localityEnvDisabled || envMode == localityEnvInvalid {
+		plan.ClearTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) != ""
+		plan.PolicyReason = envReason
+		return plan
 	}
 
 	hybridMode, hybridSource := parseHybridAffinityOverride(envCfg.CPUAffinity, envCfg.VPhoneCPUs)
 	switch hybridMode {
 	case "all":
+		plan.ClearTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) != ""
 		plan.PolicyReason = fmt.Sprintf("disabled by %s=all; keeping system scheduler", hybridSource)
 		return plan
+	case "invalid":
+		plan.ClearTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) != ""
+		plan.PolicyReason = fmt.Sprintf("unrecognized %s value; keeping system scheduler", hybridSource)
+		return plan
 	case "tiered":
+		if criteria.RequireSingleGroup {
+			if groupCount, gerr := ops.ProcessorGroupCount(); gerr != nil || groupCount != 1 {
+				plan.ClearTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) != ""
+				plan.PolicyReason = fmt.Sprintf("multiple processor groups (%d) or group query failed; keeping system scheduler", groupCount)
+				return plan
+			}
+		}
 		plan.Mode = LocalityModeHybridTiered
 		plan.InjectTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) == ""
 		plan.PolicyReason = fmt.Sprintf("tiered CPU affinity requested by %s=tiered; delegating P-core thread pinning to engine", hybridSource)
 		return plan
 	}
 
-	envMode, _, envReason := parseLocalityEnv(envCfg.EngineLocality)
-	if envMode == localityEnvDisabled || envMode == localityEnvInvalid {
-		plan.PolicyReason = envReason
-		return plan
-	}
 	if envMode != localityEnvExplicit && isTieredEnvExplicitEnabled(envCfg.TieredCPUs) {
+		if criteria.RequireSingleGroup {
+			if groupCount, gerr := ops.ProcessorGroupCount(); gerr != nil || groupCount != 1 {
+				plan.ClearTieredEnv = true
+				plan.PolicyReason = fmt.Sprintf("multiple processor groups (%d) or group query failed; keeping system scheduler", groupCount)
+				return plan
+			}
+		}
 		plan.Mode = LocalityModeHybridTiered
 		plan.PolicyReason = "SINAPIS_TCG_TIERED_CPUS already enabled; skipping process-wide affinity"
 		return plan
@@ -1261,18 +1332,16 @@ func planIOSLaunchAffinityWithOps(guestCPUs int, envCfg localityEnvConfig, crite
 		if rawCore, coreErr := ops.ProcessorCoreInfoEx(); coreErr == nil && len(rawCore) > 0 {
 			coreInfoEx = rawCore
 		}
-		needL3 := true
+		isHybrid := false
 		if len(coreInfoEx) > 0 {
 			if topo, parseErr := engine.ParseWindowsProcessorCoreInfoEx(coreInfoEx); parseErr == nil && topo.Valid && topo.IsHybrid {
-				needL3 = false
+				isHybrid = true
 			}
 		}
-		if needL3 {
-			l3Info, err = ops.LogicalProcessorInfo()
-			if err != nil {
-				plan.PolicyReason = "query logical processor topology failed; keeping system scheduler"
-				return plan
-			}
+		l3Info, err = ops.LogicalProcessorInfo()
+		if err != nil && !isHybrid {
+			plan.PolicyReason = "query logical processor topology failed; keeping system scheduler"
+			return plan
 		}
 	}
 
@@ -1287,6 +1356,7 @@ func planIOSLaunchAffinityWithOps(guestCPUs int, envCfg localityEnvConfig, crite
 		plan.InjectTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) == ""
 	case LocalityModeExplicit, LocalityModeMultiL3, LocalityModeHybridPCore:
 		plan.EnableProcessLocality = state.CandidateMask != 0
+		plan.ClearTieredEnv = strings.TrimSpace(envCfg.TieredCPUs) != ""
 	}
 	return plan
 }
@@ -1334,7 +1404,7 @@ func applyIOSLocalityForCPUs(child *os.Process, guestCPUs int) (*LocalityLease, 
 		lease *LocalityLease
 		err   error
 	)
-	envCfg := currentLocalityEnvConfig()
+	envCfg := lookupIOSLocalityPlanEnv(child.Pid)
 	ops := winAffinityProcessOps{}
 	withErr := child.WithHandle(func(h uintptr) {
 		lease, err = applyIOSLocalityPolicyWithOps(uint32(child.Pid), h, envCfg, criteria, ops)
@@ -1369,7 +1439,33 @@ func applyIOSLocalityForCPUs(child *os.Process, guestCPUs int) (*LocalityLease, 
 var (
 	localityRegistryMu sync.Mutex
 	localityRegistry   = map[uint32]*LocalityLease{}
+	localityPlanEnvReg = map[uint32]localityEnvConfig{}
 )
+
+func recordIOSLocalityPlanEnv(pid int, plan IOSAffinityPlan) {
+	if pid <= 0 || !plan.hasEnvCfg {
+		return
+	}
+	cfg := plan.envCfg
+	if plan.ClearTieredEnv {
+		cfg.TieredCPUs = ""
+	}
+	localityRegistryMu.Lock()
+	localityPlanEnvReg[uint32(pid)] = cfg
+	localityRegistryMu.Unlock()
+}
+
+func lookupIOSLocalityPlanEnv(pid int) localityEnvConfig {
+	if pid > 0 {
+		localityRegistryMu.Lock()
+		cfg, ok := localityPlanEnvReg[uint32(pid)]
+		localityRegistryMu.Unlock()
+		if ok {
+			return cfg
+		}
+	}
+	return currentLocalityEnvConfig()
+}
 
 func storeIOSLocalityLease(lease *LocalityLease) {
 	if lease == nil {
@@ -1425,6 +1521,7 @@ func releaseIOSLocality(pid int) {
 	localityRegistryMu.Lock()
 	lease := localityRegistry[uint32(pid)]
 	delete(localityRegistry, uint32(pid))
+	delete(localityPlanEnvReg, uint32(pid))
 	localityRegistryMu.Unlock()
 	if lease != nil {
 		_ = lease.Close()

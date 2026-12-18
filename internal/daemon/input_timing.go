@@ -38,8 +38,16 @@ type InputTimingRecord struct {
 	Err                string `json:"err,omitempty"`
 }
 
+var (
+	inputTimingEnvOnce   sync.Once
+	inputTimingEnvCached bool
+)
+
 func inputTimingEnabled() bool {
-	return strings.TrimSpace(os.Getenv(inputTimingEnvVar)) == "1"
+	inputTimingEnvOnce.Do(func() {
+		inputTimingEnvCached = strings.TrimSpace(os.Getenv(inputTimingEnvVar)) == "1"
+	})
+	return inputTimingEnvCached
 }
 
 func inputTimingNowNS() int64 {

@@ -91,6 +91,15 @@ func isDisabledEnvValue(raw string) bool {
 	}
 }
 
+func isTruthyEnvValue(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "on", "true", "yes", "enable", "enabled":
+		return true
+	default:
+		return false
+	}
+}
+
 // tbArenaEnabled reports whether the external 192-byte compact TB arena is
 // active for profile under getenv. ARM64AppleGXF enables it by default unless
 // disabled via SINAPIS_TCG_TB_ARENA or VPHONE_TB_ARENA.
@@ -99,10 +108,22 @@ func tbArenaEnabled(profile ARM64AccelProfile, getenv func(string) string) bool 
 		getenv = os.Getenv
 	}
 	if v := strings.TrimSpace(getenv("SINAPIS_TCG_TB_ARENA")); v != "" {
-		return !isDisabledEnvValue(v)
+		if isDisabledEnvValue(v) {
+			return false
+		}
+		if isTruthyEnvValue(v) {
+			return true
+		}
+		return profile == ARM64AppleGXF
 	}
 	if v := strings.TrimSpace(getenv("VPHONE_TB_ARENA")); v != "" {
-		return !isDisabledEnvValue(v)
+		if isDisabledEnvValue(v) {
+			return false
+		}
+		if isTruthyEnvValue(v) {
+			return true
+		}
+		return profile == ARM64AppleGXF
 	}
 	return profile == ARM64AppleGXF
 }
@@ -120,6 +141,10 @@ func tbArenaOverheadMiB(tbMiB int) int {
 // whose total commit (tb_size + arena overhead when enabled) stays within
 // budgetMiB.
 func fitTBSizeFromBudgetMiB(budgetMiB uint64, arenaEnabled bool) int {
+	const maxFitMiB uint64 = 16384
+	if budgetMiB > maxFitMiB {
+		budgetMiB = maxFitMiB
+	}
 	if !arenaEnabled {
 		return int(budgetMiB/128) * 128
 	}
@@ -262,19 +287,6 @@ func (profile ARM64AccelProfile) resolveTBSizeMBWithEnv(opts ARM64TCGOptions, go
 	budget, low := lowMemoryBudget(opts.MemoryGiB)
 	winBalanced4GiB := goos == "windows" && opts.MemoryGiB == 4 && freeErr == nil && free >= 4<<30 && free < 6<<30
 	strictLow := low && (opts.MemoryGiB < 4 || freeErr != nil || free < ampleFreeMemoryFor4GiB(goos))
-	if option > 0 {
-		limit := 4096
-		if winBalanced4GiB {
-			return min(768, max(256, option))
-		}
-		if strictLow {
-			return min(budget.tbMiB, max(256, option))
-		}
-		if arch == "amd64" || goos == "windows" {
-			limit = 2048
-		}
-		return min(limit, max(256, option))
-	}
 
 	arenaEnabled := tbArenaEnabled(profile, getenv)
 	tbCommitBytes := func(tbMiB int) uint64 {
@@ -284,15 +296,46 @@ func (profile ARM64AccelProfile) resolveTBSizeMBWithEnv(opts ARM64TCGOptions, go
 		}
 		return uint64(totalMiB) << 20
 	}
-
 	reserved := uint64(max(0, opts.MemoryGiB))<<30 + scheduler.HeadroomBytes
-	// 3 GiB iOS 来宾在 256 MiB 缓存下反复整表清空。只给自动档使用实际余量
-	// （启用 tb_arena 时同时计入外部 TB 元数据峰值），不挤占调度器预留，
-	// 也不放宽手动指定值、图形缓存或其他来宾的限制。
-	if profile == ARM64AppleGXF && opts.MemoryGiB == 3 && goos == "windows" &&
-		arch == "amd64" && freeErr == nil && free >= reserved+tbCommitBytes(512) {
+
+	// Single source of truth for Apple GXF dynamic headroom cap so explicit
+	// SINAPIS_TCG_TB_SIZE never degrades below the automatic budget on hosts
+	// with ample free RAM, while failed probes and low-RAM hosts keep strict caps.
+	appleDynamicCap := 0
+	if profile == ARM64AppleGXF && freeErr == nil && arch == "amd64" && free > reserved {
 		spareMiB := (free - reserved) >> 20
-		return min(1536, fitTBSizeFromBudgetMiB(spareMiB, arenaEnabled))
+		switch {
+		case opts.MemoryGiB == 3 && goos == "windows" && free >= reserved+tbCommitBytes(512):
+			appleDynamicCap = min(1536, fitTBSizeFromBudgetMiB(spareMiB, arenaEnabled))
+		case opts.MemoryGiB >= 4 && (goos == "linux" || goos == "windows") && free >= reserved+tbCommitBytes(512):
+			appleDynamicCap = min(2048, fitTBSizeFromBudgetMiB(spareMiB, arenaEnabled))
+		}
+	}
+
+	if option > 0 {
+		limit := 4096
+		if winBalanced4GiB {
+			return min(768, max(256, option))
+		}
+		if strictLow {
+			capMiB := max(budget.tbMiB, appleDynamicCap)
+			return min(capMiB, max(256, option))
+		}
+		if arch == "amd64" || goos == "windows" {
+			limit = 2048
+		}
+		return min(limit, max(256, option))
+	}
+
+	// 3 GiB iOS 来宾在 256/384 MiB 缓存下反复整表清空。使用实际空闲余量
+	// （启用 tb_arena 时同时计入外部 TB 元数据峰值），不挤占调度器预留。
+	if profile == ARM64AppleGXF && opts.MemoryGiB == 3 && appleDynamicCap >= 512 {
+		return appleDynamicCap
+	}
+	// Default 6+ GiB iOS guests: use actual free headroom above guest RAM +
+	// scheduler headroom instead of passing free GiB into total-RAM tiers.
+	if profile == ARM64AppleGXF && opts.MemoryGiB >= 5 && appleDynamicCap >= 512 {
+		return appleDynamicCap
 	}
 	// A 4 GiB iOS guest on x86-64 translates ~1.39 GiB of code at boot.
 	// Grow the cache only if the whole tier (plus TB arena metadata peak when

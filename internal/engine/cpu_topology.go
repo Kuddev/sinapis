@@ -103,7 +103,7 @@ func ParseWindowsProcessorCoreInfoEx(buf []byte) (HostCPUTopology, error) {
 		}
 		rel := binary.LittleEndian.Uint32(buf[offset : offset+4])
 		size := binary.LittleEndian.Uint32(buf[offset+4 : offset+8])
-		if size < 8 || offset+int(size) > len(buf) {
+		if size < 8 || uint64(size) > uint64(len(buf)-offset) {
 			return HostCPUTopology{}, fmt.Errorf("invalid processor info record size %d at offset %d", size, offset)
 		}
 		rec := buf[offset : offset+int(size)]
@@ -233,10 +233,10 @@ func defaultCPUsAllowSMT(getenv func(string) string) bool {
 	if getenv == nil {
 		return false
 	}
-	if strings.TrimSpace(getenv("VPHONE_SMP_CORES")) == "0" {
-		return true
+	if raw := strings.TrimSpace(getenv("SINAPIS_SMP_ALLOW_SMT")); raw != "" {
+		return isTruthyEnv(raw)
 	}
-	return isTruthyEnv(getenv("SINAPIS_SMP_ALLOW_SMT"))
+	return strings.TrimSpace(getenv("VPHONE_SMP_CORES")) == "0"
 }
 
 // recommendedTranslationThreadsForTopology caps automatic vCPU selection to

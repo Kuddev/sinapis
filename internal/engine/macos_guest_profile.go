@@ -128,6 +128,13 @@ func genericARM64Environment() []string {
 	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		key = strings.ToUpper(key)
-		return key == "SINAPIS_VIRTIO_SCANOUT" || strings.HasPrefix(key, "VPHONE_") || strings.HasPrefix(key, "REIMS_VGPU_") || key == "QEMU_TLB_UNSYNCED"
+		return key == "SINAPIS_VIRTIO_SCANOUT" ||
+			key == "SINAPIS_TCG_LONG_TB" ||
+			key == "SINAPIS_TCG_TB_ARENA" ||
+			key == "SINAPIS_TCG_TIERED_CPUS" ||
+			strings.HasPrefix(key, "SINAPIS_TCG_SHADOW") ||
+			strings.HasPrefix(key, "VPHONE_") ||
+			strings.HasPrefix(key, "REIMS_VGPU_") ||
+			key == "QEMU_TLB_UNSYNCED"
 	})
 }

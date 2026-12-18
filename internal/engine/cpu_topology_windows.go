@@ -42,8 +42,9 @@ func QueryWindowsProcessorCoreInfoEx() ([]byte, error) {
 	if r1 != 0 {
 		return nil, nil
 	}
-	if !isWin32InsufficientBuffer(callErr) || size == 0 {
-		return nil, fmt.Errorf("GetLogicalProcessorInformationEx(size): %w", callErr)
+	const maxWin32ProcessorInfoBytes uint32 = 16 << 20
+	if !isWin32InsufficientBuffer(callErr) || size == 0 || size > maxWin32ProcessorInfoBytes {
+		return nil, fmt.Errorf("GetLogicalProcessorInformationEx(size=%d): %w", size, callErr)
 	}
 	buf := make([]byte, size)
 	for attempts := 0; attempts < 3; attempts++ {
@@ -53,10 +54,13 @@ func QueryWindowsProcessorCoreInfoEx() ([]byte, error) {
 			uintptr(unsafe.Pointer(&size)),
 		)
 		if r1 != 0 {
+			if int(size) > len(buf) {
+				return nil, fmt.Errorf("GetLogicalProcessorInformationEx returned size %d > buffer %d", size, len(buf))
+			}
 			return buf[:size], nil
 		}
-		if !isWin32InsufficientBuffer(callErr) || size == 0 {
-			return nil, fmt.Errorf("GetLogicalProcessorInformationEx(read): %w", callErr)
+		if !isWin32InsufficientBuffer(callErr) || size == 0 || size > maxWin32ProcessorInfoBytes {
+			return nil, fmt.Errorf("GetLogicalProcessorInformationEx(read size=%d): %w", size, callErr)
 		}
 		buf = make([]byte, size)
 	}

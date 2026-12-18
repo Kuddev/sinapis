@@ -269,6 +269,8 @@ func ensureWindowsHomeEnv(env []string, goos string) []string {
 	var (
 		homeVal        string
 		userProfileVal string
+		homeDriveVal   string
+		homePathVal    string
 	)
 	for _, entry := range env {
 		key, val, ok := strings.Cut(entry, "=")
@@ -280,12 +282,23 @@ func ensureWindowsHomeEnv(env []string, goos string) []string {
 			homeVal = val
 		case strings.EqualFold(key, "USERPROFILE"):
 			userProfileVal = val
+		case strings.EqualFold(key, "HOMEDRIVE"):
+			homeDriveVal = val
+		case strings.EqualFold(key, "HOMEPATH"):
+			homePathVal = val
 		}
 	}
 	if strings.TrimSpace(homeVal) != "" {
 		return env
 	}
 	profile := strings.TrimSpace(userProfileVal)
+	if profile == "" {
+		drive := strings.TrimSpace(homeDriveVal)
+		path := strings.TrimSpace(homePathVal)
+		if drive != "" && path != "" {
+			profile = drive + path
+		}
+	}
 	if profile == "" {
 		return env
 	}
@@ -320,8 +333,8 @@ func iosBoot(spec vm.Spec, cpus, hz int, headless bool) (guestBoot, error) {
 		machineOptions: fmt.Sprintf(",ecid=0x%x,sep-rom=%s", ecid, rom),
 		flashBase:      true,
 		usbGlobal:      "vresearch-vusb.chardev=vusb",
-		engineEnv: ensureWindowsHomeEnv(append(os.Environ(), "REIMS_VGPU_WINDOW=0", "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name,
-			"REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz)), runtime.GOOS),
+		engineEnv: append(os.Environ(), "REIMS_VGPU_WINDOW=0", "REIMS_VGPU_WINDOW_TITLE=芥子 · "+spec.Name,
+			"REIMS_VGPU_WINDOW_REFRESH="+strconv.Itoa(hz)),
 	}
 	if !headless {
 		manifest, err := ReadManifest(spec.Runtime)
