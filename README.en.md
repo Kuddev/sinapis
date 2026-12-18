@@ -120,6 +120,27 @@ Repeat an interrupted download to resume. `--cache DIR` chooses the cache;
 Standard proxy environment variables apply when `--proxy` is omitted. A verified
 file enters the cache; extraction and guest provisioning are separate steps.
 
+## FastQVM Engine Benchmarks (vs. QEMU / `qemu-vphone`)
+
+Measured on the same Windows 11 x64 host (AMD Ryzen 9 8940HX, 16 cores / 32 threads) using
+`scripts/ios-engine/tests/tcg-compare.py` with identical bare-metal AArch64 (`apple-gxf`) workloads,
+64 MiB TB buffer, 8 alternating pairs per test, and verified operation counts and checksums.
+Compares current FastQVM (`2ee6f5a`) against `qemu-vphone` (`43f3f0a`, bundled with `vphone-windows v0.5.43`)
+and the previous FastQVM baseline (`12280ec`). Values are median execution times in milliseconds (lower is better):
+
+| Workload | `qemu-vphone` (`43f3f0a`) | FastQVM baseline (`12280ec`) | FastQVM current (`2ee6f5a`) | vs. `qemu-vphone` | Pair wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cold translation (`cold`) | 97.878 | 67.852 | **59.813** (58.547 vs. baseline) | **-38.89%** | 8/8 |
+| Indirect branch (`branch`) | 72.385 | 56.326 | **56.237** | **-22.31%** | 8/8 |
+| Direct jump (`direct`, default) | 2.197 | 5.932 | **2.127** | **-3.23%** | 8/8 |
+| Switch dispatch (`switches`) | 133.162 | 90.442 | **91.756** | **-31.09%** | 8/8 |
+| 2-CPU direct remap (`direct-remap`) | 126.340 | 44.063 | **45.225** | **-64.20%** | 8/8 |
+| 2-CPU return remap (`return-remap`) | 175.966 | 133.407 | **132.642** | **-24.62%** | 8/8 |
+
+- On the same host running iOS 26.6.2 (3 GiB RAM, 4 vCPUs), cold boot to `health_ok` measured `151.62 s`, `144.20 s`, and `134.98 s` across three runs (down from `185.10 s` previously). With the separated `tb_arena` (192 B compact TB), a `1536 MiB` code buffer holds ~3.01–3.04M translated blocks with zero full flushes prior to readiness, and decommits ~551–584 MiB back to Windows on flush.
+- The launcher enables `SINAPIS_TCG_LONG_TB=3` and `SINAPIS_TCG_TB_ARENA=1` by default (both overridable with `=0`), clamps default vCPUs to physical / P-core counts, and uses tiered P-core pinning on hybrid CPUs with limited P-cores.
+- Microbenchmarks measure CPU translation and branch execution only; end-to-end frame rate remains subject to host GPU drivers, memory headroom, and guest background activity.
+
 ## Build
 
 Go 1.26+ and Python 3 are required. Linux UI dependencies are X11/XCB, Vulkan and
