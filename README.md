@@ -1,61 +1,85 @@
 <div align="center">
 
-<img src="assets/sinapis-icon.svg" width="128" height="128" alt="Sinapis · 芥子" />
+<img src="assets/sinapis-icon.svg" width="128" height="128" alt="Sinapis" />
 
-# Sinapis · 芥子
+# Sinapis
 
-**芥子纳须弥 —— 基于 Go 与 Mujica 构建的跨平台原生虚拟机启动器**
+**A lightweight, native cross-platform virtual machine launcher built with Go and Mujica UI**
 
-**简体中文** · [English](README.en.md)
+Portable package <= 40 MB · Powered by [FastQVM](https://github.com/Kuddev/fastqvm) · Windows x64, Linux, and macOS Apple Silicon
 
-[![Build and validate](https://github.com/Kuddev/sinapis/actions/workflows/build.yml/badge.svg)](https://github.com/Kuddev/sinapis/actions/workflows/build.yml)
-[![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
-[![License](https://img.shields.io/github/license/Kuddev/sinapis?style=flat-square&color=087A60)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2F6FDB?style=flat-square)](docs/architecture.md)
-[![UI](https://img.shields.io/badge/UI-Mujica_Native-087A60?style=flat-square)](https://github.com/Kuddev/mujica-ui)
-[![Portable](https://img.shields.io/badge/Portable-%E2%89%A4%2040%20MB-1F9D55?style=flat-square)](docs/validation.md)
+<p>
+  <a href="https://sinapis.ketty.ccwu.cc"><img src="https://img.shields.io/badge/Website-sinapis.ketty.ccwu.cc-087A60?style=flat-square" alt="Website" /></a>
+  <a href="https://github.com/Kuddev/sinapis/actions/workflows/build.yml"><img src="https://github.com/Kuddev/sinapis/actions/workflows/build.yml/badge.svg" alt="Build and validate" /></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26+" /></a>
+  <a href="docs/architecture.md"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-2F6FDB?style=flat-square" alt="Platform" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Kuddev/sinapis?style=flat-square&color=087A60" alt="License" /></a>
+</p>
 
-[![GitHub Stars](https://img.shields.io/github/stars/Kuddev/sinapis?style=flat-square&logo=github&color=087A60)](https://github.com/Kuddev/sinapis/stargazers)
-[![GitHub Forks](https://img.shields.io/github/forks/Kuddev/sinapis?style=flat-square&logo=github)](https://github.com/Kuddev/sinapis/network/members)
-[![GitHub Issues](https://img.shields.io/github/issues/Kuddev/sinapis?style=flat-square)](https://github.com/Kuddev/sinapis/issues)
-[![Last Commit](https://img.shields.io/github/last-commit/Kuddev/sinapis?style=flat-square)](https://github.com/Kuddev/sinapis/commits/main)
-[![Repo Size](https://img.shields.io/github/repo-size/Kuddev/sinapis?style=flat-square)](https://github.com/Kuddev/sinapis)
-[![Top Language](https://img.shields.io/github/languages/top/Kuddev/sinapis?style=flat-square&color=00ADD8)](https://github.com/Kuddev/sinapis)
-[![Release](https://img.shields.io/github/v/release/Kuddev/sinapis?include_prereleases&style=flat-square&label=Release)](https://github.com/Kuddev/sinapis/releases)
+<p>
+  <a href="https://github.com/Kuddev/sinapis/stargazers"><img src="https://img.shields.io/github/stars/Kuddev/sinapis?style=flat-square&logo=github&color=087A60" alt="GitHub Stars" /></a>
+  <a href="https://github.com/Kuddev/sinapis/releases"><img src="https://img.shields.io/github/v/release/Kuddev/sinapis?include_prereleases&style=flat-square&label=Release" alt="Release" /></a>
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/%E5%8F%8B%E9%93%BE-linux.do-ffb003?style=flat-square&logo=discourse&logoColor=white" alt="linux.do" /></a>
+</p>
+
+**English** · [简体中文](README.zh-CN.md)
 
 </div>
 
-Sinapis 是 Go + Mujica 原生虚拟机启动器，取“芥子纳须弥”：安装包保持轻巧，运行时与系统镜像
-按需准备。`v0.1.0-preview` 面向 Windows x64，兼顾 Linux 与 macOS Apple Silicon。
+---
 
-当前可以管理已有完整 iOS VM、下载校验运行时，并通过 vphoned 安装和启动 IPA。
-**在 Windows 上开始使用，请按 [Windows 安装与验收](docs/windows-test.md) 操作。**
+Sinapis (芥子, "a universe inside a mustard seed") is a native Go + [Mujica UI](https://github.com/Kuddev/mujica-ui) virtual machine launcher designed to keep the desktop package compact while provisioning runtimes and system images on demand. `v0.1.2-preview` focuses on native Windows x64 first, alongside Linux x64 and macOS Apple Silicon hosts.
 
-![浅色资料库](docs/screenshots/library-light-1280x800.png)
-![深色设备详情](docs/screenshots/detail-dark-1280x800.png)
+Paired with [FastQVM](https://github.com/Kuddev/fastqvm), Sinapis manages prepared iOS VMs, supports session wake/unlock and multi-touch gesture input, drives repeatable IPA build-install-launch loops via `vphoned`, isolates test baselines with `qcow2` snapshots, and exposes a stdio MCP server for semantic UI automation.
 
-截图来自原生 Mujica 离屏渲染；设备与进度使用界面示例数据。
+- **Official Website:** [sinapis.ketty.ccwu.cc](https://sinapis.ketty.ccwu.cc)
+- **Windows Setup & Acceptance:** [docs/windows-test.md](docs/windows-test.md)
+- **Windows IPA Dev Loop:** [docs/windows-ios-devloop.md](docs/windows-ios-devloop.md)
 
-## 功能
+<p align="center">
+  <img src="docs/screenshots/v2/library-dark-1280x800.png" alt="Sinapis dark device library" width="1040" />
+</p>
 
-- 资料库、四步新建向导、任务时间线、设备详情、运行时、环境检测和设置。
-- 芥绿浅深主题、Classic、跟随系统、中文/英文、减少动态效果与键盘操作。
-- 1000 设备虚拟列表、有界命令搜索、日志抽屉、可取消任务和诊断包导出。
-- 已有 iOS VM 登记、启动、正常关机、日志；独立 daemon 使关闭界面后 VM 继续运行。
-- IPA 的 XML/binary plist 检查，流式上传、安装、启动；分别显示安装结果、进程启动和前台确认。
-- TOML 运行时配方、SHA-256 缓存、下载续传、镜像源、HTTP(S)/SOCKS5 代理及缓存清理。
+<p align="center">
+  <img src="docs/screenshots/v2/detail-apps-dark-1280x800.png" alt="Sinapis IPA app manager" width="1040" />
+</p>
 
-新建向导离线读取受支持的机型与 iOS 配方，可自定义 1–2048 GiB 稀疏磁盘，保留实际输入的容量。
-原生准备已接入两份 Apple 固件的下载、续传和机型/版本校验；缺少完整准备组件时保留下载并明确暂停。
-Windows 从原始 IPSW 到首次启动的完整恢复流程仍待闭环，见 [本轮修复与验证](docs/windows-creation-fixes.md)。
-2026-12-06 的实际恢复检查点、原生组件准备、服务器迁移清单及首帧待办见 [开发接续记录](docs/handoff-20261206-native-ios.md)。
+These native Mujica screenshots are rendered offscreen using UI fixture data for devices and task progress.
 
-## Windows 原生启动
+## Key Capabilities
 
-将 Windows 启动器解压到可写目录，将原生引擎解压到其中的 `engine` 子目录，保留 DLL 和清单。
-原生 iOS 设备需要 FastQVM（`fastqvm.exe`）。旧版 QEMU 包需要更新引擎后才能启动。
-在启动器目录打开 PowerShell。以下示例登记已置备的 32 GiB 设备，路径和容量按实际配置填写。
-将 `VM_ID` 换成登记返回的标识，已登记的设备跳过 `vm create`。
+- **Native Mujica Desktop & Unified CLI:** Device library, guided creation wizard, task timeline, device viewport, runtime manager, environment checks, and settings. Includes mustard-jade light/dark themes, Classic presets, system appearance sync, Chinese/English localization, reduced motion, and full keyboard navigation.
+- **Virtualized Performance:** 1,000-device library paints in ~0.50 ms with zero heap allocations on the warmed Linux arm64 reference host, alongside bounded command search, log drawer, cancellable tasks, and diagnostic export.
+- **Persistent Background Daemon:** Closing the desktop window keeps running VMs alive. Handles VM registration, graceful shutdown, run-guard locks against dual-write corruption, host-to-guest timezone sync, and separate wake-screen vs. unlock receipts on resume.
+- **Interactive Device Input & Audio:** 120 Hz device input queue with two-finger scroll continuation, wheel merging, and target switching; VirtIO audio support over DirectSound with underrun/buffer-loss recovery when paired with the signed guest HAL.
+- **IPA Development Loop:** XML/binary plist inspection, streaming upload, installation, launch, crash log retrieval, and separate receipts for installation status, process PID, and RunningBoard foreground verification.
+- **Baseline Snapshots & AI Automation (MCP):** External `qcow2` baseline snapshots with SHA-256 verification and a native stdio MCP JSON-RPC 2.0 server (`sinapis mcp`) over `virtio-vsock` offering semantic UI tree tools (`ios_ui_snapshot`, `ios_ui_query`, `ios_ui_click`, `ios_ui_fill`, `ios_ui_wait_for`, `ios_ui_assert`, `ios_ui_diff`).
+- **Verifiable Runtime Cache:** Pinned TOML runtime recipes, SHA-256 content cache, resumable range downloads, single-file mirror overrides, HTTP(S)/SOCKS5 proxies, and cache cleanup.
+
+> **Current Preview Scope:** The creation wizard reads supported device/firmware pairings offline and accepts sparse disks from 1 to 2048 GiB. Native preparation downloads, resumes, and verifies both Apple firmware images while preserving files when complete preparation components are missing. Full Windows end-to-end recovery from raw IPSWs through first boot remains in progress; see [docs/windows-creation-fixes.md](docs/windows-creation-fixes.md) and [docs/handoff-20261206-native-ios.md](docs/handoff-20261206-native-ios.md).
+
+## FastQVM Engine Benchmarks (vs. QEMU / `qemu-vphone`)
+
+Measured on the same Windows 11 x64 host (AMD Ryzen 9 8940HX, 16 cores / 32 threads) using `scripts/ios-engine/tests/tcg-compare.py` with identical bare-metal AArch64 (`apple-gxf`) workloads, 64 MiB TB buffer, 8 alternating pairs per test, and verified operation counts and checksums. Compares current [FastQVM](https://github.com/Kuddev/fastqvm) (`2ee6f5a`) against `qemu-vphone` (`43f3f0a`, bundled with `vphone-windows v0.5.43`) and the previous FastQVM baseline (`12280ec`). Values are median execution times in milliseconds (lower is better):
+
+| Workload | `qemu-vphone` (`43f3f0a`) | FastQVM baseline (`12280ec`) | FastQVM current (`2ee6f5a`) | vs. `qemu-vphone` | Pair wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cold translation (`cold`) | 97.878 | 67.852 | **59.813** (58.547 vs. baseline) | **-38.89%** | 8/8 |
+| Indirect branch (`branch`) | 72.385 | 56.326 | **56.237** | **-22.31%** | 8/8 |
+| Direct jump (`direct`, default) | 2.197 | 5.932 | **2.127** | **-3.23%** | 8/8 |
+| Switch dispatch (`switches`) | 133.162 | 90.442 | **91.756** | **-31.09%** | 8/8 |
+| 2-CPU direct remap (`direct-remap`) | 126.340 | 44.063 | **45.225** | **-64.20%** | 8/8 |
+| 2-CPU return remap (`return-remap`) | 175.966 | 133.407 | **132.642** | **-24.62%** | 8/8 |
+
+- **iOS 26.6.2 Cold Boot & Memory Decommit:** On the same host (3 GiB RAM, 4 vCPUs), cold boot to `health_ok` measured `151.62 s`, `144.20 s`, and `134.98 s` across three runs (down from `185.10 s` previously). With the separated `tb_arena` (192 B compact TB, 40% smaller than upstream's 320 B 5-exit layout), a `1536 MiB` pure code buffer holds ~3.01–3.04M translated blocks with zero full flushes prior to readiness and decommits ~551–584 MiB back to Windows on flush (111–120 ms).
+- **Default Launcher Policy:** Sinapis enables `SINAPIS_TCG_LONG_TB=3` and `SINAPIS_TCG_TB_ARENA=1` by default (both overridable with `=0`), clamps default vCPUs to physical / P-core counts, and uses `tiered` P-core thread pinning on hybrid CPUs with limited P-cores.
+- **Measurement Boundary:** Bare-metal microbenchmarks measure CPU translation and branch execution only; end-to-end frame rate remains subject to host GPU drivers, memory headroom, and guest background activity.
+
+## Quickstart
+
+### Windows Native
+
+Extract the Sinapis launcher to a writable directory and place the native FastQVM engine (`fastqvm.exe` with its DLLs and manifest) inside the `engine` subdirectory. Older QEMU bundles must be updated to FastQVM before starting a native iOS device. Open PowerShell in the launcher directory, adjust paths and capacity as needed, and replace `VM_ID` with the identifier returned by `vm create` (skip `vm create` for an already registered device):
 
 ```powershell
 .\sinapisctl.exe doctor
@@ -66,12 +90,11 @@ Windows 从原始 IPSW 到首次启动的完整恢复流程仍待闭环，见 [�
 .\sinapis.exe
 ```
 
-在设备视图中解锁客体。代理就绪后可安装 IPA，用 `.\sinapisctl.exe vm stop VM_ID` 正常关机。
-关闭桌面窗口会保留运行中的虚拟机。详见 [Windows 安装与验收](docs/windows-test.md)。
+Unlock the guest in the device viewport, install IPAs once the guest agent is ready, and use `.\sinapisctl.exe vm stop VM_ID` for a graceful shutdown. Closing the desktop window leaves running VMs active in the background. See [docs/windows-test.md](docs/windows-test.md) and [docs/windows-ios-devloop.md](docs/windows-ios-devloop.md).
 
-## Linux / WSL CLI
+### Linux / WSL CLI
 
-下例使用已经置备的 vphone-linux bundle，`vm create` 将其登记到资料库：
+Register and control an existing `vphone-linux` bundle:
 
 ```sh
 sinapis doctor
@@ -86,14 +109,11 @@ sinapis vm log VM_ID
 sinapis vm stop VM_ID
 ```
 
-把 `VM_ID` 换为登记返回的 id；标志放在文件或 id 参数之前。CLI 结果写 stdout，阶段与错误写
-stderr，取消/失败返回非零状态。若安装完成而启动失败，结果保留 `installed: true`。
+Put flags before positional arguments. Structured results go to stdout, stage progress and errors go to stderr, and failed or cancelled commands exit nonzero. When installation succeeds before launch fails, the result retains `installed: true`.
 
-macOS 使用 [vphone-cli](https://github.com/Lakr233/vphone-cli) 手动准备研究模式和 bundle，
-登记时指定 `--engine vphone-cli --runtime /absolute/path/to/vphone-cli`。
-客体 HTTP 通道需要按上游方式显式转发到回环端口。
+On macOS, prepare research mode and a bundle with [vphone-cli](https://github.com/Lakr233/vphone-cli), then register it using `--engine vphone-cli --runtime /absolute/path/to/vphone-cli`. Guest HTTP forwarding must be explicitly configured on loopback upstream.
 
-## 下载与缓存
+### Downloads and Cache
 
 ```sh
 sinapis recipe list
@@ -102,34 +122,11 @@ sinapis cache list
 sinapis cache remove SHA256
 ```
 
-中断后重跑相同命令即可续传。`--cache DIR` 指定缓存；`--mirror URL` 为单文件配方添加镜像，
-校验值仍来自原配方。省略 `--proxy` 时读取标准代理环境变量。
-下载文件通过 SHA-256 后进入缓存；解包安装与系统置备是后续步骤。
+Rerun an interrupted download to resume automatically. Use `--cache DIR` to select a cache directory and `--mirror URL` to supply an alternate download URL for a single-file recipe while keeping its pinned SHA-256 check. Standard proxy environment variables apply when `--proxy` is omitted.
 
-## FastQVM 引擎性能对照（对比 QEMU / `qemu-vphone`）
+## Build from Source
 
-在 Windows 11 x64 同机环境（AMD Ryzen 9 8940HX，16 核 32 线程）下，通过
-`scripts/ios-engine/tests/tcg-compare.py` 运行相同裸机 AArch64（`apple-gxf`）工作负载（64 MiB 翻译缓存，
-每项 8 对交替先后，校验操作次数与校验和一致），将当前 FastQVM（`2ee6f5a`）与
-`vphone-windows v0.5.43` 内置 `qemu-vphone`（`43f3f0a`）及此前 FastQVM 基线（`12280ec`）对照如下（耗时中位数，ms，越低越好）：
-
-| 测试项目 | `qemu-vphone` (`43f3f0a`) | FastQVM 基线 (`12280ec`) | FastQVM 当前 (`2ee6f5a`) | 较 `qemu-vphone` 耗时变化 | 胜出对数 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 冷翻译 (`cold`) | 97.878 | 67.852 | **59.813** (对照旧版 58.547) | **-38.89%** | 8/8 |
-| 间接分支 (`branch`) | 72.385 | 56.326 | **56.237** | **-22.31%** | 8/8 |
-| 直接跳转 (`direct`，默认配置) | 2.197 | 5.932 | **2.127** | **-3.23%** | 8/8 |
-| 分支切换 (`switches`) | 133.162 | 90.442 | **91.756** | **-31.09%** | 8/8 |
-| 2 核直接重映射 (`direct-remap`) | 126.340 | 44.063 | **45.225** | **-64.20%** | 8/8 |
-| 2 核返回重映射 (`return-remap`) | 175.966 | 133.407 | **132.642** | **-24.62%** | 8/8 |
-
-- 同机 iOS 26.6.2（3 GiB / 4 vCPU）冷启至 `health_ok` 三轮实测为 `151.62 s`、`144.20 s`、`134.98 s`（此前同规格记录 `185.10 s`），启用独立 `tb_arena`（192 B 紧凑 TB）后 `1536 MiB` 纯代码区可装入约 301–304 万个翻译块，就绪前 0 次缓存全清，flush 时自动退页归还约 551–584 MiB 宿主机内存。
-- 启动器侧已同步默认启用 `SINAPIS_TCG_LONG_TB=3`、`SINAPIS_TCG_TB_ARENA=1`（均支持 `=0` 回退），并补齐物理核 / P-core vCPU 上限钳位与混合核少 P 核 `tiered` 线程级分层绑核。
-- 以上裸机微基准仅度量 CPU 翻译与分支执行，不包含 GPU 渲染、磁盘 I/O 与客体后台服务负载。
-
-## 构建与开发
-
-需要 Go 1.26+，打包另需 Python 3。Linux 原生 UI 需要 X11/XCB、Vulkan、Pango/Cairo；
-macOS GUI 需在 Mac 上使用 Apple SDK 与 CGO 构建。
+Requires Go 1.26+ and Python 3 (for packaging). Linux native UI builds require X11/XCB, Vulkan, and Pango/Cairo development headers; macOS GUI builds require CGO and the Apple SDK on macOS.
 
 ```sh
 go test -mod=vendor ./...
@@ -138,15 +135,13 @@ go run -mod=vendor ./cmd/sinapis
 python3 scripts/build.py
 ```
 
-构建产物附 `BUILD.json` 和 SHA-256 文件，便携包超过 40MB 时打包失败。
-当前开发包未配置代码签名；macOS `.app` 未公证。三平台构建由 GitHub Actions 执行。
-发布包的下载地址、目标架构和校验值以Release 的实际附件为准。
+- Portable archives include `BUILD.json` and SHA-256 manifests; packaging fails if an archive exceeds 40 MB.
+- Development preview packages are unsigned and macOS `.app` bundles are not notarized. Check actual GitHub Release attachments for download URLs, architectures, and SHA-256 checksums.
+- Mujica UI is vendored at `sinapis-polish` commit `a9b3347`, requiring no private tokens to build.
 
-Mujica 固定 `sinapis-polish` 提交 `a9b3347` 并 vendor 源码，构建不需要私有依赖令牌。
-Lyt/Pura 兼容验证与本机性能结果见 [验证记录](docs/validation.md)。1000 设备资料库的本机
-预热绘制约 0.50ms、零堆分配；原生宿主启动、内存和 GPU 指标另行验收。
+## Documentation and Licenses
 
-- [架构](docs/architecture.md) · [UI 标准实施表](docs/ui-spec.md) · [Mujica 集成](docs/mujica-ui.md)
-- [AI 接口契约草案](docs/ai-api.md) · [上游记录](docs/upstream.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+- [Architecture](docs/architecture.md) · [UI Specification](docs/ui-spec.md) · [Mujica Integration](docs/mujica-ui.md)
+- [AI API Contract Draft](docs/ai-api.md) · [Validation Record](docs/validation.md) · [Upstream Versions](docs/upstream.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
-Sinapis 源码采用 Apache-2.0。运行时按各自许可处理；安装包不包含 guest 系统镜像。
+Sinapis source code is licensed under [Apache-2.0](LICENSE). Runtime components and [FastQVM](https://github.com/Kuddev/fastqvm) retain their respective upstream licenses. Sinapis packages contain no guest OS images.
